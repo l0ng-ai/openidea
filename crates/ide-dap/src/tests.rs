@@ -138,6 +138,8 @@ struct Script {
     output_after_terminate: bool,
     /// Advertise `supportsTerminateRequest` (java-debug does not, so Stop signals the program).
     supports_terminate: bool,
+    /// Answer `setBreakpoints` with unverified breakpoints and no reason (LLDB before the code loads).
+    unbound_breakpoints: bool,
     /// Answer `setBreakpoints` only once this many are waiting (a client that waits for each never gets one).
     hold_set_breakpoints: usize,
     /// Send a `continued` event right after the first `stopped` one.
@@ -220,6 +222,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             run_in_terminal: None,
+            unbound_breakpoints: false,
             start_debugging: false,
             child_request: None,
             ignore_configuration_done: false,
@@ -414,7 +417,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         .unwrap()
                         .iter()
                         .enumerate()
-                        .map(|(i, b)| json!({"id": i + 1, "verified": true, "line": b["line"]}))
+                        .map(|(i, b)| json!({"id": i + 1, "verified": !script.unbound_breakpoints, "line": b["line"]}))
                         .collect();
                     ok!(msg, json!({"breakpoints": bps}));
                 }
@@ -4039,6 +4042,74 @@ async fn stop_ends_a_native_program_a_run_started_for_the_debugger() {
     let id = h.start(linked("debugpy")).await.unwrap();
     h.manager.stop(id).await.unwrap();
     assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
+}
+
+/// Xcode Debug's attach goes to the shared lldb-dap server, which keeps the system libraries
+/// parsed by earlier sessions (#6665 E7); other sessions start their own adapter.
+#[tokio::test]
+async fn only_an_lldb_dap_attach_to_a_run_shares_the_server() {
+    struct CaptureLauncher {
+        inner: FakeLauncher,
+        shared: Arc<parking_lot::Mutex<Vec<bool>>>,
+    }
+    impl AdapterLauncher for CaptureLauncher {
+        fn launch(&self, spec: AdapterSpec, reuse: Option<u16>) -> LaunchFuture {
+            self.shared.lock().push(spec.shared);
+            self.inner.launch(spec, reuse)
+        }
+    }
+    let shared: Arc<parking_lot::Mutex<Vec<bool>>> = Arc::default();
+    let launcher = CaptureLauncher {
+        inner: FakeLauncher { log: Arc::default(), script: Script::default() },
+        shared: shared.clone(),
+    };
+    let manager = DebugManager::with_launcher(Arc::new(LanguageRegistry::from_configs(Vec::new())), Arc::new(launcher));
+    let session = |adapter: &str, request: &str, linked: bool, xcode: bool| LaunchConfig {
+        adapter: adapter.into(),
+        request: request.into(),
+        extra_json: Some(
+            if linked {
+                json!({ RUN_LINK: 7, XCODE_ATTACH: xcode, "pid": 4242 })
+            } else {
+                json!({ XCODE_ATTACH: xcode, "pid": 4242 })
+            }
+            .to_string(),
+        ),
+        ..config()
+    };
+    for launch in [
+        session("lldb-dap", "attach", true, true),
+        session("lldb-dap", "attach", true, false),
+        session("lldb-dap", "attach", false, true),
+        session("lldb-dap", "launch", true, true),
+        session("debugpy", "attach", true, true),
+    ] {
+        let (owner, _) = recording_owner("main");
+        manager.start(launch, owner).await.unwrap();
+    }
+    assert_eq!(*shared.lock(), [true, false, false, false, false]);
+}
+
+/// LLDB leaves a breakpoint it can't bind unverified without a reason: say what may be wrong
+/// (#6665 E1b: Xcode's debug info had `/tmp/…` for a project under `/private/tmp`).
+#[tokio::test]
+async fn an_unbound_native_breakpoint_says_why() {
+    for (adapter, hint) in [("lldb-dap", true), ("codelldb", true), ("debugpy", false)] {
+        let h = harness(Script { unbound_breakpoints: true, ..Script::default() });
+        h.start(LaunchConfig { adapter: adapter.into(), ..config() }).await.unwrap();
+        let path = PathBuf::from("/private/tmp/app/Counter.swift");
+        let states = h.manager.set_breakpoints(&h.owner.key, path, vec![bp(6)]).await.unwrap();
+        assert!(!states[0].verified);
+        assert_eq!(states[0].message.as_deref() == Some(crate::session::UNBOUND_NATIVE), hint, "{adapter}");
+    }
+
+    // Bound once the module loads (lldb-dap's `breakpoint` event has no message): the hint goes.
+    let path = PathBuf::from("/private/tmp/app/Counter.swift");
+    let h = harness(Script { unbound_breakpoints: true, ..Script::default() });
+    h.start(LaunchConfig { adapter: "lldb-dap".into(), ..config() }).await.unwrap();
+    h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(6)]).await.unwrap();
+    assert!(h.manager.update_breakpoint_state(&path, 0, &json!({"id": 1, "verified": true, "line": 7})));
+    assert_eq!(h.manager.breakpoint_states(&path)[0].message, None);
 }
 
 #[tokio::test]

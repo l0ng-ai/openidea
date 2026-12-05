@@ -138,6 +138,7 @@ const UNTRANSLATED = new Set<string>([
   "example.com",
   "java",
   "node",
+  "php",
   "python3",
   // Command Rules pattern placeholders
   "cargo test",
@@ -149,6 +150,13 @@ const UNTRANSLATED = new Set<string>([
   "rust-ipc-conventions",
   "crates/**/*.rs, src/**/*.tsx",
   "src/**/*.tsx",
+  // Agent Automations cron, timezone and command syntax placeholders
+  "0 9,15 * * MON-FRI",
+  "America/Los_Angeles",
+  "<10m|1h> <prompt>",
+  "<15m|2h> <prompt>",
+  "<prompt>",
+  '---\nversion: 1\nname: "Morning Triage"\nschedule:\n  kind: cron\n  expression: "0 9 * * MON-FRI"\n  timeZone: "local"\n---\n\nCheck open PRs and CI status.',
   // Products, tools and formats
   "Amazon Aurora MySQL",
   "Amazon Redshift",
@@ -175,6 +183,7 @@ const UNTRANSLATED = new Set<string>([
   "Flutter",
   "Git",
   "GitHub",
+  "github/awesome-copilot",
   "Go",
   "Godot",
   "Google",
@@ -322,6 +331,7 @@ const COMPLETE_LOCALES = new Set(["zh"]);
 const TEMPLATES_AS_WRITTEN = new Set<string>([
   "{name} (#[cfg(test)])", // Rust attribute after a module name
   "HEAD ({renamedFrom})", // Git revision and a path
+  "var({m}) = {fill}", // a CSS custom property and the color it resolves to
 ]);
 
 /**

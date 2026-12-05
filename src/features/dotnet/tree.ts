@@ -12,15 +12,20 @@
  * ride on one placeholder root's grey detail text — scanning while the shared
  * scan runs, the failure after it failed; idle and empty means no root at all.
  */
-import type { DotnetWorkspace } from "@/platform/dotnet";
+import type { DotnetProject, DotnetSolution, DotnetWorkspace } from "@/platform/dotnet";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { basename, dirname, useProject } from "@/platform/project";
-import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
+import {
+  registerProjectViewRoot,
+  type ProjectViewRootContribution,
+  type ProjectViewRootEntry,
+} from "@/workbench/contributions";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 const ICON = "project-dotnet";
+const PROJECT_EXCLUDED_DIRS = ["bin", "obj"];
 
 const solutionId = (path: string) => `dotnetSolution:${path}`;
 const projectId = (path: string) => `dotnetProject:${path}`;
@@ -64,6 +69,112 @@ const stateRoot = (detail: string): ProjectViewRootContribution => ({
 });
 
 /**
+ * The Dependencies node of a project (#7429): its direct packages, project references and framework
+ * references, from the one MSBuild evaluation the workspace scan already ran (no process per
+ * expansion). Empty groups are left out, and a project with none has no node. Transitive packages
+ * are not in a static evaluation; they need a restore's assets file.
+ */
+export function dependencies(
+  project: DotnetProject | undefined,
+  nameOf: (path: string) => string,
+): ProjectViewRootEntry[] {
+  if (!project) return [];
+  const rows = (
+    items: readonly { id?: string; label: string; detail?: string }[],
+    icon: string,
+  ): ProjectViewRootEntry[] => items.map((i) => ({ ...i, icon, leaf: true }));
+  const groups: ProjectViewRootEntry[] = [
+    {
+      id: "packages",
+      label: tx`Packages`,
+      icon: "package",
+      children: rows(
+        project.packages.map((p) => ({ label: p.id, detail: p.version })),
+        "package",
+      ),
+    },
+    {
+      id: "projects",
+      label: tx`Projects`,
+      icon: ICON,
+      children: rows(
+        project.references.map((reference) => ({ id: encodeURIComponent(reference), label: nameOf(reference) })),
+        ICON,
+      ),
+    },
+    {
+      id: "frameworks",
+      label: tx`Frameworks`,
+      icon: "library",
+      children: rows(
+        (project.frameworkReferences ?? []).map((f) => ({ label: f })),
+        "library",
+      ),
+    },
+    {
+      id: "analyzers",
+      label: tx`Analyzers`,
+      icon: "library",
+      children: rows(
+        (project.analyzers ?? []).map((analyzer) => ({ id: encodeURIComponent(analyzer), label: basename(analyzer) })),
+        "library",
+      ),
+    },
+  ].filter((g) => g.children.length);
+  return groups.length
+    ? [
+        {
+          id: "dependencies",
+          label: tx`Dependencies`,
+          detail: project.frameworks.length > 1 ? (project.evaluatedFramework ?? project.frameworks[0]) : undefined,
+          icon: "library",
+          children: groups,
+        },
+      ]
+    : [];
+}
+
+/**
+ * A solution's children (#7431): its solution folders as nested virtual folder nodes, each with
+ * its projects and its solution items (files that open in the editor), then the projects that sit
+ * outside every folder. A solution without folders lists its projects flat, as before.
+ */
+export function solutionChildren(
+  solution: DotnetSolution,
+  leaf: (path: string) => ProjectViewRootEntry,
+): ProjectViewRootEntry[] {
+  const folders = solution.folders ?? [];
+  const inFolders = new Set(folders.flatMap((f) => f.projects));
+  const file = (path: string): ProjectViewRootEntry => ({
+    label: basename(path),
+    icon: "file",
+    path,
+    file: true,
+  });
+  const roots: ProjectViewRootEntry[] = [];
+  const foldersByPath = new Map<string, ProjectViewRootEntry[]>();
+  const pathId = (path: string[]) => path.map(encodeURIComponent).join("/");
+  // SLNX can declare "/src/libs/" without a separate element for "/src/".
+  for (const folder of folders) {
+    let siblings = roots;
+    for (const [index, name] of folder.path.entries()) {
+      const id = pathId(folder.path.slice(0, index + 1));
+      let children = foldersByPath.get(id);
+      if (!children) {
+        children = [];
+        foldersByPath.set(id, children);
+        siblings.push({ id: `folder:${id}`, label: name, icon: "folder", children });
+      }
+      siblings = children;
+    }
+  }
+  for (const folder of folders) {
+    foldersByPath.get(pathId(folder.path))?.push(...folder.projects.map(leaf), ...folder.files.map(file));
+  }
+  return [...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)];
+}
+
+/**
  * One group per solution (a leaf per project), standalone projects as roots of
  * their own. With the model still empty, the one placeholder root carries the
  * discovery state (#5635 item 4) as grey detail text — scanning while the
@@ -95,28 +206,40 @@ export function treeRoots(
   // node above the folder. Nested ones (a .NET part of a larger repository) stay in their folders.
   const topLevel = (path: string) => contentRoots.includes(dirname(path));
   const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
-  const leaf = (path: string) => ({ label: projectName(path), icon: ICON, path, file: true });
+  const projectEntry = (path: string): ProjectViewRootEntry => {
+    const children = dependencies(
+      model.projects.find((p) => p.path === path),
+      projectName,
+    );
+    return {
+      id: projectId(path),
+      label: projectName(path),
+      icon: ICON,
+      path: dirname(path),
+      menuPath: path,
+      excludeNames: PROJECT_EXCLUDED_DIRS,
+      ...(children.length && { children }),
+    };
+  };
   const grouped = new Set(model.solutions.flatMap((s) => s.projects));
   const roots: ProjectViewRootContribution[] = [];
   for (const solution of model.solutions) {
-    if (!solution.projects.length || !topLevel(solution.path)) continue;
+    if (!(solution.projects.length || solution.folders?.length) || !topLevel(solution.path)) continue;
     roots.push({
       id: solutionId(solution.path),
       label: tx`Solution '${solutionName(solution.path)}'`,
       icon: ICON,
+      menuPath: solution.path,
       beforeProject: true,
-      children: solution.projects.map(leaf),
+      children: solutionChildren(solution, projectEntry),
     });
   }
   for (const project of model.projects)
     if (!grouped.has(project.path) && topLevel(project.path))
       roots.push({
         id: projectId(project.path),
-        label: project.name,
-        icon: ICON,
         beforeProject: true,
-        path: project.path,
-        file: true,
+        ...projectEntry(project.path),
       });
   return roots.map((root, i) => ({ ...root, order: -200 + i }));
 }

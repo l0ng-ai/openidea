@@ -21,6 +21,8 @@ mod js_debug;
 mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
+#[cfg(target_os = "macos")]
+mod lldb_server;
 mod memory;
 pub mod native;
 mod session;
@@ -516,6 +518,7 @@ fn is_native(adapter: &str) -> bool {
 /// `extra_json` key naming the run whose JVM an attach debugs; IDE-side, never sent to the
 /// adapter.
 pub const RUN_LINK: &str = "__openideaRun";
+const XCODE_ATTACH: &str = "__openideaXcodeAttach";
 
 fn take_run_link(arguments: &mut Value) -> Option<RunId> {
     let run = arguments.as_object_mut()?.remove(RUN_LINK)?;
@@ -1055,6 +1058,15 @@ impl DebugManager {
         if let Some(command) = custom_command(&spec.command) {
             spec.command = command;
         }
+        // The debugger of the run configuration's toolchain (a MinGW gdb), over every other choice.
+        if let Some(command) = arguments
+            .as_object_mut()
+            .and_then(|o| o.remove(native::ADAPTER_COMMAND))
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
+            spec.command = command;
+            spec.pinned = None;
+        }
         // debugpy: run the adapter with the debuggee's interpreter (venvs carry their own debugpy),
         // or with the launcher's when the debuggee runs through a manager (`uv run python`).
         if config.adapter == "debugpy" {
@@ -1194,6 +1206,7 @@ impl DebugManager {
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,
+            shared: false,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1260,7 +1273,7 @@ impl DebugManager {
         parent: Option<DebugSessionId>,
         request: String,
         mut arguments: Value,
-        spec: AdapterSpec,
+        mut spec: AdapterSpec,
         reuse_port: Option<u16>,
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
@@ -1269,6 +1282,13 @@ impl DebugManager {
         if request != "launch" && request != "attach" {
             return Err(IdeError::invalid(format!("request must be `launch` or `attach`, got `{request}`")));
         }
+        // Xcode Debug attaches to the app its run launched: a shared lldb-dap server keeps the
+        // system libraries it parsed, so the next attach skips that (#6665 E7).
+        let xcode_attach = arguments.as_object_mut().and_then(|args| args.remove(XCODE_ATTACH));
+        spec.shared = xcode_attach == Some(Value::Bool(true))
+            && adapter_name == "lldb-dap"
+            && request == "attach"
+            && arguments.get(RUN_LINK).is_some();
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1796,7 +1816,8 @@ impl DebugManager {
         let mut states = self.states.lock();
         let Some(slot) = states.get_mut(path).and_then(|v| v.get_mut(index)) else { return false };
         let next = session::state_from(bp, slot.line);
-        let next = BreakpointState { message: next.message.or_else(|| slot.message.clone()), ..next };
+        let kept = slot.message.clone().filter(|m| !(next.verified && m == session::UNBOUND_NATIVE));
+        let next = BreakpointState { message: next.message.or(kept), ..next };
         let changed = *slot != next;
         *slot = next;
         changed

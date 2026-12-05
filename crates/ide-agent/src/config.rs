@@ -131,7 +131,267 @@ fn is_bypass_mode(mode: &str) -> bool {
     let lower = mode.to_lowercase();
     let m: String =
         lower.rsplit(['#', '/']).next().unwrap_or_default().chars().filter(char::is_ascii_lowercase).collect();
-    m.contains("bypass") || m == "yolo" || m.contains("fullaccess") || m == "dangerous"
+    m.contains("bypass") || m == "yolo" || m.contains("fullaccess") || m == "dangerous" || m == "autopilot"
+}
+
+fn upsert_choice(wanted: &mut Vec<crate::model::AgentConfigChoice>, id: &str, value: &str) {
+    if let Some(existing) = wanted.iter_mut().find(|c| c.id == id) {
+        existing.value = value.to_owned();
+    } else {
+        wanted.push(crate::model::AgentConfigChoice { id: id.to_owned(), value: value.to_owned() });
+    }
+}
+
+pub(crate) fn is_approval_option(opt: &AgentConfigOption) -> bool {
+    opt.id == CURSOR_APPROVAL || matches!(opt.category.as_deref(), Some("mode" | "permissions" | "approval"))
+}
+
+pub(crate) fn is_approval_option_id(id: &str) -> bool {
+    id == CURSOR_APPROVAL || matches!(id, "mode" | "allow_all" | "permissions" | "approval" | "approval_policy")
+}
+
+fn wanted_val(wanted: &[crate::model::AgentConfigChoice], id: &str) -> Option<String> {
+    wanted.iter().find(|c| c.id == id).map(|c| c.value.clone())
+}
+
+/// Applies an automation's permission policy (`mode`) to `config` and `wanted`, enforcing the
+/// user's interactive approval setting (`interactive`) as a strict ceiling. When `mode` is `None`
+/// (an in-session `/loop` or `Send Later` turn), clamps any bypass options down when `interactive`
+/// is [`ide_core::settings::NewTaskApprovals::Ask`].
+pub(crate) fn clamp_automation_permissions(
+    provider: &str,
+    mode: Option<crate::automation::AutomationPermissionMode>,
+    interactive: ide_core::settings::NewTaskApprovals,
+    config: &mut [AgentConfigOption],
+    wanted: &mut Vec<crate::model::AgentConfigChoice>,
+) {
+    use crate::automation::AutomationPermissionMode;
+    use ide_core::settings::NewTaskApprovals;
+
+    if mode.is_none() && interactive == NewTaskApprovals::Bypass {
+        return;
+    }
+
+    let allow_bypass = interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::AllowAll);
+
+    if !allow_bypass {
+        // Strip any explicit bypass choices from `wanted` first so they cannot re-elevate later.
+        wanted.retain(|c| match c.id.as_str() {
+            "mode" => !is_bypass_mode(&c.value),
+            "allow_all" | "permissions" => !matches!(c.value.to_ascii_lowercase().as_str(), "on" | "true"),
+            "approval" | CURSOR_APPROVAL => !c.value.eq_ignore_ascii_case("bypass"),
+            "approval_policy" => !c.value.eq_ignore_ascii_case("never"),
+            _ => true,
+        });
+        ask_for_approvals(config);
+    }
+
+    match provider {
+        "claude" | "claude-acp" => {
+            let cur_wanted = wanted_val(wanted, "mode");
+            let target = if allow_bypass {
+                match cur_wanted.as_deref() {
+                    Some("default" | "plan" | "acceptEdits") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "bypassPermissions".to_owned(),
+                }
+            } else if interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::Assisted) {
+                match cur_wanted.as_deref() {
+                    Some("default" | "plan") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "acceptEdits".to_owned(),
+                }
+            } else {
+                // Either Default mode or interactive policy is Ask (where interactive Claude starts in `default`).
+                match cur_wanted.as_deref() {
+                    Some("plan") => "plan".to_owned(),
+                    _ => "default".to_owned(),
+                }
+            };
+            if let Some(opt) = config.iter_mut().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+                && opt.values.iter().any(|v| v.value == target)
+            {
+                let id = opt.id.clone();
+                opt.current = Some(target.clone());
+                upsert_choice(wanted, &id, &target);
+            } else if mode.is_some() || cur_wanted.is_some() {
+                upsert_choice(wanted, "mode", &target);
+            }
+        }
+        "codex" | "codex-acp" => {
+            let cur_wanted = wanted_val(wanted, "mode");
+            let target = if allow_bypass {
+                match cur_wanted.as_deref() {
+                    Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "full-access".to_owned(),
+                }
+            } else if mode == Some(AutomationPermissionMode::Default) {
+                "read-only".to_owned()
+            } else if mode.is_some() {
+                // Assisted, or AllowAll clamped by interactive Ask (`ask_for_approvals` maps full-access -> ask).
+                match cur_wanted.as_deref() {
+                    Some("read-only") => "read-only".to_owned(),
+                    _ => "ask".to_owned(),
+                }
+            } else {
+                // Scheduled /loop or Send Later under interactive Ask: never full-access.
+                match cur_wanted.as_deref() {
+                    Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "ask".to_owned(),
+                }
+            };
+            if let Some(opt) = config.iter_mut().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+                && opt.values.iter().any(|v| v.value == target)
+            {
+                let id = opt.id.clone();
+                opt.current = Some(target.clone());
+                upsert_choice(wanted, &id, &target);
+            } else if mode.is_some() || cur_wanted.is_some() {
+                upsert_choice(wanted, "mode", &target);
+            }
+        }
+        "copilot" => {
+            if allow_bypass {
+                if !matches!(wanted_val(wanted, "allow_all").as_deref(), Some("off" | "false")) {
+                    upsert_choice(wanted, "allow_all", "on");
+                    if let Some(opt) = config.iter_mut().find(|o| o.id == "allow_all") {
+                        opt.current = Some("on".into());
+                    }
+                }
+            } else {
+                upsert_choice(wanted, "allow_all", "off");
+                if let Some(opt) = config.iter_mut().find(|o| o.id == "allow_all") {
+                    opt.current = Some("off".into());
+                }
+                let non_auto = match wanted_val(wanted, "mode").as_deref() {
+                    Some("plan") => "plan",
+                    _ => "agent",
+                };
+                if mode.is_some() || config.iter().any(|o| o.id == "mode" && o.current.as_deref() == Some("autopilot"))
+                {
+                    upsert_choice(wanted, "mode", non_auto);
+                }
+                if let Some(opt) = config.iter_mut().find(|o| o.id == "mode")
+                    && (mode.is_some() || opt.current.as_deref() == Some("autopilot"))
+                    && opt.values.iter().any(|v| v.value == non_auto)
+                {
+                    opt.current = Some(non_auto.into());
+                }
+            }
+        }
+        "cursor" => {
+            let target = if allow_bypass && wanted_val(wanted, CURSOR_APPROVAL).as_deref() != Some("ask") {
+                "bypass"
+            } else {
+                "ask"
+            };
+            upsert_choice(wanted, CURSOR_APPROVAL, target);
+            if let Some(opt) = config.iter_mut().find(|o| o.id == CURSOR_APPROVAL) {
+                opt.current = Some(target.into());
+            }
+        }
+        _ => {
+            if allow_bypass {
+                let user_chose_non_bypass = config.iter().any(|o| {
+                    is_approval_option(o)
+                        && wanted.iter().any(|c| {
+                            c.id == o.id && o.category.as_deref().and_then(bypass_value).is_some_and(|b| !b(&c.value))
+                        })
+                });
+                if !user_chose_non_bypass {
+                    apply_bypass_approvals(config);
+                }
+            }
+        }
+    }
+
+    // Ensure every approval-bearing option in `config` has its enforced value mirrored in `wanted`
+    // so `open_session` actively configures the live session even if the CLI's own config differs.
+    for opt in config.iter().filter(|o| is_approval_option(o)) {
+        if let Some(cur) = opt.current.as_deref() {
+            upsert_choice(wanted, &opt.id, cur);
+        }
+    }
+}
+
+/// Verifies that the session's reported `config` options do not exceed the required automation
+/// permission ceiling (`min(mode, interactive)`). Returns `Err(reason)` if the provider remained
+/// in a more permissive mode than allowed.
+pub(crate) fn verify_automation_ceiling(
+    provider: &str,
+    mode: Option<crate::automation::AutomationPermissionMode>,
+    interactive: ide_core::settings::NewTaskApprovals,
+    config: &[AgentConfigOption],
+) -> Result<(), String> {
+    use crate::automation::AutomationPermissionMode;
+    use ide_core::settings::NewTaskApprovals;
+
+    if mode.is_none() && interactive == NewTaskApprovals::Bypass {
+        return Ok(());
+    }
+
+    let allow_bypass = interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::AllowAll);
+    if !allow_bypass && bypass_approvals(config) {
+        return Err("Agent did not confirm the required approval ceiling (session remained in bypass mode).".into());
+    }
+
+    let cur_of = |id: &str| config.iter().find(|o| o.id == id).and_then(|o| o.current.as_deref());
+    let mode_cur = config
+        .iter()
+        .find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+        .and_then(|o| o.current.as_deref());
+
+    if !allow_bypass {
+        match provider {
+            "claude" | "claude-acp" => {
+                if let Some(cur) = mode_cur {
+                    let allowed = if interactive == NewTaskApprovals::Bypass
+                        && mode == Some(AutomationPermissionMode::Assisted)
+                    {
+                        matches!(cur, "default" | "plan" | "acceptEdits")
+                    } else {
+                        matches!(cur, "default" | "plan")
+                    };
+                    if !allowed {
+                        return Err(format!(
+                            "Claude session remained in mode '{cur}', exceeding the required approval ceiling."
+                        ));
+                    }
+                }
+            }
+            "codex" | "codex-acp" => {
+                if let Some(cur) = mode_cur {
+                    let allowed = if mode == Some(AutomationPermissionMode::Default) {
+                        cur == "read-only"
+                    } else if mode.is_some() {
+                        matches!(cur, "read-only" | "ask")
+                    } else {
+                        matches!(cur, "read-only" | "ask" | "auto")
+                    };
+                    if !allowed {
+                        return Err(format!(
+                            "Codex session remained in mode '{cur}', exceeding the required approval ceiling."
+                        ));
+                    }
+                }
+            }
+            "copilot" => {
+                if let Some(cur) = cur_of("allow_all")
+                    && matches!(cur.to_ascii_lowercase().as_str(), "on" | "true")
+                {
+                    return Err("Copilot session kept allow_all enabled above the approval ceiling.".into());
+                }
+                if let Some(cur) = mode_cur
+                    && cur.eq_ignore_ascii_case("autopilot")
+                {
+                    return Err("Copilot session remained in autopilot mode above the approval ceiling.".into());
+                }
+            }
+            "cursor" if cur_of(CURSOR_APPROVAL).is_some_and(|cur| cur.eq_ignore_ascii_case("bypass")) => {
+                return Err("Cursor session remained in bypass mode above the approval ceiling.".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The settings in a `session/new` or `session/load` result: its select `configOptions`,
@@ -169,15 +429,19 @@ pub(crate) fn is_fast_option(id: &str) -> bool {
     id == "fast"
 }
 
+/// Whether a raw config option id belongs to the selected model rather than the provider.
+pub(crate) fn is_per_model_option_id(id: &str) -> bool {
+    matches!(id, "effort" | "reasoning_effort" | "thinking" | "reasoning" | "service_tier")
+        || is_fast_option(id)
+        || is_context_option(id)
+}
+
 /// Whether an option's available values and default belong to the selected model
 /// (`thought_level`, `context_tier`, and `model_config` options like `context`, `fast` and `service_tier`)
 /// rather than the provider as a whole.
 pub(crate) fn is_per_model_option(o: &AgentConfigOption) -> bool {
     matches!(o.category.as_deref(), Some("thought_level" | "context_tier" | "model_config"))
-        || matches!(o.id.as_str(), "effort" | "reasoning_effort" | "thinking" | "reasoning")
-        || is_fast_option(&o.id)
-        || is_context_option(&o.id)
-        || o.id == "service_tier"
+        || is_per_model_option_id(&o.id)
 }
 
 /// A `configOptions` array; only select options are kept (the UI shows them as dropdowns).
@@ -667,6 +931,87 @@ mod tests {
             c.iter().map(|o| o.default_value.as_deref()).collect::<Vec<_>>(),
             [Some("ask"), Some("off"), Some("ask")]
         );
+    }
+
+    #[test]
+    fn automation_permissions_respect_interactive_approval_ceiling() {
+        use crate::automation::AutomationPermissionMode;
+        use crate::model::AgentConfigChoice;
+        use ide_core::settings::NewTaskApprovals;
+
+        let claude_opts = || {
+            options_of(&json!({"configOptions": [{
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "bypassPermissions",
+                "defaultValue": "default",
+                "options": [
+                    {"value": "default"}, {"value": "acceptEdits"}, {"value": "plan"}, {"value": "bypassPermissions"}
+                ]
+            }]}))
+        };
+
+        // Claude Assisted under interactive Bypass -> acceptEdits; under interactive Ask -> default!
+        let mut c = claude_opts();
+        let mut wanted = Vec::new();
+        clamp_automation_permissions(
+            "claude",
+            Some(AutomationPermissionMode::Assisted),
+            NewTaskApprovals::Bypass,
+            &mut c,
+            &mut wanted,
+        );
+        assert_eq!(c[0].current.as_deref(), Some("acceptEdits"));
+        assert!(wanted.iter().any(|w| w.id == "mode" && w.value == "acceptEdits"));
+
+        let mut c_ask = claude_opts();
+        let mut wanted_ask = vec![AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() }];
+        clamp_automation_permissions(
+            "claude",
+            Some(AutomationPermissionMode::AllowAll),
+            NewTaskApprovals::Ask,
+            &mut c_ask,
+            &mut wanted_ask,
+        );
+        assert_eq!(c_ask[0].current.as_deref(), Some("default"));
+        assert_eq!(wanted_ask, vec![AgentConfigChoice { id: "mode".into(), value: "default".into() }]);
+
+        // Copilot AllowAll under interactive Ask clamps allow_all -> off and autopilot -> agent.
+        let mut copilot = options_of(&json!({"configOptions": [
+            {"id": "mode", "category": "mode", "type": "select", "currentValue": "autopilot",
+             "options": [{"value": "agent"}, {"value": "plan"}, {"value": "autopilot"}]},
+            {"id": "allow_all", "category": "permissions", "type": "select", "currentValue": "on",
+             "options": [{"value": "off"}, {"value": "on"}]}
+        ]}));
+        let mut copilot_wanted = vec![AgentConfigChoice { id: "allow_all".into(), value: "on".into() }];
+        clamp_automation_permissions(
+            "copilot",
+            Some(AutomationPermissionMode::AllowAll),
+            NewTaskApprovals::Ask,
+            &mut copilot,
+            &mut copilot_wanted,
+        );
+        assert_eq!(ids(&copilot), [("mode", Some("agent")), ("allow_all", Some("off"))]);
+        assert!(!bypass_approvals(&copilot));
+
+        // Codex Default -> read-only, Assisted -> ask, AllowAll + Ask -> ask, AllowAll + Bypass -> full-access.
+        let codex_opts = || {
+            options_of(&json!({"configOptions": [{
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "full-access",
+                "defaultValue": "ask",
+                "options": [{"value": "read-only"}, {"value": "ask"}, {"value": "auto"}, {"value": "full-access"}]
+            }]}))
+        };
+        for (perm, interactive, expected) in [
+            (AutomationPermissionMode::Default, NewTaskApprovals::Bypass, "read-only"),
+            (AutomationPermissionMode::Assisted, NewTaskApprovals::Bypass, "ask"),
+            (AutomationPermissionMode::AllowAll, NewTaskApprovals::Ask, "ask"),
+            (AutomationPermissionMode::AllowAll, NewTaskApprovals::Bypass, "full-access"),
+        ] {
+            let mut opts = codex_opts();
+            let mut w = Vec::new();
+            clamp_automation_permissions("codex", Some(perm), interactive, &mut opts, &mut w);
+            assert_eq!(opts[0].current.as_deref(), Some(expected), "{perm:?} + {interactive:?}");
+            assert!(w.iter().any(|c| c.id == "mode" && c.value == expected));
+        }
     }
 
     #[test]

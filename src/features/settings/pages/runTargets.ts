@@ -27,6 +27,7 @@ export const RUN_TARGET_PAGES: PageSpec[] = [
               "Python interpreter",
               "Node.js interpreter",
               "Java executable",
+              "PHP interpreter",
               "Docker connection",
               "Image",
               "Compose files",

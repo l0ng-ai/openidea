@@ -1,4 +1,4 @@
-/** Color swatches in the editor gutter for color literals (Settings › Editor › General › Gutter Icons). */
+/** Color swatches in the editor gutter: literals and resolved `var()` usages (Settings › Editor › General › Gutter Icons). */
 import { registerEditorContribution } from "@/editor/api";
 import { pluginColorPreview } from "./pluginColors";
 import { lspColorPreview } from "./lspColors";

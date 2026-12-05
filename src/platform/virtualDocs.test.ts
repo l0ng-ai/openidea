@@ -4,6 +4,7 @@ import {
   isVirtualUri,
   libraryArchiveRoot,
   libraryEntryPaths,
+  sourceOriginEntryPaths,
   virtualContainer,
   virtualName,
   virtualDocument,
@@ -137,6 +138,49 @@ describe("libraryEntryPaths", () => {
   it("names the archive that contains a library document", () => {
     expect(libraryArchiveRoot(JDT)).toBe("/m2/spring-boot-4.1.1.jar!");
     expect(libraryArchiveRoot("untitled:Untitled-1")).toBeNull();
+  });
+});
+
+describe("sourceOriginEntryPaths", () => {
+  const origin = (archive: string, entry: string, binaryArchive: string | null = null) => ({
+    archive,
+    entry,
+    binaryArchive,
+  });
+
+  it("keeps a JDK 9+ module entry in its own JDK's src.zip, not the binary image", () => {
+    expect(
+      sourceOriginEntryPaths(origin("/jdk21/lib/src.zip", "java.base/java/util/List.java", "/jdk21/lib/modules")),
+    ).toEqual(["/jdk21/lib/src.zip!/java.base/java/util/List.java"]);
+  });
+
+  it("puts the class in the reported binary jar before the sources entry, as jdtls does", () => {
+    expect(sourceOriginEntryPaths(origin("/g/s1/a-1.0-sources.jar", "org/x/Y.java", "/g/b2/a-1.0.jar"))).toEqual([
+      "/g/b2/a-1.0.jar!/org/x/Y.class",
+      "/g/s1/a-1.0-sources.jar!/org/x/Y.java",
+    ]);
+    expect(sourceOriginEntryPaths(origin("/jdk8/src.zip", "java/lang/String.java", "/jdk8/jre/lib/rt.jar"))).toEqual([
+      "/jdk8/jre/lib/rt.jar!/java/lang/String.class",
+      "/jdk8/src.zip!/java/lang/String.java",
+    ]);
+  });
+
+  it("names a generated stub's class entry in its jar", () => {
+    expect(sourceOriginEntryPaths(origin("/m2/a-1.0.jar", "org/x/Y.class"))).toEqual(["/m2/a-1.0.jar!/org/x/Y.class"]);
+  });
+
+  it("names a stub's class inside a class directory library as a file", () => {
+    expect(sourceOriginEntryPaths(origin("/p/lib/classes", "org/x/Y.class"))).toEqual(["/p/lib/classes/org/x/Y.class"]);
+    expect(sourceOriginEntryPaths(origin("C:\\p\\lib\\classes\\", "/org/x/Y.class"))).toEqual([
+      "C:/p/lib/classes/org/x/Y.class",
+    ]);
+  });
+
+  it("uses the UI's form of Windows paths", () => {
+    expect(sourceOriginEntryPaths(origin("C:\\m2\\a-sources.jar", "x/Y.java", "C:\\m2\\a.jar"))).toEqual([
+      "C:/m2/a.jar!/x/Y.class",
+      "C:/m2/a-sources.jar!/x/Y.java",
+    ]);
   });
 });
 

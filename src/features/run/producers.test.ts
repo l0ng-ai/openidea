@@ -12,6 +12,7 @@ import {
   produceDirectory,
   produceFile,
   produceFuzz,
+  projectJavaLauncher,
   shebang,
   shellWord,
   fileTargets,
@@ -627,6 +628,26 @@ describe("single-file producers (scratches)", () => {
     expect(p.config!.args.at(-1)).toBe("demo.Hi");
   });
 
+  it("Java: a single file runs and compiles on the Project JDK, not the java on the PATH", () => {
+    const src = "public class Hi {\n  public static void main(String[] args) {}\n}";
+    // No `java` on the PATH: the Project JDK alone is enough.
+    const jdk: ToolEnv = { ...env({}, { windows: true }), java: "C:/jdk6/bin/java.exe" };
+    expect(run(scratch("Hi.java", src), jdk)).toMatchObject({ command: "C:/jdk6/bin/java.exe", args: ["Hi.java"] });
+    // The `javac` of the same JDK compiles a main class the source launcher would not pick.
+    const two = "class Parent {}\npublic class Test {\n  public static void main(String[] args) {}\n}\n";
+    const compiled = produceContext(scratch("Test.java", two), jdk)!.config!;
+    expect(compiled.command).toContain("C:/jdk6/bin/javac.exe -g");
+    expect(compiled.command).toMatch(/C:\/jdk6\/bin\/java\.exe -cp \S+ Test$/);
+    // A JDK setting is a home, its `bin`, or the launcher; relative to the project root.
+    expect(projectJavaLauncher("D:\\ProgramData\\java\\jdk-6u45", ROOT, true)).toBe(
+      "D:/ProgramData/java/jdk-6u45/bin/java.exe",
+    );
+    expect(projectJavaLauncher("/opt/jdk-17/bin", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("/opt/jdk-17/bin/java", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("tools/jdk", ROOT, false)).toBe("/work/app/tools/jdk/bin/java");
+    expect(projectJavaLauncher("  ", ROOT, false)).toBeNull();
+  });
+
   it("Java: a main class after another top-level class compiles with javac, then runs with java -cp", () => {
     const src =
       "class Parent {\n  void show() {}\n}\n\npublic class Test {\n" +
@@ -655,6 +676,10 @@ describe("single-file producers (scratches)", () => {
       command: "/bin/java",
       args: ["Hi.java"],
     });
+    // A type declared before the top-level main is a member of the implicit class, not the launch class.
+    const compact = scratch("Hi.java", "enum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n");
+    expect(run(compact)).toMatchObject({ command: "/bin/java", args: ["Hi.java"] });
+    expect(run({ ...compact, line: 2 })).toMatchObject({ command: "/bin/java", args: ["Hi.java"] });
   });
 
   it("Java: the gutter runs the main class it marks, nested ones and those of a JDK on Windows too", () => {
@@ -873,6 +898,17 @@ describe("single-file producers (scratches)", () => {
     expect(cpp.debug!.config.debugAdapter).toBe("lldb-dap");
     expect(c.debug!.config.debugAdapter).toBe("lldb-dap");
     expect(produceContext(scratch("lib.c", "int add(int a, int b);"), ALL)).toBeNull();
+  });
+
+  it("C / C++: pass the detected macOS SDK to clang so it finds the system headers", () => {
+    const sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    const mac = env({ clang: null, "clang++": null, rustc: null }, { macosSysroot: sdk });
+    const c = produceContext(scratch("a.c", "int main(void) { return 0; }"), mac)!;
+    expect(c.config!.command).toContain(`clang -g -isysroot ${sdk} -o `);
+    const cpp = produceContext(scratch("a.cpp", "int main() {}"), mac)!;
+    expect(cpp.config!.command).toContain(`clang++ -g -std=c++17 -isysroot ${sdk} -o `);
+    // The SDK is only a C/C++ compiler flag; other compiled languages keep their own flags.
+    expect(produceContext(scratch("a.rs", "fn main() {}"), mac)!.config!.command).not.toContain("-isysroot");
   });
 
   it("compiled binaries of same-named files in different directories don't collide", () => {
@@ -1564,6 +1600,35 @@ describe("CMake file context", () => {
     expect(
       produceContextChoices({ ...input, configs: [configure, native, second] }, OPTIMISTIC).map((p) => p.config?.id),
     ).toEqual([native.id, second.id]);
+  });
+  it("puts gutter tests on a test executable's sources and runs one test with its filter", () => {
+    const tests = cfg({
+      ...native,
+      id: "cmake:profile:target:unit",
+      name: "unit",
+      isTest: true,
+      testRunner: "gtest",
+      params: { cmakeSources: "test/math_test.cpp" },
+    });
+    const content = "#include <gtest/gtest.h>\n\nTEST(Math, Adds) {\n  EXPECT_EQ(2, 1 + 1);\n}\n";
+    const testInput = { ...input, path: "/p/test/math_test.cpp", configs: [configure, native, tests], content };
+    expect(fileTargets(testInput, content)).toEqual([
+      { line: 2, kind: "test", name: "Math.Adds", path: ["Math", "Adds"] },
+    ]);
+    // Not built into a test executable: no test icons.
+    expect(fileTargets({ ...testInput, configs: [configure, native] }, content)).toEqual([]);
+    const p = produceContext({ ...testInput, line: 3 }, OPTIMISTIC);
+    expect(p?.scope).toBe("element");
+    expect(p?.config).toMatchObject({
+      id: "context:target:cmake:profile:target:unit:test/math_test.cpp:Math/Adds",
+      name: "Math.Adds",
+      command: "/p/build/app",
+      args: ["--gtest_filter=Math.Adds"],
+      testRunner: "gtest",
+      isTest: true,
+    });
+    // The whole file: the executable with every test.
+    expect(produceFile({ ...testInput, line: undefined }, OPTIMISTIC)?.config).toEqual(tests);
   });
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);

@@ -244,6 +244,10 @@ fn settings_set_now(
     if key == "toolDownloads" || key.starts_with("toolDownloads.") {
         state.plugins.set_downloads(state.host.global_settings.effective().tool_downloads);
     }
+    if key == "debugger" || key == "debugger.builtInServerPort" {
+        let port = state.host.global_settings.effective().debugger.built_in_server_port;
+        state.built_in_server.apply(state.app.clone(), state.host.clone(), port);
+    }
     if !applied.project_scope {
         state.updates.wake.notify_one();
     }
@@ -488,6 +492,15 @@ pub(crate) async fn project_trust_remove_location(window: Window, path: PathBuf)
     Ok(())
 }
 
+/// The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
+/// Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn xcode_app_icon() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(crate::xcode_icon::data_url).await.ok().flatten()
+}
+
 ide_command::desktop_domain!(
     app_info,
     languages,
@@ -507,4 +520,5 @@ ide_command::desktop_domain!(
     settings_sync_has_local_changes,
     settings_list_jetbrains_ides,
     settings_read_jetbrains,
+    xcode_app_icon,
 );

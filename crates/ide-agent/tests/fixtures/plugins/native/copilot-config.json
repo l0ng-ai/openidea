@@ -1,0 +1,19 @@
+// This file is managed automatically.
+{
+  "installedPlugins": [
+    {
+      "name": "evidence-plugin",
+      "marketplace": "evidence-mkt",
+      "installed_at": "2026-11-30T21:50:25.665Z",
+      "enabled": true,
+      "version": "1.2.3",
+      "cache_path": "$HOME/.copilot/installed-plugins/evidence-mkt/evidence-plugin",
+      "source": {
+        "source": "github",
+        "repo": "acme/plugins",
+        "sha": "1111111111111111111111111111111111111111",
+        "path": "plugins/evidence-plugin"
+      }
+    }
+  ]
+}

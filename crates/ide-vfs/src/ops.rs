@@ -110,6 +110,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Unlike [`same_file`], follows links: a link and its target are the same file.
+pub(crate) fn reach_same_file(a: &Path, b: &Path) -> IdeResult<bool> {
+    Ok(same_file(&fs::canonicalize(a)?, &fs::canonicalize(b)?))
+}
+
 pub(crate) fn validate_rename(from: &Path, to: &Path) -> IdeResult<()> {
     if !exists(from) {
         return Err(not_found(from));

@@ -38,15 +38,29 @@ test("Git settings expose fetch tag modes and the check-only mode", async ({ wor
   await expect(dialog.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
 });
 
-test("settings forms share control columns and keep font metrics on one row", async ({ workbench: page }) => {
+test("indented rows lay out their own columns and font metrics stay on one row", async ({ workbench: page }) => {
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(dialog).toBeVisible();
   await selectPage(page, "appearance");
-  const controls = ["Theme", "Editor color scheme"].map((name) => dialog.getByRole("button", { name, exact: true }));
-  for (const control of controls) await expect(control).toBeVisible();
-  const boxes = await Promise.all(controls.map((control) => control.boundingBox()));
-  for (const box of boxes) expect(box!.x).toBeCloseTo(boxes[0]!.x, 0);
+  // IDEA's AppearanceConfigurable puts the Theme row in its own panel and the color scheme under
+  // `indent { }`, so each combo box follows its own label instead of sharing one column.
+  const [theme, scheme] = ["Theme", "Editor color scheme"].map((name) =>
+    dialog.getByRole("button", { name, exact: true }),
+  );
+  await expect(scheme!).toBeVisible();
+  const [themeLabel, schemeLabel] = await Promise.all(
+    ["Theme", "Editor color scheme"].map((name) =>
+      dialog.locator("label").getByText(name, { exact: true }).first().boundingBox(),
+    ),
+  );
+  const [themeBox, schemeBox] = await Promise.all([theme!.boundingBox(), scheme!.boundingBox()]);
+  for (const [label, box] of [
+    [themeLabel!, themeBox!],
+    [schemeLabel!, schemeBox!],
+  ] as const)
+    expect(box.x - (label.x + label.width)).toBeLessThan(16);
+  expect(themeBox!.x).toBeLessThan(schemeBox!.x);
 
   await selectPage(page, "editor.font");
   const font = dialog.getByRole("combobox", { name: "Font", exact: true });
@@ -71,6 +85,47 @@ test("settings forms share control columns and keep font metrics on one row", as
       return range.getBoundingClientRect().height <= Number.parseFloat(getComputedStyle(el).lineHeight) + 1;
     });
     expect(singleLine, name).toBe(true);
+  }
+});
+
+test("toolchain, encoding and Subversion settings align field frames across sections", async ({ workbench: page }) => {
+  await page.keyboard.press("Meta+,");
+  const body = page.getByRole("dialog", { name: "Settings", exact: true }).locator("[class*='pageBody']");
+  for (const [id, title, count] of [
+    ["languages.go", "Go", 2],
+    ["languages.java", "Java", 4],
+    ["languages.rust", "Rust", 4],
+    ["languages.node", "JavaScript Runtime", 4],
+    ["languages.php", "PHP", 4],
+    ["build.maven", "Maven", 8],
+    ["editor.fileEncodings", "File Encodings", 4],
+    ["vcs.svn", "Subversion", 2],
+  ] as const) {
+    await selectPage(page, id);
+    await expect(page.getByLabel("Breadcrumb").locator('[aria-current="page"]')).toHaveText(title);
+    if (id === "vcs.svn") {
+      await body.getByRole("checkbox", { name: "Use custom configuration directory" }).check();
+      await expect(body.getByRole("textbox", { name: /Configuration directory/ })).toBeEnabled();
+    }
+    const fields = body
+      .getByRole("button")
+      .and(body.locator("[aria-haspopup='listbox']"))
+      .or(body.getByRole("textbox"))
+      .or(body.getByRole("combobox"))
+      .and(body.locator(':not([aria-label="Thread count"])'));
+    await expect(fields).toHaveCount(count);
+    for (const width of [1200, 800, 520]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const group of [fields, body.getByRole("button", { name: "Browse…", exact: true })]) {
+        const edges = await group.evaluateAll((elements) =>
+          elements.map((element) => {
+            const { left, right } = element.getBoundingClientRect();
+            return [Math.round(left), Math.round(right)];
+          }),
+        );
+        for (const edge of edges.slice(1)) expect(edge, `${id} at ${width}px`).toEqual(edges[0]);
+      }
+    }
   }
 });
 

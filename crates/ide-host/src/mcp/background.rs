@@ -444,7 +444,7 @@ impl BackgroundProjects {
 
 impl Host {
     /// The window, and its project, that has `root` open as a project (not in LightEdit).
-    fn window_project(&self, root: &Path) -> Option<(String, Arc<Project>)> {
+    pub(crate) fn window_project(&self, root: &Path) -> Option<(String, Arc<Project>)> {
         let projects = self.projects.read();
         let windows = projects.iter().filter(|(w, p)| !BackgroundProjects::is_key(w) && !p.light && p.root == root);
         windows.min_by_key(|(w, _)| w.as_str()).map(|(w, p)| (w.clone(), p.clone()))

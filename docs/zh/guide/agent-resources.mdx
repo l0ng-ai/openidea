@@ -65,7 +65,7 @@ flowchart LR
 ### 自带 `.mcp.json` 的智能体 CLI 插件
 
 - OpenIDEA 插件（`plugin.toml`）本身不会拉起独立的 MCP 服务器进程，而是通过 WASM 导出把工具注入 OpenIDEA 内置 MCP 服务器。
-- **智能体 CLI 插件**（例如带 `.mcp.json` 的 Copilot CLI 插件，或在 `.claude-plugin/plugin.json` 中声明 `mcpServers` 的 Claude 插件）则会打包独立的外部 MCP 服务器。启用该插件或在 **设置 › 智能体 › MCP 连接** 中导入后，智能体会在会话启动时连接到这个独立 MCP 服务器，调用 `tools/list`，并以完全相同的方式将其工具 Schema 注入 LLM 上下文窗口——只是它作为与 `OpenIDEA` 并列的另一个 MCP 服务器运行。
+- **智能体 CLI 插件**（例如带 `.mcp.json` 的 Copilot CLI 插件，或在 `.claude-plugin/plugin.json` 中声明 `mcpServers` 的 Claude 插件）则会打包独立的外部 MCP 服务器。启用该插件或在 **设置 › 智能体 › MCP › 外部服务器** 中导入后，智能体会在会话启动时连接到这个独立 MCP 服务器，调用 `tools/list`，并以完全相同的方式将其工具 Schema 注入 LLM 上下文窗口——只是它作为与 `OpenIDEA` 并列的另一个 MCP 服务器运行。
 
 | 维度                    | OpenIDEA WASM 插件（`plugin.toml`）                | 智能体 CLI 插件（`.mcp.json` / `plugin.json`）    |
 | ----------------------- | -------------------------------------------------- | ------------------------------------------------- |

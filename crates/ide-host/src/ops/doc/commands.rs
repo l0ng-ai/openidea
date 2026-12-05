@@ -160,6 +160,7 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
                     let syntax = syntax();
                     ide_language::merge_visibility(&mut items, &syntax);
                     ide_language::merge_kinds(&mut items, &syntax);
+                    ide_language::merge_impl_traits(&mut items, &syntax);
                 }
                 items
             }
@@ -235,8 +236,8 @@ pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResul
     blocking(move || Ok(syntax.python_facts(&snap.language, &snap.text))).await
 }
 
-/// Rearrange Code: the edits that put the document's class members in arrangement order (Python
-/// for now); none when they already are or the language has no arrangement.
+/// Rearrange Code: the edits that put the document's class members in arrangement order (Python,
+/// TypeScript and JavaScript); none when they already are or the language has no arrangement.
 #[command(trust = always)]
 pub async fn doc_rearrange(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<TextEdit>> {
     let project = host.project(window)?;

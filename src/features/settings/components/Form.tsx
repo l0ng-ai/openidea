@@ -64,7 +64,9 @@ export function Section({
           <span className={styles.sectionRule} aria-hidden />
         </div>
       )}
-      <FormGroup className={clsx(styles.sectionBody, stackFields && styles.stackFields)}>{children}</FormGroup>
+      <FormGroup className={clsx(styles.sectionBody, !title && styles.untitled, stackFields && styles.stackFields)}>
+        {children}
+      </FormGroup>
     </section>
   );
 }

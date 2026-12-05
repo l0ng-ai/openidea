@@ -52,3 +52,37 @@
     grid-column: 1;
   }
 }
+
+/* Share the input, browse and Test columns across both Subversion paths. */
+section > :has(> .svnPath) {
+  grid-template-columns: fit-content(45%) minmax(0, 1fr) 20px max-content;
+}
+
+.svnPath > div {
+  grid-column: 2 / -1;
+}
+
+.svnPath > div:first-of-type {
+  display: grid;
+  grid-template-columns: subgrid;
+}
+
+.svnPath input {
+  width: 100%;
+  min-width: 0;
+}
+
+.svnConfig > label {
+  padding-inline-start: var(--space-4);
+}
+
+@container settings-content (max-width: 440px) {
+  section > :has(> .svnPath) {
+    grid-template-columns: minmax(0, 1fr) 20px max-content;
+  }
+
+  .svnPath > label,
+  .svnPath > div {
+    grid-column: 1 / -1;
+  }
+}

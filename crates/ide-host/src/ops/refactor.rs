@@ -3,7 +3,7 @@
 use crate::Host;
 use ide_command::command;
 
-use ide_core::{FileEdit, IdeResult, RequestId, WorkspaceEdit};
+use ide_core::{FileEdit, IdeResult, IpcPath, Range, RequestId, WorkspaceEdit};
 use ide_language::Syntax;
 use ide_lsp::types::FileRenameEdits;
 use ide_workspace::Documents;
@@ -17,6 +17,16 @@ use super::blocking;
 
 fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
     moves.iter().map(|m| (m.from.to_path_buf(), m.to.to_path_buf())).collect()
+}
+
+/// Tells the version control backend of each destination about the moves, as `fs_rename` does:
+/// a checkout (Subversion) records them so history follows the files; Git's hook does nothing.
+fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
+    for (from, to) in moves {
+        if let Err(e) = project.with_backend_of(to, |r| r.file_moved(from, to)) {
+            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+        }
+    }
 }
 
 /// `workspace/willRenameFiles` on every interested server (before the move), plus the
@@ -60,7 +70,7 @@ pub async fn refactor_file_move_edits(
     result
 }
 
-fn is_python(path: &Path) -> bool {
+pub(crate) fn is_python(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "py" || e == "pyi")
 }
 
@@ -81,7 +91,7 @@ fn rel_path(root: &Path, path: &Path) -> Option<String> {
 
 /// The dotted name of a Python module file or package folder and the root it is imported from
 /// (`src/a/b.py` → `a.b` from `src` in a `src` layout).
-fn python_module(root: &Path, roots: &ProjectRoots, path: &Path, is_dir: bool) -> Option<(String, String)> {
+pub(crate) fn python_module(root: &Path, roots: &ProjectRoots, path: &Path, is_dir: bool) -> Option<(String, String)> {
     let rel = rel_path(root, path)?;
     let base = python_root(roots, &rel);
     let inner = if base.is_empty() { rel.as_str() } else { rel.strip_prefix(base)?.trim_start_matches('/') };
@@ -94,7 +104,7 @@ fn python_module(root: &Path, roots: &ProjectRoots, path: &Path, is_dir: bool) -
 }
 
 /// The package relative imports in `file` start from.
-fn python_package(root: &Path, roots: &ProjectRoots, file: &Path) -> String {
+pub(crate) fn python_package(root: &Path, roots: &ProjectRoots, file: &Path) -> String {
     let Some((module, _)) = python_module(root, roots, file, false) else { return String::new() };
     if file.file_stem().is_some_and(|s| s == "__init__") {
         module
@@ -217,6 +227,13 @@ pub async fn refactor_move_files(
         p.moves.perform(&p.documents, Some(&p.history), &moved, &edit, &label, &apply)
     })
     .await?;
+    let p = project.clone();
+    let done = pairs(&moves);
+    blocking(move || {
+        record_moves(&p, &done);
+        Ok(())
+    })
+    .await?;
     project.lsp.did_rename_files(&pairs(&moves));
     Ok(id)
 }
@@ -226,7 +243,13 @@ pub async fn refactor_move_files(
 pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeResult<UndoOutcome> {
     let project = host.project(window)?;
     let p = project.clone();
-    let outcome = blocking(move || p.moves.undo(&p.documents, id)).await?;
+    let outcome = blocking(move || {
+        let outcome = p.moves.undo(&p.documents, id)?;
+        // The moves made to take them back (`from` is where the refactoring put the file).
+        record_moves(&p, &pairs(&outcome.moves));
+        Ok(outcome)
+    })
+    .await?;
     project.lsp.did_rename_files(&pairs(&outcome.moves));
     Ok(outcome)
 }
@@ -268,12 +291,179 @@ pub async fn refactor_file_move_text_edits(
     result
 }
 
+/// A comment or string match added to a rename, with its line for the preview.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PythonMention {
+    pub path: IpcPath,
+    pub range: Range,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct PythonMentionEdits {
+    /// The server's edit with the mentions merged in.
+    pub edit: WorkspaceEdit,
+    /// What was merged in, so the preview can show and drop each one.
+    pub mentions: Vec<PythonMention>,
+}
+
+/// Rename's "Search in comments and strings" for Python: adds the whole-word mentions of
+/// `old_name` to the server's rename `edit`, so they preview, apply and undo with it. A local
+/// symbol or parameter is searched in its function, anything else in the project's Python files.
+#[command(trust = always)]
+pub async fn refactor_python_mention_edits(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    old_name: String,
+    new_name: String,
+    edit: WorkspaceEdit,
+) -> IdeResult<PythonMentionEdits> {
+    let project = host.project(window)?;
+    let syntax = host.syntax().clone();
+    let token = host.begin_request(request);
+    let cancel = token.clone();
+    let result = blocking(move || {
+        let mut edit = edit;
+        let found = python_mention_edits(
+            &project.root,
+            &project.exclude_globs(),
+            &project.documents,
+            &syntax,
+            &old_name,
+            &edit,
+            &|| cancel.is_cancelled(),
+        );
+        if cancel.is_cancelled() {
+            return Err(ide_core::IdeError::cancelled());
+        }
+        let mut mentions = Vec::new();
+        for file in found {
+            let path = IpcPath::from(file.path);
+            let mut existing = edit.files.iter_mut().find_map(|f| match f {
+                FileEdit::Edit { path: p, edits, .. } if **p == *path => Some(edits),
+                _ => None,
+            });
+            let lines: Vec<&str> = file.text.split('\n').collect();
+            let mut added = Vec::new();
+            for range in file.ranges {
+                // The server may have renamed it already (`__all__`, a quoted annotation).
+                let renamed = existing
+                    .as_ref()
+                    .is_some_and(|e| e.iter().any(|e| e.range.start < range.end && range.start < e.range.end));
+                if !renamed {
+                    let line = lines.get(range.start.line as usize).copied().unwrap_or_default().to_owned();
+                    mentions.push(PythonMention { path: path.clone(), range, line });
+                    added.push(ide_core::TextEdit { range, new_text: new_name.clone() });
+                }
+            }
+            if added.is_empty() {
+                continue;
+            }
+            match &mut existing {
+                Some(existing) => existing.extend(added),
+                None => edit.files.push(FileEdit::Edit { path, edits: added, version: None }),
+            }
+            // Apply refuses when a searched file changed after it was read.
+            edit.preconditions.extend(file.preconditions);
+        }
+        Ok(PythonMentionEdits { edit, mentions })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+struct Mentions {
+    path: PathBuf,
+    text: String,
+    ranges: Vec<Range>,
+    /// Captured before `text` was read.
+    preconditions: Vec<ide_core::WorkspaceEditPrecondition>,
+}
+
+fn python_mention_edits(
+    root: &Path,
+    excludes: &[String],
+    documents: &Documents,
+    syntax: &Syntax,
+    old: &str,
+    edit: &WorkspaceEdit,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Vec<Mentions> {
+    let renamed: Vec<(PathBuf, Vec<Range>)> = edit
+        .files
+        .iter()
+        .filter_map(|f| match f {
+            FileEdit::Edit { path, edits, .. } => Some((path.to_path_buf(), edits.iter().map(|e| e.range).collect())),
+            _ => None,
+        })
+        .collect();
+    if old.is_empty() || !renamed.iter().any(|(path, _)| is_python(path)) {
+        return Vec::new();
+    }
+    let local: Vec<(PathBuf, Vec<Range>)> = renamed
+        .iter()
+        .filter(|(path, _)| is_python(path))
+        .filter_map(|(path, ranges)| {
+            let text = read_text(documents, path).ok()?;
+            let scopes = syntax.python_rename_scope(&text, old, ranges, renamed.len() == 1);
+            (!scopes.is_empty()).then(|| (path.clone(), scopes))
+        })
+        .collect();
+    let Ok(real_root) = dunce::canonicalize(root) else { return Vec::new() };
+    let found: Mutex<Vec<Mentions>> = Mutex::new(Vec::new());
+    let search = |path: &Path, within: &[Range]| {
+        // A symlink may lead out of the project.
+        if !dunce::canonicalize(path).is_ok_and(|p| p.starts_with(&real_root)) {
+            return;
+        }
+        // Cheap look first: most files never mention the name.
+        let mentions = match documents.text_of(path) {
+            Some(text) => text.contains(old),
+            None => std::fs::read(path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(old)),
+        };
+        if !mentions {
+            return;
+        }
+        let mut guard = WorkspaceEdit {
+            files: vec![FileEdit::Edit { path: path.into(), edits: Vec::new(), version: None }],
+            ..Default::default()
+        };
+        if documents.prepare_workspace_edit(&mut guard).is_err() {
+            return;
+        }
+        let Ok(text) = read_text(documents, path) else { return };
+        let ranges = syntax.python_mentions(&text, old, within);
+        if !ranges.is_empty() {
+            let preconditions = guard.preconditions;
+            found.lock().push(Mentions { path: path.to_path_buf(), text, ranges, preconditions });
+        }
+    };
+    if local.is_empty() {
+        ide_vfs::walk_files(root, excludes, |path| {
+            if !cancelled() && is_python(path) {
+                search(path, &[]);
+            }
+        });
+    } else {
+        for (path, scopes) in &local {
+            search(path, scopes);
+        }
+    }
+    let mut files = found.into_inner();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
 ide_command::domain!(
     refactor:
     refactor_can_undo_file_move,
     refactor_file_move_edits,
     refactor_file_move_text_edits,
     refactor_move_files,
+    refactor_python_mention_edits,
     refactor_undo_file_move,
 );
 

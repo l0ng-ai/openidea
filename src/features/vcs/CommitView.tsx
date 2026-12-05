@@ -86,12 +86,13 @@ import { useChangeModules } from "./changeModules";
 import { commitChanges, deleteFiles } from "./changeOps";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
-import { DEFAULT_LIST_NAME, useChangelists, withListDefaults } from "./changelists";
+import { DEFAULT_LIST_NAME, dialogListChecks, inDialogList, useChangelists, withListDefaults } from "./changelists";
 import {
   bulkStagePaths,
   inclusionChecks,
-  isCommitAll,
+  commitsAll,
   ROLLBACK_UNSTAGED,
+  rollbackOfSelection,
   STAGE_ALL_TRACKED,
   STAGE_WITHOUT_CONTENT,
   STASH_SILENTLY,
@@ -153,7 +154,8 @@ import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { annotateLabel, existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
+import { annotateLabel, existsOnDisk, refreshNow, repoOf, useAnyGit, useVcs, vcsKindOf } from "./store";
+import { svnIgnoreSubmenuItems } from "./svnWcOps";
 import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
@@ -453,6 +455,8 @@ export function nodeMenu(
   }
   const untracked = files.filter((f) => f.unstaged === "untracked");
   const toIgnore = ignoreTargets(nodes, repos);
+  const svnToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) === "subversion");
+  const gitToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) !== "subversion");
   const conflicted = files.filter((f) => f.unstaged === "conflicted");
   const rollbackPaths = staging ? unstagedSelection(nodes).map((file) => file.path) : paths;
   const stageFiles = (
@@ -510,14 +514,22 @@ export function nodeMenu(
           },
         ]
       : []),
-    ...(toIgnore.length
+    ...(gitToIgnore.length
       ? [
           {
             label: "Add to .gitignore",
             submenu: [
-              { kind: "action" as const, action: "vcs.ignoreShared", arg: toIgnore, label: ".gitignore" },
-              { kind: "action" as const, action: "vcs.ignoreLocal", arg: toIgnore, label: ".git/info/exclude" },
+              { kind: "action" as const, action: "vcs.ignoreShared", arg: gitToIgnore, label: ".gitignore" },
+              { kind: "action" as const, action: "vcs.ignoreLocal", arg: gitToIgnore, label: ".git/info/exclude" },
             ],
+          },
+        ]
+      : []),
+    ...(svnToIgnore.length
+      ? [
+          {
+            label: "Ignore in Subversion (svn:ignore)",
+            submenu: svnIgnoreSubmenuItems(svnToIgnore),
           },
         ]
       : []),
@@ -694,20 +706,29 @@ function useCommitChecks() {
   const status = useVcs((s) => s.status);
   const root = useVcs((s) => s.root) ?? "";
   const userChecks = useCommit((s) => s.checks);
+  const dialogList = useCommit((s) => s.dialogList);
   const lists = useChangelists((s) => s.state);
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
   const kinds = useVcs((s) => s.kinds);
   return useMemo(
-    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+    () =>
+      dialogList
+        ? dialogListChecks(status, root, lists, userChecks, dialogList)
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds, dialogList],
   );
 }
 
 /** Number of changes the commit would include. */
 export function useIncludedCount(): number {
+  return useIncludedFiles().length;
+}
+
+/** The changes the commit would include. */
+export function useIncludedFiles(): readonly FileStatus[] {
   const status = useVcs((s) => s.status);
   const roots = useVcs((s) => s.roots);
   const scope = useStagedRepositoryScope();
@@ -715,7 +736,7 @@ export function useIncludedCount(): number {
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   return useMemo(
-    () => planCommit(statusForCommit(status, roots, scope, excluded), checks, includeByDefault).included.length,
+    () => planCommit(statusForCommit(status, roots, scope, excluded), checks, includeByDefault).included,
     [status, roots, scope, excluded, checks, includeByDefault],
   );
 }
@@ -858,7 +879,17 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const commitDiffPreview = useCommit((s) => s.commitDiffPreview);
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
   const changelists = useChangelists((s) => s.state);
-  const lists = staging ? undefined : changelists;
+  // The Commit Changes dialog shows the changelist chosen above it, and the unversioned files.
+  const dialogList = useCommit((s) => (mode === "dialog" ? s.dialogList : null));
+  const chosen = dialogList ? changelists.lists.find((l) => l.id === dialogList) : undefined;
+  const lists = useMemo(
+    () => (staging ? undefined : chosen ? { ...changelists, lists: [chosen], active: chosen.id } : changelists),
+    [staging, chosen, changelists],
+  );
+  const shown = useMemo(
+    () => (chosen ? status.filter((f) => inDialogList(f, root, changelists, chosen.id)) : status),
+    [chosen, status, root, changelists],
+  );
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
@@ -891,7 +922,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const buildPresentation = useProjectPresentation();
   const roots = useMemo(() => {
     const changes = buildChangeTree(
-      status,
+      shown,
       root,
       groupByDir,
       lists,
@@ -907,7 +938,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     );
     return amended ? [amended, ...changes] : changes;
   }, [
-    status,
+    shown,
     root,
     groupByDir,
     lists,
@@ -1044,7 +1075,8 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const selectedNodes = () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n);
   const stagedRepository = (node: ChangeNode) =>
     staging && node.group === "staged" && node.repository && stageScope?.has(node.repository) ? node.repository : null;
-  const rollbackPaths = staging ? unstagedSelection(selectedNodes()).map((file) => file.path) : undefined;
+  const rollbackOf = staging ? rollbackOfSelection(selectedNodes()) : null;
+  const rollbackPaths = rollbackOf?.paths;
 
   return (
     <div className={styles.changes}>
@@ -1062,7 +1094,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
           {mode === "local" && <IconButton icon="commit" action="vcs.commit" size="small" />}
           <IconButton
             icon="undo"
-            action={staging ? ROLLBACK_UNSTAGED : "vcs.rollback"}
+            action={rollbackOf?.action ?? "vcs.rollback"}
             actionArg={rollbackPaths}
             disabled={rollbackPaths?.length === 0}
             size="small"
@@ -1291,7 +1323,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                   styles.label,
                   n.type === "group" && styles.groupLabel,
                   staging && n.type === "group" && styles.stageGroupLabel,
-                  n.type === "group" && n.changelist && !n.active && styles.inactiveList,
+                  n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
                 {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
@@ -1344,6 +1376,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
+                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark
@@ -1517,15 +1550,19 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  focusOnRequest,
 }: {
   runner: CommitRunner;
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
+  focusOnRequest?: boolean;
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
+  const messageFocus = useCommit((s) => s.messageFocus);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyTick = useCommit((s) => s.historyTick);
@@ -1610,7 +1647,10 @@ export function CommitMessageField({
       </div>
       <textarea
         ref={ref}
-        data-autofocus
+        data-autofocus={!focusOnRequest || messageFocus || undefined}
+        onBlur={() => {
+          if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
+        }}
         className={clsx(styles.message, !showMargin && styles.noMargin, emptyError && styles.messageError)}
         aria-invalid={emptyError || undefined}
         style={{
@@ -1744,11 +1784,19 @@ function CommitPanel({ included }: { included: number }) {
   const fixup = useCommit((s) => pendingFixup(s.message, s.fixupTarget));
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
-  const commitAll = useVcs((s) => staging && allowCommitAll && isCommitAll(s.status));
+  const status = useVcs((s) => s.status);
+  const root = useVcs((s) => s.root);
+  const checks = useCommit((s) => s.checks);
+  const lists = useChangelists((s) => s.state);
+  // Git's Commit All: not when a working copy's file is what was chosen (a mixed project).
+  const commitAll = useMemo(
+    () => staging && allowCommitAll && commitsAll(status, root ?? "", lists, checks, allowCommitAll),
+    [staging, allowCommitAll, status, root, lists, checks],
+  );
 
   return (
     <div className={styles.commit}>
-      <CommitMessageField runner={runner} chooseAmendTarget />
+      <CommitMessageField runner={runner} chooseAmendTarget focusOnRequest />
       {(author || authorDate) && (
         <div className={styles.commitAuthor}>
           {author && (

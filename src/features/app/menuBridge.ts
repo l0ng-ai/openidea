@@ -19,8 +19,10 @@ import {
   primaryKeyBinding,
   useKeymap,
 } from "@/platform/keymap";
+import { auxiliaryWindow } from "@/platform/auxWindow";
 import { useProject } from "@/platform/project";
 import { hiddenMenuEntries, onWorkflowSettingsChange } from "@/platform/workflowSettings";
+import { useOtherVcsRoots } from "@/platform/gitEnabled";
 import { syncRemoteRecentMenu } from "@/platform/remote";
 import { useContributions, useMenuSlotItems, useStandaloneEditor } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
@@ -127,7 +129,7 @@ export function buildMenuConfig(os: HostOs): MenuConfig {
     accelerators,
     dynamic: dynamicMenuItems(),
     checked: toggledActions(),
-    hidden: hiddenMenuEntries(),
+    hidden: hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present),
   };
 }
 
@@ -187,12 +189,18 @@ export function menuActionIds(nodes: readonly MenuNode[], out = new Set<string>(
   return out;
 }
 
-/** The registered ones among `ids` that cannot run in the current context. */
-export function disabledMenuActions(ids: Iterable<string>): string[] {
+/**
+ * The ones among `ids` that cannot run in the current context: registered but disabled, and with
+ * `unregistered`, those this window never registered. A project window leaves those enabled (a
+ * feature may register them later); an auxiliary window boots a fixed set of features, so a menu
+ * item it has no action for would do nothing there. The backend keeps items it runs elsewhere
+ * (in the project window) enabled.
+ */
+export function disabledMenuActions(ids: Iterable<string>, unregistered = false): string[] {
   const out: string[] = [];
   for (const id of ids) {
     const action = getAction(id);
-    if (action && !isActionEnabled(action)) out.push(id);
+    if (action ? !isActionEnabled(action) : unregistered) out.push(id);
   }
   return out.sort();
 }
@@ -230,8 +238,9 @@ export function installMenuBridge(): () => void {
   // Enablement of the native items follows this window's context (IDEA greys out
   // what cannot run). Recomputed shortly after context changes, sent only when it changed.
   // Also once on blur: the menu still runs here while this window's Settings window is focused,
-  // with nothing focused here (editor actions disabled). The backend ignores it for other windows.
+  // with nothing focused here (editor actions disabled). The backend caches it as this window's state.
   let ids: Set<string> | null = null;
+  const auxiliary = auxiliaryWindow() !== null;
   let lastDisabled = "";
   let forceEnablement = false;
   let afterBlur = false;
@@ -245,7 +254,7 @@ export function installMenuBridge(): () => void {
       if (!ids || disposed || (unfocused && !afterBlur)) return;
       afterBlur = false;
       const dynamic = Object.values(dynamicMenuItems()).flatMap((items) => items.map((d) => d.action));
-      const disabled = disabledMenuActions(new Set([...ids, ...dynamic]));
+      const disabled = disabledMenuActions(new Set([...ids, ...dynamic]), auxiliary);
       const key = disabled.join(",");
       if (!forceEnablement && key === lastDisabled) return;
       forceEnablement = false;
@@ -308,6 +317,8 @@ export function installMenuBridge(): () => void {
     }),
     // Settings › Git › Enable Git integration shows or hides the Git menu.
     onWorkflowSettingsChange((w) => w.vcs.git.enabled, push),
+    // A working copy of another system keeps it while Git integration is off.
+    useOtherVcsRoots.subscribe(push),
   ];
   return () => {
     disposed = true;

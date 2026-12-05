@@ -37,7 +37,7 @@ import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
 import { siblingSegment } from "./navBar";
-import { NavChildrenPopup } from "./NavBarPopup";
+import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -266,7 +266,7 @@ function CrumbNav({
         return (
           // oxlint-disable-next-line react/no-array-index-key -- the `…` crumb and the last directory crumb can share a title; position disambiguates them
           <Fragment key={`${i}:${s.title}`}>
-            {i > 0 && <Icon name="chevron-right" size={12} className={styles.statusSep} />}
+            {i > 0 && <Icon name="chevron-right" size={16} className={styles.statusSep} />}
             <BarButton
               className={styles.crumbButton}
               tooltip={s.title}
@@ -274,9 +274,13 @@ function CrumbNav({
               aria-haspopup={s.nav ? "listbox" : undefined}
               onClick={(e) => {
                 const nav = s.nav;
+                if (nav?.kind === "dir" && e.detail > 1) return;
                 const anchor = e.currentTarget;
                 if (nav) setPopup((p) => (p?.anchor === anchor ? null : { nav, anchor }));
                 else s.run?.();
+              }}
+              onDoubleClick={() => {
+                if (s.nav?.kind === "dir") revealNavFolder(s.nav.path, () => setPopup(null));
               }}
             >
               {icon && (
@@ -350,7 +354,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
 
 /** The status bar instance of the navigation bar; renders only for `statusBar`. */
 export function StatusBarBreadcrumbs() {
-  return <Breadcrumbs inStatusBar />;
+  return <Breadcrumbs className={`${styles.status} ${styles.statusCrumbs}`} inStatusBar />;
 }
 
 /**

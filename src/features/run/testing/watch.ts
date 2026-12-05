@@ -15,7 +15,7 @@ const WATCH_FLAG: Record<Runner, string> = { jest: "--watchAll", vitest: "--watc
 const PACKAGE_MANAGERS = ["npm", "pnpm", "yarn", "bun"];
 const CHAIN = new Set(["&&", "||", ";", "|"]);
 
-function runnerOf(token: string): Runner | null {
+export function runnerOf(token: string): Runner | null {
   const name = commandName(token).replace(/\.[cm]?js$/, "");
   return name === "jest" || name === "vitest" ? name : null;
 }

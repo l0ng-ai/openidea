@@ -16,6 +16,7 @@ mod python_exports;
 mod python_facts;
 mod python_fixtures;
 mod python_imports;
+mod python_mentions;
 mod rearrange;
 mod rst;
 mod selection;
@@ -34,7 +35,7 @@ use ide_core::{LanguageId, OutlineItem, Pos, Range};
 pub use inheritance::ClassBases;
 pub use lines::{shift_pos, shift_range};
 pub use literals::{Literal, LiteralKind, SpellingKind, SpellingRegion};
-pub use outline::{merge_kinds, merge_visibility};
+pub use outline::{merge_impl_traits, merge_kinds, merge_visibility};
 pub use php_align::PhpAlignment;
 pub use python_facts::{MethodBody, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression};
 pub use python_fixtures::{

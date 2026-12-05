@@ -8,7 +8,7 @@
 /// `fs` and `workspace`, and everything else goes through the imports below,
 /// gated by the capabilities granted in `plugin.toml` (a missing one returns
 /// `error::denied`).
-package openidea:plugin@1.19.0;
+package openidea:plugin@1.20.0;
 
 world plugin {
     import log;
@@ -232,3 +232,8 @@ world run-configuration-completion-exports { export run-configuration-completion
 world plugin-search { include plugin; export search-provider; }
 /// Optional export composed with the base plugin by the SDK.
 world search { export search-provider; }
+
+/// A plugin that paints theme-token foreground marks from a syntax snapshot (API 1.20).
+world plugin-syntax-decorations { include plugin; export syntax-decorations-provider; }
+/// Export-only syntax decorations, composed with the base plugin world.
+world syntax-decorations { export syntax-decorations-provider; }

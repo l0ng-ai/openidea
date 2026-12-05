@@ -46,6 +46,14 @@ pub const FRAME_HOST_PATH: &str = ".frame";
 const FRAME_HOST_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
     style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
 
+/// The host page of sandboxed MDX previews (`MDX_FRAME_HOST_PATH` / `MDX_FRAME_CSP` in
+/// src/platform/sandboxFrame.ts), adding `blob:` for local workspace media streams without
+/// widening plugin view pages.
+pub const MDX_FRAME_HOST_PATH: &str = ".mdx-frame";
+
+const MDX_FRAME_HOST_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
+
 const FRAME_HOST: &str = r#"<!doctype html><meta charset="utf-8"><script>
 addEventListener("message", (e) => {
   const d = e.data;
@@ -90,16 +98,23 @@ pub fn handle<R: Runtime>(ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>
     });
 }
 
+fn frame_host_response(csp: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, csp)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(FRAME_HOST.as_bytes().to_vec())
+        .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
 fn serve(plugins: &ide_host::plugins::PluginHost, path: &str) -> Response<Vec<u8>> {
     let decoded = percent_encoding::percent_decode_str(path.trim_start_matches('/')).decode_utf8_lossy();
     if decoded == FRAME_HOST_PATH {
-        return Response::builder()
-            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-            .header(header::CONTENT_SECURITY_POLICY, FRAME_HOST_CSP)
-            .header(header::CACHE_CONTROL, "no-cache")
-            .header("X-Content-Type-Options", "nosniff")
-            .body(FRAME_HOST.as_bytes().to_vec())
-            .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR));
+        return frame_host_response(FRAME_HOST_CSP);
+    }
+    if decoded == MDX_FRAME_HOST_PATH {
+        return frame_host_response(MDX_FRAME_HOST_CSP);
     }
     let Some((plugin, rest)) = decoded.split_once('/') else { return status(StatusCode::NOT_FOUND) };
     match plugins.web_file(plugin, rest) {
@@ -166,8 +181,19 @@ mod tests {
         let frame = include_str!("../../src/features/plugins/views/frame.ts");
         let csp = frame.split("FRAME_CSP =").nth(1).and_then(|s| s.split('"').nth(1)).unwrap();
         assert_eq!(FRAME_HOST_CSP.strip_prefix("sandbox allow-scripts; ").unwrap(), csp);
+        assert!(!FRAME_HOST_CSP.contains("blob:"), "plugin frame host must not allow blob: {FRAME_HOST_CSP}");
         let tag = frame.split("FRAME_TAG =").nth(1).and_then(|s| s.split('"').nth(1)).unwrap();
         assert!(FRAME_HOST.contains(&format!("d.tag !== \"{tag}\"")), "{FRAME_HOST}");
         assert!(frame.contains(&format!("FRAME_HOST_PATH = \"{FRAME_HOST_PATH}\"")));
+    }
+
+    #[test]
+    fn the_mdx_frame_host_follows_sandbox_frame() {
+        let sandbox = include_str!("../../src/platform/sandboxFrame.ts");
+        let csp = sandbox.split("MDX_FRAME_CSP =").nth(1).and_then(|s| s.split('"').nth(1)).unwrap();
+        assert_eq!(MDX_FRAME_HOST_CSP.strip_prefix("sandbox allow-scripts; ").unwrap(), csp);
+        let tag = sandbox.split("SANDBOX_FRAME_TAG =").nth(1).and_then(|s| s.split('"').nth(1)).unwrap();
+        assert!(FRAME_HOST.contains(&format!("d.tag !== \"{tag}\"")), "{FRAME_HOST}");
+        assert!(sandbox.contains(&format!("MDX_FRAME_HOST_PATH = \"{MDX_FRAME_HOST_PATH}\"")));
     }
 }

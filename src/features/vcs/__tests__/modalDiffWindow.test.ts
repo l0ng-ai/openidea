@@ -10,6 +10,8 @@ const front = vi.hoisted(() => ({ diff: vi.fn(), merge: vi.fn() }));
 vi.mock("../diffDialog", () => ({ openDiffDialog: front.diff, openMergeDiffDialog: front.merge }));
 const separate = vi.hoisted(() => vi.fn());
 vi.mock("../DiffWindow", () => ({ showDiffWindow: separate }));
+// The desktop shell: the modal interface's diffs go to the diff window there.
+vi.mock("@/platform/ipc", async (orig) => ({ ...(await orig<object>()), isTauri: () => true }));
 
 /** Editor tabs the diffs open in (openDiff → the editor service). */
 const openInput = vi.fn(async () => undefined);
@@ -21,7 +23,12 @@ const modal = (on: boolean) =>
 let unregister: () => void;
 beforeAll(() => (unregister = registerCompareActions()));
 afterAll(() => unregister());
-beforeEach(() => modal(false));
+beforeEach(() => {
+  modal(false);
+  front.diff.mockClear();
+  separate.mockReset();
+  openInput.mockClear();
+});
 
 const texts = { path: "/p/a.ts", left: { text: "a", label: "Expected" }, right: { text: "b", label: "Actual" } };
 const merge = {
@@ -40,8 +47,18 @@ const merge = {
   diff: { path: "/p/a.ts", left: { type: "rev", rev: "p1" }, right: { type: "rev", rev: "m" } },
 } as LogChange;
 
-it("opens Compare actions in the front window under the modal interface", async () => {
+it("opens Compare actions in the diff window under the modal interface", async () => {
   modal(true);
+  separate.mockResolvedValueOnce(true);
+  await getAction("diff.compareTexts")!.run({ arg: texts, ctx: {} });
+  expect(separate).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/a.ts" }), expect.any(Function));
+  expect(front.diff).not.toHaveBeenCalled();
+  expect(openInput).not.toHaveBeenCalled();
+});
+
+it("falls back to the front diff dialog when the diff window can't open", async () => {
+  modal(true);
+  separate.mockResolvedValueOnce(false);
   await getAction("diff.compareTexts")!.run({ arg: texts, ctx: {} });
   expect(front.diff).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/a.ts" }));
   expect(openInput).not.toHaveBeenCalled();
@@ -83,9 +100,10 @@ it("opens diffs in a separate window when Open diff as editor tab is off", async
   await getAction("diff.compareTexts")!.run({ arg: texts, ctx: {} });
   expect(separate).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/a.ts" }), expect.any(Function));
   expect(openInput).not.toHaveBeenCalled();
-  // The modal commit interface still shows them in its front window.
+  // The modal commit interface uses the diff window too.
   useProject.setState({ settings: { vcs: { diffAsEditorTab: false, commit: { nonModal: false } } } as Settings });
+  separate.mockResolvedValueOnce(true);
   await getAction("diff.compareTexts")!.run({ arg: texts, ctx: {} });
-  expect(front.diff).toHaveBeenCalledTimes(1);
-  expect(separate).toHaveBeenCalledTimes(1);
+  expect(separate).toHaveBeenCalledTimes(2);
+  expect(front.diff).not.toHaveBeenCalled();
 });

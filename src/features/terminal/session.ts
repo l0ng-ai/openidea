@@ -5,7 +5,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
-import { Terminal, type IDisposable, type ILink, type ILinkHandler, type IMarker } from "@xterm/xterm";
+import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
@@ -21,11 +21,11 @@ import {
 import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
+import { osc7Directory } from "./osc7";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
-import { installSelectionHighlights, type SelectionHighlightController } from "./highlight";
 import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
 import {
@@ -61,6 +61,7 @@ import {
   MIN_CONTRAST_RATIO,
 } from "./theme";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { createXterm } from "./xterm";
 
 export const ACTIVE_SEARCH_DECORATION_CLASS = "xterm-find-active-result-decoration";
 
@@ -282,7 +283,6 @@ export class TerminalSession {
   private readonly searchListeners = new Set<(r: TerminalSearchResult) => void>();
   private selectingSearchMatch = false;
   private searchSelection = false;
-  private readonly selectionHighlights: SelectionHighlightController;
   private readonly linkHighlights: LinkHighlightController;
   private readonly pathLinks: ModifierPathLinksController;
   private readonly smartCommands: SmartCommandController;
@@ -364,7 +364,7 @@ export class TerminalSession {
 
     const settings = workflowSettings().terminal;
     const font = fontFor(settings);
-    this.term = new Terminal({
+    this.term = createXterm({
       ...windowsPtyOptions(),
       fontFamily: font.family,
       fontSize: font.size,
@@ -376,7 +376,6 @@ export class TerminalSession {
       cursorStyle: CURSOR[settings.cursorShape],
       cursorWidth: 2,
       cursorInactiveStyle: "outline",
-      allowProposedApi: true,
       scrollback: 10_000,
       macOptionIsMeta: settings.optionAsMeta,
       macOptionClickForcesSelection: true,
@@ -409,7 +408,6 @@ export class TerminalSession {
           const found = fn(...args);
           if (found) {
             this.searchSelection = this.term.hasSelection();
-            this.selectionHighlights.clear();
           }
           return found;
         } finally {
@@ -434,12 +432,8 @@ export class TerminalSession {
       this.term.onTitleChange((title) => this.update({ appTitle: title.trim() || null })),
       // OSC 7: `file://host/path` — shells report their cwd so relative links resolve correctly.
       this.term.parser.registerOscHandler(7, (data) => {
-        try {
-          const url = new URL(data);
-          if (url.protocol === "file:") this.update({ cwd: decodeURIComponent(url.pathname) });
-        } catch {
-          /* ignore malformed */
-        }
+        const cwd = osc7Directory(data);
+        if (cwd) this.update({ cwd });
         return true;
       }),
       // OSC 133 (shell integration): C = a command starts, D;<status> = it
@@ -526,9 +520,6 @@ export class TerminalSession {
         return modes.length > 0 && modes.every((m) => MOUSE_MODES.has(m));
       }),
     );
-    this.selectionHighlights = installSelectionHighlights(this.term, {
-      isSearchSelection: () => this.searchSelection,
-    });
     this.linkHighlights = installLinkHighlights(this.term, readLinkColor);
     this.pathLinks = installModifierPathLinks(this.term, this.host, {
       cwd: () => this.snapshot.cwd,
@@ -539,7 +530,7 @@ export class TerminalSession {
       () => (this.snapshot.commandRunning ? null : this.promptEnd),
       () => this.commandContext(),
     );
-    this.disposables.push(this.selectionHighlights, this.linkHighlights, this.pathLinks, this.smartCommands, {
+    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
@@ -611,7 +602,6 @@ export class TerminalSession {
     o.cursorStyle = CURSOR[t.cursorShape];
     o.cursorBlink = t.cursorBlink;
     o.macOptionIsMeta = t.optionAsMeta;
-    this.selectionHighlights.refresh();
     this.linkHighlights.refresh();
     this.pathLinks.refresh();
     this.smartCommands.refresh();
@@ -1218,7 +1208,6 @@ export class TerminalSession {
       this.clearSearch();
       return false;
     }
-    this.selectionHighlights.clear();
     this.searchDecorations ??= readSearchDecorations();
     const options: ISearchOptions = {
       ...opts,
@@ -1240,7 +1229,6 @@ export class TerminalSession {
     this.searchAddon.clearDecorations();
     this.term.clearSelection();
     this.searchSelection = false;
-    this.selectionHighlights.clear();
     for (const l of this.searchListeners) l({ index: -1, count: 0 });
   }
 

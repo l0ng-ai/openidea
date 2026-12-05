@@ -355,6 +355,10 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("packageReference", "Identifiers › Package reference", [LD], "namespace"),
   syn("constant", "Identifiers › Constant", [LD], "constant", { defaultItalic: true }),
   syn("field", "Identifiers › Instance field", [LD], "property"),
+  syn("staticField", "Identifiers › Static field", [LD], "static-property", {
+    inherit: "property",
+    defaultItalic: true,
+  }),
   {
     id: "staticSymbol",
     name: "Identifiers › Static symbol",
@@ -460,18 +464,28 @@ const SCHEME_EDITORS: Record<string, readonly string[]> = {
   "C/C++": ["C", "C++"],
 };
 
+const GO_SCHEME_TOKENS = new Map([
+  ["packageReference", "go-package"],
+  ["className", "go-type"],
+  ["functionCall", "go-call"],
+]);
+
 export const ATTRIBUTES: readonly AttributeDef[] = [
   ...BASE_ATTRIBUTES,
   ...Object.entries(SCHEME_LANGUAGES).flatMap(([id, language]) =>
     BASE_ATTRIBUTES.filter(
       // WebStorm's page has a Decorator instead of Metadata.
       (a) => a.path[0] === LD && !/^(semantic|bracket)\d$/.test(a.id) && !(language === JS && a.id === "metadata"),
-    ).map((a) => ({
-      ...a,
-      id: `${id}.${a.id}`,
-      path: [language, ...a.path.slice(1)],
-      language,
-    })),
+    ).map((a) => {
+      const token = id === "go" ? GO_SCHEME_TOKENS.get(a.id) : undefined;
+      return {
+        ...a,
+        ...(token && { token, fg: `--syn-${token}` }),
+        id: `${id}.${a.id}`,
+        path: [language, ...a.path.slice(1)],
+        language,
+      };
+    }),
   ),
   // WebStorm's JavaScript / TypeScript page: the whole `@Name` of a decorator, and module-level functions.
   { ...syn("javascript.decorator", "Decorator", [JS], "decorator"), language: JS },
@@ -512,6 +526,37 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ] as const
   ).map(([id, name, token]) => ({
     ...syn(`java.${id}`, name, ["Java"], token, { inherit: "type" }),
+    language: "Java",
+  })),
+  // Rider's C# kinds of type: unset, they keep the class name's colour.
+  ...(
+    [
+      ["interface", "Classes › Interface name", "csharp-interface"],
+      ["enum", "Classes › Enum name", "csharp-enum"],
+      ["struct", "Classes › Struct name", "csharp-struct"],
+      ["typeParameter", "Classes › Type parameter", "csharp-type-parameter"],
+    ] as const
+  ).map(([id, name, token]) => ({
+    ...syn(`csharp.${id}`, name, ["C#"], token, { inherit: "type" }),
+    language: "C#",
+  })),
+  // Rider colours the predefined types (`int`, `string`, `bool`, …) as keywords.
+  {
+    ...syn("csharp.predefinedKeyword", "Classes › Predefined type", ["C#"], "csharp-predefined-type", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
+  // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
+  ...(
+    [
+      ["instanceField", "Class Fields › Instance field", "java-instance-field", "property", false],
+      ["instanceFinalField", "Class Fields › Instance final field", "java-instance-final-field", "property", false],
+      ["staticField", "Class Fields › Static field", "java-static-field", "static-property", true],
+      ["staticFinalField", "Class Fields › Constant (static final field)", "java-constant", "static-property", true],
+    ] as const
+  ).map(([id, name, token, inherit, italic]) => ({
+    ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultItalic: italic }),
     language: "Java",
   })),
   // IntelliJ's Kotlin page: calls of top-level functions, and enum entries (IntelliJ falls back to
@@ -879,17 +924,24 @@ export function listSchemes(customs: CustomColorSchemes = {}) {
  * A scheme's tokens with a custom scheme's attributes and then `overrides` applied; tokens that
  * tokens.css derives from an overridden one follow it unless they are overridden themselves. With
  * `redGreen`, a built-in scheme's red-green variant; a custom scheme keeps its parent's own colours.
+ * `themeTokens` are those of a plugin theme the scheme follows, over the scheme's and under overrides.
  */
 export function resolvedSchemeTokens(
   id: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
   overrides?: Record<string, TextAttributesOverride>,
+  themeTokens?: Record<string, string>,
 ): Vars {
   const custom = customSchemes(customs)[id];
   const builtin = isBuiltinTheme(id);
   const base = builtin ? id : (custom?.parent ?? "light");
-  const fixed: Vars = new Map([...overrideDeclarations(custom?.attributes), ...overrideDeclarations(overrides)]);
+  // A plugin theme the scheme follows paints over the built-in one, as its stylesheet does in the editor.
+  const fixed: Vars = new Map([
+    ...Object.entries(themeTokens ?? {}),
+    ...overrideDeclarations(custom?.attributes),
+    ...overrideDeclarations(overrides),
+  ]);
   return new Map(schemeTokens(base, source, redGreen && builtin, fixed));
 }
 
@@ -920,6 +972,19 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
 };
 
 /**
+ * An attribute's token, then the tokens it falls back to: its `inherit`, then that Language Defaults
+ * attribute's own `inherit` (Java's Constant → Static field → Instance field).
+ */
+export function inheritChain(attr: AttributeDef): string[] {
+  const chain = attr.token ? [attr.token] : [];
+  for (let parent = attr.inherit; parent && !chain.includes(parent);) {
+    chain.push(parent);
+    parent = ATTRIBUTES.find((a) => a.token === parent && !a.language)?.inherit;
+  }
+  return chain;
+}
+
+/**
  * The attributes an editor shows for a scheme before user overrides: imported
  * values where the scheme sets them, otherwise the theme token and the editor's
  * built-in defaults.
@@ -929,12 +994,15 @@ export function resolvedAttribute(
   attrId: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
+  themeTokens?: Record<string, string>,
+  baseOverrides?: Record<string, TextAttributesOverride>,
 ): TextAttributesOverride {
   const attr = ATTRIBUTES.find((a) => a.id === attrId);
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  const vars = resolvedSchemeTokens(id, customs, redGreen);
+  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
+  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
@@ -949,9 +1017,10 @@ export function resolvedAttribute(
   }
 
   const token = attr.token;
-  // An inheriting token's own value, else its parent's.
+  // An inheriting token's own value, else its parent's, and so on up the chain.
+  const chain = inheritChain(attr);
   const syn = (suffix: string) =>
-    vars.get(`--syn-${token}${suffix}`) ?? (attr.inherit ? vars.get(`--syn-${attr.inherit}${suffix}`) : undefined);
+    chain.map((t) => vars.get(`--syn-${t}${suffix}`)).find((value) => value !== undefined);
   const foreground = attr.fg ? (attr.inherit ? syn("") : vars.get(attr.fg)) : undefined;
   const background = attr.bg ? vars.get(attr.bg) : token ? syn("-bg") : undefined;
   const stripe = attr.stripe ? vars.get(attr.stripe) : undefined;

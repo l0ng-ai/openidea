@@ -173,10 +173,21 @@ export const EDITOR_PANEL_QUERY = "openidea=editor-panel";
 export const OVERLAY_QUERY = "openidea=overlay";
 /** The query that gives a plugin dialog's page `openidea.dialog` (frame-bridge.js). */
 export const DIALOG_QUERY = "openidea=dialog";
+/** The query that gives a custom run-config form's page `openidea.runConfig` (frame-bridge.js). */
+export const RUN_CONFIG_QUERY = "openidea=run-config";
 
 /** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
 export interface FrameDialog {
   close(): void;
+}
+
+/** A custom run configuration form's frame (`openidea.runConfig`). */
+export interface FrameRunConfig {
+  get(): unknown;
+  patch(patch: unknown): unknown;
+  setErrors(errors: unknown): void;
+  setHeight(height: number): void;
+  subscribe(listener: (state: unknown) => void): () => void;
 }
 
 /** Where an overlay floats: one of nine anchors of the window, and its size in pixels. */
@@ -291,6 +302,13 @@ export interface WebViewProps {
   overlay?: FrameOverlay | null;
   /** A plugin dialog's page: it can close the dialog, and Escape there closes it. */
   pluginDialog?: FrameDialog | null;
+  /** A custom run-configuration form (`[[contributes.runConfigTypes]]`). */
+  runConfig?: FrameRunConfig | null;
+  /**
+   * Text the page posted. Returning true means it was handled here and does not
+   * reach the plugin's code (the Clone dialog's sources use it for `clone-url`).
+   */
+  onText?: (text: string) => boolean;
 }
 
 export function WebView({
@@ -304,6 +322,8 @@ export function WebView({
   editor = null,
   overlay = null,
   pluginDialog = null,
+  runConfig = null,
+  onText,
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const page = usePageUrl(pluginId, view, plugin);
@@ -323,6 +343,10 @@ export function WebView({
     anyActionRef.current = anyAction;
   }, [anyAction]);
   const frame = useRef<HTMLIFrameElement>(null);
+  const onTextRef = useRef(onText);
+  useEffect(() => {
+    onTextRef.current = onText;
+  }, [onText]);
 
   const post = useCallback((message: object, transfer: Transferable[] = []) => {
     frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, ...message }, "*", transfer);
@@ -345,6 +369,7 @@ export function WebView({
   // The document's changes made elsewhere.
   useEffect(() => document?.subscribe((state) => post({ document: state })), [document, post]);
   useEffect(() => editor?.subscribe((event) => post(event)), [editor, post]);
+  useEffect(() => runConfig?.subscribe((state) => post({ runConfig: state })), [runConfig, post]);
 
   useEffect(() => {
     let dialog = false;
@@ -518,6 +543,24 @@ export function WebView({
           if (!overlay) throw new Error("this view is not an overlay");
           return [op === "overlay.get" ? overlay.get() : overlay.place(args)];
         }
+        case "runConfig.get": {
+          if (!runConfig) throw new Error("this view is not a run configuration form");
+          return [runConfig.get()];
+        }
+        case "runConfig.patch": {
+          if (!runConfig) throw new Error("this view is not a run configuration form");
+          return [runConfig.patch(args.patch)];
+        }
+        case "runConfig.setErrors": {
+          if (!runConfig) throw new Error("this view is not a run configuration form");
+          runConfig.setErrors(args.errors);
+          return [null];
+        }
+        case "runConfig.setHeight": {
+          if (!runConfig) throw new Error("this view is not a run configuration form");
+          runConfig.setHeight(finite(args.height, "height"));
+          return [null];
+        }
         case "saveFile":
         case "openFile": {
           // One dialog at a time per frame.
@@ -574,6 +617,7 @@ export function WebView({
           (err: unknown) => post({ reply: id, error: errorText(err) }),
         );
       } else if (typeof m.text === "string") {
+        if (onTextRef.current?.(m.text)) return;
         if (handleLogTabMessage(m.text)) return;
         if (handleContentTabMessage(m.text)) return;
         if (handleDiffMessage(m.text)) return;
@@ -597,7 +641,17 @@ export function WebView({
       window.removeEventListener("pagehide", onUnload);
       currentFrame?.removeEventListener("load", onLoad);
     };
-  }, [pluginId, view, document, doc, eventEditor, editor, overlay, pluginDialog, hasCode, post, page]);
+  }, [pluginId, view, document, doc, eventEditor, editor, overlay, pluginDialog, runConfig, hasCode, post, page]);
+
+  // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
+  // the page loaded, so typing reaches the page (and the field it focuses) without a click.
+  const framed = page !== null && "url" in page;
+  useEffect(() => {
+    const f = frame.current;
+    if (!pluginDialog || !framed || !f) return;
+    const body = f.closest<HTMLElement>("[data-dialog-body]");
+    if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
+  }, [pluginDialog, framed]);
 
   // An overlay floats over the workbench: no spinner or error card in its place.
   if (overlay && (!page || "error" in page)) return null;
@@ -613,7 +667,15 @@ export function WebView({
         {page.error}
       </EmptyState>
     );
-  const frameQuery = editor ? EDITOR_PANEL_QUERY : overlay ? OVERLAY_QUERY : pluginDialog ? DIALOG_QUERY : null;
+  const frameQuery = editor
+    ? EDITOR_PANEL_QUERY
+    : overlay
+      ? OVERLAY_QUERY
+      : pluginDialog
+        ? DIALOG_QUERY
+        : runConfig
+          ? RUN_CONFIG_QUERY
+          : null;
   // No `allow-same-origin`: an opaque origin without access to the IDE. `onLoad` sends the theme.
   const iframe = (
     <iframe
@@ -624,6 +686,8 @@ export function WebView({
       sandbox="allow-scripts"
       allow={clipboard ? "clipboard-read; clipboard-write" : undefined}
       tabIndex={overlay ? -1 : undefined}
+      // A tool window or dialog page is that surface's content: activating it focuses the page.
+      data-autofocus={pluginDialog || !(document || editor || overlay || runConfig || binaryPath) ? "" : undefined}
       src={frameQuery ? `${page.url}${page.url.includes("?") ? "&" : "?"}${frameQuery}` : page.url}
       onLoad={() => {
         postTheme();

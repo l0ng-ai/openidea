@@ -64,7 +64,7 @@
 }
 .fileIcon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .fileLocation {
   display: flex;

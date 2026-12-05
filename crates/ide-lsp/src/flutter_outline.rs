@@ -67,7 +67,17 @@ fn item(conv: &Conv, path: &Path, node: Node) -> OutlineItem {
         ),
         None => (node.class_name.or(node.label).unwrap_or(node.kind), detail, SymbolKind::Widget, range),
     };
-    OutlineItem { name, detail, kind, range, selection_range, children, visibility: None }
+    OutlineItem {
+        name,
+        detail,
+        kind,
+        range,
+        selection_range,
+        children,
+        visibility: None,
+        implements: None,
+        self_type: None,
+    }
 }
 
 /// What follows a widget's class, as the Flutter plugin's outline shows it: the variable holding

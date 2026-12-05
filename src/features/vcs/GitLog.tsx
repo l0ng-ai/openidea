@@ -21,10 +21,12 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
+import { SvnIncomingPanel, SvnWorkingCopiesPanel } from "./svnPanels";
 import { gitTabs, shownTab } from "./gitTabs";
 import { BranchesPanel } from "./log/BranchesPanel";
-import { CommitDetails } from "./log/CommitDetails";
+import { CommitDetails, useDiffLocation } from "./log/CommitDetails";
 import { CommitList } from "./log/CommitList";
+import { FileHistoryDiffPreview } from "./log/FileHistoryDiffPreview";
 import { FilterBar } from "./log/FilterBar";
 import { useLogRepositories, useReadOnlyLog } from "./log/logHooks";
 import { PANE_STYLE } from "./log/shared";
@@ -53,11 +55,12 @@ function useGitTabs() {
   const available = useVcs((s) => s.available);
   const modal = useWorkflowSettings((s) => !s.vcs.commit.nonModal);
   const anyGit = useAnyGit();
+  const hasSvn = useVcs((s) => s.roots.some((r) => s.kinds[r] === "subversion"));
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit });
+  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit, workingCopies: hasSvn, hasSvn });
   return { tabs, shown: shownTab(tab, tabs, combine) };
 }
 
@@ -118,8 +121,12 @@ export function GitToolWindow() {
         <StashContent tab={shown} toolWindow="git" />
       ) : shown === "console" ? (
         <ConsoleView />
+      ) : shown === "incoming" ? (
+        <SvnIncomingPanel />
       ) : shown === "worktrees" ? (
         <WorktreesPanel className={styles.worktrees} listClassName={styles.worktreeList} />
+      ) : shown === "svnInfo" ? (
+        <SvnWorkingCopiesPanel />
       ) : null}
       {keptLog && (
         <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>
@@ -153,6 +160,10 @@ export function LogView() {
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
   const showBranches = useLogOptions((s) => s.showBranches) && !comparison;
   const showDetails = useLogOptions((s) => s.showDetails);
+  // IDEA's file history shows the file's diff beside the revisions; "Editor" opens it in a tab instead.
+  const diffPreview = useLogOptions((s) => s.diffPreview);
+  const diffLocation = useDiffLocation(true);
+  const historyDiff = diffPreview && diffLocation !== "editor" ? diffLocation : null;
   const historyPath = useGitLog((s) => {
     const tab = s.logTabs.find((t) => t.id === (scope ?? s.shownLog));
     return tab?.kind === "history" && stripSlash(tab.target) !== tab.repo ? tab.target : null;
@@ -226,7 +237,7 @@ export function LogView() {
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
-    if (!readOnly) void loadBranches().catch(() => undefined);
+    if (!readOnly) void loadBranches(false).catch(() => undefined);
   }, [root, repo, readOnly, scope]);
 
   // Once the repository's branches are known, settle the branch filter (the
@@ -256,27 +267,46 @@ export function LogView() {
 
   if (historyPath && historyPath === filePath)
     return (
-      <div className={styles.log}>
-        <FilterBar fileHistory />
-        <SplitGroup
-          orientation="vertical"
-          id="git-file-history"
-          storageKey={`openidea.vcs.fileHistorySplit.${showDetails ? "details" : "noDetails"}`}
-          className={styles.split}
-        >
-          <SplitPanel id="revisions" defaultSize="70%" minSize="25%">
-            <CommitList fileHistory />
-          </SplitPanel>
-          {showDetails && (
-            <>
-              <SplitHandle aria-label={tx("Details")} />
-              <SplitPanel id="details" defaultSize="30%" minSize="20%">
-                <CommitDetails key={selection.join(" ") || "none"} commits={commits} fileHistory />
+      // Its own layout per preview location, so each keeps its sizes (IDEA: vcs.history.diff.splitter.proportion).
+      <SplitGroup
+        key={historyDiff ?? "none"}
+        orientation={historyDiff === "bottom" ? "vertical" : "horizontal"}
+        id={`git-file-history-diff-${historyDiff ?? "none"}`}
+        storageKey={`openidea.vcs.fileHistoryDiffSplit.${historyDiff ?? "none"}`}
+        className={styles.split}
+      >
+        <SplitPanel id="history" style={PANE_STYLE} defaultSize="70%" minSize="25%">
+          <div className={styles.log}>
+            <FilterBar fileHistory />
+            <SplitGroup
+              orientation="vertical"
+              id="git-file-history"
+              storageKey={`openidea.vcs.fileHistorySplit.${showDetails ? "details" : "noDetails"}`}
+              className={styles.split}
+            >
+              <SplitPanel id="revisions" defaultSize="70%" minSize="25%">
+                <CommitList fileHistory />
               </SplitPanel>
-            </>
-          )}
-        </SplitGroup>
-      </div>
+              {showDetails && (
+                <>
+                  <SplitHandle aria-label={tx("Details")} />
+                  <SplitPanel id="details" defaultSize="30%" minSize="20%">
+                    <CommitDetails key={selection.join(" ") || "none"} commits={commits} fileHistory />
+                  </SplitPanel>
+                </>
+              )}
+            </SplitGroup>
+          </div>
+        </SplitPanel>
+        {historyDiff && (
+          <>
+            <SplitHandle aria-label={tx("Diff")} />
+            <SplitPanel id="diff" style={PANE_STYLE} defaultSize="30%" minSize="15%">
+              <FileHistoryDiffPreview commits={commits} target={historyPath} />
+            </SplitPanel>
+          </>
+        )}
+      </SplitGroup>
     );
 
   return (

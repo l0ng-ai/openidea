@@ -15,6 +15,13 @@ export function launchedPid(line: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/**
+ * Xcode writes the paths of a project under `/private/tmp` into its debug info as `/tmp/…` (it
+ * drops `/private`, as Foundation's path standardizing does), while the IDE has the real path:
+ * LLDB maps them back, so breakpoints set on `/private/tmp/…` bind (#6665 E1b).
+ */
+export const XCODE_SOURCE_MAP = ["tmp", "var", "etc"].map((dir) => [`/${dir}`, `/private/${dir}`]);
+
 export async function debugXcodeApp(config: RunConfig, show?: boolean): Promise<void> {
   let runId: number | null = null;
   let pending: number | null = null;
@@ -30,7 +37,13 @@ export async function debugXcodeApp(config: RunConfig, show?: boolean): Promise<
       host: null,
       port: null,
     };
-    void executeAction("debug.attach", { attachable, process: runId, runConfig: config, show });
+    void executeAction("debug.attach", {
+      attachable,
+      process: runId,
+      runConfig: config,
+      show,
+      extra: { sourceMap: XCODE_SOURCE_MAP, __openideaXcodeAttach: true },
+    });
   };
   const session = await startRun(config, undefined, undefined, {
     launch: { ...config, params: { ...config.params, waitForDebugger: "1" } },

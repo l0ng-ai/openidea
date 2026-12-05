@@ -805,7 +805,7 @@ macro_rules! backend_id {
 mod cursor;
 mod pg_read_only;
 pub(crate) use cursor::{Cursors, Key as CursorKey};
-pub(crate) use pg_read_only::validate as validate_pg_read_only;
+pub(crate) use pg_read_only::{leading_word, validate as validate_pg_read_only};
 
 /// Whether the pages of `sql`'s result can be read by a cursor (see [`cursor`]): a query that
 /// leaves the session as it was.
@@ -1058,7 +1058,8 @@ impl Pool {
                     opts = opts.statement_cache_capacity(n);
                 }
                 let pool = SqlitePoolOptions::new()
-                    .max_connections(MAX)
+                    // sqlx opens connections for a pool only, so console sessions count here.
+                    .max_connections(MAX + crate::console_session::MAX_SESSIONS)
                     .acquire_timeout(timeout)
                     .after_connect(after_connect!())
                     .connect_with(opts)
@@ -1428,6 +1429,7 @@ impl Pool {
             conn.discard().await;
             return Err(IdeError::cancelled());
         }
+        conn.release_after(sql, self.driver()).await;
         r
     }
 
@@ -1513,13 +1515,38 @@ impl Pool {
     }
 }
 
-/// A connection taken out of a pool: for one statement, or held by a
-/// manual-commit console across statements with its transaction open.
+/// A connection of a pool, or one opened beside it that closes when dropped.
+pub enum Lease<M: ManageConnection> {
+    Pooled(bb8::PooledConnection<'static, M>),
+    Own(M::Connection),
+}
+
+impl<M: ManageConnection> std::ops::Deref for Lease<M> {
+    type Target = M::Connection;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Lease::Pooled(c) => c,
+            Lease::Own(c) => c,
+        }
+    }
+}
+
+impl<M: ManageConnection> std::ops::DerefMut for Lease<M> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Lease::Pooled(c) => c,
+            Lease::Own(c) => c,
+        }
+    }
+}
+
+/// A connection taken out of a pool: for one statement, or held by a console
+/// across statements (its manual transaction or its session).
 pub enum Held {
     Sqlite(PoolConnection<Sqlite>),
-    Postgres(Box<bb8::PooledConnection<'static, PgManager>>),
-    Mysql(Box<bb8::PooledConnection<'static, MysqlManager>>),
-    SqlServer(Box<bb8::PooledConnection<'static, MssqlConnectionManager>>),
+    Postgres(Box<Lease<PgManager>>),
+    Mysql(Box<Lease<MysqlManager>>),
+    SqlServer(Box<Lease<MssqlConnectionManager>>),
     Clickhouse(crate::clickhouse::ClickhousePool),
     Oracle(Box<crate::oracle::OracleConnection>),
     /// The shared session, and the schema this holder's statements run in.
@@ -1531,9 +1558,11 @@ impl Held {
         Ok(match pool {
             Pool::Jdbc(_) => return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported")),
             Pool::Sqlite(p) => Held::Sqlite(p.acquire().await.map_err(db_err)?),
-            Pool::Postgres(p) => Held::Postgres(Box::new(p.get().await?)),
-            Pool::Mysql(p) => Held::Mysql(Box::new(p.get().await?)),
-            Pool::SqlServer(p) => Held::SqlServer(Box::new(p.get_owned().await.map_err(mssql_pool_err)?)),
+            Pool::Postgres(p) => Held::Postgres(Box::new(Lease::Pooled(p.get().await?))),
+            Pool::Mysql(p) => Held::Mysql(Box::new(Lease::Pooled(p.get().await?))),
+            Pool::SqlServer(p) => {
+                Held::SqlServer(Box::new(Lease::Pooled(p.get_owned().await.map_err(mssql_pool_err)?)))
+            }
             Pool::Clickhouse(p) => {
                 if p.is_closed() {
                     return Err(IdeError::new(ErrorKind::Io, "ClickHouse connection is closed"));
@@ -1548,6 +1577,47 @@ impl Held {
                 Held::Snowflake(p.clone(), None)
             }
         })
+    }
+
+    /// A connection that takes none of the pool's; [`discard`](Self::discard) it when done.
+    pub(crate) async fn acquire_own(pool: &Pool) -> IdeResult<Self> {
+        Ok(match pool {
+            Pool::Postgres(p) => {
+                Held::Postgres(Box::new(Lease::Own(p.inner.dedicated_connection().await.map_err(db_err)?)))
+            }
+            Pool::Mysql(p) => Held::Mysql(Box::new(Lease::Own(p.inner.dedicated_connection().await.map_err(db_err)?))),
+            Pool::SqlServer(p) => {
+                Held::SqlServer(Box::new(Lease::Own(p.dedicated_connection().await.map_err(mssql_err)?)))
+            }
+            Pool::Oracle(p) => Held::Oracle(Box::new(p.open_own().await?)),
+            _ => Self::acquire(pool).await?,
+        })
+    }
+
+    /// Whether the server still answers, also inside a failed transaction.
+    pub(crate) async fn is_alive(&mut self) -> bool {
+        let ping = async {
+            match self {
+                Held::Sqlite(c) => c.ping().await.is_ok(),
+                Held::Postgres(c) => c.conn.is_some() && c.ping().await.is_ok(),
+                Held::Mysql(c) => c.conn.is_some() && c.ping().await.is_ok(),
+                Held::SqlServer(c) => c.0.is_some() && mssql_command(c, "SELECT 1").await.is_ok(),
+                Held::Oracle(c) => {
+                    crate::oracle::run(c, "SELECT 1 FROM DUAL", 0, 1, Cells::Text, &CancellationToken::new())
+                        .await
+                        .is_ok()
+                }
+                Held::Clickhouse(_) | Held::Snowflake(..) => true,
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ping).await.unwrap_or(false)
+    }
+
+    /// Returns the connection that ran `sql` to its pool, unless `sql` left a transaction open on it.
+    pub(crate) async fn release_after(self, sql: &str, driver: DbDriver) {
+        if crate::console_session::opens_transaction(sql, driver) {
+            self.discard().await;
+        }
     }
 
     fn context(&mut self) -> Option<&mut Context> {

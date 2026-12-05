@@ -310,6 +310,16 @@ public final class OpenIdeaJdbc {
         if (!namespaceKnown) schemas(null, new DataOutputStream(OutputStream.nullOutputStream()));
     }
 
+    void tableDdl(List<String> args, DataOutputStream out) throws Exception {
+        discoverNamespace();
+        String name = args.get(0);
+        String catalog = catalogs && !name.isEmpty() ? name : connection.getCatalog();
+        String schema = catalogs || name.isEmpty() ? null : name;
+        String ddl = TableDdl.render(connection.getMetaData(), catalog, schema, args.get(1));
+        header(out, "ddl");
+        row(out, ddl);
+    }
+
     static boolean inNamespace(ResultSet rs, String catalog, String schema) throws SQLException {
         return catalog == null
             || (catalog.equals(rs.getString("TABLE_CAT")) && schema.equals(rs.getString("TABLE_SCHEM")));
@@ -485,6 +495,7 @@ public final class OpenIdeaJdbc {
                 case "catalogs" -> catalogs(reply);
                 case "schemas" -> schemas(a.isEmpty() ? null : a.get(0), reply);
                 case "tables", "columns", "schemaColumns" -> metadata(op, a, reply);
+                case "tableDdl" -> tableDdl(a, reply);
                 case "namespace" -> {
                     header(reply, "namespace");
                     String name = null;

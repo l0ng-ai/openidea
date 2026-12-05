@@ -1,5 +1,6 @@
 //! Web framework routes, source side: the project's files that could declare a route
-//! (Spring's Java and Kotlin, Flask's and FastAPI's Python), with their text. The UI owns
+//! (Spring's Java and Kotlin, Flask's and FastAPI's Python, Laravel's and Symfony's PHP
+//! and YAML), with their text. The UI owns
 //! the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
@@ -31,41 +32,66 @@ pub(crate) struct RouteFiles {
     extensions: &'static [&'static str],
     words: &'static [&'static str],
     owners: &'static [&'static str],
+    /// Folders whose files declare no route of the project.
+    skipped: &'static [&'static str],
+    /// Generated-source folders of a build, relative to the folder of its build file (`pom.xml`,
+    /// `build.gradle(.kts)`): ignored by the project's VCS rules, but sources all the same.
+    generated: &'static [&'static str],
 }
 
+/// Installed packages (a virtualenv the ignore rules don't cover) declare their own examples.
+const PACKAGES: &[&str] = &["site-packages"];
+
 /// Spring mappings: Java and Kotlin sources that name a request mapping annotation and a
-/// controller or Feign client, the only classes the UI reads them from. Other `…Mapping`
-/// names (MapStruct's `@Mapping`, mappers, DTOs) would otherwise fill the file budget in a
-/// large tree and push real controllers out.
+/// controller, a Feign client or an interface (one a controller implements, such as an
+/// OpenAPI-generated `…Api`), the only types the UI reads them from. Other `…Mapping` names
+/// (MapStruct's `@Mapping`, mappers, DTOs) would otherwise fill the file budget in a large
+/// tree and push real controllers out. Generated interfaces live in the build's output.
 pub(crate) const SPRING: RouteFiles = RouteFiles {
     extensions: &["java", "kt", "kts"],
     words: &["RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"],
-    owners: &["Controller", "FeignClient"],
+    owners: &["Controller", "FeignClient", "interface"],
+    skipped: PACKAGES,
+    generated: &["target/generated-sources", "build/generated"],
 };
 /// Flask and FastAPI routes: Python sources that import either (blueprints, routers and the
 /// modules registering them all do).
-pub(crate) const PYTHON: RouteFiles = RouteFiles { extensions: &["py"], words: &["flask", "fastapi"], owners: &[] };
+pub(crate) const PYTHON: RouteFiles =
+    RouteFiles { extensions: &["py"], words: &["flask", "fastapi"], owners: &[], skipped: PACKAGES, generated: &[] };
+/// Laravel and Symfony routes: PHP sources that call the `Route` facade or carry a `Route`
+/// attribute or annotation, and the YAML files that give a route its controller. Not the
+/// installed packages, nor what the frameworks generate (Symfony's `var`, Laravel's `storage`).
+pub(crate) const PHP: RouteFiles = RouteFiles {
+    extensions: &["php", "yaml", "yml"],
+    words: &["Route::", "#[Route", "@Route", "controller:"],
+    owners: &[],
+    skipped: &["vendor", "node_modules", "var", "storage"],
+    generated: &[],
+};
 
 impl RouteFiles {
     fn declares_routes(&self, path: &Path) -> bool {
-        path.extension().and_then(|e| e.to_str()).is_some_and(|e| self.extensions.contains(&e))
-            // Installed packages (a virtualenv the ignore rules don't cover) declare their own examples.
-            && !path.components().any(|c| c.as_os_str() == "site-packages")
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| self.extensions.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
+            && !path.components().any(|c| self.skipped.iter().any(|folder| c.as_os_str() == *folder))
     }
 }
 
-/// Files under `root` whose text names a route: `ignore` rules and `excludes`
-/// decide what counts, and the UI ranks the matches itself.
-pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> Vec<RouteSource> {
-    let found: Mutex<Vec<RouteSource>> = Mutex::new(Vec::new());
-    let bytes = AtomicUsize::new(0);
-    let truncated = AtomicBool::new(false);
-    ide_vfs::walk_files(root, excludes, |path| {
-        if !kind.declares_routes(path) {
-            return;
-        }
-        if bytes.load(Ordering::Relaxed) >= MAX_BYTES {
-            truncated.store(true, Ordering::Relaxed);
+const BUILD_FILES: &[&str] = &["pom.xml", "build.gradle", "build.gradle.kts"];
+
+/// What the scan has gathered: the route sources and their size, within the budgets.
+struct Found {
+    files: Mutex<Vec<RouteSource>>,
+    bytes: AtomicUsize,
+    truncated: AtomicBool,
+}
+
+impl Found {
+    /// Keeps `path` when its text names a route of `kind`.
+    fn consider(&self, kind: RouteFiles, path: &Path) {
+        if self.bytes.load(Ordering::Relaxed) >= MAX_BYTES {
+            self.truncated.store(true, Ordering::Relaxed);
             return;
         }
         if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE_BYTES) {
@@ -78,22 +104,66 @@ pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> 
         {
             return;
         }
-        let Ok(mut found) = found.lock() else { return };
-        if found.len() >= MAX_FILES {
-            truncated.store(true, Ordering::Relaxed);
+        let Ok(mut files) = self.files.lock() else { return };
+        if files.len() >= MAX_FILES {
+            self.truncated.store(true, Ordering::Relaxed);
             return;
         }
-        bytes.fetch_add(text.len(), Ordering::Relaxed);
-        found.push(RouteSource { path: path.to_path_buf().into(), text });
+        self.bytes.fetch_add(text.len(), Ordering::Relaxed);
+        files.push(RouteSource { path: path.to_path_buf().into(), text });
+    }
+}
+
+/// Files under `root` whose text names a route: `ignore` rules and `excludes`
+/// decide what counts, and the UI ranks the matches itself. A build's generated sources
+/// (`kind.generated`, next to a build file the walk met) are read although the VCS ignores them.
+pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> Vec<RouteSource> {
+    let found = Found { files: Mutex::new(Vec::new()), bytes: AtomicUsize::new(0), truncated: AtomicBool::new(false) };
+    let builds: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    ide_vfs::walk_files(root, excludes, |path| {
+        if !kind.generated.is_empty()
+            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| BUILD_FILES.contains(&n))
+            && let (Some(dir), Ok(mut builds)) = (path.parent(), builds.lock())
+        {
+            builds.push(dir.to_path_buf());
+        }
+        if kind.declares_routes(path.strip_prefix(root).unwrap_or(path)) {
+            found.consider(kind, path);
+        }
     });
-    let mut files = found.into_inner().unwrap_or_default();
-    if truncated.into_inner() {
+    let mut builds = builds.into_inner().unwrap_or_default();
+    builds.sort();
+    builds.dedup();
+    for dir in builds {
+        for generated in kind.generated {
+            walk_generated(&dir.join(generated), kind, &found, 0);
+        }
+    }
+    let mut files = found.files.into_inner().unwrap_or_default();
+    if found.truncated.into_inner() {
         tracing::warn!(
             "routes: more than {MAX_FILES} files or {MAX_BYTES} bytes of route sources under {root:?}; the rest is left out"
         );
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    // A generated folder the VCS doesn't ignore was walked already.
+    files.dedup_by(|a, b| a.path == b.path);
     files
+}
+
+/// The sources under a generated-source folder. Generators write a shallow tree (`openapi/src/
+/// main/java/<package>`), so the depth is bounded instead of following VCS rules.
+fn walk_generated(dir: &Path, kind: RouteFiles, found: &Found, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue };
+        let path = entry.path();
+        if file_type.is_dir() && depth < 16 {
+            walk_generated(&path, kind, found, depth + 1);
+        } else if file_type.is_file() && kind.declares_routes(&path) {
+            found.consider(kind, &path);
+        }
+    }
 }
 
 /// The folders to scan: the project folder itself first, then content roots outside it
@@ -114,6 +184,11 @@ pub async fn spring_route_sources(host: &Host, window: &str) -> IdeResult<Vec<Ro
 /// Every Flask / FastAPI source of the project, for the request-path index.
 pub async fn python_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
     route_sources(host, window, PYTHON, "python").await
+}
+
+/// Every Laravel / Symfony route source of the project, for the request-path index.
+pub async fn php_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, PHP, "php").await
 }
 
 async fn route_sources(
@@ -162,6 +237,30 @@ mod tests {
         }
     }
 
+    /// #8110: an OpenAPI-generated interface sits in the build output, which the project
+    /// excludes; the controller implementing it names no mapping of its own.
+    #[test]
+    fn spring_reads_mapping_interfaces_also_from_generated_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("pom.xml", "<project/>");
+        write(
+            "target/generated-sources/openapi/src/main/java/api/OwnersApi.java",
+            "public interface OwnersApi { @GetMapping(\"/owners\") List<Owner> list(); }",
+        );
+        write("target/classes/Stale.java", "public interface Stale { @GetMapping(\"/x\") void x(); }");
+        write("src/main/java/rest/OwnerRestController.java", "@RestController @RequestMapping(\"/api\") class C {}");
+        write("src/main/java/rest/Mapper.java", "@Mapper class M { @Mapping(target = \"a\") A map(B b); }");
+        let files = sources_in(tmp.path(), &["target".into()], SPRING);
+        let names: Vec<_> =
+            files.iter().map(|f| f.path.0.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["OwnerRestController.java", "OwnersApi.java"]);
+    }
+
     #[test]
     fn python_sources_that_import_flask_or_fastapi_are_read_outside_installed_packages() {
         let tmp = tempfile::tempdir().unwrap();
@@ -178,6 +277,34 @@ mod tests {
         assert_eq!(files.len(), 2, "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
         assert!(files[0].path.ends_with("api/routers/items.py"), "{:?}", files[0].path);
         assert!(files[1].path.ends_with("app.py"), "{:?}", files[1].path);
+    }
+
+    #[test]
+    fn php_and_yaml_sources_that_name_a_route_are_read_outside_packages_and_caches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("var/site/routes/web.PHP", "<?php Route::get('/', fn () => 'home');");
+        write("var/site/src/Controller/BlogController.php", "<?php #[Route('/blog')] class BlogController {}");
+        write("var/site/config/routes.yaml", "home:\n  path: /\n  controller: App\\Controller\\Home::index\n");
+        write("var/site/config/services.yaml", "services:\n  _defaults: { autowire: true }\n");
+        write("var/site/src/Entity/Post.php", "<?php class Post {}");
+        write("var/site/vendor/laravel/framework/routes.php", "<?php Route::get('/x', fn () => 1);");
+        write("var/site/var/cache/dev/url_generating_routes.php", "<?php // #[Route('/blog')]");
+        write("var/site/storage/framework/views/a.php", "<?php Route::has('x');");
+        let root = tmp.path().join("var/site");
+        let files = sources_in(&root, &[], PHP);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(found, ["config/routes.yaml", "routes/web.PHP", "src/Controller/BlogController.php"]);
+        // A Java package of such a name is still a place for controllers.
+        assert!(SPRING.declares_routes(Path::new("src/main/java/shop/storage/StorageController.java")));
+        assert!(!PHP.declares_routes(Path::new("storage/framework/views/a.php")));
     }
 
     #[test]

@@ -1,0 +1,6 @@
+<!-- OpenIDEA: Ports tool window (forwarded network port), stripe size -->
+<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<circle cx="4.75" cy="6.75" r="2.25" stroke="#6C707E" stroke-width="1.5"/>
+<circle cx="15.25" cy="13.25" r="2.25" stroke="#6C707E" stroke-width="1.5"/>
+<path d="M7 6.75H16M13.5 4.25L16 6.75L13.5 9.25M13 13.25H4M6.5 10.75L4 13.25L6.5 15.75" stroke="#6C707E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

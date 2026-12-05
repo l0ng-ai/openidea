@@ -6,7 +6,7 @@
 pub(crate) mod cmake;
 mod dotnet;
 mod swiftpm;
-mod xcode;
+pub(crate) mod xcode;
 mod xcode_test;
 mod zig;
 
@@ -29,6 +29,27 @@ pub(crate) fn detect_with_profiles(
     root: &Path,
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
+) -> Vec<RunConfig> {
+    detect_with_cmake_settings(root, excluded_poms, profiles, None)
+}
+
+/// The root CMake project uses the settings' profiles and its presets; nested CMake projects
+/// (a folder of several repositories) use their own presets, filtered by the same settings.
+pub(crate) fn detect_with_cmake(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    let profiles = cmake::presets::profiles(root, settings, toolchains);
+    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some((settings, toolchains)))
+}
+
+fn detect_with_cmake_settings(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    profiles: Option<&[ide_core::settings::CMakeProfile]>,
+    cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
 ) -> Vec<RunConfig> {
     let mut out = Vec::new();
     detect_node(root, &mut out);
@@ -71,7 +92,16 @@ pub(crate) fn detect_with_profiles(
     );
     for dir in ide_core::project_roots::discover(root, &["CMakeLists.txt"]) {
         let start = out.len();
-        cmake::detect(&dir, if dir == root { profiles } else { None }, &mut out);
+        if dir == root {
+            cmake::detect(&dir, profiles, &mut out);
+        } else {
+            // The settings' own profiles describe the root project's build directories only.
+            let nested = cmake_settings.and_then(|(settings, toolchains)| {
+                let presets_only = ide_core::settings::CMakeSettings { profiles: None, ..settings.clone() };
+                cmake::presets::profiles(&dir, &presets_only, toolchains)
+            });
+            cmake::detect(&dir, nested.as_deref(), &mut out);
+        }
         if dir != root {
             let scope = Scope::new(root, &dir);
             for config in &mut out[start..] {
@@ -1419,6 +1449,17 @@ fn detect_php(root: &Path, out: &mut Vec<RunConfig>) {
     };
     if root.join("artisan").is_file() {
         out.push(config("php:artisan-serve", "artisan serve", "php", "php", &["artisan", "serve"]).debug("php-debug"));
+    }
+    // A Symfony application: PHP's own web server on the front controller's folder. The
+    // Symfony CLI's `symfony serve` is not required, and cannot be given Xdebug's options.
+    if requires("symfony/framework-bundle")
+        && root.join("bin/console").is_file()
+        && root.join("public/index.php").is_file()
+    {
+        out.push(
+            config("php:symfony-serve", "Symfony server", "php", "php", &["-S", "127.0.0.1:8000", "-t", "public"])
+                .debug("php-debug"),
+        );
     }
     let scripts = composer.as_ref().and_then(|c| c.get("scripts")).and_then(Json::as_object);
     for name in scripts.into_iter().flat_map(|m| m.keys()) {

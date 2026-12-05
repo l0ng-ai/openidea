@@ -58,6 +58,21 @@ OpenIDEA has its own SSH client and reads `~/.ssh/config` itself. It understands
 `UserKnownHostsFile`. Jump hosts authenticate with the agent and identity files; the password or passphrase of the
 configuration is only used for the target host.
 
+#### Older servers
+
+The client offers the algorithms the OpenSSH client offers by default. A server that only speaks older ones (for
+example `diffie-hellman-group14-sha1`, `diffie-hellman-group1-sha1` or CBC ciphers) fails with an error that names what
+it offers. Allow them for that host with `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs`, written as for
+OpenSSH: `+` adds to the defaults, `-` removes, `^` puts first, and a plain list replaces them. These apply whichever
+way the SSH configuration signs in:
+
+```text
+Host legacy.example.com
+  KexAlgorithms +diffie-hellman-group14-sha1
+  HostKeyAlgorithms +ssh-rsa
+  Ciphers +aes128-cbc
+```
+
 The SSH agent is the one `IdentityAgent` names, otherwise `SSH_AUTH_SOCK` as your login shell sets it, so an agent
 socket exported in `~/.zshrc` (for example a password manager's agent) works even when OpenIDEA is started from the Dock.
 
@@ -152,7 +167,7 @@ A project on the Windows file system can keep its local window and run its confi
 distribution is installed) and pick the **WSL distribution**. A configuration with that target under **Run on** runs as
 `wsl.exe -d <distribution> --cd <folder> --exec <program> <arguments>`. Project paths become their `/mnt/<drive>`
 paths (`C:\work\app` is `/mnt/c/work/app`); set **Project folder in WSL** when the distribution mounts drives
-elsewhere. Interpreters left empty are looked up on the distribution's `PATH` (`python3`, `node`, `java`). Environment
+elsewhere. Interpreters left empty are looked up on the distribution's `PATH` (`python3`, `node`, `java`, `php`). Environment
 variables reach the distribution through `WSLENV`. Debugging, coverage and profiling are not available on a WSL
 target.
 
