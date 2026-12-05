@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const MAX_DEPTH: usize = 16;
 const MAX_JAVA_FILES: usize = 4_000;
@@ -52,6 +53,35 @@ pub(crate) fn scan(root: &Path) -> GeneratedScan {
     GeneratedScan { maven: !modules.is_empty(), roots }
 }
 
+/// Every generated Java file below the Maven build folders under `root` with its modification
+/// time, annotation-processor output included; `None` outside a Maven project. Also whether
+/// the listing stopped at the file limit.
+pub(crate) fn java_files(root: &Path) -> Option<(Vec<(PathBuf, SystemTime)>, bool)> {
+    let mut modules = Vec::new();
+    collect_modules(root, 0, &mut modules);
+    if modules.is_empty() {
+        return None;
+    }
+    let mut files = Vec::new();
+    for module in &modules {
+        let build = build_dir(module);
+        for tree in ["generated-sources", "generated-test-sources"] {
+            walk_java(&build.join(tree), 0, true, &mut files);
+        }
+    }
+    files.sort();
+    files.dedup();
+    let truncated = files.len() >= MAX_JAVA_FILES;
+    let stamped = files
+        .into_iter()
+        .filter_map(|file| {
+            let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+            Some((file, modified))
+        })
+        .collect();
+    Some((stamped, truncated))
+}
+
 fn collect_modules(dir: &Path, depth: usize, modules: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH {
         return;
@@ -81,7 +111,7 @@ fn collect_modules(dir: &Path, depth: usize, modules: &mut Vec<PathBuf>) {
 
 fn collect_tree(tree: &Path, test: bool, roots: &mut Vec<GeneratedRoot>) {
     let mut files = Vec::new();
-    walk_java(tree, 0, &mut files);
+    walk_java(tree, 0, false, &mut files);
     let mut found = HashSet::new();
     for file in files {
         let Some(package) = package_name(&read_head(&file)) else { continue };
@@ -92,7 +122,7 @@ fn collect_tree(tree: &Path, test: bool, roots: &mut Vec<GeneratedRoot>) {
     }
 }
 
-fn walk_java(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+fn walk_java(dir: &Path, depth: usize, processor_output: bool, files: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH || files.len() >= MAX_JAVA_FILES {
         return;
     }
@@ -108,10 +138,13 @@ fn walk_java(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
         let path = entry.path();
         if kind.is_dir() {
             // The compiler's own output. jdtls already consumes it as annotation processing.
-            if depth == 0 && matches!(entry.file_name().to_str(), Some("annotations" | "test-annotations")) {
+            if !processor_output
+                && depth == 0
+                && matches!(entry.file_name().to_str(), Some("annotations" | "test-annotations"))
+            {
                 continue;
             }
-            walk_java(&path, depth + 1, files);
+            walk_java(&path, depth + 1, processor_output, files);
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "java") {
             files.push(path);
         }
