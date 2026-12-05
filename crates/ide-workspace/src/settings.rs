@@ -131,8 +131,35 @@ fn restrict_project_layer(below: &Json, layer: &mut Json) {
     }
 }
 
+/// Settings keys `Settings::default()` omits from its serialized form because their
+/// default is empty and the field carries `skip_serializing_if`; `SettingsStore::set`
+/// still accepts and persists them, so the validation inventory must include them.
+/// Their values are what the skipped default serializes to, not the null sentinel.
+fn skipped_empty_defaults() -> Vec<(&'static str, Json)> {
+    use serde_json::json;
+    vec![
+        ("agents/defaultAgent", json!("")),
+        ("agents/mcpRegistryUrl", json!("")),
+        ("agents/memory/providers", json!({})),
+        ("agents/memory/entries", json!({})),
+        ("agents/plugins/marketplaces", json!([])),
+        ("agents/plugins/entries", json!({})),
+    ]
+}
+
 fn defaults_json() -> Json {
-    serde_json::to_value(Settings::default()).expect("settings serialize")
+    let mut defaults = serde_json::to_value(Settings::default()).expect("settings serialize");
+    for (path, value) in skipped_empty_defaults() {
+        let segments = path.split('/').collect::<Vec<_>>();
+        let (last, parents) = segments.split_last().expect("non-empty path");
+        let table = parents
+            .iter()
+            .try_fold(&mut defaults, |v, seg| v.get_mut(seg))
+            .and_then(Json::as_object_mut)
+            .expect("skipped default under a present parent");
+        table.entry(*last).or_insert_with(|| value.clone());
+    }
+    defaults
 }
 
 fn deep_merge(base: &mut Json, layer: Json) {
@@ -1238,6 +1265,46 @@ mod tests {
 
         let reloaded = SettingsStore::load(&cfg, Some(&proj)).effective();
         assert_eq!(reloaded, store.effective());
+    }
+
+    #[test]
+    fn skipped_empty_default_settings_set_and_round_trip() {
+        use ide_core::settings::AgentMemoryMode;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let store = SettingsStore::load(&cfg, None);
+        assert_eq!(store.effective().agents.default_agent, "");
+        let s = store.set(SettingsScope::Global, "agents.defaultAgent", json!("codex")).unwrap();
+        assert_eq!(s.agents.default_agent, "codex");
+        assert_eq!(SettingsStore::load(&cfg, None).effective().agents.default_agent, "codex");
+        let s = store.set(SettingsScope::Global, "agents.defaultAgent", json!(null)).unwrap();
+        assert_eq!(s.agents.default_agent, "");
+        assert_eq!(SettingsStore::load(&cfg, None).effective().agents.default_agent, "");
+
+        assert_eq!(store.effective().agents.mcp_registry_url, "");
+        let s = store.set(SettingsScope::Global, "agents.mcpRegistryUrl", json!("https://registry.example")).unwrap();
+        assert_eq!(s.agents.mcp_registry_url, "https://registry.example");
+        assert_eq!(SettingsStore::load(&cfg, None).effective().agents.mcp_registry_url, "https://registry.example");
+        let s = store.set(SettingsScope::Global, "agents.mcpRegistryUrl", json!(null)).unwrap();
+        assert_eq!(s.agents.mcp_registry_url, "");
+        assert_eq!(SettingsStore::load(&cfg, None).effective().agents.mcp_registry_url, "");
+        // The empty string is a valid value too, not just the unset sentinel.
+        let s = store.set(SettingsScope::Global, "agents.defaultAgent", json!("")).unwrap();
+        assert_eq!(s.agents.default_agent, "");
+        assert_eq!(std::fs::read_to_string(cfg.join("settings.toml")).unwrap(), "[agents]\ndefaultAgent = \"\"\n");
+        // Map-valued skipped defaults become settable through their map entries.
+        let s = store
+            .set_map_entry(SettingsScope::Global, "agents.memory.entries", "README.md", json!({ "mode": "off" }))
+            .unwrap();
+        assert_eq!(s.agents.memory.entries["README.md"].mode, AgentMemoryMode::Off);
+        assert_eq!(
+            SettingsStore::load(&cfg, None).effective().agents.memory.entries["README.md"].mode,
+            AgentMemoryMode::Off
+        );
+        // Genuinely unknown keys are still rejected.
+        let err = |key: &str, v: Json| store.set(SettingsScope::Global, key, v).unwrap_err().kind;
+        assert_eq!(err("agents.nope", json!(1)), ide_core::error::ErrorKind::InvalidInput);
+        assert_eq!(err("agents.memory.nope", json!(1)), ide_core::error::ErrorKind::InvalidInput);
     }
 
     #[test]
