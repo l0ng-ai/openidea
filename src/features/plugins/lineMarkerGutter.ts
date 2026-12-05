@@ -148,7 +148,12 @@ class MarkersPlugin {
     const text = this.view.state.doc;
     try {
       const markers = await commands.pluginLineMarkers(this.doc);
-      if (!this.refresh.current(ticket) || this.view.state.doc !== text || !this.view.dom.isConnected) return;
+      if (!this.refresh.current(ticket) || this.view.state.doc !== text) return;
+      // Hidden meanwhile: ask again once shown (`shownAgain`), not when the next edit comes.
+      if (!this.view.dom.isConnected) {
+        this.skipped = true;
+        return;
+      }
       if (markers.status !== "ok") return;
       const resolved = await Promise.all(
         markers.data.map(async (marker) => ({
