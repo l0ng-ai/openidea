@@ -166,7 +166,7 @@
 .bannerStack > * {
   border-radius: 0;
 }
-.bannerStack > * + * {
+.bannerStack > :not(:first-child) {
   margin-top: -1px;
 }
 .bannerStack > :first-child {
