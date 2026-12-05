@@ -1,7 +1,7 @@
 id = "hono"
 name = "Hono"
 group = "JavaScript"
-icon = "project-node"
+icon = "project-hono"
 order = 9
 description = "A Hono app from create-hono."
 

@@ -71,6 +71,12 @@ describe("Icon", () => {
     for (const name of ICON_NAMES) expect(iconMarkup(name), name).toMatch(/^<svg/);
   });
 
+  it("renders the framework-specific project icons", () => {
+    expect(iconMarkup("project-elysia")).toContain("M3390 3118");
+    expect(iconMarkup("project-fastify")).toContain("M23.245 6.49L24 4.533");
+    expect(iconMarkup("project-hono")).toContain("M12.445.002");
+  });
+
   it("rejects inherited object keys as icon names", () => {
     for (const name of ["__proto__", "constructor", "toString", "symbol-__proto__", "symbol-toString"]) {
       expect(isIconName(name), name).toBe(false);

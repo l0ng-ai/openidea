@@ -1,7 +1,7 @@
 id = "fastify"
 name = "Fastify"
 group = "JavaScript"
-icon = "project-node"
+icon = "project-fastify"
 order = 9
 description = "A Fastify server from create-fastify."
 

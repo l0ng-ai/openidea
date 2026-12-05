@@ -1,7 +1,7 @@
 id = "elysia"
 name = "Elysia"
 group = "JavaScript"
-icon = "project-node"
+icon = "project-elysia"
 order = 9
 description = "An Elysia server on Bun from bun create elysia."
 
