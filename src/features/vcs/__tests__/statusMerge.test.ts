@@ -74,6 +74,13 @@ describe("pairsRenames", () => {
     expect(pairsRenames(base, ["/r"], [])).toBe(true);
   });
 
+  it("finds the source of a staged rename whose path is spelled like the disk", () => {
+    // macOS file APIs write "é" decomposed where Git stores it composed.
+    const name = "Résumé.txt";
+    const base = [{ ...staged(`/r/${name.normalize("NFD")}`, "renamed", "a.txt"), relPath: name.normalize("NFC") }];
+    expect(pairsRenames(base, ["/r/a.txt"], [])).toBe(true);
+  });
+
   it("takes the full status when the read itself reports a rename", () => {
     expect(pairsRenames([], ["/r/b.txt", "/r/a.txt"], [staged("/r/b.txt", "renamed", "a.txt")])).toBe(true);
   });

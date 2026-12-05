@@ -3,7 +3,7 @@
 use crate::model::{AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentToolDiff, AgentToolStatus};
 use ide_core::IpcPath;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Tool output kept per call; longer output keeps its tail.
 const MAX_OUTPUT: usize = 64 * 1024;
@@ -316,9 +316,9 @@ impl Timeline {
         changed
     }
 
-    /// Settles what an ended turn left open: running tools and pending permissions,
-    /// and records when the turn ended (`done`) on the message that started it.
-    pub fn end_turn(&mut self, done: Option<f64>) -> Vec<usize> {
+    /// Settles what an ended turn left open: running tools and pending permissions (but the
+    /// requests in `open`), and records when the turn ended (`done`) on the message that started it.
+    pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<usize> {
         let mut changed = Vec::new();
         // A steered message rides along in a running turn; the one that started it owns its end.
         let started = self.entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }));
@@ -334,7 +334,7 @@ impl Timeline {
                     *status = AgentToolStatus::Failed;
                     changed.push(i);
                 }
-                AgentEntry::Permission { chosen, .. } if chosen.is_none() => {
+                AgentEntry::Permission { id, chosen, .. } if chosen.is_none() && !open.contains(id) => {
                     *chosen = Some("Cancelled".into());
                     changed.push(i);
                 }
@@ -473,7 +473,7 @@ mod tests {
         let update = json!({"sessionUpdate":"user_question","id":"call-1","title":"Which?",
             "questions":[{"answerKey":"q1","question":"Which?","options":[]}]});
         assert_eq!(t.apply(&update).changed, vec![0]);
-        assert!(t.end_turn(None).is_empty());
+        assert!(t.end_turn(None, &HashSet::new()).is_empty());
         assert!(matches!(&t.entries[0], AgentEntry::Question { chosen: None, .. }));
         let saved = serde_json::to_string(&t.entries).unwrap();
         let mut t = Timeline::from_entries(serde_json::from_str(&saved).unwrap());
@@ -630,16 +630,20 @@ mod tests {
         t.push(AgentEntry::Agent { text: "between".into() });
         assert_eq!(t.apply(&plan("completed")).changed, vec![0]);
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Run", "status": "in_progress"}));
-        t.push(AgentEntry::Permission {
-            id: 1,
+        let permission = |id| AgentEntry::Permission {
+            id,
             title: "Run?".into(),
             command: None,
             options: vec![],
             questions: vec![],
             form: None,
             chosen: None,
-        });
-        assert_eq!(t.end_turn(None), vec![2, 3]);
+        };
+        t.push(permission(1));
+        // A request that stays open (a subagent's that works on) keeps its card.
+        t.push(permission(2));
+        assert_eq!(t.end_turn(None, &HashSet::from([2])), vec![2, 3]);
+        assert!(matches!(t.entries[4], AgentEntry::Permission { chosen: None, .. }));
         let again = Timeline::from_entries(t.entries.clone());
         assert_eq!(again.plan, Some(0));
         assert_eq!(again.tools.get("c"), Some(&2));
@@ -661,11 +665,11 @@ mod tests {
         t.push(user(1.0));
         t.push(AgentEntry::Agent { text: "a".into() });
         t.push(user(2.0));
-        assert_eq!(t.end_turn(Some(5.0)), vec![2]);
+        assert_eq!(t.end_turn(Some(5.0), &HashSet::new()), vec![2]);
         assert!(matches!(t.entries[0], AgentEntry::User { done_ms: None, .. }));
         assert!(matches!(t.entries[2], AgentEntry::User { done_ms: Some(5.0), .. }));
         // Settled once: a later end (a restart) doesn't move it.
-        assert_eq!(t.end_turn(Some(9.0)), Vec::<usize>::new());
+        assert_eq!(t.end_turn(Some(9.0), &HashSet::new()), Vec::<usize>::new());
     }
 
     #[test]
@@ -686,7 +690,7 @@ mod tests {
         t.push(user(2.0, true));
         // The steered message rides along in the turn: the reply's time belongs to the
         // message that started it.
-        assert_eq!(t.end_turn(Some(5.0)), vec![0]);
+        assert_eq!(t.end_turn(Some(5.0), &HashSet::new()), vec![0]);
         assert!(matches!(t.entries[0], AgentEntry::User { done_ms: Some(5.0), .. }));
         assert!(matches!(t.entries[2], AgentEntry::User { done_ms: None, .. }));
     }
