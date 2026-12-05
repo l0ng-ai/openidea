@@ -1,14 +1,105 @@
 /**
- * Web Server: sign-in credentials and bind options for `openidea-server --web`.
+ * Web Server: sign-in credentials and bind options for `openidea-server --web`,
+ * plus the desktop-embedded server's status and Start/Stop buttons.
  * Global only; the server reads them from the global settings.toml on startup.
  */
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTx } from "@/platform/i18n";
-import { Input } from "@/ui";
+import { call, commands, isTauri, onIdeEvent, type WebServerStatus } from "@/platform/ipc";
+import { Button, Input, T } from "@/ui";
 import { Row } from "../components/Form";
 import { useSetting } from "../components/context";
 import type { PageSpec } from "./spec";
+import styles from "./WebServer.module.css";
 import { TOOLS_GROUP } from "./tools";
+
+function useStatus(): [WebServerStatus | null, () => void] {
+  const [status, setStatus] = useState<WebServerStatus | null>(null);
+  const [loads, setLoads] = useState(0);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    const load = () =>
+      void call(commands.webServerStatus()).then(
+        (s) => live && setStatus(s),
+        () => undefined,
+      );
+    load();
+    // Start/Stop and settings Apply both report a new status; a webServer key
+    // change (port, host, credentials) reloads the row too.
+    const offStatus = onIdeEvent("webServerStatusChanged", load);
+    const offSettings = onIdeEvent("settingsChanged", (e) => {
+      if (!e.key || e.key.startsWith("webServer")) load();
+    });
+    return () => {
+      live = false;
+      offStatus();
+      offSettings();
+    };
+  }, [loads]);
+  return [status, () => setLoads((n) => n + 1)];
+}
+
+function ServerControl() {
+  const tx = useTx();
+  const [status, reload] = useStatus();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!status) return null;
+  const running = status.running;
+  // Binding keeps the narrowing for the callbacks below.
+  const url = status.url;
+  const toggle = () => {
+    setPending(true);
+    setError(null);
+    const done = () => {
+      setPending(false);
+      reload();
+    };
+    const op = running ? commands.webServerStop() : commands.webServerStart();
+    void call(op).then(done, (e) => {
+      setError(e instanceof Error ? e.message : String(e));
+      setPending(false);
+      reload();
+    });
+  };
+  return (
+    <>
+      <Row label="Status">
+        <span className={status.error ? styles.error : styles.status}>
+          {running
+            ? status.error
+              ? tx`Failed to start: ${status.error}`
+              : tx`Running on ${status.url ?? ""}`
+            : tx("Stopped")}
+        </span>
+      </Row>
+      <Row label="">
+        <Button variant={running ? undefined : "primary"} size="small" disabled={pending} onClick={toggle}>
+          <T>{running ? "Stop Web Server" : "Start Web Server"}</T>
+        </Button>
+        {error && (
+          <span className={styles.error} role="alert">
+            {error}
+          </span>
+        )}
+      </Row>
+      {running && url && (
+        <Row label="URL">
+          <Input mono readOnly className={styles.url} value={url} aria-label="URL" />
+          <Button size="small" onClick={() => void call(commands.webOpen(url, null)).catch(() => undefined)}>
+            <T>Open in Browser</T>
+          </Button>
+        </Row>
+      )}
+      {running && (
+        <p role="note" className={styles.note}>
+          <T>Settings changes take effect the next time the server starts.</T>
+        </p>
+      )}
+    </>
+  );
+}
 
 function PasswordRow() {
   const id = useId();
@@ -50,7 +141,13 @@ function PortRow() {
     <Row
       label="Port"
       htmlFor={id}
-      hint={invalid ? tx("Enter a port between 1 and 65535.") : tx("Used when --port and OPENIDEA_PORT are absent.")}
+      hint={
+        invalid
+          ? tx("Enter a port between 1 and 65535.")
+          : port != null
+            ? tx`Currently set to ${port}; default 8787`
+            : tx("Used when --port and OPENIDEA_PORT are absent.")
+      }
     >
       <Input
         id={id}
@@ -82,7 +179,13 @@ function HostRow() {
   const [host, setHost] = useSetting<string | null>("webServer.host", "global");
   const empty = host == null || host.trim() === "";
   return (
-    <Row label="Host" htmlFor={id} hint={empty ? tx("Used when --host and OPENIDEA_HOST are absent.") : undefined}>
+    <Row
+      label="Host"
+      htmlFor={id}
+      hint={
+        empty ? tx("Used when --host and OPENIDEA_HOST are absent.") : tx`Currently set to ${host}; default 127.0.0.1`
+      }
+    >
       <Input
         id={id}
         placeholder="127.0.0.1"
@@ -98,8 +201,26 @@ export const WEB_SERVER_PAGE: PageSpec = {
   title: "Web Server",
   group: TOOLS_GROUP,
   order: 606,
-  keywords: ["web", "browser", "login", "credentials", "token", "headless", "openidea-server", "port", "host"],
+  keywords: [
+    "web",
+    "browser",
+    "login",
+    "credentials",
+    "token",
+    "headless",
+    "openidea-server",
+    "port",
+    "host",
+    "start",
+    "stop",
+    "status",
+    "running",
+  ],
   sections: [
+    {
+      title: "Server",
+      options: [{ kind: "custom", label: "Web UI server", component: ServerControl }],
+    },
     {
       title: "Sign-in",
       options: [

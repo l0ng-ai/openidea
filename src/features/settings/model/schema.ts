@@ -312,6 +312,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectLimit: 8,
     disabledTools: [],
   },
+  webServer: {
+    username: "user",
+    password: "user",
+    token: "",
+    port: 8787,
+    host: "127.0.0.1",
+  },
   ...DEFAULT_WORKFLOW,
 };
 

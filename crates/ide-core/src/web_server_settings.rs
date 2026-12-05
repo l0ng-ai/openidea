@@ -55,3 +55,19 @@ impl WebServerSettings {
         self.host.as_deref().unwrap_or(Self::DEFAULT_HOST)
     }
 }
+
+/// Whether the embedded web IDE server runs, and where it listens.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebServerStatus {
+    /// Whether the server is running in this process.
+    pub running: bool,
+    /// Bind address of the running server, when it runs.
+    pub host: Option<String>,
+    /// Listen port of the running server, when it runs.
+    pub port: Option<u16>,
+    /// Browser URL of the running server, when it runs.
+    pub url: Option<String>,
+    /// The last start failure, shown in Settings › Tools › Web Server.
+    pub error: Option<String>,
+}
