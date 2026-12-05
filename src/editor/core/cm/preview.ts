@@ -1,6 +1,6 @@
 /**
  * Code previews outside editor tabs (Find in Files, bookmarks): the
- * editor's font, colours, line numbers and syntax highlighting, without
+ * editor's font, tab size, colours, line numbers and syntax highlighting, without
  * folding or contributions. Editing is opt-in.
  */
 import { EditorState, type Extension } from "@codemirror/state";
@@ -12,6 +12,7 @@ import { openideaHighlightStyle } from "./highlight";
 import { openideaTheme } from "./theme";
 import { languageDescriptionFor, loadSupport, loadedSupport } from "./languages";
 import { fontExtension } from "./setup";
+import { fileTabSizeExtension } from "../fileTabSize";
 import { tx } from "@/platform/i18n";
 import { selectableText } from "@/ui";
 
@@ -26,6 +27,7 @@ export async function previewExtensions(
   return [
     fontExtension(settings),
     openideaTheme,
+    fileTabSizeExtension(path),
     lineNumbers(),
     highlightSpecialChars(),
     syntaxHighlighting(openideaHighlightStyle),

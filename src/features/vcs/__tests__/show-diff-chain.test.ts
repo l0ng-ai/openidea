@@ -152,6 +152,23 @@ it("opens the active editor file, not a Project view selection kept from earlier
   expect(separateWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/b.ts" });
 });
 
+it("opens the new window with the files of the change set it was opened from (issue #7433)", async () => {
+  // From the editor: the file's changelist, as Show Diff.
+  active.path = "/repo/b.ts";
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  const fromEditor = separateWindow.mock.calls[0]![0] as DiffData;
+  expect(fromEditor.path).toBe("/repo/b.ts");
+  expect(fromEditor.chain?.map((d) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
+
+  // From the Commit window's selection of several files: those files.
+  active.path = null;
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/z.ts", "/repo/other.ts"] });
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  const fromSelection = separateWindow.mock.calls[1]![0] as DiffData;
+  expect(fromSelection.chain?.map((d) => d.path)).toEqual(["/repo/z.ts", "/repo/other.ts"]);
+});
+
 it("closes the front diff dialog once the diff moved to a window", async () => {
   modal();
   active.path = "/repo/b.ts";

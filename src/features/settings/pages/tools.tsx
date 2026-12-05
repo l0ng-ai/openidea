@@ -299,6 +299,11 @@ function TerminalFont() {
   const [lineHeight, setLineHeight] = useSetting<number>("terminal.lineHeight");
   const [fallback, setFallback] = useSetting<string>("terminal.fallbackFontFamily");
   const [columnWidth, setColumnWidth] = useSetting<number>("terminal.columnWidth");
+  // With "Use editor font" the terminal draws with Editor › Font's family and size, and its
+  // fallback unless the terminal names its own: the disabled fields show them.
+  const [editorFamily] = useSetting<string>("editor.fontFamily");
+  const [editorSize] = useSetting<number>("editor.fontSize");
+  const [editorFallback] = useSetting<string>("editor.fallbackFont");
   const matched = useLabelMatch("Use editor font");
   const monoMatched = useLabelMatch("Show only monospaced fonts");
   const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
@@ -315,10 +320,10 @@ function TerminalFont() {
         </span>
       </div>
       <div className={terminalStyles.families}>
-        <Row label="Font" stacked>
+        <Row label="Font" stacked disabled={useEditor}>
           <span className={terminalStyles.fontPicker}>
             <FontPicker
-              value={family}
+              value={useEditor ? editorFamily : family}
               onChange={setFamily}
               monoOnly={monoOnly}
               disabled={useEditor}
@@ -336,17 +341,24 @@ function TerminalFont() {
           </span>
         </Row>
         <Row label="Fallback font" stacked hint="Used for characters the main font lacks.">
-          <FontPicker value={fallback} onChange={setFallback} allowEmpty label="Terminal fallback font" />
+          <FontPicker
+            value={fallback}
+            onChange={setFallback}
+            allowEmpty
+            label="Terminal fallback font"
+            defaultFamily={useEditor && editorFallback ? editorFallback : undefined}
+          />
         </Row>
       </div>
       <div className={terminalStyles.metrics}>
-        <Row label="Size">
+        <Row label="Size" disabled={useEditor}>
           <NumberInput
-            value={size}
+            value={useEditor ? editorSize : size}
             onChange={setSize}
             {...L.terminalFontSize}
             step={1}
             unit="px"
+            disabled={useEditor}
             aria-label="Terminal font size"
           />
         </Row>
@@ -381,6 +393,18 @@ function ChatTextFont() {
   const [family, setFamily] = useSetting<string>("agents.chatFontFamily");
   const [fallback, setFallback] = useSetting<string>("agents.chatFontFallback");
   const [size, setSize] = useSetting<number>("agents.chatFontSize");
+  // With "Use interface font" the chat draws with Appearance's font: the disabled fields show it.
+  const [customUi] = useSetting<boolean>("appearance.useCustomFont");
+  const [uiFamily] = useSetting<string>("appearance.uiFontFamily");
+  const [uiFallback] = useSetting<string>("appearance.uiFontFallback");
+  const [uiSize] = useSetting<number>("appearance.uiFontSize");
+  const ui = customUi
+    ? { family: uiFamily, fallback: uiFallback, size: uiSize }
+    : {
+        family: DEFAULT_SETTINGS.appearance.uiFontFamily,
+        fallback: DEFAULT_SETTINGS.appearance.uiFontFallback,
+        size: DEFAULT_SETTINGS.appearance.uiFontSize,
+      };
   const matched = useLabelMatch("Use interface font");
   return (
     <>
@@ -396,7 +420,7 @@ function ChatTextFont() {
       <div className={terminalStyles.families}>
         <Row label="Font" stacked disabled={useUi}>
           <FontPicker
-            value={family}
+            value={useUi ? ui.family : family}
             onChange={setFamily}
             disabled={useUi}
             label="Chat font"
@@ -404,13 +428,19 @@ function ChatTextFont() {
           />
         </Row>
         <Row label="Fallback font" stacked hint="Used for characters the main font lacks." disabled={useUi}>
-          <FontPicker value={fallback} onChange={setFallback} allowEmpty disabled={useUi} label="Chat fallback font" />
+          <FontPicker
+            value={useUi ? ui.fallback : fallback}
+            onChange={setFallback}
+            allowEmpty
+            disabled={useUi}
+            label="Chat fallback font"
+          />
         </Row>
       </div>
       <div className={terminalStyles.metrics}>
         <Row label="Size" disabled={useUi}>
           <NumberInput
-            value={size}
+            value={useUi ? ui.size : size}
             onChange={setSize}
             {...L.agentChatFontSize}
             step={1}
