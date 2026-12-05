@@ -62,14 +62,13 @@ describe("standalone .NET tool window removal", () => {
     expect(list).toHaveBeenCalled();
   });
 
-  it("offers Build / Restore / Clean for a solution or project file in the Project view context menu", () => {
+  it("offers Build / Clean for a solution or project file in the Project view context menu (Restore is the shared install item)", () => {
     const actions = (path: string) =>
       menuGroupItems("projectView", { paths: [path], dirs: [false] }).map((i) =>
         i.kind === "action" ? `${i.action} ${String(i.arg)}` : i.kind,
       );
     expect(actions("/repo/src/App/App.csproj")).toEqual([
       "dotnet.build /repo/src/App/App.csproj",
-      "dotnet.restore /repo/src/App/App.csproj",
       "dotnet.clean /repo/src/App/App.csproj",
       "dotnet.format /repo/src/App/App.csproj",
       "dotnet.formatVerify /repo/src/App/App.csproj",
@@ -81,7 +80,6 @@ describe("standalone .NET tool window removal", () => {
     ]);
     expect(actions("/repo/Demo.sln")).toEqual([
       "dotnet.build /repo/Demo.sln",
-      "dotnet.restore /repo/Demo.sln",
       "dotnet.clean /repo/Demo.sln",
       "dotnet.format /repo/Demo.sln",
       "dotnet.formatVerify /repo/Demo.sln",

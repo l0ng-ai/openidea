@@ -16,6 +16,7 @@ import {
   notifications,
   registerMenuGroup,
   registerMenuSlotItem,
+  type ContextMenuId,
   type MenuGroupContext,
 } from "@/workbench/contributions";
 import { loadConfigs, startRun, useRun } from "./store";
@@ -173,10 +174,13 @@ async function runPod(operation: PodOperation, path: string) {
   });
 }
 
-export function podMenu(ctx: MenuGroupContext) {
+/** In the project view, Pod Install is the shared install item (`run.installDependencies`). */
+export function podMenu(ctx: MenuGroupContext, menu?: ContextMenuId) {
   const path = ctx.paths.length === 1 ? ctx.paths[0]! : "";
   if (!path.endsWith(PODFILE)) return [];
-  return Object.values(ACTIONS).map((a) => ({ kind: "action" as const, action: a.id, arg: path }));
+  return Object.values(ACTIONS)
+    .filter((a) => menu !== "projectView" || a !== ACTIONS.install)
+    .map((a) => ({ kind: "action" as const, action: a.id, arg: path }));
 }
 
 /** The native Build menu's Xcode submenu (`ide_host::menu::DYNAMIC_XCODE_BUILD`). */
@@ -248,7 +252,7 @@ export function registerCocoaPodsActions(): () => void {
     registerMenuGroup({
       id: "cocoapods",
       menus: ["projectView", "editorTab", "editor"],
-      items: (_menu, ctx) => podMenu(ctx),
+      items: (menu, ctx) => podMenu(ctx, menu),
     }),
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted)

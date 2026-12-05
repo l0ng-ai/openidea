@@ -10,6 +10,7 @@ import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { scriptPackageManager } from "./npmGutter";
+import { notifyInstallFailure } from "./installDependencies";
 import { startRun } from "./store";
 
 const LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
@@ -415,10 +416,10 @@ export function registerNpmInstall(): () => void {
     registerActions([
       {
         id: "npm.install",
-        title: "Install Node.js Dependencies",
+        title: "Install npm Dependencies",
         category: "Run",
         when: "projectOpen",
-        run: ({ arg }) => installForActive(arg),
+        run: ({ arg }) => installForActive(arg).catch(notifyInstallFailure),
       },
     ]),
     onIdeEvent("fsChanged", (e) => {
