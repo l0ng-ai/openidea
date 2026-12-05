@@ -7832,7 +7832,11 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         .await
         .unwrap();
     assert_eq!(created, vec![new_file.clone()]);
-    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "package probe_test\n\nimport \"testing\"\n");
+    // A created file takes the system line separator (CRLF on Windows).
+    assert_eq!(
+        std::fs::read_to_string(&new_file).unwrap().replace("\r\n", "\n"),
+        "package probe_test\n\nimport \"testing\"\n"
+    );
 }
 
 /// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,
