@@ -58,20 +58,6 @@
   font-size: var(--fs-small);
   color: var(--fg-subtle);
 }
-.link {
-  max-width: 100%;
-  border: none;
-  background: none;
-  padding: 0;
-  font: inherit;
-  color: var(--link);
-  text-align: left;
-  cursor: pointer;
-}
-.link:hover {
-  color: var(--link-hover);
-  text-decoration: underline;
-}
 .body {
   flex: 1 1 0;
   display: flex;

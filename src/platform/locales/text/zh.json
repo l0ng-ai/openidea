@@ -7668,6 +7668,7 @@
   "Usage access filters": "引用读写筛选",
   "Show read accesses": "显示读取引用",
   "Show write accesses": "显示写入引用",
+  "Show import statements": "显示导入语句",
   "No usages match the access filters": "没有符合读写筛选条件的引用",
   "On 'Update' action": "执行“更新”操作时",
   "Show chooser": "显示选择菜单",
