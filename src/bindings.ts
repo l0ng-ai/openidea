@@ -9629,7 +9629,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
 /**  A project was closed (or its window closed): the project root path. */
 "project-closed" | 
 /**  Paths outside the project watched with `events.watch-paths` changed (API 1.18). */
-"watched-files-changed" | "scheduled" | 
+"watched-files-changed" | 
+/**
+ *  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
+ *  a JSON array of absolute paths (`Event::Other`).
+ */
+"project-tree-expanded" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -19395,7 +19400,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
  *  Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
  *  `project` is the project the watch belongs to, `generation` is unset.
  */
-{ kind: "watchedFilesChanged"; value: FilesChanged } | { kind: "scheduled" } | 
+{ kind: "watchedFilesChanged"; value: FilesChanged } | 
+/**  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21). */
+{ kind: "projectTreeExpanded"; value: string[] } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 

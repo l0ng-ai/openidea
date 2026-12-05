@@ -173,8 +173,10 @@ it("shows a markup file's style colors once a parse that outlasted opening the e
   });
   view.scrollDOM.style.height = "100px";
   view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.length) });
-  await vi.waitFor(() =>
-    expect(view!.dom.querySelector('.cm-openidea-gutter-colors span[title="#ff0080"]')).not.toBeNull(),
+  // The parse runs in idle time, which a busy machine gives out slowly.
+  await vi.waitFor(
+    () => expect(view!.dom.querySelector('.cm-openidea-gutter-colors span[title="#ff0080"]')).not.toBeNull(),
+    { timeout: 10_000 },
   );
 });
 

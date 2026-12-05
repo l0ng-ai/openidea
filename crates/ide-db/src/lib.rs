@@ -1992,6 +1992,27 @@ impl DbManager {
         self.execute_from(id, statement, 0, max_rows, cancel, None).await
     }
 
+    /// Runs `statement` in a driver-enforced read-only session (see [`Pool::execute_read_only`]).
+    /// Exactly one statement is required: SQL that splits into several is refused at the
+    /// connection layer, so a direct caller cannot smuggle in a second one. Not recorded in the
+    /// query history: it runs outside the console, only after the caller confirmed the exact
+    /// statement. `id` is one data source id; callers that expose this to agents must also require
+    /// one unqualified id and a source that is not plugin-owned.
+    pub async fn execute_read_only_query(
+        &self,
+        id: &str,
+        statement: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        // Refuse a driver without a read-only session before opening (and connecting) its pool.
+        let source = self.source(id)?;
+        if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
+            return Err(conn::read_only_unsupported(source.driver));
+        }
+        self.pool(id).await?.execute_read_only(statement, max_rows, cancel).await
+    }
+
     /// Refuses transaction control anywhere in a guarded console script before running its first statement.
     pub async fn validate_script(&self, id: &str, statements: &[split::SqlStatement]) -> IdeResult<()> {
         self.validate_console_script(id, statements, None).await

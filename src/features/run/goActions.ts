@@ -1,7 +1,12 @@
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import type { RunConfig } from "@/platform/ipc";
-import { registerMenuGroup, maybeEditorService, type MenuGroupContext } from "@/workbench/contributions";
+import {
+  registerMenuGroup,
+  maybeEditorService,
+  type ContextMenuId,
+  type MenuGroupContext,
+} from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { goGenerateConfig, goGenerateMenu } from "./goGenerate";
 import { invalidateGoModules, loadGoModules } from "./goModules";
@@ -10,7 +15,7 @@ import { loadConfigs, startRun, useRun } from "./store";
 export type GoModuleOperation = "tidy" | "download" | "sync" | "use";
 const ACTIONS = {
   tidy: { id: "go.mod.tidy", title: "Go Mod Tidy" },
-  download: { id: "go.mod.download", title: "Download Go Modules" },
+  download: { id: "go.mod.download", title: "Download Go Modules", icon: "project-go" },
   sync: { id: "go.work.sync", title: "Sync Go Workspace" },
   use: { id: "go.work.use", title: "Add Directory to Go Workspace…" },
 } as const;
@@ -34,10 +39,13 @@ export function goModuleCommand(operation: GoModuleOperation, path: string, dire
   };
 }
 
-export function goModuleMenu(ctx: MenuGroupContext) {
+/** In the project view, Download Go Modules is the shared install item (`run.installDependencies`). */
+export function goModuleMenu(ctx: MenuGroupContext, menu?: ContextMenuId) {
   const path = ctx.paths.length === 1 ? ctx.paths[0]! : "";
   const operations: GoModuleOperation[] = path.endsWith("/go.mod")
-    ? ["tidy", "download"]
+    ? menu === "projectView"
+      ? ["tidy"]
+      : ["tidy", "download"]
     : path.endsWith("/go.work")
       ? ["sync", "use"]
       : [];
@@ -103,7 +111,7 @@ export function registerGoActions(): () => void {
   const menu = registerMenuGroup({
     id: "go.modules",
     menus: ["projectView", "editorTab", "editor"],
-    items: (_menu, ctx) => [...goModuleMenu(ctx), ...goGenerateMenu(ctx)],
+    items: (menu, ctx) => [...goModuleMenu(ctx, menu), ...goGenerateMenu(ctx)],
   });
   return () => {
     menu();

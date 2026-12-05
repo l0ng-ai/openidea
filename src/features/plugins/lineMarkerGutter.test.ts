@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { EditorDocContext } from "@/editor/api";
+import { viewShown, type EditorDocContext } from "@/editor/api";
 import type { LineMarkerInfo, PluginEvent } from "@/bindings";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
@@ -32,7 +32,8 @@ afterEach(() => {
   view?.destroy();
   view = undefined;
   vi.useRealTimers();
-  vi.clearAllMocks();
+  // Unconsumed `…Once` answers must not leak into the next test.
+  vi.resetAllMocks();
 });
 it("withdraws old interactive markers on reload and does not refresh on idle status changes", async () => {
   vi.useFakeTimers();
@@ -207,4 +208,93 @@ it("keeps a late plugin's marker that another plugin's answer for the same targe
   edit(view);
   await vi.advanceTimersByTimeAsync(450);
   expect(labels(view)).toEqual(["a"]);
+});
+
+// A recently used tab keeps its view, detached from the document, while hidden.
+async function shownEditor() {
+  mock.markers.mockResolvedValue(answer([marker("test", "old")]));
+  const created = new EditorView({
+    parent: document.body,
+    state: EditorState.create({
+      doc: "select",
+      extensions: [iconAreaExtension, pluginLineMarkerGutter({ doc: 1 } as EditorDocContext)],
+    }),
+  });
+  await vi.advanceTimersByTimeAsync(450);
+  expect(labels(created)).toEqual(["old"]);
+  return created;
+}
+async function showAgain(view: EditorView) {
+  document.body.append(view.dom);
+  view.dispatch({ effects: viewShown.of(null) });
+  await vi.advanceTimersByTimeAsync(450);
+}
+
+it("drops markers withdrawn while the tab was hidden when it is shown again", async () => {
+  vi.useFakeTimers();
+  view = await shownEditor();
+  view.dom.remove();
+  mock.markers.mockResolvedValue(answer([]));
+  mock.event!({ type: "documentIndexesChanged" });
+  await vi.advanceTimersByTimeAsync(450);
+  await showAgain(view);
+  expect(labels(view)).toEqual([]);
+});
+
+it("asks again when shown after its document changed while hidden", async () => {
+  vi.useFakeTimers();
+  view = await shownEditor();
+  view.dom.remove();
+  mock.markers.mockResolvedValue(answer([marker("test", "new")]));
+  view.dispatch({ changes: { from: 0, insert: "x" } });
+  await vi.advanceTimersByTimeAsync(450);
+  await showAgain(view);
+  expect(labels(view)).toEqual(["new"]);
+});
+
+it("asks again when shown if the tab was hidden while an answer was in flight", async () => {
+  vi.useFakeTimers();
+  view = await shownEditor();
+  let reply!: (value: unknown) => void;
+  mock.markers.mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  mock.event!({ type: "documentIndexesChanged" });
+  await vi.advanceTimersByTimeAsync(450);
+  view.dom.remove();
+  reply(answer([marker("test", "dropped")]));
+  await vi.advanceTimersByTimeAsync(0);
+  mock.markers.mockResolvedValue(answer([marker("test", "new")]));
+  await showAgain(view);
+  expect(labels(view)).toEqual(["new"]);
+});
+
+it("keeps asking on show until a request made on showing succeeds", async () => {
+  vi.useFakeTimers();
+  view = await shownEditor();
+  view.dom.remove();
+  mock.event!({ type: "documentIndexesChanged" });
+  await vi.advanceTimersByTimeAsync(450);
+  mock.markers.mockResolvedValueOnce({ status: "error", error: { kind: "Internal", message: "busy" } });
+  await showAgain(view);
+  expect(labels(view)).toEqual(["old"]);
+  view.dom.remove();
+  mock.markers.mockResolvedValue(answer([marker("test", "new")]));
+  await showAgain(view);
+  expect(labels(view)).toEqual(["new"]);
+});
+
+it("does not show an older answer over a newer one asked while the tab was hidden", async () => {
+  vi.useFakeTimers();
+  view = await shownEditor();
+  let older!: (value: unknown) => void;
+  mock.markers.mockReturnValueOnce(new Promise((resolve) => (older = resolve)));
+  mock.event!({ type: "documentIndexesChanged" });
+  await vi.advanceTimersByTimeAsync(450);
+  view.dom.remove();
+  mock.markers.mockResolvedValue(answer([]));
+  mock.event!({ type: "documentIndexesChanged" });
+  await vi.advanceTimersByTimeAsync(450);
+  await showAgain(view);
+  older(answer([marker("test", "stale")]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(labels(view)).toEqual([]);
 });

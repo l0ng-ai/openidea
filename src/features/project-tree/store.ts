@@ -434,6 +434,25 @@ export function selectModel(s: ProjectTreeState): TreeModel {
 
 export const currentModel = () => selectModel(get());
 
+/**
+ * Expanded folders (absolute paths), group nodes and files showing members left out. With
+ * `before`, only the folders expanded since then, plus the expanded folders inside them, which
+ * show again.
+ */
+export function expandedFolderPaths(state: ProjectTreeState, before?: ReadonlySet<string>): string[] {
+  const model = selectModel(state);
+  const folder = (key: string) => {
+    const node = model.byKey.get(key);
+    return node?.dir && !node.group ? node.path : null;
+  };
+  const opened = [...state.expanded].filter((key) => !before?.has(key)).flatMap((key) => folder(key) ?? []);
+  if (!before) return [...new Set(opened)];
+  const inside = [...state.expanded]
+    .flatMap((key) => folder(key) ?? [])
+    .filter((path) => opened.some((top) => path.startsWith(`${top}/`)));
+  return [...new Set([...opened, ...inside])];
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle
 
