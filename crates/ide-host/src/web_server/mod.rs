@@ -77,7 +77,10 @@ pub struct WebCredentials {
 
 impl Default for WebCredentials {
     fn default() -> Self {
-        Self { username: "user".into(), password: "user".into() }
+        Self {
+            username: ide_core::settings::WebServerSettings::DEFAULT_USERNAME.into(),
+            password: ide_core::settings::WebServerSettings::DEFAULT_PASSWORD.into(),
+        }
     }
 }
 
@@ -485,8 +488,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 /// logins out until the window elapses. In-memory only, per process.
 #[derive(Default)]
 struct LoginAttempts {
-    window_start: Mutex<Option<Instant>>,
-    failures: Mutex<u32>,
+    inner: Mutex<(Option<Instant>, u32)>,
 }
 
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
@@ -494,23 +496,30 @@ const LOGIN_MAX_FAILURES: u32 = 5;
 
 impl LoginAttempts {
     fn locked(&self) -> bool {
-        let start = *self.window_start.lock();
-        if let Some(s) = start
-            && s.elapsed() < LOGIN_FAILURE_WINDOW
-            && *self.failures.lock() >= LOGIN_MAX_FAILURES
-        {
-            return true;
-        }
-        false
+        let (start, failures) = *self.inner.lock();
+        matches!((start, failures), (Some(s), f) if s.elapsed() < LOGIN_FAILURE_WINDOW && f >= LOGIN_MAX_FAILURES)
     }
 
     fn record_failure(&self) {
-        let mut start = self.window_start.lock();
-        if start.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
-            *start = Some(Instant::now());
-            *self.failures.lock() = 0;
+        let mut guard = self.inner.lock();
+        if guard.0.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
+            *guard = (Some(Instant::now()), 0);
         }
-        *self.failures.lock() += 1;
+        guard.1 += 1;
+    }
+
+    fn reset(&self) {
+        *self.inner.lock() = (None, 0);
+    }
+
+    fn retry_after_secs(&self) -> u64 {
+        let (start, failures) = *self.inner.lock();
+        match start {
+            Some(s) if failures >= LOGIN_MAX_FAILURES && s.elapsed() < LOGIN_FAILURE_WINDOW => {
+                LOGIN_FAILURE_WINDOW.as_secs().saturating_sub(s.elapsed().as_secs()).max(1)
+            }
+            _ => LOGIN_FAILURE_WINDOW.as_secs(),
+        }
     }
 }
 
@@ -580,13 +589,13 @@ fn check_auth(req: &Request<Incoming>, expected: Option<&str>) -> AuthStatus {
     AuthStatus::Unauthorized
 }
 
-fn is_https_request(req: &Request<Incoming>) -> bool {
-    if let Some(proto) = req.headers().get("x-forwarded-proto").and_then(|v| v.to_str().ok())
+fn is_https_request(headers: &hyper::HeaderMap) -> bool {
+    if let Some(proto) = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok())
         && proto.split(',').next().is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
     {
         return true;
     }
-    if let Some(fwd) = req.headers().get(header::FORWARDED).and_then(|v| v.to_str().ok())
+    if let Some(fwd) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok())
         && fwd.to_ascii_lowercase().contains("proto=https")
     {
         return true;
@@ -611,12 +620,12 @@ fn cookie_scope_path(raw_path: &str) -> String {
     out
 }
 
-/// 30-day sliding window: the session cookie is re-issued on activity, so a
-/// browser in use never has to sign in again.
+/// 30-day session lifetime: the cookie is minted at sign-in and the `?token=`
+/// redirect; it is not re-issued on ordinary navigation.
 const SESSION_MAX_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
 
-fn auth_cookie_header(req: &Request<Incoming>, raw_path: &str, token: &str) -> HeaderValue {
-    let secure = if is_https_request(req) { "; Secure" } else { "" };
+fn auth_cookie_header(headers: &hyper::HeaderMap, raw_path: &str, token: &str) -> HeaderValue {
+    let secure = if is_https_request(headers) { "; Secure" } else { "" };
     let path = cookie_scope_path(raw_path);
     HeaderValue::from_str(&format!(
         "{AUTH_COOKIE_NAME}={token}; Path={path}; Max-Age={SESSION_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax{secure}"
@@ -723,16 +732,8 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     let head_only = req.method() == Method::HEAD;
     let gzip = accepts_gzip(&req);
 
-    // Resolve static assets inside `web_dir` (supporting reverse-proxy subpaths even when rewrite=false).
-    if let Some((file_path, rel_path)) = resolve_static_asset(&state.web_dir, &effective_path) {
-        if rel_path != "index.html" {
-            return serve_static_file(&file_path, &rel_path, head_only, gzip).await;
-        }
-    } else if looks_like_asset_path(&effective_path) {
-        return text_response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found");
-    }
-
-    // Entry HTML page: enforce auth if configured.
+    // Static assets and the entry page share the same auth gate: without it the
+    // whole dist stays downloadable with zero credentials.
     match check_auth(&req, state.auth_token.as_deref()) {
         AuthStatus::Unauthorized => return login_page_response(),
         AuthStatus::QueryTokenValid => {
@@ -743,13 +744,22 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
                 return Response::builder()
                     .status(StatusCode::FOUND)
                     .header(header::LOCATION, target)
-                    .header(header::SET_COOKIE, auth_cookie_header(&req, &raw_path, token))
+                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &raw_path, token))
                     .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                     .body(Full::new(Bytes::new()))
                     .unwrap();
             }
         }
         AuthStatus::Authorized => {}
+    }
+
+    // Resolve static assets inside `web_dir` (supporting reverse-proxy subpaths even when rewrite=false).
+    if let Some((file_path, rel_path)) = resolve_static_asset(&state.web_dir, &effective_path) {
+        if rel_path != "index.html" {
+            return serve_static_file(&file_path, &rel_path, head_only, gzip).await;
+        }
+    } else if looks_like_asset_path(&effective_path) {
+        return text_response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found");
     }
 
     // Ensure a trailing slash on subpath entry URLs so relative `./boot.js`, `./assets/...`,
@@ -773,18 +783,32 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
     let Some(expected) = state.auth_token.as_deref() else {
         return text_response(StatusCode::OK, "application/json", r#"{"ok":true}"#);
     };
-    if state.login_attempts.locked() {
-        return text_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "application/json",
-            r#"{"error":"too many attempts, try again shortly"}"#,
-        );
+    let (parts, body_stream) = req.into_parts();
+    const MAX_AUTH_BODY_BYTES: u64 = 64 * 1024;
+    if let Some(len) =
+        parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok())
+        && len > MAX_AUTH_BODY_BYTES
+    {
+        return text_response(StatusCode::PAYLOAD_TOO_LARGE, "application/json", r#"{"error":"body too large"}"#);
     }
-    let cookie_hdr = auth_cookie_header(&req, raw_path, expected);
-    let body = match req.into_body().collect().await {
+    // Drain the body first so an early reply cannot desync a keep-alive connection.
+    let body = match http_body_util::Limited::new(body_stream, MAX_AUTH_BODY_BYTES as usize).collect().await {
         Ok(b) => b.to_bytes(),
-        Err(_) => return text_response(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "Bad Request"),
+        Err(_) => {
+            return text_response(StatusCode::PAYLOAD_TOO_LARGE, "application/json", r#"{"error":"body too large"}"#);
+        }
     };
+    if state.login_attempts.locked() {
+        let retry_after = state.login_attempts.retry_after_secs();
+        return Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::RETRY_AFTER, retry_after.to_string())
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Full::new(Bytes::from_static(br#"{"error":"too many attempts, try again shortly"}"#)))
+            .unwrap();
+    }
+    let cookie_hdr = auth_cookie_header(&parts.headers, raw_path, expected);
     let json = serde_json::from_slice::<Value>(&body).ok();
     let form_text = if json.is_none() { std::str::from_utf8(&body).ok().map(str::to_owned) } else { None };
     let token = json
@@ -810,6 +834,7 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
         state.login_attempts.record_failure();
         return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"invalid credentials"}"#);
     }
+    state.login_attempts.reset();
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
@@ -1695,6 +1720,122 @@ mod tests {
         }
         let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
         assert_eq!(status, 429);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn throttle_lockout_includes_retry_after_and_success_resets_counter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(web_dir.join("assets")).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+        std::fs::write(web_dir.join("assets").join("app.js"), "window.__APP=1;").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: WebCredentials::default(),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // Fewer failures than the lockout, then a successful login clears the counter:
+        // one more failure right after stays at 401 instead of locking the user out.
+        for _ in 0..(LOGIN_MAX_FAILURES - 1) {
+            let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+            assert_eq!(status, 401);
+        }
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 200);
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+        assert_eq!(status, 401);
+
+        // Lock out from a clean slate and check the Retry-After header.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 200);
+        for _ in 0..LOGIN_MAX_FAILURES {
+            let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+            assert_eq!(status, 401);
+        }
+        let (status, headers, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+        assert_eq!(status, 429);
+        let retry_after = headers.get("retry-after").expect("Retry-After on 429");
+        assert!(retry_after.parse::<u64>().is_ok_and(|v| (1..=60).contains(&v)), "retry-after={retry_after}");
+
+        // Static assets are gated by the same auth as the entry page.
+        let (status, _, _) = http_get(server.addr, "/assets/app.js", &[]).await;
+        assert_eq!(status, 401);
+        let (status, _, _) =
+            http_get(server.addr, "/assets/app.js", &[("Cookie", "openidea_token=server-token")]).await;
+        assert_eq!(status, 200);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn auth_body_size_is_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: WebCredentials::default(),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // Oversized Content-Length is rejected before the body is read; the server
+        // closes early, so tolerate a connection reset while draining.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let big = format!("{}{}", "{\"username\":\"user\",\"password\":\"", "x".repeat(100 * 1024));
+        let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+        let req = format!(
+            "POST /api/auth HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            server.addr,
+            big.len(),
+            big
+        );
+        let _ = stream.write_all(req.as_bytes()).await;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stream.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.starts_with(b"HTTP/1.1 413") {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                Err(e) => panic!("read failed: {e}"),
+            }
+        }
+        let head = String::from_utf8_lossy(&buf);
+        let status: u16 = head.split_whitespace().nth(1).expect("status line").parse().unwrap();
+        assert_eq!(status, 413, "head={head}");
 
         server.shutdown().await;
     }

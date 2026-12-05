@@ -1,4 +1,4 @@
-//! Settings › Web Server: credentials and options for `openidea-server --web`.
+//! Settings › Web Server: credentials and bind options for `openidea-server --web`.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -13,17 +13,31 @@ pub struct WebServerSettings {
     /// Fixed access token accepted in addition to sign-in (`?token=` links,
     /// Bearer header). Empty means the login form is the only way in.
     pub token: String,
+    /// Listen port used when neither `--port`/`OPENIDEA_PORT` nor a CLI flag is given.
+    pub port: Option<u16>,
+    /// Bind address used when neither `--host`/`OPENIDEA_HOST` nor a CLI flag is given.
+    pub host: Option<String>,
 }
 
 impl Default for WebServerSettings {
     fn default() -> Self {
-        Self { username: Self::DEFAULT_USERNAME.into(), password: Self::DEFAULT_PASSWORD.into(), token: String::new() }
+        Self {
+            username: Self::DEFAULT_USERNAME.into(),
+            password: Self::DEFAULT_PASSWORD.into(),
+            token: String::new(),
+            port: None,
+            host: None,
+        }
     }
 }
 
 impl WebServerSettings {
     pub const DEFAULT_USERNAME: &'static str = "user";
     pub const DEFAULT_PASSWORD: &'static str = "user";
+    /// The `--web` server's built-in listen port (when nothing configured one).
+    pub const DEFAULT_PORT: u16 = 8080;
+    /// The `--web` server's built-in bind address (loopback only by default).
+    pub const DEFAULT_HOST: &'static str = "127.0.0.1";
 
     pub fn username_or_default(&self) -> &str {
         if self.username.is_empty() { Self::DEFAULT_USERNAME } else { &self.username }
@@ -31,5 +45,13 @@ impl WebServerSettings {
 
     pub fn password_or_default(&self) -> &str {
         if self.password.is_empty() { Self::DEFAULT_PASSWORD } else { &self.password }
+    }
+
+    pub fn port_or_default(&self) -> u16 {
+        self.port.unwrap_or(Self::DEFAULT_PORT)
+    }
+
+    pub fn host_or_default(&self) -> &str {
+        self.host.as_deref().unwrap_or(Self::DEFAULT_HOST)
     }
 }
