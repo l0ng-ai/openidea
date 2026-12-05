@@ -491,6 +491,7 @@ lsp_resolve_command                          trusted            project_host bin
 lsp_resolve_completion                       trusted            project_host bindings async
 lsp_restart                                  trusted            project_host bindings async
 lsp_restart_named                            trusted            desktop      bindings async
+lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted            project_host bindings async
 lsp_servers                                  always             project_host bindings sync
 lsp_signature_help                           trusted            project_host bindings async
