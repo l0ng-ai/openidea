@@ -1242,6 +1242,13 @@ export class EditorController implements SlotHost {
     return { path: slot.model.path, ...loc, ...(paneId ? { paneId } : {}) };
   }
 
+  /** Records a click position in `slot` without moving its caret or focus (Markdown preview cross-file links). */
+  recordClickedLine(slot: EditorSlot, line: number) {
+    if (this.navSuppress > 0 || slot.disposed) return;
+    const paneId = this.locateTab(slot.tabId)?.paneId;
+    this.nav.update({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
+  }
+
   /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
   private recordNav(slot: EditorSlot, navigation = false, preferCaret = false) {
     if (this.navSuppress > 0 || slot.disposed) return;

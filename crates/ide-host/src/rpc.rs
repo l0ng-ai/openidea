@@ -377,6 +377,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::WorkspaceEditApplied { .. }
         | IdeEvent::DocLanguage { .. }
         | IdeEvent::DocEncoding { .. }
+        | IdeEvent::DocReadOnly { .. }
         | IdeEvent::Diagnostics { .. }
         | IdeEvent::Task { .. }
         | IdeEvent::IndexState { .. }

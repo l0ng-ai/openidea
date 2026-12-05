@@ -3,6 +3,7 @@
 use crate::Repo;
 use gix::bstr::{BStr, ByteSlice};
 use ide_core::{IdeError, IdeResult};
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -259,6 +260,40 @@ impl Repo {
         Ok(self.index_spelling(self.given_rel_path(path)?))
     }
 
+    /// Where HEAD has the file at `rel` when it lacks `rel`: the source of a staged rename, as
+    /// status reports it in `renamed_from`. Only a path that the index has and HEAD lacks pays for
+    /// comparing HEAD's tree with the index; a failure there counts as no rename.
+    pub(crate) fn committed_path(&self, rel: &str) -> Option<String> {
+        let lookup = || -> IdeResult<Option<String>> {
+            let repo = self.gix()?;
+            let index = repo.index_or_empty().map_err(gx)?;
+            if rel.is_empty() || index.entry_by_path(rel.as_bytes().as_bstr()).is_none() {
+                return Ok(None);
+            }
+            let Some(tree) = tree_of(&repo, "HEAD")? else { return Ok(None) };
+            if tree.lookup_entry_by_path(Path::new(rel)).map_err(gx)?.is_some() {
+                return Ok(None);
+            }
+            let mut source = None;
+            repo.tree_index_status(&tree.id, &index, None, crate::status::staged_renames(), |change, _, _| {
+                use gix::diff::index::ChangeRef;
+                if let ChangeRef::Rewrite { source_location, location, copy: false, .. } = change
+                    && location.as_ref() == rel.as_bytes()
+                {
+                    source = Some(to_string(source_location.as_ref()));
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(gx)?;
+            Ok(source)
+        };
+        lookup().unwrap_or_else(|e| {
+            tracing::debug!("no committed name for {rel}: {}", e.message);
+            None
+        })
+    }
+
     /// The blob of `path` at `rev`. A revision may spell a file differently from the index (a
     /// case-only rename staged or made since it): the spelling given wins when the revision has
     /// it, the index's spelling is the fallback.
@@ -326,7 +361,7 @@ impl Repo {
         }))
     }
 
-    /// `path` relative to the worktree, spelled as given.
+    /// `path` relative to the worktree, spelled as given but for Unicode composition ([`Self::git_spelling`]).
     pub(crate) fn given_rel_path(&self, path: &Path) -> IdeResult<String> {
         let rel = if path.is_absolute() {
             self.strip_root(path)
@@ -347,7 +382,21 @@ impl Repo {
                 _ => return Err(IdeError::invalid(format!("invalid path {}", path.display()))),
             }
         }
-        Ok(parts.join("/"))
+        let rel = parts.join("/");
+        Ok(match self.git_spelling(Path::new(&rel)) {
+            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
+            Cow::Borrowed(_) => rel,
+        })
+    }
+
+    /// `rel` with its names precomposed (NFC) where Git precomposes them ([`precomposes_unicode`]):
+    /// Finder and the other macOS file APIs write names decomposed, and Git stores and matches the
+    /// composed form.
+    pub(crate) fn git_spelling<'a>(&self, rel: &'a Path) -> Cow<'a, Path> {
+        match gix::utils::str::precompose_path(rel.into()) {
+            Cow::Owned(composed) if self.gix().is_ok_and(|repo| precomposes_unicode(&repo)) => Cow::Owned(composed),
+            _ => Cow::Borrowed(rel),
+        }
     }
 
     /// `rel` as the index spells it. On a case-insensitive worktree (`core.ignoreCase`) the
@@ -407,6 +456,12 @@ impl Repo {
 /// Whether the worktree's file system ignores case, as `git init`/`clone` recorded it.
 pub(crate) fn ignores_case(repo: &gix::Repository) -> bool {
     repo.config_snapshot().boolean("core.ignoreCase").unwrap_or(false)
+}
+
+/// Whether Git precomposes the names it reads from the disk and is given (`core.precomposeUnicode`,
+/// which `git init`/`clone` turn on for macOS file systems; other platforms' Git ignores it).
+pub(crate) fn precomposes_unicode(repo: &gix::Repository) -> bool {
+    cfg!(target_os = "macos") && repo.config_snapshot().boolean("core.precomposeUnicode").unwrap_or(false)
 }
 
 /// The index's spelling of the file or directory `rel` when it differs only in ASCII case
@@ -656,6 +711,22 @@ pub(crate) fn is_ignored(repo: &gix::Repository, rel: &str) -> IdeResult<bool> {
 
 pub(crate) fn to_string(b: &BStr) -> String {
     b.to_str_lossy().into_owned()
+}
+
+/// The encoding `commit`'s `encoding` header names (`i18n.commitEncoding` when it was made), when
+/// it is one other than UTF-8 that the IDE can decode.
+pub(crate) fn commit_encoding(commit: &gix::Commit<'_>) -> Option<&'static encoding_rs::Encoding> {
+    let label = commit.decode().ok()?.encoding?;
+    encoding_rs::Encoding::for_label(label.trim()).filter(|encoding| *encoding != encoding_rs::UTF_8)
+}
+
+/// Text of a commit (its message or a name in it) decoded from `encoding`, as `git log
+/// --encoding=UTF-8` shows it.
+pub(crate) fn commit_text(text: &BStr, encoding: Option<&'static encoding_rs::Encoding>) -> String {
+    match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling(text).0.into_owned(),
+        None => to_string(text),
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -7823,6 +7823,73 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
     assert_eq!(created, vec![new_file]);
 }
 
+/// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,
+/// Number.MAX_VALUE)` as its end, a float far past `u32` on the wire.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_formatting_answer_past_the_u32_range_is_kept() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, _) = h.open("probe.mk", "if true; then\n      echo hi\nfi\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let end = json!({ "line": f64::MAX, "character": f64::MAX });
+    s.respond(
+        "textDocument/formatting",
+        json!([{ "range": { "start": { "line": 0, "character": 0 }, "end": end }, "newText": "if true; then\n  echo hi\nfi\n" }]),
+    );
+    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+    let edits = h.mgr.format(doc, None, options).await.unwrap();
+    // Applying it clamps the end to the document's.
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].range, rng(0, 0, u32::MAX, u32::MAX));
+    assert_eq!(edits[0].new_text, "if true; then\n  echo hi\nfi\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_to_apply_with_positions_past_the_u32_range_is_kept() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_, path) = h.open("probe.mk", "x\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let received = applied.clone();
+    h.mgr.set_apply_edit_hook(Box::new(move |edit| {
+        received.lock().push(edit);
+        true
+    }));
+    let range = json!({ "start": { "line": -1, "character": 2.5 }, "end": { "line": f64::MAX, "character": 1e10 } });
+    let edit = json!({ "changes": { uri_of(&path): [{ "range": range, "newText": "" }] } });
+    let reply: Result<Value, _> = s.peer().request("workspace/applyEdit", json!({ "edit": edit }), None).await;
+    assert_eq!(reply.unwrap(), json!({ "applied": true }));
+    let applied = applied.lock();
+    let FileEdit::Edit { edits, .. } = &applied[0].files[0] else { panic!("{:?}", applied[0]) };
+    assert_eq!(edits[0].range, rng(0, 2, u32::MAX, u32::MAX));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diagnostic_past_the_u32_range_is_kept() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_, path) = h.open("a.mk", "x\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": f64::MAX, "character": f64::MAX } });
+    let diagnostic = json!({ "range": range, "message": "whole file" });
+    s.peer()
+        .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&path), "diagnostics": [diagnostic] }))
+        .unwrap();
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { .. }))).await;
+    let items = h
+        .events
+        .lock()
+        .iter()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { items, .. } => Some(items.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].range, rng(0, 0, u32::MAX, u32::MAX));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn interactive_capability_is_scoped_to_gopls() {
     let h = harness(&[("mock", incremental_caps())]);
