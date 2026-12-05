@@ -204,9 +204,12 @@ impl FtpFs {
 
     /// Entries of `dir`, folders first, then by name; symlinks to folders count as folders.
     pub async fn list(&self, dir: &str) -> IdeResult<Vec<RemoteEntry>> {
+        // Some servers (bunny.net Storage) list a folder only when its path ends with `/`.
+        let target = if dir.ends_with('/') { dir.to_owned() } else { format!("{dir}/") };
         let lines = {
             let mut ftp = self.ftp.lock().await;
-            if self.mlsd { ftp.mlsd(Some(dir)).await } else { ftp.list(Some(dir)).await }.map_err(|e| err(dir, e))?
+            if self.mlsd { ftp.mlsd(Some(&target)).await } else { ftp.list(Some(&target)).await }
+                .map_err(|e| err(dir, e))?
         };
         let mut out = Vec::new();
         for line in lines {
@@ -407,7 +410,7 @@ mod tests {
     }
 
     /// A server that locks the user into `/zone/` but shows its real path (bunny.net Storage):
-    /// it refuses `LIST /`, and answers `LIST /locked` with `550`.
+    /// it refuses `LIST /` and folder paths without a trailing `/`, and answers `LIST /locked/` with `550`.
     async fn locked_in_server() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncBufReadExt, BufReader};
         use tokio::net::TcpListener;
@@ -442,13 +445,13 @@ mod tests {
                     ("LIST", target) => {
                         let (mut conn, _) = data.take().unwrap().accept().await.unwrap();
                         match target {
-                            "/zone" | "/zone/" => {
+                            "/zone/" => {
                                 write.write_all(b"150 Opening Ascii mode data transfer for LIST\r\n").await.unwrap();
                                 conn.write_all(b"drwxr-xr-x 1 zone zone 0 Jan 01 00:00 data\r\n").await.unwrap();
                                 drop(conn);
                                 "226 Transfer complete\r\n".into()
                             }
-                            "/locked" => "550 Permission denied\r\n".into(),
+                            "/locked/" => "550 Permission denied\r\n".into(),
                             _ => "450 Requested file action not taken\r\n".into(),
                         }
                     }
