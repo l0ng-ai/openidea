@@ -2,6 +2,7 @@
 # name, trust class, placement in a remote window, in bindings.ts, how Tauri runs it.
 active_tasks                                 always             project_host bindings sync
 agent_accept_changes                         trusted            project_host bindings async
+agent_all_tasks                              always             project_host bindings sync
 agent_answer_question                        trusted            project_host bindings async
 agent_archive                                always             project_host bindings sync
 agent_automation_delete                      trusted            project_host bindings async
