@@ -5,7 +5,7 @@ import * as contributions from "@/workbench/contributions";
 import * as messages from "@/workbench/messages";
 import { answerAskpass, askpassAnswer, askpassTitle, dropAskpass, enqueueAskpass, useAskpass } from "./askpass";
 import { startPasswordMigrationNotice } from "./passwordMigration";
-import { type ConnectDeps, openSshTerminal, sessionItems, sshRemedy } from "./session";
+import { type ConnectDeps, openSshTerminal, sessionArg, sessionItems, sshRemedy } from "./session";
 
 it("offers recovery for legacy plaintext but never removes it without confirmation", async () => {
   vi.spyOn(ipc, "isTauri").mockReturnValue(true);
@@ -126,7 +126,7 @@ describe("Start SSH Session chooser", () => {
 
 describe("Start SSH Session connection", () => {
   const config: SshConfigValid = { ...DEFAULT_SSH_CONFIG, id: "box", host: "box", auth: "password", saveSecret: true };
-  const output = {} as Parameters<typeof openSshTerminal>[3];
+  const output = {} as Parameters<typeof openSshTerminal>[4];
   const deps = (errors: string[], patch: Partial<ConnectDeps> = {}): ConnectDeps => ({
     open: vi.fn(async () => {
       const error = errors.shift();
@@ -140,6 +140,14 @@ describe("Start SSH Session connection", () => {
     ...patch,
   });
 
+  it("reads a configuration id or an id with a remote folder from the action argument", () => {
+    expect(sessionArg("box")).toEqual({ id: "box", cwd: null });
+    expect(sessionArg({ id: "box", cwd: "/srv/app" })).toEqual({ id: "box", cwd: "/srv/app" });
+    expect(sessionArg({ id: "box", cwd: "" })).toEqual({ id: "box", cwd: null });
+    expect(sessionArg(undefined)).toEqual({ id: null, cwd: null });
+    expect(sessionArg({ cwd: "/srv" })).toEqual({ id: null, cwd: "/srv" });
+  });
+
   it("classifies what a failed connection needs", () => {
     expect(sshRemedy("Unknown SSH host key for box:22 (SHA256:x)", "password")).toBe("trustHost");
     expect(sshRemedy("SSH password required for dev@box", "password")).toBe("secret");
@@ -151,14 +159,21 @@ describe("Start SSH Session connection", () => {
 
   it("opens with the saved credentials without asking", async () => {
     const d = deps([]);
-    expect(await openSshTerminal(config, 80, 24, output, d)).toMatchObject({ id: 7 });
-    expect(d.open).toHaveBeenCalledWith("box", 80, 24, output);
+    expect(await openSshTerminal(config, null, 80, 24, output, d)).toMatchObject({ id: 7 });
+    expect(d.open).toHaveBeenCalledWith("box", null, 80, 24, output);
     expect(d.askSecret).not.toHaveBeenCalled();
+  });
+
+  it("opens in the requested remote folder on every attempt", async () => {
+    const d = deps(["SSH password required for dev@box"]);
+    await openSshTerminal(config, "/srv/app", 80, 24, output, d);
+    expect(d.open).toHaveBeenNthCalledWith(1, "box", "/srv/app", 80, 24, output);
+    expect(d.open).toHaveBeenNthCalledWith(2, "box", "/srv/app", 80, 24, output);
   });
 
   it("trusts a new host key and asks for a missing password, then connects", async () => {
     const d = deps(["Unknown SSH host key for box:22 (SHA256:x)", "SSH password required for dev@box"]);
-    await openSshTerminal(config, 80, 24, output, d);
+    await openSshTerminal(config, null, 80, 24, output, d);
     expect(d.trustHost).toHaveBeenCalledWith("box");
     expect(d.setSecret).toHaveBeenCalledWith("box", "pw", true);
     expect(d.open).toHaveBeenCalledTimes(3);
@@ -166,11 +181,11 @@ describe("Start SSH Session connection", () => {
 
   it("stops when a prompt is declined or the error has no remedy", async () => {
     const declined = deps(["SSH password required for dev@box"], { askSecret: vi.fn(async () => null) });
-    await expect(openSshTerminal(config, 80, 24, output, declined)).rejects.toThrow("SSH password required");
+    await expect(openSshTerminal(config, null, 80, 24, output, declined)).rejects.toThrow("SSH password required");
     expect(declined.setSecret).not.toHaveBeenCalled();
     const refused = deps(["connection refused"]);
-    await expect(openSshTerminal(config, 80, 24, output, refused)).rejects.toThrow("connection refused");
+    await expect(openSshTerminal(config, null, 80, 24, output, refused)).rejects.toThrow("connection refused");
     const changed = deps(["Unknown SSH host key a", "Unknown SSH host key b"]);
-    await expect(openSshTerminal(config, 80, 24, output, changed)).rejects.toThrow("Unknown SSH host key b");
+    await expect(openSshTerminal(config, null, 80, 24, output, changed)).rejects.toThrow("Unknown SSH host key b");
   });
 });

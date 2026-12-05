@@ -83,6 +83,24 @@ test("keeps the conversation position on double-click", async ({ page }) => {
   await expect.poll(() => stream.evaluate((el, top) => Math.abs(el.scrollTop - top), before)).toBeLessThanOrEqual(1);
 });
 
+test("returns to the reply when scrolling down after the conversation viewport grows", async ({ page }) => {
+  const stream = await openHistory(page);
+  const bottomGap = () =>
+    stream.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom);
+  // A macOS trackpad can also scroll past this boundary during a fling.
+  await expect(stream).toHaveCSS("overscroll-behavior-y", "none");
+  const initialGap = await bottomGap();
+  await stream.hover();
+  await page.mouse.wheel(0, -8);
+  await expect.poll(bottomGap).toBeLessThan(initialGap - 5);
+
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ ...size, height: size.height + 40 });
+  await expect.poll(bottomGap).toBeGreaterThan(initialGap + 25);
+  await page.mouse.wheel(0, 80);
+  await expect.poll(async () => Math.abs((await bottomGap()) - initialGap)).toBeLessThanOrEqual(1);
+});
+
 for (const placement of ["editor", "toolWindow"] as const) {
   test(`lets small upward wheel steps leave the end while replies stream in the ${placement}`, async ({ page }) => {
     // Streams into an 80-turn conversation for several seconds: close to 30 s on CI runners.

@@ -23,6 +23,9 @@
   position: relative;
   overflow: hidden;
 }
+.output :global(.cm-scroller) {
+  overscroll-behavior-y: none;
+}
 .log {
   flex: 1;
   min-height: 0;

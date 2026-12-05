@@ -74,6 +74,11 @@ body {
   cursor: default;
 }
 
+/* Output panes follow their last line. Keep macOS elastic offsets out of that position. */
+[role="log"] {
+  overscroll-behavior-y: none;
+}
+
 [data-scrollbar-drag-surface] {
   position: fixed;
   inset: 0;
