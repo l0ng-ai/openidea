@@ -440,6 +440,9 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths watched with [`crate::host::watch_paths`] changed (`Event::WatchedFilesChanged`, API 1.18).
     WatchedFilesChanged,
+    /// Project tree directories newly expanded (`Event::Other` `"project-tree-expanded"`,
+    /// JSON array of absolute directory paths).
+    ProjectTreeExpanded,
 }
 
 impl EventKind {
@@ -467,6 +470,7 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::Scheduled => "scheduled",
         }
     }

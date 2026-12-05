@@ -77,6 +77,7 @@ import {
   type ProjectViewRootContribution,
 } from "@/workbench/contributions";
 import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, type PackageKind } from "./paths";
+import { notifyProjectTreeExpanded } from "@/features/plugins/projectTreeExpanded";
 
 export interface ViewOptions extends TreeOptions {
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
@@ -823,7 +824,7 @@ export function autoExpand(model: TreeModel) {
     autoExpanded.add(key);
     if (!s.expanded.has(key)) (next ??= new Set(s.expanded)).add(key);
   }
-  if (next) set({ expanded: next });
+  if (next) setExpanded(next);
 }
 
 export function setOpenFiles(paths: readonly string[]) {
@@ -856,9 +857,19 @@ export function setChangedFiles(paths: readonly string[]) {
 }
 
 export function setExpanded(expanded: ReadonlySet<string>) {
+  const prev = get().expanded;
+  const model = currentModel();
+  const newly: string[] = [];
+  for (const key of expanded) {
+    if (prev.has(key)) continue;
+    const node = model.byKey.get(key);
+    if (!node || !node.dir || node.group) continue;
+    newly.push(node.path);
+  }
   cancelExpansion();
   set({ expanded });
   persistExpanded();
+  if (newly.length) notifyProjectTreeExpanded(newly);
 }
 
 export function showIndividualFolders(node: ProjectNode) {

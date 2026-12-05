@@ -187,6 +187,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "problems-changed",
     "project-closed",
     "watched-files-changed",
+    "project-tree-expanded",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -705,6 +706,10 @@ mod tests {
         );
         assert!(ActivationEvent::parse("on-event:document-changed").is_ok());
         assert!(ActivationEvent::parse("on-event:websocket-ready").is_ok());
+        assert_eq!(
+            ActivationEvent::parse("on-event:project-tree-expanded"),
+            Ok(ActivationEvent::Event("project-tree-expanded".into()))
+        );
         let err = ActivationEvent::parse("on-event:keystroke").unwrap_err();
         assert!(err.contains("unknown event kind") && err.contains("action-performed"), "{err}");
         assert!(ActivationEvent::parse("on-event:scheduled").is_err(), "declared with on-schedule");

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onProjectTreeExpanded } from "@/features/plugins/projectTreeExpanded";
 import { MemoryFs, setProjectFsForTests } from "./fs";
 import { visibleInfo } from "./model";
 import {
@@ -45,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onProjectTreeExpanded(null);
   setProjectFsForTests(null);
   initProjectTree(null);
 });
@@ -105,6 +107,22 @@ describe("lazy loading", () => {
     setExpanded(new Set([ROOT, "/p/gone"]));
     await loadDir("/p/gone");
     expect(useProjectTree.getState().expanded.has("/p/gone")).toBe(false);
+  });
+
+  it("notifies newly expanded directory paths for plugins", async () => {
+    await loadDir(ROOT);
+    // Root may already be expanded by reveal/init; start from a known set.
+    setExpanded(new Set([ROOT]));
+    const seen: string[][] = [];
+    onProjectTreeExpanded((paths) => seen.push([...paths]));
+    setExpanded(new Set([ROOT, "/p/docs"]));
+    expect(seen).toEqual([["/p/docs"]]);
+    setExpanded(new Set([ROOT, "/p/docs"]));
+    expect(seen).toHaveLength(1);
+    setExpanded(new Set([ROOT]));
+    expect(seen).toHaveLength(1);
+    setExpanded(new Set([ROOT, "/p/docs"]));
+    expect(seen).toEqual([["/p/docs"], ["/p/docs"]]);
   });
 });
 

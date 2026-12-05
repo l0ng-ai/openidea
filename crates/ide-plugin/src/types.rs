@@ -239,13 +239,15 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
     WatchedFilesChanged,
+    /// Project tree directories the user newly expanded: JSON absolute path array (`Event::Other`).
+    ProjectTreeExpanded,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -267,6 +269,7 @@ impl EventKind {
         Self::ProblemsChanged,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
+        Self::ProjectTreeExpanded,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -294,6 +297,7 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -489,6 +493,8 @@ pub enum WorkbenchEvent {
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
     /// `project` is the project the watch belongs to, `generation` is unset.
     WatchedFilesChanged(FilesChanged),
+    /// Project tree directories newly expanded; absolute directory paths.
+    ProjectTreeExpanded(Vec<String>),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -518,6 +524,7 @@ impl WorkbenchEvent {
             Self::ProblemsChanged => EventKind::ProblemsChanged,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
+            Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }

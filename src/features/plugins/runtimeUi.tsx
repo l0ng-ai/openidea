@@ -74,6 +74,7 @@ import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
 import { runPluginCommand, usePlugins } from "./store";
+import { onProjectTreeExpanded } from "./projectTreeExpanded";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -475,6 +476,12 @@ function post(event: WorkbenchEvent) {
   }
   postDue = due;
   postTimer = setTimeout(flush, delay);
+}
+
+/** Project tree folders the user just expanded (absolute directory paths). */
+function postProjectTreeExpanded(paths: readonly string[]) {
+  if (!wanted.has("project-tree-expanded") || !paths.length) return;
+  post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
@@ -966,6 +973,7 @@ function refreshOnProjectChange(): () => void {
 
 export function startRuntimeUi(): () => void {
   const stopParser = providePluginTestParser((config, chunk) => pluginsBackend().parseTestResults(config, chunk));
+  onProjectTreeExpanded(postProjectTreeExpanded);
   const disposers = [
     startRunTargets(),
     stopParser,
@@ -973,6 +981,7 @@ export function startRuntimeUi(): () => void {
     projectStatusItems(),
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
+    () => onProjectTreeExpanded(null),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

@@ -1281,6 +1281,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "project-closed".into(),
             data: serde_json::to_string(&p).expect("path serializes"),
         }),
+        WorkbenchEvent::ProjectTreeExpanded(paths) => wit_events::Event::Other(wit_types::Extension {
+            kind: "project-tree-expanded".into(),
+            data: serde_json::to_string(&paths).expect("paths serialize"),
+        }),
         WorkbenchEvent::Scheduled => wit_events::Event::Scheduled,
         WorkbenchEvent::Timer(id) => wit_events::Event::Other(wit_types::Extension {
             kind: "timer".into(),
