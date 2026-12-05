@@ -1,5 +1,5 @@
 /** Shared helpers: open the workbench with the injected sample project and fail on page errors. */
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
 export const PROJECT = "acme-api";
 
@@ -146,6 +146,19 @@ export async function stubSettingsWrites(page: Page) {
 }
 
 /** The commands the page has invoked so far under `stubDesktop`, by name. */
+/** The text of an editor-based field (`src/editor/TextField.tsx`), as a textarea's value: one line per row, placeholder left out. */
+export async function fieldText(field: Locator): Promise<string> {
+  return field.evaluate((el) =>
+    [...el.querySelectorAll(".cm-line")]
+      .map((line) => {
+        const copy = line.cloneNode(true) as Element;
+        for (const hint of copy.querySelectorAll(".cm-placeholder")) hint.remove();
+        return copy.textContent ?? "";
+      })
+      .join("\n"),
+  );
+}
+
 export async function ipcCalls(page: Page, cmd: string): Promise<Record<string, unknown>[]> {
   return page.evaluate((cmd) => window.__ipc.calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
 }

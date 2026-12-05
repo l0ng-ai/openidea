@@ -291,6 +291,28 @@ describe("Vim engine", () => {
     d();
   });
 
+  it.each(["nmap", "nnoremap", "map"])("runs an <Action> mapping made at the : prompt (%s)", async (cmd) => {
+    const d = registerAction({
+      id: "navigate.declaration",
+      title: "x",
+      run: () => void ran.push("navigate.declaration"),
+    });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands([]);
+    const before = view.state.doc.toString();
+    _handleEx(view, `${cmd} X <Action>(GotoDeclaration)`);
+    Vim.handleKey(cm as never, "X", "user");
+    await tick();
+    expect(ran).toEqual(["navigate.declaration"]);
+    // Before: the right-hand side was replayed as keys, typing into the document.
+    expect(view.state.doc.toString()).toBe(before);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
+  });
+
   it.each([
     ['let mapleader = " "', ["<Space>", "f", "f"]],
     ['let mapleader = ","', [",", "f", "f"]],

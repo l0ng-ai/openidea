@@ -75,6 +75,11 @@ The read/write usage filter assets (`actions/showReadAccess{,_dark}.svg` and
 [`e992ff4750b4c36afe2caadfa8b191a8f36fb7a2`](https://github.com/JetBrains/intellij-community/tree/e992ff4750b4c36afe2caadfa8b191a8f36fb7a2/platform/icons/src/expui/actions).
 Their original copyright headers and Apache-2.0 licensing are retained.
 
+The `actions/showImportStatements{,_dark}.svg` asset is copied unmodified from
+`platform/icons/src/expui/actions/` at intellij-community commit
+[`71290c3174`](https://github.com/JetBrains/intellij-community/tree/71290c3174/platform/icons/src).
+Its original copyright headers and Apache-2.0 licensing are retained.
+
 - [intellij-rust](https://github.com/intellij-rust/intellij-rust) (MIT):
   `src/main/resources/icons/expui/rustFile{,_dark}.svg` →
   `src/ui/expui/fileTypes/rust{,_dark}.svg`;
