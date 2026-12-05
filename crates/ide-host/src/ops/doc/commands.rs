@@ -8,6 +8,7 @@ use ide_text::LineEnding;
 use ide_workspace::settings::SettingsScope;
 use ide_workspace::{DocumentEncoding, DocumentInfo, DocumentLanguage, FileDefaults, HistoryEntry};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Opens a read-only virtual document (see `lsp_virtual_document`) as an
 /// editor buffer, so syntax features and language-server requests work in it.
@@ -154,7 +155,7 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
         let syntax = || project.syntax.outline(doc, &snap.language, snap.version, &snap.text);
         Ok(match lsp {
             // Server symbols carry no visibility, nor a kind for type aliases; borrow them from
-            // the syntax tree.
+            // the syntax tree. Read-only here, so the cached outline is never cloned.
             Some(mut items) => {
                 if !snap.large {
                     let syntax = syntax();
@@ -165,7 +166,12 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
                 items
             }
             None if snap.large && !matches!(snap.language.as_str(), "markdown" | "mdx") => Vec::new(),
-            None => syntax(),
+            // This command owns and returns its result, so it takes the cached
+            // outline out of the `Arc` here (free when the memo's write lost
+            // the race, which is the only way this `Arc` is sole-owned; a clone
+            // otherwise) rather than carry `Arc<Vec<OutlineItem>>` across the IPC
+            // boundary.
+            None => Arc::unwrap_or_clone(syntax()),
         })
     })
     .await
@@ -186,7 +192,9 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
         if snap.large {
             return Ok(Vec::new());
         }
-        let mut folds = project.syntax.folding(doc, &snap.language, snap.version, &snap.text);
+        // Owned and extended below, so taken out of the cache's `Arc` once here
+        // rather than carried across the IPC boundary.
+        let mut folds = Arc::unwrap_or_clone(project.syntax.folding(doc, &snap.language, snap.version, &snap.text));
         if let Some(plugins) = crate::plugins::editor_providers_for(crate::plugins::ProviderKind::Folding) {
             let d = ide_plugin::ProviderDocument {
                 path: project.documents.identity(doc)?.0,
