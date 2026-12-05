@@ -13053,6 +13053,11 @@ export type MavenProfile = {
 	/**  Owning project folder when displayed in a workspace. */
 	projectRoot?: string | null,
 	id: string,
+	/**
+	 *  On unless the Maven tool window turns it off: `activeByDefault` while no other profile of
+	 *  its POM is on, its `<activation>` holds, or `.mvn/maven.config`, Settings or `settings.xml`
+	 *  turn it on. Unticking such a profile passes `-P !id`.
+	 */
 	activeByDefault: boolean,
 };
 

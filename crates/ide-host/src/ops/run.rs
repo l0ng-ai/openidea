@@ -134,7 +134,12 @@ fn linked_build_dirs(
         dirs
     };
     let canonical = |dir: &Path| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let profiles = settings.languages.java.maven.profiles(&[]);
+    let activation = ide_build::maven::ProfileActivation::new(
+        root,
+        &settings.languages.java.maven,
+        &[],
+        super::build::maven_jdk_version(root, settings),
+    );
     let maven_builds = found("maven");
     let poms = settings.languages.java.maven.linked_projects.iter().filter_map(|pom| {
         let pom = root.join(pom.trim());
@@ -143,7 +148,7 @@ fn linked_build_dirs(
     let maven = poms.map(|dir| ide_core::project_roots::resolve(root, &dir)).filter(|dir| {
         let dir_canon = canonical(dir);
         !maven_builds.iter().any(|build| {
-            dir.starts_with(build) && ide_build::maven::reactor_member_dirs(build, &profiles).contains(&dir_canon)
+            dir.starts_with(build) && ide_build::maven::reactor_member_dirs(build, &activation).contains(&dir_canon)
         })
     });
     let models = gradle.unwrap_or_default();
