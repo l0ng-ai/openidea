@@ -708,12 +708,45 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const el = node instanceof Element ? node : null;
   if (el?.closest(".cm-editor")) return ctx;
   if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
-  return { ...ctx, editorTextFocus: false, diffEditorFocus: false, suspendEditorKeys: true };
+  return {
+    ...ctx,
+    editorTextFocus: false,
+    diffEditorFocus: false,
+    embeddedEditorFocus: false,
+    suspendEditorKeys: true,
+  };
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
   const ctx = getContext();
   return isActionEnabled(action, whenContextForKey(e, ctx)) && evaluateWhen(action.keyWhen, ctx);
+}
+
+/**
+ * Whether the keymap gives `e`'s keystroke to an action that runs while a file editor has focus,
+ * whatever has focus now. An editor outside the editor tabs never edits its text with CodeMirror's
+ * own command for such a key (`embeddedEditorKeys`).
+ */
+export function isEditorActionKey(e: KeyboardEvent): boolean {
+  if (isImeKey(e) || isAltGrTyping(e)) return false;
+  const stroke = strokeOf(e);
+  if (!stroke) return false;
+  const editor: ContextKeys = {
+    ...getContext(),
+    editorTextFocus: true,
+    editorFocus: true,
+    textEditorActive: true,
+    toolWindowFocus: false,
+    popupOpen: false,
+    diffEditorFocus: false,
+    embeddedEditorFocus: false,
+    suspendEditorKeys: false,
+  };
+  return effectiveBindings().some(([binding, id]) => {
+    if (binding !== stroke) return false;
+    const action = getAction(id);
+    return !!action && evaluateWhen(action.when, editor) && evaluateWhen(action.keyWhen, editor);
+  });
 }
 
 /** A character this key would have typed if the shortcut had not consumed it (⌥ on macOS, AltGr). */
