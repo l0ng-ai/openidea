@@ -458,6 +458,30 @@ export async function planJetBrainsImport(
   add("languages.java.maven.userSettings", maven.userSettings, tx("User settings file"));
   add("languages.java.maven.localRepository", maven.localRepository, tx("Local repository"));
 
+  // Gradle settings for new projects; values IDEA leaves at their defaults are not written.
+  const gradle = options(bundle.files["options/gradle.default.xml"], "GradleDefaultProjectSettings");
+  const gradleHome = gradle.get("gradleHome");
+  if (gradle.get("distributionType") === "LOCAL" && gradleHome) {
+    add("languages.java.gradle.distribution", "local", tx("Distribution"), tx("Local installation"));
+    add("languages.java.gradle.home", gradleHome, tx("Gradle home"));
+  }
+  const delegated = bool(gradle.get("delegatedBuild"));
+  if (delegated !== undefined)
+    add(
+      "languages.java.gradle.runUsing",
+      delegated ? "gradle" : "ide",
+      tx("Build and run using"),
+      delegated ? "Gradle" : "OpenIDEA",
+    );
+  // A JDK by name; `#USE_PROJECT_JDK`, `#JAVA_HOME` and the like are what each build resolves.
+  const gradleJvm = jdks.find((jdk) => jdk.name === gradle.get("gradleJvm"));
+  const gradleJvmHome = gradleJvm && (await jdkAt(gradleJvm.home));
+  if (gradleJvm && gradleJvmHome) add("languages.java.gradle.jvm", gradleJvmHome, tx("Gradle JVM"), gradleJvm.name);
+  const gradleUserHome = options(bundle.files["options/gradle.settings.xml"], "GradleSystemSettings").get(
+    "serviceDirectoryPath",
+  );
+  add("languages.java.gradle.userHome", gradleUserHome || undefined, tx("Gradle user home"));
+
   const templateFiles = Object.fromEntries(
     Object.entries(bundle.files).filter(([file]) => /^templates\/[^/]+\.xml$/.test(file)),
   );

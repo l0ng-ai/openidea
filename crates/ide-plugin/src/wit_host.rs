@@ -1824,7 +1824,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput)
+        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));

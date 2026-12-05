@@ -697,16 +697,12 @@ fn without_generated_helpers(locations: Vec<Location>) -> Vec<Location> {
 
 /// Gutter markers of plugin `line-markers` providers for an open document.
 #[command(trust = trusted)]
-pub async fn plugin_line_markers(
-    host: &Host,
-    window: &str,
-    doc: DocId,
-) -> IdeResult<Vec<crate::plugins::LineMarkerInfo>> {
+pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeResult<crate::plugins::LineMarkers> {
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::LineMarkers) else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
-    let markers = plugin_call(move || plugins.provide_line_markers(&d)).await.unwrap_or_default();
-    Ok(markers
+    let (markers, late) = plugin_call(move || plugins.provide_line_markers(&d)).await.unwrap_or_default();
+    let markers = markers
         .into_iter()
         .map(|(plugin_id, m)| crate::plugins::LineMarkerInfo {
             plugin_id,
@@ -715,7 +711,8 @@ pub async fn plugin_line_markers(
             tooltip: m.tooltip,
             target: m.target.map(|l| Location { path: l.path.into(), range: l.range, uri: None }),
         })
-        .collect())
+        .collect();
+    Ok(crate::plugins::LineMarkers { markers, late })
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's

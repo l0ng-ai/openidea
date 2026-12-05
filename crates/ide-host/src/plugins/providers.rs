@@ -399,6 +399,14 @@ impl PluginHost {
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        self.edit_calls_plugins_late(plugins, f).0
+    }
+    /// [`Self::edit_calls_plugins`], plus the ids of the plugins whose call was dropped as late.
+    fn edit_calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
         let queued: Vec<_> = plugins
             .into_iter()
@@ -413,13 +421,18 @@ impl PluginHost {
                 Some((plugin, actor, started, call))
             })
             .collect();
-        queued
+        let mut late = Vec::new();
+        let answers = queued
             .into_iter()
             .filter_map(|(plugin, actor, started, call)| {
                 let result = call.and_then(Pending::wait);
+                if matches!(result, Err(ActorError::SoftTimeout)) {
+                    late.push(plugin.id().to_owned());
+                }
                 self.finish_provider_call(&plugin, &actor, started, result).map(|r| (plugin, r))
             })
-            .collect()
+            .collect();
+        (answers, late)
     }
 
     fn edit_calls_cancellable<R: Send + 'static>(
@@ -663,14 +676,18 @@ impl PluginHost {
         })
     }
 
-    pub fn provide_line_markers(&self, doc: &ProviderDocument) -> Vec<(String, LineMarker)> {
+    /// The markers by plugin id, and the ids of the plugins too late to answer: they gave no
+    /// answer, not "no markers".
+    pub fn provide_line_markers(&self, doc: &ProviderDocument) -> (Vec<(String, LineMarker)>, Vec<String>) {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::LineMarkers, &doc.language, move |rt, timeout| {
-            rt.provide_line_markers(&d, timeout)
-        })
-        .into_iter()
-        .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
-        .collect()
+        let plugins = self.provider_plugins(ProviderKind::LineMarkers, &doc.language);
+        let (answers, late) =
+            self.edit_calls_plugins_late(plugins, move |rt, timeout| rt.provide_line_markers(&d, timeout));
+        let markers = answers
+            .into_iter()
+            .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
+            .collect();
+        (markers, late)
     }
 
     pub fn provide_semantic_tokens(&self, doc: &ProviderDocument) -> Vec<SemanticToken> {
