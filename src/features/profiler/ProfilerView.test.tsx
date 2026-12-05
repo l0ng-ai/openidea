@@ -26,6 +26,7 @@ function profile(mode: ProfileMode, total: number): Profile {
     ],
     methods: [{ frame: 2, selfWeight: total, total, calls: null, primitiveCalls: null }],
     calls: [],
+    threads: [],
   };
 }
 
@@ -168,5 +169,49 @@ describe("ProfilerView", () => {
     useProfiler.setState({ tab: "methods" });
     render(<ProfilerView />);
     expect(screen.queryByRole("columnheader", { name: "Calls" })).toBeNull();
+  });
+
+  it("lists the threads of a yappi run, merged first", async () => {
+    const cpu = profile("cpu", 100);
+    const threads = [
+      { id: 0, name: "MainThread", total: 0.1 },
+      { id: 1, name: "worker", total: 0.05 },
+    ];
+    const spec = {
+      kind: "pythonRun" as const,
+      profiler: "yappi",
+      dir: "/o",
+      root: "/p",
+      thread: null,
+    };
+    addSnapshot("run", { ...cpu, profiler: "yappi", threads }, null, undefined, spec);
+    render(<ProfilerView />);
+    fireEvent.click(screen.getByRole("button", { name: "Thread" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "All threads merged",
+      "MainThread (100 ms)",
+      "worker (50.0 ms)",
+    ]);
+  });
+
+  it("offers no thread selector for a single thread", () => {
+    addSnapshot(
+      "run",
+      {
+        ...profile("cpu", 100),
+        threads: [{ id: 0, name: "MainThread", total: 0.1 }],
+      },
+      null,
+      undefined,
+      {
+        kind: "pythonRun",
+        profiler: "yappi",
+        dir: "/o",
+        root: "/p",
+        thread: null,
+      },
+    );
+    render(<ProfilerView />);
+    expect(screen.queryByRole("button", { name: "Thread" })).toBeNull();
   });
 });

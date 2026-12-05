@@ -146,7 +146,7 @@ You can also create **Python** (a script or module), **pytest** and **Django tes
 | Run Context Configuration   | `⌃⇧R` | `Ctrl+Shift+F10` |
 | Debug Context Configuration | `⌃⇧D` | none             |
 
-Run with Coverage uses coverage.py in the project interpreter, and Profile uses py-spy. When one is missing, the IDE says so and offers the command that installs it (for example `uv add --dev coverage` in a uv project). See [Coverage](/en/guide/coverage) and [Profiler](/en/guide/profiler).
+Run with Coverage uses coverage.py in the project interpreter, and Profile uses yappi, py-spy or the standard library's cProfile. When one is missing, the IDE says so and offers the command that installs it (for example `uv add --dev coverage` in a uv project). See [Coverage](/en/guide/coverage) and [Profiler](/en/guide/profiler).
 
 Jupyter notebooks (`.ipynb`) run on a Python interpreter; see [Notebooks](/en/guide/notebook).
 
@@ -216,5 +216,5 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
 - Code intelligence and diagnostics come from the language server; the IDE has no Python analysis of its own.
-- Coverage and profiling need coverage.py and py-spy in your environment; the IDE does not keep its own copies of them.
+- Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.

@@ -198,8 +198,12 @@ export function colorSlot(name: string): number {
 const ESTIMATED_TREE =
   "cProfile records callers and callees, not whole stacks: the flame graph and call tree are estimated from them. The method list is exact.";
 
-/** The notice of a call-graph profile (cProfile): its call edges are exact, its call tree an estimate. */
+const YAPPI_NOTICE =
+  "yappi records callers and callees, not whole stacks: the flame graph and call tree are estimated from them. The method list is exact. Times are wall clock: a thread that waits counts as busy, and threads and coroutines overlap, so merged times can exceed the run's duration.";
+
+/** The notice of a call-graph profile (cProfile, yappi): its call edges are exact, its call tree an estimate. */
 export function treeNotice(profile: Profile): string | null {
+  if (profile.profiler === "yappi") return YAPPI_NOTICE;
   return profile.calls.length ? ESTIMATED_TREE : null;
 }
 

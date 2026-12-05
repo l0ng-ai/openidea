@@ -15050,7 +15050,7 @@ export type ProcessMemory = {
 };
 
 export type Profile = {
-	/**  `node --cpu-prof`, `py-spy`, `async-profiler`, `perf`. */
+	/**  `node --cpu-prof`, `yappi`, `cProfile`, `py-spy`, `async-profiler`, `perf`. */
 	profiler: string,
 	/**  `ms` (time-weighted), `samples` (sample or live-object counts) or `bytes` (allocated). */
 	unit: string,
@@ -15066,6 +15066,8 @@ export type Profile = {
 	 *  from them, so below the first level it is an estimate. Empty for sampled profiles.
 	 */
 	calls: CallEdge[],
+	/**  The threads of a yappi run, busiest first; empty when the profiler does not tell them apart. */
+	threads: ProfileThread[],
 };
 
 export type ProfileFrame = {
@@ -15125,9 +15127,10 @@ export type ProfileSpec =
 { kind: "snapshotFile"; path: IpcPath; root: IpcPath | null } | 
 /**
  *  What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
- *  Relative source files resolve against `root`.
+ *  Relative source files resolve against `root`. `thread`: a yappi run's thread to show
+ *  (`Profile::threads`), else all threads merged.
  */
-{ kind: "pythonRun"; profiler: string; dir: IpcPath; root: IpcPath } | 
+{ kind: "pythonRun"; profiler: string; dir: IpcPath; root: IpcPath; thread: number | null } | 
 /**
  *  The `memray.bin` capture `python_profile.py` wrote in `dir`, read with
  *  `<python> -m memray transform csv`: what was allocated at the memory peak.
@@ -15142,6 +15145,14 @@ export type ProfileSpec =
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
 /**  `perf script -i <data>` output. */
 { kind: "perf"; perf: string; data: IpcPath; cwd: IpcPath; env: { [key in string]: string } };
+
+/**  A thread of a yappi run. Its own profile is `collect`ed with the spec's `thread` set to `id`. */
+export type ProfileThread = {
+	id: number,
+	name: string,
+	/**  Seconds the thread ran (wall clock). */
+	total: number | null,
+};
 
 /**  A command line that installs a missing profiler. */
 export type ProfilerInstall = {
@@ -15611,8 +15622,9 @@ export type PythonSettings = {
 	 */
 	testRunner?: string,
 	/**
-	 *  What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
-	 *  is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+	 *  What Profile runs Python under (Settings › Python › Profiler): `auto` (yappi when the
+	 *  interpreter can import it, else py-spy where it is installed and samples without root, else
+	 *  cProfile), `cprofile`, `py-spy` or `yappi`.
 	 */
 	profiler?: string,
 	/**
