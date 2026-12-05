@@ -259,6 +259,40 @@ impl Repo {
         Ok(self.index_spelling(self.given_rel_path(path)?))
     }
 
+    /// Where HEAD has the file at `rel` when it lacks `rel`: the source of a staged rename, as
+    /// status reports it in `renamed_from`. Only a path that the index has and HEAD lacks pays for
+    /// comparing HEAD's tree with the index; a failure there counts as no rename.
+    pub(crate) fn committed_path(&self, rel: &str) -> Option<String> {
+        let lookup = || -> IdeResult<Option<String>> {
+            let repo = self.gix()?;
+            let index = repo.index_or_empty().map_err(gx)?;
+            if rel.is_empty() || index.entry_by_path(rel.as_bytes().as_bstr()).is_none() {
+                return Ok(None);
+            }
+            let Some(tree) = tree_of(&repo, "HEAD")? else { return Ok(None) };
+            if tree.lookup_entry_by_path(Path::new(rel)).map_err(gx)?.is_some() {
+                return Ok(None);
+            }
+            let mut source = None;
+            repo.tree_index_status(&tree.id, &index, None, crate::status::staged_renames(), |change, _, _| {
+                use gix::diff::index::ChangeRef;
+                if let ChangeRef::Rewrite { source_location, location, copy: false, .. } = change
+                    && location.as_ref() == rel.as_bytes()
+                {
+                    source = Some(to_string(source_location.as_ref()));
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(gx)?;
+            Ok(source)
+        };
+        lookup().unwrap_or_else(|e| {
+            tracing::debug!("no committed name for {rel}: {}", e.message);
+            None
+        })
+    }
+
     /// The blob of `path` at `rev`. A revision may spell a file differently from the index (a
     /// case-only rename staged or made since it): the spelling given wins when the revision has
     /// it, the index's spelling is the fallback.

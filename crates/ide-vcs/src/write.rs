@@ -127,6 +127,11 @@ pub(crate) fn blame(
         Some(rev) => check_rev(rev)?,
         None => "HEAD",
     };
+    // A staged rename's history is under the name HEAD has; the lines stay this file's, so their
+    // origin is reported against `rel`.
+    let committed = (revision == "HEAD").then(|| r.committed_path(&rel)).flatten();
+    let history = committed.as_deref().unwrap_or(&rel);
+    let history_path = committed.as_deref().map_or_else(|| path.to_path_buf(), |name| r.abs_path(name));
     let disk = match std::fs::read(r.abs_path(&rel)) {
         Ok(bytes) => bytes,
         Err(_) if current_text.is_some() => Vec::new(),
@@ -147,9 +152,17 @@ pub(crate) fn blame(
         args.push("--no-textconv");
     }
     args.extend(ignore.iter().map(String::as_str));
-    let plain_args = [args.as_slice(), &[revision, "--", &rel]].concat();
+    let plain_args = [args.as_slice(), &[revision, "--", history]].concat();
     if encoding.has_ascii_conversion() {
-        return converted_blame(r, path, (&rel, revision), &text, encoding, &plain_args, options.ignore_whitespace);
+        return converted_blame(
+            r,
+            &history_path,
+            (&rel, revision),
+            &text,
+            encoding,
+            &plain_args,
+            options.ignore_whitespace,
+        );
     }
     let contents = match current_text {
         Some(_) if crate::diff::normalize_eol(&text) == crate::diff::normalize_eol(&decode(&disk, encoding)) => disk,
@@ -170,7 +183,7 @@ pub(crate) fn blame(
     let line_count = text.split_inclusive('\n').count();
     let tracked_in_head = {
         let repo = r.gix()?;
-        crate::repo::blob_at(&repo, &rel, revision)?.is_some()
+        crate::repo::blob_at(&repo, history, revision)?.is_some()
     };
     if !tracked_in_head {
         return Ok(uncommitted_lines(line_count));
@@ -186,7 +199,7 @@ pub(crate) fn blame(
         if revision != "HEAD" {
             args.push(revision);
         }
-        args.extend(["--", &rel]);
+        args.extend(["--", history]);
         let out = cli::run_raw(r.root(), &args, Some(&contents))?;
         if out.code == Some(0) {
             (out, true)
@@ -207,7 +220,7 @@ pub(crate) fn blame(
         }
     }
     if !contents_blame {
-        let base = r.file_at(path, Some(revision), encoding)?.unwrap_or_default();
+        let base = r.file_at(&history_path, Some(revision), encoding)?.unwrap_or_default();
         for hunk in blame_hunks(&base, &text, options.ignore_whitespace).into_iter().rev() {
             let start = (hunk.old_start as usize).min(lines.len());
             let end = (start + hunk.old_lines as usize).min(lines.len());

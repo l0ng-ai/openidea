@@ -163,6 +163,11 @@ impl DiskSpelling {
 
 type Entries = (BTreeMap<String, Entry>, HashSet<String>);
 
+/// How a staged deletion and addition pair up into the rename status reports as `renamed_from`.
+pub(crate) fn staged_renames() -> gix::status::tree_index::TrackRenames {
+    gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites::default())
+}
+
 /// Stat checks for a work tree on a network share: mtime and size only.
 ///
 /// A share's index is usually written by git on the server too, whose inode, owner and change
@@ -204,7 +209,7 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
         .untracked_files(gix::status::UntrackedFiles::Files)
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
-        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites::default()));
+        .tree_index_track_renames(staged_renames());
     let mut iter = platform.into_iter(Vec::<gix::bstr::BString>::new()).map_err(gx)?;
     for item in iter.by_ref() {
         let item = item.map_err(gx)?;
