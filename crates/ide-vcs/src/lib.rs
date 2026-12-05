@@ -1533,7 +1533,8 @@ impl Repo {
         let _scope = self.execution_scope();
         // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
         // covers all name variants of the same person.
-        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
+        let [c, utf8] = cli::UTF8_LOG_OUTPUT;
+        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()
