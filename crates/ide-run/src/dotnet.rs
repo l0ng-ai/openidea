@@ -82,6 +82,48 @@ fn elements(xml: &str) -> Option<Vec<Element>> {
 
 pub fn parse_project(xml: &str) -> Option<Project> {
     let tags = elements(xml)?;
+    parse_project_tags(&tags)
+}
+
+/// Parses a project file together with ancestor `Directory.Build.props` files under `root`
+/// (following MSBuild's rule: stop at the nearest `Directory.Build.props` unless it chains upward
+/// with `GetPathOfFileAbove`).
+pub fn parse_project_file(path: &Path, root: &Path) -> Option<Project> {
+    let xml = fs::read_to_string(path).ok()?;
+    let project_tags = elements(&xml)?;
+    if project_tags.first()?.name != "Project" {
+        return None;
+    }
+    let mut props = Vec::new();
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if !d.starts_with(root) {
+            break;
+        }
+        let candidate = d.join("Directory.Build.props");
+        if let Ok(src) = fs::read_to_string(&candidate) {
+            let chains = src.contains("GetPathOfFileAbove");
+            if let Some(tags) = elements(&src) {
+                props.push(tags);
+            }
+            if !chains {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    if props.is_empty() {
+        return parse_project_tags(&project_tags);
+    }
+    let mut combined = Vec::new();
+    for tags in props.into_iter().rev() {
+        combined.extend(tags);
+    }
+    combined.extend(project_tags);
+    parse_project_tags(&combined)
+}
+
+fn parse_project_tags(tags: &[Element]) -> Option<Project> {
     if tags.first()?.name != "Project" {
         return None;
     }

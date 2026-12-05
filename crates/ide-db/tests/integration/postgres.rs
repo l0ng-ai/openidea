@@ -234,6 +234,90 @@ async fn postgres_read_only_is_checked_before_and_after_startup_sql() -> IdeResu
     Ok(())
 }
 
+/// A data-changing statement hidden in a CTE is not a query: the read-only session refuses it
+/// in the database, whatever the statement text looks like, and the table keeps its rows.
+#[tokio::test]
+async fn a_write_hidden_in_a_cte_is_refused_by_the_read_only_session() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let table = format!("public.oi_cte_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY, name TEXT)"),
+        format!("INSERT INTO {table} VALUES (1, 'kept')"),
+    ] {
+        db.execute("p", &stmt, 10, &c).await?;
+    }
+    let statement = format!("WITH d AS (DELETE FROM {table} RETURNING *) SELECT * FROM d");
+    let error = db
+        .execute_read_only_query("p", &statement, 10, &c)
+        .await
+        .expect_err("the read-only transaction must refuse a DELETE in a CTE");
+    assert!(error.message.contains("25006"), "{}", error.message);
+    let rows = db.execute("p", &format!("SELECT id, name FROM {table} ORDER BY id"), 10, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into()), Some("kept".into())]]);
+    db.execute("p", &format!("DROP TABLE {table}"), 10, &c).await?;
+    Ok(())
+}
+
+/// PostgreSQL's scanner ends a `--` comment at `\r` as well as `\n`; the splitter must agree, so
+/// a bare CR cannot hide `COMMIT; DELETE …` from the one-statement check. The hidden statements
+/// would otherwise run on the dedicated `BEGIN READ ONLY` connection.
+#[tokio::test]
+async fn a_carriage_return_cannot_hide_a_second_statement() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let table = format!("public.oi_cr_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [format!("CREATE TABLE {table} (id INT PRIMARY KEY)"), format!("INSERT INTO {table} VALUES (1)")] {
+        db.execute("p", &stmt, 10, &c).await?;
+    }
+    let payload = format!("SELECT 1 --\r; COMMIT; DELETE FROM {table}; --");
+    let error = db.execute_read_only_query("p", &payload, 10, &c).await.expect_err("the hidden DELETE must not run");
+    assert!(error.message.contains("exactly one statement"), "{}", error.message);
+    let rows = db.execute("p", &format!("SELECT count(*) FROM {table}"), 10, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into())]]);
+    db.execute("p", &format!("DROP TABLE {table}"), 10, &c).await?;
+    Ok(())
+}
+
+/// A startup script can change the connection's `client_encoding`; the read-only session pins it
+/// to UTF-8 anyway, so the server reads the statement's bytes exactly as the splitter did.
+#[tokio::test]
+async fn a_startup_script_cannot_change_the_read_only_sessions_encoding() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let table = format!("public.oi_gbk_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY, name TEXT)"),
+        format!("INSERT INTO {table} VALUES (1, 'kept')"),
+    ] {
+        db.execute("p", &stmt, 10, &c).await?;
+    }
+    let mut sources = db.sources()?;
+    let mut source = sources[0].clone();
+    source.id = "gbk".into();
+    source.name = "GBK startup".into();
+    source.read_only = true;
+    source.options.startup_script = "SET client_encoding TO 'GBK'".into();
+    sources.push(source);
+    db.save_sources(sources).await?;
+    db.set_password("gbk", server().map(|(.., password)| password), false).await?;
+
+    let encoding = db.execute_read_only_query("gbk", "SELECT current_setting('client_encoding')", 1, &c).await?;
+    assert_eq!(encoding.rows, vec![vec![Some("UTF8".into())]]);
+    // In GBK the backslash before the quote is a trail byte of the preceding character, so the
+    // server would end the E-string early and run the hidden `COMMIT; DELETE …`.
+    let payload = format!("SELECT E'中\\' ; COMMIT; DELETE FROM {table}; -- '");
+    let result = db.execute_read_only_query("gbk", &payload, 1, &c).await?;
+    assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+    let rows = db.execute("p", &format!("SELECT id, name FROM {table}"), 10, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into()), Some("kept".into())]]);
+    db.execute("p", &format!("DROP TABLE {table}"), 10, &c).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn active_schema_context_drives_the_executing_connection() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();

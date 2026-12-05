@@ -554,6 +554,7 @@ export function launchConfigFor(
   if (adapter === "delve") return delveLaunch(rc, cwd, root);
   if (adapter === "godot") return godotLaunch(rc, cwd);
   if (adapter === "php-debug") return phpDebugLaunch(rc, cwd, php);
+  if (adapter === "netcoredbg" && rc.kind === "dotnet-test") return null;
   if (adapter === "netcoredbg" && rc.kind === "dotnet") {
     if (!rc.params?.targetPath) return null;
     return {

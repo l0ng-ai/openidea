@@ -1433,6 +1433,83 @@ impl Pool {
         r
     }
 
+    /// Runs exactly one statement in a driver-enforced read-only session: a write (including one
+    /// in a `WITH` clause) fails in the database, whatever the statement text looks like. Drivers
+    /// without such a session are refused rather than guarded by a keyword check. SQL that
+    /// [`split`](crate::split::split) reads as more than one statement is refused here as well, so
+    /// a direct caller cannot hand a MySQL/PostgreSQL multi-statement batch to the session.
+    pub async fn execute_read_only(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        let driver = self.driver();
+        let statements = crate::split::split(sql, driver);
+        if statements.len() != 1 {
+            return Err(IdeError::invalid(format!(
+                "read-only execution runs exactly one statement, but this SQL has {}",
+                statements.len()
+            )));
+        }
+        if self.transaction_read_only() {
+            // The pool runs every statement in a verified `BEGIN READ ONLY` transaction.
+            return self.execute_from(sql, 0, max_rows, cancel).await;
+        }
+        if !matches!(self, Pool::Sqlite(_) | Pool::Postgres(_) | Pool::Mysql(_) | Pool::Oracle(_)) {
+            return Err(read_only_unsupported(driver));
+        }
+        if driver == DbDriver::Mysql {
+            // The server runs executable comments and further statements that `split` reads as
+            // comments; the client cannot turn its multi-statement handling off.
+            crate::split::mysql_guard(sql)?;
+        }
+        if let Pool::Oracle(_) = self {
+            // Oracle commits a statement through `Held::command`, which would end the read-only
+            // transaction before the user's statement runs. It has its own non-committing path.
+            let started = Instant::now();
+            let mut conn = Held::acquire_own(self).await?;
+            let result = match &mut conn {
+                Held::Oracle(c) => crate::oracle::execute_read_only(c, sql, max_rows, cancel).await,
+                _ => unreachable!("acquired an Oracle connection"),
+            };
+            conn.discard().await;
+            return result.map(|fetched| query_result(sql, fetched, started));
+        }
+        // A dedicated connection keeps the transaction or PRAGMA off every pooled connection.
+        let mut conn = Held::acquire_own(self).await?;
+        if let Held::Sqlite(c) = &mut conn {
+            // A future dropped mid-session (a timeout, a shutdown) must close this connection
+            // instead of returning one with `PRAGMA query_only` still on to the pool.
+            c.close_on_drop();
+        }
+        if let Err(e) = open_read_only_session(&mut conn, driver, sql).await {
+            conn.discard().await;
+            return Err(e);
+        }
+        let result = match conn.execute_from(self, sql, 0, max_rows, cancel).await {
+            Ok(result) => result,
+            Err(e) => {
+                // A failed or cancelled statement must not return an open transaction or query_only.
+                conn.discard().await;
+                return Err(e);
+            }
+        };
+        match close_read_only_session(&mut conn, driver).await {
+            Ok(()) => {
+                if let Held::Sqlite(c) = &mut conn {
+                    // The PRAGMA is off again: this connection may go back to the pool.
+                    c.return_to_pool().await;
+                }
+                Ok(result)
+            }
+            Err(e) => {
+                conn.discard().await;
+                Err(e)
+            }
+        }
+    }
+
     /// Runs `statements` in one transaction; each must change `expect_one`
     /// row when flagged (table editor submits).
     pub async fn transaction(&self, statements: &[(String, bool)]) -> IdeResult<u64> {
@@ -1527,6 +1604,161 @@ impl Pool {
                 result
             }
         }
+    }
+}
+
+fn driver_name(driver: DbDriver) -> &'static str {
+    driver.display_name()
+}
+
+pub(crate) fn read_only_unsupported(driver: DbDriver) -> IdeError {
+    IdeError::invalid(format!(
+        "{} has no read-only session: OpenIDEA refuses to run statements on it without one",
+        driver_name(driver)
+    ))
+}
+
+/// Opens the driver's read-only session, then checks that the server took it.
+async fn open_read_only_session(conn: &mut Held, driver: DbDriver, sql: &str) -> IdeResult<()> {
+    match driver {
+        DbDriver::Sqlite => {
+            conn.command("PRAGMA query_only = ON").await?;
+            if read_only_setting(conn, "PRAGMA query_only").await?.as_deref() != Some("1") {
+                return Err(IdeError::invalid("SQLite did not enter a read-only session: PRAGMA query_only is not 1"));
+            }
+        }
+        DbDriver::Postgres => {
+            conn.command("BEGIN READ ONLY").await?;
+            if read_only_setting(conn, "SHOW transaction_read_only").await?.as_deref() != Some("on") {
+                return Err(IdeError::invalid(
+                    "PostgreSQL did not enter a read-only transaction: transaction_read_only is not on",
+                ));
+            }
+            if let Held::Postgres(c) = conn {
+                // sqlx sends the statement as the UTF-8 bytes of the Rust string and decodes text
+                // results as UTF-8, but the server converts those bytes from `client_encoding`
+                // before parsing them, and the source's startup script can change that (and
+                // `standard_conforming_strings`) on every connection. Pin and verify both, as the
+                // MySQL path pins utf8mb4.
+                pg_read_only::pin_encoding(c).await.map_err(db_err)?;
+                // No transaction guard checks this dedicated session's statement, so let the
+                // server parse it as one command before the simple query protocol runs it.
+                pg_read_only::check_single_always(c, sql).await.map_err(db_err)?;
+            }
+        }
+        DbDriver::Mysql => {
+            // sqlx sends a statement as the UTF-8 bytes of the Rust string and decodes text
+            // results as UTF-8, but the server's parser reads those bytes as
+            // `character_set_client`. Pin that connection to utf8mb4 (over the source's
+            // `charset` and any startup script) and verify it: in an East-Asian multibyte
+            // charset an ASCII backslash or quote can be swallowed as the second byte of a
+            // character, so the server would split a statement differently than `split` does.
+            conn.command("SET NAMES utf8mb4").await?;
+            let (client, connection) = mysql_connection_charsets(conn).await?;
+            for (name, value) in
+                [("character_set_client", client.as_str()), ("character_set_connection", connection.as_str())]
+            {
+                if !mysql_charset_is_safe(value) {
+                    return Err(IdeError::invalid(format!(
+                        "this MySQL/MariaDB connection reads SQL as {value} ({name}): the server could read \
+                         the statement's quotes or backslashes differently than the statement splitter, so \
+                         a hidden second statement could run"
+                    )));
+                }
+            }
+            // MySQL has no per-transaction flag to read back (`transaction_read_only` is the
+            // session default, which `START TRANSACTION READ ONLY` does not change). Set and
+            // verify the session default first, so a vendor that ignores the clause is refused;
+            // the statement boundary above is what keeps a second, overriding transaction out.
+            conn.command("SET SESSION TRANSACTION READ ONLY").await?;
+            if !mysql_session_read_only(conn).await? {
+                return Err(IdeError::invalid(
+                    "MySQL/MariaDB did not take the read-only session: its transaction_read_only setting is off",
+                ));
+            }
+            let mode = read_only_setting(conn, "SELECT @@SESSION.sql_mode").await?.unwrap_or_default();
+            if let Some(flag) = mysql_quote_mode_unsupported(&mode) {
+                return Err(IdeError::invalid(format!(
+                    "this MySQL/MariaDB session sets {flag}: its quotes no longer read like the statement splitter's, \
+                     so a hidden second statement could run"
+                )));
+            }
+            conn.command("START TRANSACTION READ ONLY").await?;
+            if !mysql_session_read_only(conn).await? {
+                return Err(IdeError::invalid(
+                    "MySQL/MariaDB did not keep the read-only session: its transaction_read_only setting is off",
+                ));
+            }
+        }
+        DbDriver::Oracle => unreachable!("Oracle read-only sessions run in oracle::execute_read_only"),
+        _ => return Err(read_only_unsupported(driver)),
+    }
+    Ok(())
+}
+
+/// The session's read-only default: `transaction_read_only` (MySQL 5.7+, MariaDB 11+), then
+/// MariaDB's older `tx_read_only`. A server with neither has no read-only session to verify.
+async fn mysql_session_read_only(conn: &mut Held) -> IdeResult<bool> {
+    for name in ["transaction_read_only", "tx_read_only"] {
+        let sql = format!("SELECT @@SESSION.{name}");
+        match read_only_setting(conn, &sql).await {
+            Ok(Some(value)) => {
+                return match value.trim().to_ascii_lowercase().as_str() {
+                    "1" | "on" => Ok(true),
+                    "0" | "off" => Ok(false),
+                    other => Err(IdeError::invalid(format!("MySQL/MariaDB reported {name} as {other}"))),
+                };
+            }
+            Ok(None) => {}
+            Err(error) if error.message.contains("Unknown system variable") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(IdeError::invalid(
+        "this MySQL-compatible server has no transaction_read_only (or tx_read_only) setting, \
+         so its read-only session cannot be verified",
+    ))
+}
+
+/// Whether a MySQL connection charset decodes every ASCII byte as itself, so the server reads a
+/// statement the way [`split`](crate::split::split) and `mysql_guard` do. UTF-8 charsets, ASCII,
+/// latin1 and binary qualify; East-Asian multibyte charsets (GBK, Big5, SJIS, CP932, GB18030,
+/// EUC-KR…) can consume an ASCII byte as part of a multibyte character.
+fn mysql_charset_is_safe(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "utf8mb4" | "utf8mb3" | "utf8" | "ascii" | "latin1" | "binary")
+}
+
+/// The session's `character_set_client` and `character_set_connection`; `SET NAMES` sets both.
+async fn mysql_connection_charsets(conn: &mut Held) -> IdeResult<(String, String)> {
+    let (_, rows, _, _, _) =
+        conn.fetch_rows("SELECT @@SESSION.character_set_client, @@SESSION.character_set_connection", 1).await?;
+    let row = rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| IdeError::invalid("MySQL/MariaDB did not report its connection character set"))?;
+    let mut columns = row.into_iter();
+    Ok((columns.next().flatten().unwrap_or_default(), columns.next().flatten().unwrap_or_default()))
+}
+
+/// The sql_mode values that change how the server reads quotes; the statement splitter assumes
+/// MySQL's defaults, so a session with either could split differently than the server parses.
+fn mysql_quote_mode_unsupported(mode: &str) -> Option<&'static str> {
+    ["NO_BACKSLASH_ESCAPES", "ANSI_QUOTES"]
+        .into_iter()
+        .find(|flag| mode.split(',').any(|value| value.trim().eq_ignore_ascii_case(flag)))
+}
+
+async fn read_only_setting(conn: &mut Held, sql: &str) -> IdeResult<Option<String>> {
+    let (_, rows, _, _, _) = conn.fetch_rows(sql, 1).await?;
+    Ok(rows.into_iter().next().and_then(|row| row.into_iter().next().flatten()))
+}
+
+/// Ends the read-only session a successful statement ran in.
+async fn close_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<()> {
+    match driver {
+        DbDriver::Sqlite => conn.command("PRAGMA query_only = OFF").await,
+        DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle => conn.command("ROLLBACK").await,
+        _ => Ok(()),
     }
 }
 
@@ -1654,7 +1886,7 @@ impl Held {
     fn before_statement(&mut self, sql: &str) {
         let control = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
         if let Held::Mysql(c) = self {
-            if matches!(control.as_str(), "BEGIN" | "START TRANSACTION") {
+            if control == "BEGIN" || control == "START TRANSACTION" || control.starts_with("START TRANSACTION ") {
                 c.in_transaction = true;
                 return;
             }
@@ -2283,5 +2515,76 @@ mod tests {
         assert_eq!(bytes_text(name, Cells::Display), "oi_数据");
         assert_eq!(bytes_text(vec![0xCA, 0xFE], Cells::Display), "0xCAFE");
         assert_eq!(bytes_text(vec![b'a', 0xFF], Cells::Text), "a\u{FFFD}");
+    }
+
+    #[tokio::test]
+    async fn read_only_execution_refuses_writes_and_leaves_the_pool_usable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("read-only.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        pool.execute("CREATE TABLE t (x INTEGER)", 1, &cancel).await.unwrap();
+
+        let result = pool.execute_read_only("SELECT 1", 1, &cancel).await.unwrap();
+        assert_eq!(result.rows, vec![vec![Some("1".into())]]);
+
+        let refused = pool.execute_read_only("INSERT INTO t VALUES (1)", 10, &cancel).await.unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::InvalidInput);
+        assert!(refused.message.to_lowercase().contains("readonly"), "{}", refused.message);
+
+        // The guarded statement changed nothing, and the PRAGMA did not stay on the pool.
+        pool.execute("INSERT INTO t VALUES (2)", 1, &cancel).await.unwrap();
+        let rows = pool.execute("SELECT x FROM t", 10, &cancel).await.unwrap().rows;
+        assert_eq!(rows, vec![vec![Some("2".into())]]);
+    }
+
+    #[test]
+    fn mysql_quote_modes_that_change_lexing_are_named() {
+        assert_eq!(mysql_quote_mode_unsupported("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"), None);
+        assert_eq!(mysql_quote_mode_unsupported("ANSI_QUOTES,STRICT_TRANS_TABLES"), Some("ANSI_QUOTES"));
+        assert_eq!(mysql_quote_mode_unsupported("no_backslash_escapes"), Some("NO_BACKSLASH_ESCAPES"));
+        assert_eq!(mysql_quote_mode_unsupported(""), None);
+    }
+
+    #[test]
+    fn mysql_connection_charsets_that_can_swallow_ascii_are_refused() {
+        for safe in ["utf8mb4", "utf8mb3", "utf8", "ascii", "latin1", "binary", "UTF8MB4", " utf8mb4 "] {
+            assert!(mysql_charset_is_safe(safe), "{safe}");
+        }
+        for unsafe_charset in ["gbk", "big5", "sjis", "cp932", "gb18030", "euckr", "ujis", ""] {
+            assert!(!mysql_charset_is_safe(unsafe_charset), "{unsafe_charset}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_execution_refuses_a_second_statement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("read-only-statements.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        for sql in
+            ["SELECT 1; SELECT 2", "SELECT 1; START TRANSACTION READ WRITE; DELETE FROM t", "SELECT 1; DELETE FROM t"]
+        {
+            let refused = pool.execute_read_only(sql, 1, &cancel).await.unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::InvalidInput, "{sql}");
+            assert!(refused.message.contains("exactly one statement"), "{sql}: {}", refused.message);
+        }
+        // One statement with a trailing `;` (and comments) is still one statement.
+        let result = pool.execute_read_only("SELECT 1; -- done", 1, &cancel).await.unwrap();
+        assert_eq!(result.rows, vec![vec![Some("1".into())]]);
+    }
+
+    #[test]
+    fn drivers_without_a_read_only_session_are_refused() {
+        for driver in [DbDriver::SqlServer, DbDriver::Clickhouse, DbDriver::Snowflake, DbDriver::Jdbc] {
+            let error = read_only_unsupported(driver);
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+            assert!(error.message.contains(driver_name(driver)), "{}", error.message);
+            assert!(error.message.contains("no read-only session"), "{}", error.message);
+        }
     }
 }
