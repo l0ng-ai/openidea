@@ -50,7 +50,7 @@ describe("agent chat settings", () => {
       },
       statusBar: { show: true, onlyWhenActive: false, scope: "current" },
       placement: { topMenu: "left-before-project", panel: "left" },
-      navigation: { click: "window" },
+      navigation: { click: "window", followWorktree: true },
       panel: { scope: "all" },
     });
     const stored = validateSettings({
@@ -93,13 +93,13 @@ describe("agent chat settings", () => {
   it("defaults the status bar and placement settings, keeping only valid choices", () => {
     expect(validateSettings({}).agents.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
     expect(validateSettings({}).agents.placement).toEqual({ topMenu: "left-before-project", panel: "left" });
-    expect(validateSettings({}).agents.navigation).toEqual({ click: "window" });
+    expect(validateSettings({}).agents.navigation).toEqual({ click: "window", followWorktree: true });
     expect(validateSettings({}).agents.panel).toEqual({ scope: "all" });
     // Invalid enum values fall back to the defaults, never crash.
     const invalid = validateSettings({
       agents: { navigation: { click: "teleport" }, panel: { scope: "galaxy" } },
     } as never).agents;
-    expect(invalid.navigation).toEqual({ click: "window" });
+    expect(invalid.navigation).toEqual({ click: "window", followWorktree: true });
     expect(invalid.panel).toEqual({ scope: "all" });
     const stored = validateSettings({
       agents: {

@@ -1080,6 +1080,12 @@ export const TOOLS_PAGES: PageSpec[] = [
               { value: "project", label: "Switch this window to its project" },
             ],
           },
+          {
+            kind: "toggle",
+            key: "agents.navigation.followWorktree",
+            label: "Follow agent worktree",
+            hint: "Follow the active agent task's worktree in the Projects explorer and Git views",
+          },
         ],
       },
       {

@@ -295,6 +295,10 @@ pub struct AgentNavigationSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentNavigationClick)]
     pub click: AgentNavigationClick,
+    /// Move the Projects view and Git views to the active worktree task's folder.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = bool)]
+    pub follow_worktree: bool,
 }
 
 /// Which projects the Agents panel lists.

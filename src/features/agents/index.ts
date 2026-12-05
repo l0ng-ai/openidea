@@ -80,6 +80,7 @@ import { useTaskSwitcher } from "./taskSwitcher/switcherStore";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
+import { activateWorkspaceFollow } from "./workspaceFollow";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
 export { activateSettingsPages } from "./settingsPages";
@@ -108,6 +109,7 @@ export function activate(): () => void {
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
+    activateWorkspaceFollow(),
     trackPromptHistory(),
     trackNetworkOnline(),
     registerRunningAgentTasksProvider({

@@ -4361,11 +4361,15 @@ export type AgentNavigationSettings = AgentNavigationSettings_Serialize | AgentN
 /**  Clicking a task of another project (`[agents.navigation]`). */
 export type AgentNavigationSettings_Deserialize = {
 	click?: AgentNavigationClick,
+	/**  Move the Projects view and Git views to the active worktree task's folder. */
+	followWorktree?: boolean,
 };
 
 /**  Clicking a task of another project (`[agents.navigation]`). */
 export type AgentNavigationSettings_Serialize = {
 	click: AgentNavigationClick,
+	/**  Move the Projects view and Git views to the active worktree task's folder. */
+	followWorktree: boolean,
 };
 
 /**  Which projects the Agents panel lists. */
@@ -19469,6 +19473,8 @@ export type VcsRoot = {
 	resolvedConflicts?: IpcPath[],
 	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
 	unavailable?: boolean,
+	/**  An agent worktree opened read-only through an external log, not a project repository. */
+	external?: boolean,
 };
 
 /**  Version Control (main page) and its sub-pages. */

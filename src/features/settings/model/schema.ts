@@ -347,6 +347,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     },
     navigation: {
       click: "window",
+      followWorktree: true,
     },
     panel: {
       scope: "all",
@@ -507,6 +508,7 @@ function agentNavigationSettings(v: unknown): Required<Required<AgentSettings>["
   const d = DEFAULT_SETTINGS.agents.navigation;
   return {
     click: oneOf(a.click, ["window", "project"] as const, d.click ?? "window"),
+    followWorktree: bool(a.followWorktree, d.followWorktree ?? true),
   };
 }
 
