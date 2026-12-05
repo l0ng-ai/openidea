@@ -84,10 +84,14 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
 
 function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
+  // When there is a primary server with fallbacks, an additional server (e.g. Ruff)
+  // does not satisfy that chain.
+  const alternatives = servers.filter((t) => t.alternatives.length > 0);
+  const primaryServers = alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
-  const noServer = servers.length > 0 && !servers.some(available);
+  const noServer = primaryServers.length > 0 && !primaryServers.some(available);
   const noDebugger = debuggers.length > 0 && !debuggers.some(available);
-  const missing = [noServer && firstToInstall(servers), noDebugger && firstToInstall(debuggers)].filter(
+  const missing = [noServer && firstToInstall(primaryServers), noDebugger && firstToInstall(debuggers)].filter(
     (t): t is ToolInfo => !!t,
   );
   const state = !missing.length ? "ready" : noServer && (noDebugger || !debuggers.length) ? "none" : "partial";

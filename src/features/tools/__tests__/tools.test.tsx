@@ -224,6 +224,23 @@ describe("tools store", () => {
     expect(filterLanguages(langs, "", true).map((l) => l.name)).not.toContain("TypeScript");
   });
 
+  it("still reports a missing Python analyzer when Ruff and refactorings are installed", () => {
+    const python = sampleTools().filter((t) => t.languages.includes("Python"));
+    const template = python[0]!;
+    const supplemental = [
+      { ...template, name: "ruff", alternatives: [], status: "onPath" as const },
+      { ...template, name: "pylsp", alternatives: [], companion: true, status: "installed" as const },
+    ];
+    const entry = groupByLanguage([...python, ...supplemental])[0]!;
+    expect(entry.missing.map((t) => t.name)).toEqual(["basedpyright"]);
+    expect(
+      groupByLanguage([
+        ...python.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" as const } : t)),
+        ...supplemental,
+      ])[0]!.missing,
+    ).toEqual([]);
+  });
+
   it("lists tools serving no language under Other Tools, last", () => {
     const cli = {
       ...sampleTools()[0]!,
@@ -355,7 +372,25 @@ describe("missing language server prompt", () => {
     });
   });
 
+  it("offers a primary analyzer despite installed Python supplemental servers", async () => {
+    const template = sampleTools().find((t) => t.name === "basedpyright")!;
+    backend.tools.push(
+      { ...template, name: "ruff", alternatives: [], status: "onPath" },
+      { ...template, name: "pylsp", alternatives: [], companion: true, status: "installed" },
+    );
+    expect(await promptInstall("basedpyright")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
+  });
+
+  it("stays silent when a genuine Python analyzer fallback is available", async () => {
+    backend.tools = backend.tools.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" } : t));
+    expect(await promptInstall("basedpyright")).toBe(false);
+    expect(notes).toEqual([]);
+  });
+
   it("stays silent when an installed alternative serves the same languages", async () => {
+    const alternatives = ["vtsls", "typescript-language-server"];
+    backend.tools = backend.tools.map((t) => (alternatives.includes(t.name) ? { ...t, alternatives } : t));
     const off = installMissingServerPrompts();
     // typescript-language-server (on PATH) covers vtsls' languages.
     emitLocalIdeEvent({
@@ -370,6 +405,26 @@ describe("missing language server prompt", () => {
     });
     expect(notes).toHaveLength(0);
     off();
+  });
+
+  it("does not treat an installed TypeScript linter as a primary server", async () => {
+    const alternatives = ["vtsls", "typescript-language-server"];
+    backend.tools = backend.tools.map((t) =>
+      alternatives.includes(t.name) ? { ...t, alternatives, status: "missing" } : t,
+    );
+    backend.tools.push({
+      ...backend.tools.find((t) => t.name === "vtsls")!,
+      name: "eslint",
+      alternatives: [],
+      status: "onPath",
+    });
+    expect(
+      groupByLanguage(backend.tools)
+        .find((entry) => entry.name === "TypeScript")!
+        .missing.map((t) => t.name),
+    ).toEqual(["vtsls"]);
+    expect(await promptInstall("vtsls")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("vtsls")]);
   });
 
   it("offers only the first missing server of interchangeable ones", async () => {
