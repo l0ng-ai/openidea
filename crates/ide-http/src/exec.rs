@@ -1,6 +1,7 @@
 //! Preparing (substitution, body includes) and executing requests.
 
 use crate::body::RequestBody;
+use crate::charset;
 use crate::client::{describe, with_scheme};
 use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
@@ -61,7 +62,8 @@ pub struct HttpResponse {
     /// Followed redirects, first hop first; empty when not redirected.
     #[serde(default)]
     pub redirects: Vec<RedirectHop>,
-    /// Body as text (lossy UTF-8); `None` for binary bodies.
+    /// Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
+    /// for binary bodies.
     pub body: Option<String>,
     /// Size in bytes as received (after decompression).
     pub size: f64,
@@ -93,15 +95,25 @@ pub fn prepare(
             (k.clone(), basic.flatten().unwrap_or_else(|| substitute(v)))
         })
         .collect();
-    // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
-    // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
-    let is_multipart = headers
+    let content_type = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .is_some_and(|(_, v)| v.to_ascii_lowercase().starts_with("multipart/"));
-    let eol = if is_multipart { "\r\n" } else { "\n" };
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    let form;
+    let (parts, eol) = if media_type == "application/x-www-form-urlencoded" {
+        form = form_parts(&raw.body);
+        (&form, "")
+    } else if media_type.starts_with("multipart/") {
+        // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
+        // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
+        (&raw.body, "\r\n")
+    } else {
+        (&raw.body, "\n")
+    };
     let mut body = RequestBody::default();
-    for (i, part) in raw.body.iter().enumerate() {
+    for (i, part) in parts.iter().enumerate() {
         if i > 0 {
             body.push_text(eol);
         }
@@ -164,6 +176,37 @@ fn basic_credentials(value: &str, mut substitute: impl FnMut(&str) -> String) ->
     Some(format!("Basic {}", STANDARD.encode(format!("{}:{}", substitute(user), substitute(password)))))
 }
 
+/// A form's body lines, to be joined with nothing between them. Forms are laid out one parameter
+/// per line with spaces around `=` and `&` (`key1 = value1 &`, then `key2 = value2`, as IntelliJ
+/// IDEA's "Put form-urlencoded parameters on separate lines" writes them), so each run of text
+/// lines drops the whitespace around every `&` and the first `=` of a parameter. Whitespace inside
+/// names and values, variable values and included files are sent as they are.
+fn form_parts(parts: &[BodyPart]) -> Vec<BodyPart> {
+    let mut runs: Vec<BodyPart> = Vec::new();
+    for part in parts {
+        match (runs.last_mut(), part) {
+            (Some(BodyPart::Text(run)), BodyPart::Text(line)) => {
+                run.push('\n');
+                run.push_str(line);
+            }
+            _ => runs.push(part.clone()),
+        }
+    }
+    for run in &mut runs {
+        if let BodyPart::Text(text) = run {
+            *text = text
+                .split('&')
+                .map(|parameter| match parameter.split_once('=') {
+                    Some((name, value)) => format!("{}={}", name.trim_ascii(), value.trim_ascii()),
+                    None => parameter.trim_ascii().to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+        }
+    }
+    runs
+}
+
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
     if let Some(ct) = content_type {
         let ct = ct.to_ascii_lowercase();
@@ -182,11 +225,9 @@ fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
             return false;
         }
     }
-    // Valid UTF-8 up to a possibly cut last character.
-    match std::str::from_utf8(&bytes[..bytes.len().min(4096)]) {
-        Ok(_) => true,
-        Err(e) => e.error_len().is_none(),
-    }
+    // Valid text in the declared encoding (UTF-8 when none) up to a possibly cut last character.
+    let encoding = content_type.and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+    charset::starts_as_text(encoding, &bytes[..bytes.len().min(4096)])
 }
 
 /// The request for one hop: `req`'s headers and body against `url`, the
@@ -292,7 +333,7 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
         }
     }
     let total = started.elapsed();
-    let body = looks_textual(content_type.as_deref(), &bytes).then(|| String::from_utf8_lossy(&bytes).into_owned());
+    let body = looks_textual(content_type.as_deref(), &bytes).then(|| charset::decode(content_type.as_deref(), &bytes));
     Ok(HttpResponse {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or("").to_owned(),
@@ -381,6 +422,29 @@ mod tests {
         let f = parse("POST https://api.test/x\nContent-Type: application/json\n\n{\n\"a\": 1\n}\n");
         let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
         assert_eq!(p.body, Some("{\n\"a\": 1\n}".into()));
+    }
+
+    #[test]
+    fn form_bodies_drop_the_whitespace_around_separators() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("rest.txt"), "c = 3\n").unwrap();
+        let envs = Environments::from_json(r#"{"dev":{"name":" Ada  Lovelace "}}"#, "").unwrap();
+        for (body, sent) in [
+            ("a = 1 &\nb = 2", "a=1&b=2"),
+            ("  a=1\n  & b=2\n  &\tc=3", "a=1&b=2&c=3"),
+            ("a = 1 & b = 2", "a=1&b=2"),
+            // Inside a name or a value, spaces, line breaks and a further `=` are sent.
+            ("q = a b & expr = x = y\nz", "q=a b&expr=x = y\nz"),
+            // So are the values of variables and the content of included files.
+            ("name = {{name}} &\nflag", "name= Ada  Lovelace &flag"),
+            ("a = 1 & b = 2 &\n< ./rest.txt", "a=1&b=2&c = 3\n"),
+        ] {
+            let f = parse(&format!(
+                "POST https://api.test/x\nContent-Type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\n\n{body}\n"
+            ));
+            let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), Some(tmp.path())).unwrap();
+            assert_eq!(p.body, Some(sent.into()), "{body:?}");
+        }
     }
 
     #[test]
@@ -711,5 +775,22 @@ mod tests {
         assert_eq!(r.redirects[1].status, 302);
         assert_eq!(r.redirects[1].location, format!("http://127.0.0.1:{port}/c"));
         assert_eq!(seen[2].0.lines().next().unwrap(), "GET /c HTTP/1.1");
+    }
+
+    #[tokio::test]
+    async fn sends_query_parameters_written_on_separate_lines() {
+        let (port, server) = scripted(vec![response("200 OK", "", "ok")]).await;
+        let text = format!(
+            "GET http://127.0.0.1:{port}/api/get/html?\n    firstname=John&\n    lastname=Doe&\n    town=Freetown\nAccept: */*\n"
+        );
+        let input = crate::RunInput { text: &text, index: 0, file: None, root: None, env: None };
+        let exchange = crate::run(input, &CancellationToken::new()).await.unwrap();
+        let (head, _) = &server.await.unwrap()[0];
+        assert_eq!(
+            head.lines().next().unwrap(),
+            "GET /api/get/html?firstname=John&lastname=Doe&town=Freetown HTTP/1.1"
+        );
+        assert!(head.to_ascii_lowercase().contains("\r\naccept: */*"), "{head}");
+        assert_eq!(exchange.response.unwrap().status, 200);
     }
 }
