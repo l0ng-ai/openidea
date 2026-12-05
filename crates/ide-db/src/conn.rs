@@ -1487,29 +1487,44 @@ impl Pool {
                     ($c:expr) => {{
                         let mut tx = (&mut **$c).begin().await.map_err(db_err)?;
                         let mut total = 0;
+                        let mut failed = None;
                         for (sql, expect_one) in statements {
-                            let done = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
-                                .execute(&mut *tx)
-                                .await
-                                .map_err(db_err)?;
-                            let n = done.rows_affected();
-                            if *expect_one && (n > 1 || (n == 0 && !matches!(self, Pool::Mysql(_)))) {
-                                return Err(IdeError::invalid(format!(
+                            let n = match sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut *tx).await {
+                                Ok(done) => done.rows_affected(),
+                                Err(e) => {
+                                    failed = Some(db_err(e));
+                                    break;
+                                }
+                            };
+                            // MySQL counts the rows a statement matched (sqlx asks for CLIENT_FOUND_ROWS),
+                            // so a row left as it was counts and a key that matches none is 0.
+                            if *expect_one && n != 1 {
+                                failed = Some(IdeError::invalid(format!(
                                     "{sql}: expected to change 1 row, changed {n}; nothing was saved"
                                 )));
+                                break;
                             }
                             total += n;
                         }
-                        tx.commit().await.map_err(db_err)?;
-                        Ok(total)
+                        match failed {
+                            None => (tx.commit().await.map(|()| total).map_err(db_err), true),
+                            // Rolled back here: a dropped transaction rolls back only when its connection
+                            // is next used, and keeps the table's locks in the pool until then.
+                            Some(error) => (Err(error), tx.rollback().await.is_ok()),
+                        }
                     }};
                 }
-                match &mut conn {
+                let (result, clean) = match &mut conn {
                     Held::Sqlite(c) => transaction!(c),
                     Held::Postgres(c) => transaction!(&mut ***c),
                     Held::Mysql(c) => transaction!(&mut ***c),
                     _ => unreachable!(),
+                };
+                if !clean {
+                    // A failed rollback must never return an open transaction to the pool.
+                    conn.discard().await;
                 }
+                result
             }
         }
     }

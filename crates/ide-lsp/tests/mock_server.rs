@@ -7725,9 +7725,13 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         json!({"inputTypes": ["string"]})
     );
     let new_file = h.root.join("probe_test.go");
-    let edit = json!({"documentChanges": [{"kind": "create", "uri": uri_of(&new_file)}, {
-        "textDocument": {"uri": uri_of(&path), "version": 1},
-        "edits": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// generated\n"}]
+    let insert = |text: &str| json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text});
+    // As gopls sends them: the open file at the version it was sent, and a new file at version 0,
+    // as every file gopls read from disk.
+    let implemented = json!({"documentChanges": [{"textDocument": {"uri": uri_of(&path), "version": 1}, "edits": [insert("// generated\n")]}]});
+    let test_added = json!({"documentChanges": [{"kind": "create", "uri": uri_of(&new_file)}, {
+        "textDocument": {"uri": uri_of(&new_file), "version": 0},
+        "edits": [insert("package probe_test\n"), insert("\nimport \"testing\"\n")]
     }]});
     *s.responder.lock() = Some(Arc::new(move |s, method, p| {
         if method == "command/resolve" {
@@ -7739,9 +7743,12 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
             });
         }
         if method == "workspace/executeCommand" {
-            if p["command"] != "gopls.add_test" {
+            let edit = if p["command"] == "gopls.add_test" {
+                test_added.clone()
+            } else {
                 assert_eq!(p["formAnswers"], json!([{"id": "interface", "value": "pkg.I"}]));
-            }
+                implemented.clone()
+            };
             let reply: Value = tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(s.peer().request(
                     "workspace/applyEdit",
@@ -7757,9 +7764,12 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
     }));
     let applied = Arc::new(Mutex::new(Vec::new()));
     let received = applied.clone();
+    // The project's documents answer, as the IDE's hook does.
+    let documents =
+        ide_workspace::Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| LanguageId::plain_text()));
     h.mgr.set_apply_edit_hook(Box::new(move |edit| {
-        received.lock().push(edit);
-        true
+        received.lock().push(edit.clone());
+        documents.apply_server_edit(edit).is_ok()
     }));
     let command = Command {
         title: "Implement".into(),
@@ -7809,6 +7819,7 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
     assert!(validated.form_fields.is_empty());
     h.mgr.execute_action_command(doc, server, validated.command, validated.form_answers, token()).await.unwrap();
     assert_eq!(applied.lock().len(), 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "// generated\ntype T struct{}\n");
     let created = h
         .mgr
         .execute_action_command(
@@ -7820,7 +7831,8 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         )
         .await
         .unwrap();
-    assert_eq!(created, vec![new_file]);
+    assert_eq!(created, vec![new_file.clone()]);
+    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "package probe_test\n\nimport \"testing\"\n");
 }
 
 /// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,

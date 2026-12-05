@@ -96,6 +96,106 @@ async fn sqlserver_values_paging_transactions_and_cancellation() {
     assert_eq!(pool.rows("SELECT 1", 1).await.unwrap()[0][0].as_deref(), Some("1"));
 }
 
+/// Edits made from what the grid shows: a binary cell is `0x…` hex.
+#[tokio::test]
+async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
+    let Ok(server) = std::env::var("OPENIDEA_TEST_SQLSERVER") else { return };
+    let mut parts = server.splitn(4, ':');
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
+    let db = ide_db::DbManager::new(root.clone(), root.join("passwords.json"), root.join("history.json"), ssh);
+    db.save_sources(vec![DataSource {
+        id: "s".into(),
+        name: "sqlserver".into(),
+        driver: DbDriver::SqlServer,
+        host: parts.next().unwrap().into(),
+        port: Some(parts.next().unwrap().parse().unwrap()),
+        user: parts.next().unwrap().into(),
+        database: "tempdb".into(),
+        ssl: DbSslMode::Disable,
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    db.set_password("s", parts.next().map(str::to_owned), false).await.unwrap();
+    let c = CancellationToken::new();
+    let table = format!("oi_binary_{}", std::process::id());
+    db.execute(
+        "s",
+        &format!("CREATE TABLE dbo.{table} (id varbinary(16) PRIMARY KEY, name nvarchar(20), data varbinary(8))"),
+        1,
+        &c,
+    )
+    .await
+    .unwrap();
+    db.execute("s", &format!("INSERT INTO dbo.{table} VALUES (0x0102, 'a', 0xCAFE), (0x0304, 'b', NULL)"), 1, &c)
+        .await
+        .unwrap();
+    let page = db.table_page("s", "dbo", &table, None, &[], 0, 10, &c).await.unwrap();
+    let mut ids: Vec<_> = page.result.rows.iter().map(|r| r[0].clone().unwrap()).collect();
+    ids.sort();
+    assert_eq!(ids, ["0x0102", "0x0304"]);
+    let cell = |column: &str, value: &str| ide_db::CellValue { column: column.into(), value: Some(value.into()) };
+    let edits = [
+        ide_db::DbRowEdit::Update {
+            key: vec![cell("id", "0x0102")],
+            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+        },
+        ide_db::DbRowEdit::Delete { key: vec![cell("id", "0x0304")] },
+    ];
+    assert_eq!(db.apply_edits("s", "dbo", &table, &edits).await.unwrap(), 2);
+    let r = db
+        .execute(
+            "s",
+            &format!("SELECT CONVERT(varchar(40), id, 1), name, CONVERT(varchar(40), data, 1) FROM dbo.{table}"),
+            10,
+            &c,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.rows, [["0x0102", "renamed", "0xCAFF"].map(|v| Some(v.to_owned()))]);
+    db.execute("s", &format!("DROP TABLE dbo.{table}"), 1, &c).await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlserver_scripts_keep_go_batches_and_routine_bodies_whole() {
+    let Ok(server) = std::env::var("OPENIDEA_TEST_SQLSERVER") else { return };
+    let mut parts = server.splitn(4, ':');
+    let source = DataSource {
+        driver: DbDriver::SqlServer,
+        host: parts.next().unwrap().into(),
+        port: Some(parts.next().unwrap().parse().unwrap()),
+        user: parts.next().unwrap().into(),
+        database: "tempdb".into(),
+        ssl: DbSslMode::Disable,
+        ..Default::default()
+    };
+    let pool = Pool::connect(&source, parts.next(), None).await.unwrap();
+    let cancel = CancellationToken::new();
+    let (table, proc) =
+        (format!("dbo.oi_split_{}", std::process::id()), format!("dbo.oi_split_p_{}", std::process::id()));
+    // An SSMS-style script, run statement by statement as the console does.
+    let script = format!(
+        "CREATE TABLE {table} (a int)\nGO\nCREATE PROCEDURE {proc} AS\nBEGIN\n  SET NOCOUNT ON;\n  \
+         INSERT INTO {table} VALUES (1);\n  INSERT INTO {table} VALUES (2);\nEND\nGO\nEXEC {proc}"
+    );
+    for statement in ide_db::split::split(&script, DbDriver::SqlServer) {
+        pool.execute(&statement.text, 10, &cancel).await.unwrap();
+    }
+    assert_eq!(pool.rows(&format!("SELECT count(*) FROM {table}"), 1).await.unwrap(), [[Some("2".into())]]);
+    // Without GO, SQL Server reads the rest of the batch as the body.
+    let body = format!("CREATE PROCEDURE {proc}_q AS SELECT 1 AS one; SELECT 2 AS two;");
+    for statement in ide_db::split::split(&body, DbDriver::SqlServer) {
+        pool.execute(&statement.text, 10, &cancel).await.unwrap();
+    }
+    let definition = pool.rows(&format!("SELECT OBJECT_DEFINITION(OBJECT_ID('{proc}_q'))"), 1).await.unwrap();
+    assert_eq!(definition, [[Some(body)]]);
+    pool.execute(&format!("DROP PROCEDURE {proc}; DROP PROCEDURE {proc}_q; DROP TABLE {table}"), 1, &cancel)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn sqlserver_creates_from_a_held_model_and_force_drops_a_held_database() {
     let Ok(server) = std::env::var("OPENIDEA_TEST_SQLSERVER") else { return };
