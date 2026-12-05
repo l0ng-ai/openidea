@@ -55,7 +55,7 @@ impl Toolchain {
     /// it and as `GOROOT`, as Run and gopls do, while that GOROOT still holds a `go`.
     fn new(def: &Def, values: &Values, goroot: Option<&Path>) -> Self {
         let search = search_path();
-        let needs_go = def.requires.iter().any(|r| matches(&r.when, values) && render(&r.program, values) == "go");
+        let needs_go = needs(def, values, "go");
         let usable = |g: &&Path| ide_core::tool_path::find_command("go", g.join("bin").as_os_str(), g).is_some();
         match goroot.filter(|_| needs_go).filter(usable) {
             Some(goroot) => Toolchain {
@@ -149,6 +149,15 @@ fn requirement(r: &RequireDef, values: &Values, tools: &Toolchain) -> Requiremen
         (Some(v), Some(min)) => !v.is_empty() && version_at_least(v, min),
     };
     Requirement { program, min, found: found.filter(|v| !v.is_empty()), satisfied, hint: r.hint.clone() }
+}
+
+fn needs(def: &Def, values: &Values, program: &str) -> bool {
+    def.requires.iter().any(|r| matches(&r.when, values) && render(&r.program, values) == program)
+}
+
+/// Whether generator `id` runs `program` for `values`.
+pub fn needs_program(id: &str, values: &Values, program: &str) -> bool {
+    def(id).is_some_and(|def| needs(def, &with_defaults(def, "app", values), program))
 }
 
 /// The programs `id` needs for `values`, and whether this machine has them.
