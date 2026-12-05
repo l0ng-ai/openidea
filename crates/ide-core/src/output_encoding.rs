@@ -174,7 +174,8 @@ def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.v
 // (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
 // only injected, so a class compiled here reads it.
 def isolated = false
-if (GradleVersion.current() >= GradleVersion.version('8.8')) {
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
     def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
         abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
             @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
@@ -183,7 +184,7 @@ if (GradleVersion.current() >= GradleVersion.version('8.8')) {
         }''')
     gradle.pluginManager.apply(features)
     isolated = gradle.plugins.getPlugin(features).active
-}
+} catch (Throwable ignored) {}
 def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
 eachProject { p ->
     each(p.tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }

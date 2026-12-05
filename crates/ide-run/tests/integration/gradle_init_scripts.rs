@@ -14,7 +14,7 @@ public class Main {
         String token = "";
         for (String a : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments())
             if (a.startsWith("-Dopenidea.")) token += " " + a;
-        System.out.println("APP " + String.join(",", args) + " enc=" + System.getProperty("file.encoding") + token);
+        System.out.println("APP " + String.join(",", args) + " enc=" + System.getProperty("file.encoding") + " vm=" + System.getProperty("openidea.vm") + token);
     }
 }
 "#;
@@ -142,9 +142,9 @@ fn run_debug_and_test_scripts_configure_each_project() {
         ],
     );
     let out = run(&gradle, &plain, &[":app:run", ":app:bootRun", ":app:openideaRun", ":lib:test"]).unwrap();
-    assert_eq!(app_line(&out, "run"), "APP run enc=ISO-8859-1 -Dopenidea.vm=1");
-    assert_eq!(app_line(&out, "boot"), "APP boot enc=ISO-8859-1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
-    assert_eq!(app_line(&out, "openidea"), "APP openidea enc=ISO-8859-1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+    assert_eq!(app_line(&out, "run"), "APP run enc=ISO-8859-1 vm=1 -Dopenidea.vm=1");
+    assert_eq!(app_line(&out, "boot"), "APP boot enc=ISO-8859-1 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+    assert_eq!(app_line(&out, "openidea"), "APP openidea enc=ISO-8859-1 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
     assert_test_events(&out);
 
     // With Isolated Projects, in the Kotlin DSL, on a configuration cache miss and then a hit.
@@ -162,7 +162,7 @@ fn run_debug_and_test_scripts_configure_each_project() {
             (
                 "app/build.gradle.kts",
                 "plugins { application }\napplication { mainClass.set(\"a.Main\") }\n\
-                 tasks.named<JavaExec>(\"run\") { args(\"run\") }\n\
+                 tasks.named<JavaExec>(\"run\") { args(\"run\"); defaultCharacterEncoding = \"ISO-8859-1\"; jvmArgs(\"-Dopenidea.vm=build\") }\n\
                  tasks.register<JavaExec>(\"bootRun\") { mainClass.set(\"a.Main\"); classpath = sourceSets[\"main\"].runtimeClasspath; args(\"boot\") }\n",
             ),
             ("app/src/main/java/a/Main.java", MAIN),
@@ -185,9 +185,11 @@ fn run_debug_and_test_scripts_configure_each_project() {
     for pass in ["miss", "hit"] {
         let out = run(&gradle, &isolated, &tasks).unwrap_or_else(|e| panic!("cache {pass}:\n{e}"));
         assert_eq!(out.contains("Reusing configuration cache."), pass == "hit", "{out}");
-        assert_eq!(app_line(&out, "run"), "APP run enc=UTF-8 -Dopenidea.vm=1");
-        assert_eq!(app_line(&out, "boot"), "APP boot enc=UTF-8 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
-        assert_eq!(app_line(&out, "openidea"), "APP openidea enc=UTF-8 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+        // The build's own charset and VM option win over the scripts' values.
+        let run = app_line(&out, "run");
+        assert!(run.starts_with("APP run enc=ISO-8859-1 vm=build "), "{run}");
+        assert_eq!(app_line(&out, "boot"), "APP boot enc=UTF-8 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+        assert_eq!(app_line(&out, "openidea"), "APP openidea enc=UTF-8 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
         // Test tasks always run, also on a cache hit.
         assert_test_events(&out);
     }
