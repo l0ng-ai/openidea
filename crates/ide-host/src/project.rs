@@ -20,6 +20,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+type RunConfigsFlight = crate::singleflight::Singleflight<u64, IdeResult<Vec<ide_run::RunConfig>>>;
+type VcsStatusFlight = crate::singleflight::Singleflight<crate::ops::vcs::VcsStatusKey, IdeResult<Vec<FileStatus>>>;
+type LibrariesFlight = crate::singleflight::StreamSingleflight<
+    (u64, String),
+    Vec<ide_sdk::libraries::LibraryGroup>,
+    Vec<ide_sdk::libraries::LibraryGroup>,
+>;
+
 /// Everything bound to one open project folder.
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
@@ -112,6 +120,12 @@ pub struct Project {
     _db_sources_watch: Option<ide_db::SourcesWatch>,
     /// The Plots tool window's folder watch, started by the first Python run ([`crate::ops::plots`]).
     pub(crate) plots_watch: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Coalesces overlapping `run_configs` detections for this project.
+    pub(crate) run_configs_flight: Arc<RunConfigsFlight>,
+    /// Coalesces overlapping full `vcs_status` walks for this project.
+    pub(crate) vcs_status_flight: Arc<VcsStatusFlight>,
+    /// Coalesces overlapping `sdk_project_libraries` streams for this project.
+    pub(crate) libraries_flight: Arc<LibrariesFlight>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
     /// nothing indexed, no language servers, repositories or project services.
     pub light: bool,
@@ -570,8 +584,14 @@ impl Host {
         // synchronous startup walk and a later batch can both observe it.
         let notify_watch_exhausted = Arc::new(AtomicBool::new(false));
         let files_events_active = Arc::new(AtomicBool::new(true));
+        let run_configs_flight: Arc<RunConfigsFlight> = Arc::default();
+        let vcs_status_flight: Arc<VcsStatusFlight> = Arc::default();
+        let libraries_flight: Arc<LibrariesFlight> = Arc::default();
         let watcher = {
             let files_events_active = files_events_active.clone();
+            let run_configs_flight = run_configs_flight.clone();
+            let vcs_status_flight = vcs_status_flight.clone();
+            let libraries_flight = libraries_flight.clone();
             let window = window.to_owned();
             let kotlin_bridge = kotlin_bridge.clone();
             let phpstan = phpstan.clone();
@@ -603,6 +623,11 @@ impl Host {
                 sink.clone(),
                 Box::new(move |batch| {
                     let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
+                    if !changed.is_empty() || !batch.removed.is_empty() || !batch.vcs.is_empty() {
+                        run_configs_flight.invalidate();
+                        vcs_status_flight.invalidate();
+                        libraries_flight.invalidate();
+                    }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
                     index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
@@ -958,6 +983,9 @@ impl Host {
             git_metadata,
             _db_sources_watch: db_sources_watch,
             plots_watch: Mutex::default(),
+            run_configs_flight,
+            vcs_status_flight,
+            libraries_flight,
             files_events_active,
             light: false,
         });
@@ -1381,6 +1409,9 @@ impl Host {
             git_metadata: None,
             _db_sources_watch: None,
             plots_watch: Mutex::default(),
+            run_configs_flight: Arc::default(),
+            vcs_status_flight: Arc::default(),
+            libraries_flight: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
             root: dir,
@@ -1461,6 +1492,14 @@ impl Project {
                 }
             }
         });
+    }
+
+    /// Bumps per-project scan singleflight epochs so subsequent calls do not join an older
+    /// in-flight scan started before a settings, workspace, or repository change.
+    pub(crate) fn invalidate_scans(&self) {
+        self.run_configs_flight.invalidate();
+        self.vcs_status_flight.invalidate();
+        self.libraries_flight.invalidate();
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).
@@ -2069,6 +2108,7 @@ impl Project {
     pub(crate) fn with_disk_sync<T>(&self, f: impl FnOnce() -> IdeResult<T>) -> IdeResult<T> {
         let result = f();
         // Failed operations can also leave changed files (for example merge conflicts).
+        self.vcs_status_flight.invalidate();
         self.documents.sync_after_disk_change();
         result
     }
