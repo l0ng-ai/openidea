@@ -22,7 +22,7 @@ import { setRefactorBackendForTests } from "./fileRefactor";
 import { ProjectView, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste } from "./operations";
-import { initProjectTree, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
+import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
 import type { OutlineItem } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
 import { LspPopups } from "@/editor/lsp/Popups";
@@ -1726,6 +1726,67 @@ it("expands a .NET solution project node to show Dependencies and files (without
 
     fireEvent.doubleClick(row("Program.cs"));
     expect(openFile).toHaveBeenCalledWith("/w/acme/App/Program.cs", expect.objectContaining({ focus: true }));
+  } finally {
+    disposeRoot();
+  }
+});
+
+it("reveals a .NET Dependencies leaf in ProjectView for a csharp: decompiled URI", async () => {
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "x",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    act(() => {
+      expect(revealPath("csharp:/w/acme/App/App.csproj/decompiled/Serilog.Log.cs", true)).toBe(true);
+    });
+    await waitFor(() => {
+      expect(useProjectTree.getState().revealRequest).toBeNull();
+      const lead = useProjectTree.getState().lead;
+      expect(lead).not.toBeNull();
+      expect(selectModel(useProjectTree.getState()).byKey.get(lead!)?.label).toBe("Serilog");
+    });
+    expect(openFile).not.toHaveBeenCalled();
   } finally {
     disposeRoot();
   }

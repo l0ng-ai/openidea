@@ -475,6 +475,8 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
     /// Opens Settings in `client`'s window at one of the plugin's own pages
     /// (`settings.open`, `settings.open-permissions`).
     fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError>;

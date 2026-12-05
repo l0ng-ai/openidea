@@ -121,6 +121,27 @@ When content changes, call `host::refresh_view(view)` and the IDE calls `render`
 window. For a tool window, `ctx.editor()` is the window's active text editor, so toolbar
 buttons can act on what the user is editing.
 
+### Stripe badges (API 1.21)
+
+Call `host::set_view_badge(view, badge)` to show a short count or marker on one of the
+plugin's declared `[[contributes.views]]` in the invoking window (no capability required):
+
+```rust
+let count = findings.len();
+host::set_view_badge("findings", (count > 0).then(|| count.to_string()).as_deref())?;
+// Or clear explicitly:
+host::set_view_badge("findings", None)?;
+```
+
+- Badge text is at most 4 characters (longer values or control characters fail with `Error::Invalid`).
+- Numeric strings above 99 render as `"99+"`; `None`, `""`, or `"0"` clears the badge.
+- Badges are scoped per invoking window, cleared when the plugin is disabled, reloaded, or
+  uninstalled, and hidden when **Settings › Appearance › Tool Windows › Show tool window badges** is off.
+- In grouped views (`group = ...`), each member view's badge appears on its tab; the stripe icon
+  displays the sum of visible numeric badges (capped at `"99+"`), or the first visible badged
+  member's text when any badge is non-numeric.
+- Passing an undeclared view returns `Error::NotFound`.
+
 ### Bodies
 
 | Body                                 | Notes                                                                                                                                                                                 |

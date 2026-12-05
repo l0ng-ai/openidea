@@ -1999,6 +1999,7 @@ impl AutomationService {
                     config: auto.config.clone(),
                     isolation,
                     base,
+                    worktree_path: None,
                     mcp_overrides: auto.mcp_overrides.clone(),
                     skill_overrides: auto.skill_overrides.clone(),
                     memory_overrides: auto.memory_overrides.clone(),

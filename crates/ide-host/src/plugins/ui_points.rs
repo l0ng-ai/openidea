@@ -7,10 +7,11 @@
 //! [[contributes.menus]]
 //! menu = "editor.context"          # projectView.context, editorTab.context, tools, viewItem.context, commit.message,
 //!                                  # services.context / services.toolbar (API 1.18: the Services tree's own nodes),
-//!                                  # openIn (API 1.19: the Open In › submenu of the editor, its tab and the project view)
+//!                                  # openIn (API 1.19: the Open In › submenu of the editor, its tab and the project view),
+//!                                  # customEditor.toolbar (API 1.21: strip above a split/preview custom editor's text half)
 //! command = "check"
 //! when = "editorLang == java"
-//! # view = "<view id>"             # required for (only allowed on) viewItem.context
+//! # view = "<view id>"             # required for (only allowed on) viewItem.context and customEditor.toolbar
 //!
 //! [[contributes.keymaps]]
 //! command = "check"
@@ -138,9 +139,11 @@ const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
 const DATABASE_COLUMN_MENU: &str = "database.column.context";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
+/// Toolbar above the text editor of a split/preview custom editor (API 1.21).
+const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
-const MENU_IDS: [&str; 20] = [
+const MENU_IDS: [&str; 21] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -159,6 +162,7 @@ const MENU_IDS: [&str; 20] = [
     DATABASE_SCHEMA_MENU,
     DATABASE_COLUMN_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
+    CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
 ];
@@ -177,6 +181,10 @@ fn commands(pkg: &Package) -> BTreeSet<String> {
 
 fn declared_view(pkg: &Package, id: &str) -> Option<toml::Value> {
     pkg.manifest.declarations(VIEWS).into_iter().find(|d| d.get("id").and_then(|v| v.as_str()) == Some(id))
+}
+
+fn declared_custom_editor(pkg: &Package, id: &str) -> Option<toml::Value> {
+    pkg.manifest.declarations(CUSTOM_EDITORS).into_iter().find(|d| d.get("id").and_then(|v| v.as_str()) == Some(id))
 }
 
 fn declared_command(pkg: &Package, point: &str, command: &str) -> Result<(), String> {
@@ -287,6 +295,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     if d.menu == RUN_CONSOLE_TOOLBAR_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {RUN_CONSOLE_TOOLBAR_MENU}"), 21)?;
     }
+    if d.menu == CUSTOM_EDITOR_TOOLBAR_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {CUSTOM_EDITOR_TOOLBAR_MENU}"), 21)?;
+    }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
     }
@@ -297,9 +308,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         title(MENUS, submenu)?;
         pkg.manifest.needs_api("contributes.menus: submenu", 3)?;
     }
-    let key = match (d.menu == VIEW_ITEM_MENU, &d.view) {
-        (true, None) => return Err(format!("contributes.menus: {VIEW_ITEM_MENU} needs `view`")),
-        (true, Some(v)) => {
+    let key = match (d.menu.as_str(), &d.view) {
+        (VIEW_ITEM_MENU, None) => return Err(format!("contributes.menus: {VIEW_ITEM_MENU} needs `view`")),
+        (VIEW_ITEM_MENU, Some(v)) => {
             pkg.manifest.needs_api(&format!("contributes.menus: {VIEW_ITEM_MENU}"), 2)?;
             let Some(view) = declared_view(pkg, v) else {
                 return Err(format!("contributes.menus: view {v:?} is not declared under [[contributes.views]]"));
@@ -311,8 +322,29 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
             }
             format!("{VIEW_ITEM_MENU}/{v}/{}", d.command)
         }
-        (false, Some(_)) => return Err(format!("contributes.menus: `view` is only for {VIEW_ITEM_MENU}")),
-        (false, None) => format!("{}/{}", d.menu, d.command),
+        (CUSTOM_EDITOR_TOOLBAR_MENU, None) => {
+            return Err(format!("contributes.menus: {CUSTOM_EDITOR_TOOLBAR_MENU} needs `view`"));
+        }
+        (CUSTOM_EDITOR_TOOLBAR_MENU, Some(v)) => {
+            let Some(editor) = declared_custom_editor(pkg, v) else {
+                return Err(format!(
+                    "contributes.menus: view {v:?} is not declared under [[contributes.customEditors]]"
+                ));
+            };
+            let layout = editor.get("layout").and_then(|l| l.as_str()).unwrap_or("tab");
+            if layout != "split" && layout != "preview" {
+                return Err(format!(
+                    "contributes.menus: custom editor {v:?} has `layout = {layout:?}` ({CUSTOM_EDITOR_TOOLBAR_MENU} requires `layout = \"split\"` or \"preview\")"
+                ));
+            }
+            format!("{CUSTOM_EDITOR_TOOLBAR_MENU}/{v}/{}", d.command)
+        }
+        (_, Some(_)) => {
+            return Err(format!(
+                "contributes.menus: `view` is only for {VIEW_ITEM_MENU} and {CUSTOM_EDITOR_TOOLBAR_MENU}"
+            ));
+        }
+        (_, None) => format!("{}/{}", d.menu, d.command),
     };
     Ok(UiDecl::new(key, d.command.clone(), json(&d)?))
 }
@@ -3053,5 +3085,68 @@ title = \"Prepare\"\n"
             run_config_type(&Package::new(good_rc, dir.path().to_path_buf()), decl).unwrap().json["ownsBeforeLaunch"]
                 == true
         );
+    }
+
+    #[test]
+    fn custom_editor_toolbar_validates_api_view_layout_and_command() {
+        let make_pkg = |api: &str, editors: &str| {
+            let source = format!(
+                "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"{api}\"\n\
+                 [[contributes.commands]]\nid = \"run\"\ntitle = \"Run\"\nicon = \"run\"\n\
+                 [[contributes.views]]\nid = \"panel\"\ntitle = \"Panel\"\nicon = \"plugin\"\nlocation = \"right\"\n\
+                 {editors}"
+            );
+            Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"))
+        };
+        let editors = "\
+            [[contributes.customEditors]]\nid = \"split-ed\"\ntitle = \"Split\"\npatterns = [\"*.a\"]\nlayout = \"split\"\nweb = \"web/i.html\"\n\
+            [[contributes.customEditors]]\nid = \"preview-ed\"\ntitle = \"Preview\"\npatterns = [\"*.b\"]\nlayout = \"preview\"\nweb = \"web/i.html\"\n\
+            [[contributes.customEditors]]\nid = \"tab-ed\"\ntitle = \"Tab\"\npatterns = [\"*.c\"]\nlayout = \"tab\"\nweb = \"web/i.html\"\n\
+            [[contributes.customEditors]]\nid = \"default-ed\"\ntitle = \"Default\"\npatterns = [\"*.d\"]\nweb = \"web/i.html\"\n";
+
+        let pkg21 = make_pkg("^1.21", editors);
+        let pkg20 = make_pkg("^1.20", editors);
+
+        for view in ["split-ed", "preview-ed"] {
+            let decl = toml::from_str(&format!(
+                "menu = \"customEditor.toolbar\"\nview = \"{view}\"\ncommand = \"run\"\nwhen = \"editorLang == python\""
+            ))
+            .unwrap();
+            let out = menu(&pkg21, decl).unwrap();
+            assert_eq!(out.key, format!("customEditor.toolbar/{view}/run"));
+            assert_eq!(out.json["menu"], "customEditor.toolbar");
+            assert_eq!(out.json["view"], view);
+            assert_eq!(out.json["command"], "run");
+            assert_eq!(out.json["when"], "editorLang == python");
+        }
+
+        // Gated under API 1.21.
+        let decl_split =
+            toml::from_str("menu = \"customEditor.toolbar\"\nview = \"split-ed\"\ncommand = \"run\"").unwrap();
+        assert!(menu(&pkg20, decl_split).unwrap_err().contains("1.21"));
+
+        // Invalid declarations rejected with clear errors.
+        for (raw, needle) in [
+            ("menu = \"customEditor.toolbar\"\ncommand = \"run\"", "needs `view`"),
+            ("menu = \"customEditor.toolbar\"\nview = \"missing\"\ncommand = \"run\"", "[[contributes.customEditors]]"),
+            ("menu = \"customEditor.toolbar\"\nview = \"panel\"\ncommand = \"run\"", "[[contributes.customEditors]]"),
+            ("menu = \"customEditor.toolbar\"\nview = \"tab-ed\"\ncommand = \"run\"", "layout = \"tab\""),
+            ("menu = \"customEditor.toolbar\"\nview = \"default-ed\"\ncommand = \"run\"", "layout = \"tab\""),
+            (
+                "menu = \"customEditor.toolbar\"\nview = \"split-ed\"\ncommand = \"unknown\"",
+                "not declared under [[contributes.commands]]",
+            ),
+            (
+                "menu = \"customEditor.toolbar\"\nview = \"split-ed\"\ncommand = \"run\"\nsubmenu = \"Group\"",
+                "only for context menus",
+            ),
+            (
+                "menu = \"editor.title\"\nview = \"split-ed\"\ncommand = \"run\"",
+                "`view` is only for viewItem.context and customEditor.toolbar",
+            ),
+        ] {
+            let err = menu(&pkg21, toml::from_str(raw).unwrap()).unwrap_err();
+            assert!(err.contains(needle), "{raw}\n-> {err}");
+        }
     }
 }

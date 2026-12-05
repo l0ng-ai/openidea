@@ -33,6 +33,7 @@ import type {
   PluginSecretState,
   PluginsSnapshot,
   PluginStatusItem,
+  PluginViewBadge,
   ServiceTab,
   UiContribution,
   View,
@@ -117,6 +118,8 @@ export interface PluginsBackend {
   eventKinds(): Promise<EventKind[]>;
   /** Plugin status bar items (later changes arrive as `statusItemChanged`). */
   statusItems(): Promise<PluginStatusItem[]>;
+  /** Active stripe badges of plugin views in this window (later changes arrive as `viewBadgeChanged`). */
+  viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
@@ -330,6 +333,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   eventKinds: () => commands.pluginEventKinds(),
   statusItems: () => commands.pluginStatusItems(),
+  viewBadges: () => commands.pluginViewBadges(),
   contextKeys: () => commands.pluginContextKeys(),
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
@@ -782,6 +786,7 @@ export function createMemoryPluginsBackend(
     postEvents: async () => {},
     eventKinds: async () => [],
     statusItems: async () => [],
+    viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
     answerPrompt: async () => {},

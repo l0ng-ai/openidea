@@ -543,6 +543,19 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     project.agents.create(request).await
 }
 
+/// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
+#[command(trust = trusted)]
+pub async fn agent_checkout_branch(
+    host: &Host,
+    window: &str,
+    task: String,
+    branch: String,
+    create: bool,
+) -> IdeResult<ide_vcs::CheckoutOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.checkout_branch(&task, &branch, create).await
+}
+
 /// Sends a message; while the agent works it is queued, or with `now` it interrupts the turn.
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
@@ -2941,6 +2954,7 @@ ide_command::domain!(
     agent_automation_save,
     agent_automation_set_enabled,
     agent_automation_snapshot,
+    agent_checkout_branch,
     agent_cli_update_check,
     agent_commands,
     agent_copilot_auth_status,
