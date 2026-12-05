@@ -80,6 +80,17 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<String, HostError> {
         Err(HostError::Failed("agent fork unavailable".into()))
     }
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21).
+    fn start_agent_task(
+        &self,
+        _client: &str,
+        _provider: &str,
+        _prompt: &str,
+        _fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        Err(HostError::Failed("agent task unavailable".into()))
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -2391,6 +2402,23 @@ impl HostApi for PluginApi {
             .ok_or_else(|| HostError::NotFound("window project".into()))?
             .fork_agent_session(client, agent, session_id, cwd)
     }
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let task_id = self
+            .shared
+            .workspace()
+            .ok_or_else(|| HostError::NotFound("window project".into()))?
+            .start_agent_task(client, provider, prompt, fork)?;
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::OpenAgentTask { task_id: task_id.clone(), prompt: prompt.to_owned() });
+        Ok(task_id)
+    }
     fn console_rules(&self, rules: Vec<ide_plugin::ConsoleRule>) -> Result<(), HostError> {
         let rules = super::console_rules::normalize(rules).map_err(HostError::Invalid)?;
         let mut all = self.shared.console_rules.lock();
@@ -4261,6 +4289,31 @@ impl PluginWorkspace for HostWorkspace {
         Ok(project.agents.fork_session(agent, session_id, cwd).map_err(failed)?.id)
     }
 
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(client).map_err(failed)?;
+        project.require_trust().map_err(failed)?;
+        if let Some((session_id, cwd)) = fork {
+            // The fork path validates the recording and builds the invocation itself.
+            return Ok(project.agents.fork_session(provider, session_id, cwd).map_err(failed)?.id);
+        }
+        let request = ide_agent::NewAgentTask {
+            prompt: ide_agent::AgentPrompt { text: prompt.to_owned(), ..Default::default() },
+            provider: provider.to_owned(),
+            isolation: ide_agent::Isolation::Local,
+            // Unsent: the prompt only names the task; the user reviews it in the Agents window and sends.
+            idle: true,
+            ..Default::default()
+        };
+        Ok(host.runtime.block_on(project.agents.create(request)).map_err(failed)?.id)
+    }
+
     fn buffer_text_in(&self, client: Option<&str>, path: &Path) -> Option<String> {
         client
             .and_then(|w| self.0.upgrade()?.project(w).ok()?.documents.text_of(path))
@@ -5721,6 +5774,33 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        for item in &items {
+            if item.actions.len() > 4 {
+                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+            }
+            for a in &item.actions {
+                if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+                    return Err(HostError::Invalid(
+                        "action label must be 1-64 bytes without control characters".into(),
+                    ));
+                }
+                if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+                    return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
+                }
+                if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+                    return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
+                }
+            }
+        }
+        if items.iter().any(|d| !d.actions.is_empty()) {
+            let commands = self.shared.ui.items("commands", Some(self.id()));
+            for a in items.iter().flat_map(|d| &d.actions) {
+                if !commands.iter().any(|c| c.key == a.command) {
+                    return Err(HostError::NotFound(format!("the plugin declares no command {:?}", a.command)));
+                }
+            }
+        }
         // An item with its own colors (API 1.17) may leave the style empty.
         items.retain(|d| decoration_style(&d.style) || (d.style.is_empty() && d.colors.is_some()));
         if items.iter().any(|d| d.range.start > d.range.end) {
@@ -6073,6 +6153,7 @@ mod workbench_tests {
             after: Some("after".into()),
             markdown_hover: None,
             colors: None,
+            actions: vec![],
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);

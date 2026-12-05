@@ -1167,12 +1167,27 @@ pub struct Decoration {
     /// The item's own colors (API 1.17 `set-styled`), validated `#rrggbb` / `#rrggbbaa`.
     #[serde(default)]
     pub colors: Option<DecorationColors>,
+    /// Hover-card actions (API 1.21 `set-actionable`); each runs one of the plugin's
+    /// declared commands as if from Find Action, then closes the card.
+    #[serde(default)]
+    pub actions: Vec<CardAction>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// A hover-card action button (API 1.21): runs one of the plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
 }
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

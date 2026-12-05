@@ -1062,7 +1062,7 @@ pub mod __rt {
         pos: b::types::Position,
         trigger: Option<String>,
     ) -> crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
-    {
+{
         use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         let list = with::<T, _>(|x| x.completion(&d, at(pos), trigger.as_deref()));

@@ -407,6 +407,16 @@ pub trait HostApi: Send + Sync {
     /// Fork a recorded native agent session into a new task in the invoking
     /// window's project, returning the new task id (API 1.18).
     fn fork_agent_session(&self, client: &str, agent: &str, session_id: &str, cwd: &Path) -> Result<String, HostError>;
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21). `fork` (session id,
+    /// cwd) continues a recorded native session exactly like `fork_agent_session`.
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError>;
     /// Trusted repository history.
     fn vcs_log(
         &self,

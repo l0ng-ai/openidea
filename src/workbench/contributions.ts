@@ -1124,6 +1124,16 @@ let databaseServiceImpl: DatabaseService | undefined;
 export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
 export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
 
+/** Opening an agent task, provided by the Agents feature (plugins' `agents.start-task`). */
+export interface AgentsService {
+  /** The existing task's session with `prompt` in its message field, focused, not sent. */
+  openTaskWithPrompt(taskId: string, prompt: string): void;
+}
+
+let agentsServiceImpl: AgentsService | undefined;
+export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
+export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
+
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
 export const maybeCommitService = (): CommitService | undefined => commitServiceImpl;
