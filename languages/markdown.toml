@@ -13,3 +13,11 @@ command = "marksman"
 args = ["server"]
 root-markers = [".marksman.toml"]
 install-hint = "brew install marksman (https://github.com/artempyanykh/marksman/releases)"
+
+# Rust Markdown server (wiki links, backlinks, daily notes): only while marksman is missing.
+# No root-markers requirement: it indexes the whole workspace, so it is a fallback, not an equal.
+[[language-servers]]
+name = "markdown-oxide"
+fallback = true
+command = "markdown-oxide"
+install-hint = "brew install markdown-oxide (https://github.com/Feel-ix-343/markdown-oxide)"
