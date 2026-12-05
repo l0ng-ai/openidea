@@ -12,6 +12,47 @@ use std::time::{Duration, Instant};
 
 pub const SETTINGS_FILES: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 pub const BUILD_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
+const ISOLATED_PROJECTS: [&str; 2] = ["org.gradle.isolated-projects", "org.gradle.unsafe.isolated-projects"];
+
+/// Arguments turning Isolated Projects off for the IDE's own model reads of the build at `dir`, when
+/// the build enables it: Gradle refuses them without the configuration cache, and their init scripts
+/// read projects across the build. Other builds keep their command line. Gradle 9 still reads the
+/// Gradle 8 name.
+pub(crate) fn no_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> Vec<String> {
+    // The variable as the Gradle process gets it: the project's and the login shell's environment too.
+    let inherited = ide_core::process::host_vars_in(dir)
+        .chain(ide_core::process::shell_env_in(dir))
+        .find(|(key, _)| key == "GRADLE_USER_HOME")
+        .map(|(_, value)| value);
+    let home = user_home(dir, env, inherited, dirs::home_dir());
+    if !isolated_projects(dir, home.as_deref()) {
+        return Vec::new();
+    }
+    ISOLATED_PROJECTS.iter().map(|key| format!("-D{key}=false")).collect()
+}
+
+fn user_home(
+    dir: &Path,
+    env: &BTreeMap<String, String>,
+    inherited: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let set = env.get("GRADLE_USER_HOME").map(PathBuf::from).or_else(|| inherited.map(PathBuf::from));
+    set.map(|path| dir.join(path)).or_else(|| Some(home?.join(".gradle")))
+}
+
+/// The user home's `gradle.properties` overrides the build's; when the two names disagree, Gradle
+/// keeps Isolated Projects off.
+fn isolated_projects(dir: &Path, user_home: Option<&Path>) -> bool {
+    let user = user_home.map(file_properties).unwrap_or_default();
+    let build = file_properties(dir);
+    let values: Vec<bool> = ISOLATED_PROJECTS
+        .iter()
+        .filter_map(|key| user.get(*key).or_else(|| build.get(*key)))
+        .map(|value| value.eq_ignore_ascii_case("true"))
+        .collect();
+    values.contains(&true) && !values.contains(&false)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1577,6 +1618,53 @@ dependencies {
     }
 
     use super::*;
+
+    #[test]
+    fn isolated_projects_are_read_from_the_build_and_the_user_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let (build, home) = (temp.path().join("build"), temp.path().join("home"));
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let enabled = |user_home: Option<&Path>| isolated_projects(&build, user_home);
+        assert!(!enabled(Some(&home)), "no gradle.properties");
+        std::fs::write(build.join("gradle.properties"), "org.gradle.jvmargs=-Xmx2g\n").unwrap();
+        assert!(!enabled(Some(&home)), "not enabled");
+        std::fs::write(build.join("gradle.properties"), "org.gradle.isolated-projects=true\n").unwrap();
+        assert!(enabled(Some(&home)), "the build's gradle.properties");
+        assert!(enabled(None));
+        std::fs::write(home.join("gradle.properties"), "org.gradle.isolated-projects=false\n").unwrap();
+        assert!(!enabled(Some(&home)), "the user home overrides the build");
+        std::fs::write(build.join("gradle.properties"), "").unwrap();
+        std::fs::write(home.join("gradle.properties"), "org.gradle.unsafe.isolated-projects = true\n").unwrap();
+        assert!(enabled(Some(&home)), "the user home's gradle.properties, Gradle 8 name");
+        std::fs::write(build.join("gradle.properties"), "org.gradle.isolated-projects=false\n").unwrap();
+        assert!(!enabled(Some(&home)), "disabled under either name wins");
+    }
+
+    #[test]
+    fn the_gradle_user_home_is_the_builds_setting_then_the_environment_then_dot_gradle() {
+        let dir = Path::new("/build");
+        let env = BTreeMap::from([("GRADLE_USER_HOME".to_owned(), "/setting".to_owned())]);
+        let inherited = || Some(std::ffi::OsString::from("/inherited"));
+        let home = || Some(PathBuf::from("/home/u"));
+        assert_eq!(user_home(dir, &env, inherited(), home()), Some(PathBuf::from("/setting")));
+        assert_eq!(user_home(dir, &BTreeMap::new(), inherited(), home()), Some(PathBuf::from("/inherited")));
+        assert_eq!(user_home(dir, &BTreeMap::new(), None, home()), Some(PathBuf::from("/home/u/.gradle")));
+        let relative = Some(std::ffi::OsString::from("gradle-home"));
+        assert_eq!(user_home(dir, &BTreeMap::new(), relative, home()), Some(PathBuf::from("/build/gradle-home")));
+    }
+
+    #[test]
+    fn builds_without_isolated_projects_keep_their_command_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([("GRADLE_USER_HOME".to_owned(), temp.path().join("home").display().to_string())]);
+        assert!(no_isolated_projects(temp.path(), &env).is_empty());
+        std::fs::write(temp.path().join("gradle.properties"), "org.gradle.isolated-projects=true\n").unwrap();
+        assert_eq!(
+            no_isolated_projects(temp.path(), &env),
+            ["-Dorg.gradle.isolated-projects=false", "-Dorg.gradle.unsafe.isolated-projects=false"]
+        );
+    }
 
     #[test]
     fn settings_scripts() {
