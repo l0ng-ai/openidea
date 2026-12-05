@@ -113,12 +113,15 @@ impl JavaBuildService {
 
         let had_state = previous.is_some();
         let previous = previous.unwrap_or_default();
+        let force_canonical: HashSet<PathBuf> = set.force.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
         let mut changed: BTreeSet<PathBuf> = source_stamps
             .iter()
             .filter(|(path, stamp)| {
                 previous.sources.get(*path) != Some(*stamp)
                     || previous.dirty.contains(*path)
                     || set.force.contains(*path)
+                    || (!force_canonical.is_empty()
+                        && dunce::canonicalize(path).ok().is_some_and(|c| force_canonical.contains(&c)))
             })
             .map(|(path, _)| path.clone())
             .collect();
@@ -507,40 +510,109 @@ fn ant_match(pattern: &str, path: &str) -> bool {
     segments(&p, &s)
 }
 
-/// The `.java` files of a source set, filtered by the compiler's includes and excludes.
+/// The `.java` files of a source set, filtered by the compiler's includes and excludes. A file
+/// reached through several links is listed once: javac 8 fails on a class named twice, and newer
+/// ones record a single source for it, whose removal would leave the other spelling uncompiled.
+/// Deduplication runs after includes/excludes so an excluded alias cannot hide a valid path, and
+/// prefers a path that passes through no symlink over a linked one.
 fn java_sources(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<Vec<PathBuf>> {
     let config = set.compiler.as_ref();
     let includes = config.map(|c| c.includes.as_slice()).unwrap_or_default();
     let excludes = config.map(|c| c.excludes.as_slice()).unwrap_or_default();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut kept: HashMap<PathBuf, (PathBuf, bool)> = HashMap::new();
     for root in &set.source_roots {
         if model::is_processor_output(set, root) || !root.is_dir() {
             continue;
         }
-        let mut pending = vec![root.clone()];
-        while let Some(dir) = pending.pop() {
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
+        walk_files(root, cancel, &mut |path, canonical, via_link| {
+            if path.extension().is_none_or(|e| e != "java") {
+                return;
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(kind) = entry.file_type() else { continue };
-                if kind.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|e| e == "java") {
-                    let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                    let included = includes.is_empty() || includes.iter().any(|p| ant_match(p, &rel));
-                    if included && !excludes.iter().any(|p| ant_match(p, &rel)) && seen.insert(path.clone()) {
-                        out.push(path);
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let included = includes.is_empty() || includes.iter().any(|p| ant_match(p, &rel));
+            if !included || excludes.iter().any(|p| ant_match(p, &rel)) {
+                return;
+            }
+            match kept.entry(canonical) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((path, via_link));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if slot.get().1 && !via_link {
+                        slot.insert((path, false));
                     }
                 }
             }
-        }
+        })?;
     }
+    let mut out: Vec<PathBuf> = kept.into_values().map(|(path, _)| path).collect();
     out.sort();
     Ok(out)
+}
+
+/// Reports the files under `root` with their canonical paths and whether the path passed through
+/// any symlink, following links to folders: a module can link a shared source folder into its own,
+/// and Maven's resources plugin copies through such links too. Files keep the spelling under
+/// `root`, so javac's messages and the debugger name the path the user opened. Only links back to
+/// an ancestor on the current descent path (cycles) are skipped. Each folder is read in full
+/// before its subfolders, so a deep tree holds one open directory at a time; real entries come
+/// before links, by name, so the walk order does not depend on the file system's order.
+fn walk_files(root: &Path, cancel: &CancellationToken, found: &mut dyn FnMut(PathBuf, PathBuf, bool)) -> IdeResult<()> {
+    type DirEntry = (bool, std::ffi::OsString, PathBuf, bool);
+    struct Frame {
+        canonical: std::rc::Rc<PathBuf>,
+        via_link: bool,
+        entries: std::vec::IntoIter<DirEntry>,
+    }
+
+    fn read_sorted_entries(dir: &Path, cancel: &CancellationToken) -> IdeResult<Option<std::vec::IntoIter<DirEntry>>> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(read) = std::fs::read_dir(dir) else { return Ok(None) };
+        let mut entries: Vec<DirEntry> = read
+            .flatten()
+            .filter_map(|e| {
+                let kind = e.file_type().ok()?;
+                Some((kind.is_symlink(), e.file_name(), e.path(), kind.is_dir()))
+            })
+            .collect();
+        entries.sort();
+        Ok(Some(entries.into_iter()))
+    }
+
+    let Ok(canonical) = dunce::canonicalize(root) else { return Ok(()) };
+    let via_link = std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink());
+    let Some(entries) = read_sorted_entries(root, cancel)? else { return Ok(()) };
+
+    let root_canonical = std::rc::Rc::new(canonical);
+    let mut ancestors: HashSet<std::rc::Rc<PathBuf>> = HashSet::from([std::rc::Rc::clone(&root_canonical)]);
+    let mut stack = vec![Frame { canonical: root_canonical, via_link, entries }];
+
+    while let Some(frame) = stack.last_mut() {
+        let Some((linked, name, path, is_dir)) = frame.entries.next() else {
+            let done = stack.pop().expect("top frame");
+            ancestors.remove(&done.canonical);
+            continue;
+        };
+        let (is_dir, real) = if linked {
+            let (Ok(meta), Ok(target)) = (std::fs::metadata(&path), dunce::canonicalize(&path)) else { continue };
+            (meta.is_dir(), target)
+        } else {
+            (is_dir, frame.canonical.join(&name))
+        };
+        let entry_via_link = frame.via_link || linked;
+        if !is_dir {
+            found(path, real, entry_via_link);
+        } else if !ancestors.contains(&real)
+            && let Some(children) = read_sorted_entries(&path, cancel)?
+        {
+            let real = std::rc::Rc::new(real);
+            ancestors.insert(std::rc::Rc::clone(&real));
+            stack.push(Frame { canonical: real, via_link: entry_via_link, entries: children });
+        }
+    }
+    Ok(())
 }
 
 /// A javac debug-info option (`-g`, `-g:none`, `-g:lines,vars`). The IDE's build always
@@ -1241,21 +1313,11 @@ fn remove_classes(dir: &Path) {
 fn resource_stamp(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeMap<PathBuf, FileStamp>> {
     let mut out = BTreeMap::new();
     for root in &set.resources {
-        let mut pending = vec![root.directory.clone()];
-        while let Some(dir) = pending.pop() {
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
+        walk_files(&root.directory, cancel, &mut |path, _, _| {
+            if let Some(stamp) = file_stamp(&path) {
+                out.insert(path, stamp);
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    pending.push(path);
-                } else if let Some(stamp) = file_stamp(&path) {
-                    out.insert(path, stamp);
-                }
-            }
-        }
+        })?;
     }
     Ok(out)
 }
@@ -1265,27 +1327,15 @@ fn resource_stamp(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTre
 fn resource_outputs(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeSet<PathBuf>> {
     let mut out = BTreeSet::new();
     for root in &set.resources {
-        let mut pending = vec![root.directory.clone()];
-        while let Some(dir) = pending.pop() {
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
+        walk_files(&root.directory, cancel, &mut |path, _, _| {
+            let rel = path.strip_prefix(&root.directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let included = root.includes.is_empty() || root.includes.iter().any(|p| ant_match(p, &rel));
+            if !included || root.excludes.iter().any(|p| ant_match(p, &rel)) {
+                return;
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    pending.push(path);
-                    continue;
-                }
-                let rel = path.strip_prefix(&root.directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                let included = root.includes.is_empty() || root.includes.iter().any(|p| ant_match(p, &rel));
-                if !included || root.excludes.iter().any(|p| ant_match(p, &rel)) {
-                    continue;
-                }
-                let target = root.target_path.as_deref().unwrap_or("").replace('\\', "/");
-                out.insert(set.output.join(target.trim_matches('/')).join(&rel));
-            }
-        }
+            let target = root.target_path.as_deref().unwrap_or("").replace('\\', "/");
+            out.insert(set.output.join(target.trim_matches('/')).join(&rel));
+        })?;
     }
     Ok(out)
 }
