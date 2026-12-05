@@ -387,8 +387,10 @@ impl WorkingCopy {
         if paths.is_empty() && flags.is_empty() {
             *self.last_status.lock() = Some((std::time::Instant::now(), db, entries.clone()));
             // The Changes view's status lists the switched ones too: Working Copies needs no scan.
+            // Keyed by the database's time after the status, which may have written it (svn
+            // records the timestamps of files it found unchanged); only a switch changes these.
             *self.switched.lock() =
-                Some((db, entries.iter().filter(|e| e.switched).map(|e| PathBuf::from(&e.path)).collect()));
+                Some((self.db_time(), entries.iter().filter(|e| e.switched).map(|e| PathBuf::from(&e.path)).collect()));
         }
         Ok(entries)
     }
@@ -418,12 +420,11 @@ impl WorkingCopy {
         {
             return Ok(paths.clone());
         }
-        let db = settled(self.db_time());
         let argv = [args(["status", "--xml", "-q", "--ignore-externals", "--"]), vec![target(&self.root)]].concat();
         let out = self.svn.run(&argv, LOCAL, Some(cancel))?;
         let paths: Vec<PathBuf> =
             xml::status(&out)?.into_iter().filter(|e| e.switched).map(|e| normalize(&self.abs(&e.path))).collect();
-        *self.switched.lock() = Some((db, paths.clone()));
+        *self.switched.lock() = Some((self.db_time(), paths.clone()));
         Ok(paths)
     }
 

@@ -68,14 +68,11 @@ fn the_newest_revisions_under_a_limit() {
     assert_eq!(revisions(&wc.revisions_between(2, 5, &cancel).unwrap()), [5, 4, 3, 2]);
 }
 
+/// The working copy's format: `.svn/wc.db`'s SQLite user version (svn before 1.10 has no
+/// `svn info --show-item wc-format`).
 fn wc_format(path: &std::path::Path) -> String {
-    let out = Command::new("svn")
-        .args(["info", "--show-item", "wc-format", "--config-dir"])
-        .arg(config_dir())
-        .arg(path)
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    let db = std::fs::read(path.join(".svn/wc.db")).unwrap();
+    u32::from_be_bytes([db[60], db[61], db[62], db[63]]).to_string()
 }
 
 /// H1: svn upgrades a whole checkout and a format cannot go back. A project inside a checkout,

@@ -1792,8 +1792,10 @@ async fn a_project_inside_a_checkout_cannot_change_its_format() {
     let infos =
         svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), Some(sub.clone())).await.unwrap();
     let newest = infos[0].formats.last().cloned().expect("the formats this svn writes");
-    let before = fx.svn(&outer, &["info", "--show-item", "wc-format"]);
+    // `.svn/wc.db`'s SQLite user version: the format (no `svn info --show-item wc-format` before 1.10).
+    let format = || std::fs::read(outer.join(".svn/wc.db")).unwrap()[60..64].to_vec();
+    let before = format();
     let err = svn::svn_upgrade(&host, "main", ide_core::RequestId::next(), sub, newest).await.unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput, "{err:?}");
-    assert_eq!(fx.svn(&outer, &["info", "--show-item", "wc-format"]), before);
+    assert_eq!(format(), before);
 }
