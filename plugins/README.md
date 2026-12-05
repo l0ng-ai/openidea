@@ -145,6 +145,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?` (API 1.4; §6.2)                                                                                                                                                                                                                             | no            |
 | `runConfigurations` | `files`: marker files for the optional `run-configurations` export (API 1.4)                                                                                                                                                                                                                                 | yes           |
 | `javaAgents`        | `path` (a jar in the package), `args?`, `vmOptions?`, `jdk?`, `executor?` — a Java agent for Java run configurations, behind `java.agent` (API 1.10; `vmOptions`/`jdk` in 1.14; `executor` in 1.18; _Java agents_)                                                                                           | no            |
+| `devices`           | `id`, `name`, `command`, `args?`, `appliesTo`, `runArgs?`, `env?`, `prepare?` — run devices (emulators, simulators, phones) offered in a title bar chooser for the run configurations `appliesTo` matches (API 1.21; _Run devices_)                                                                          | no            |
 | `skills`            | `path` (`skills/<name>/SKILL.md` in the package) — agent skill folder staged into coding-agent sessions (API 1.15)                                                                                                                                                                                           | no            |
 | `mcpTools`          | `name`, `description`, `inputSchema` (package JSON Schema path), `readOnly`, `destructive` (API 1.4; see _Plugin MCP tools_)                                                                                                                                                                                 | yes           |
 | `snippets`          | `language`, `path` (named JSON snippets; API 1.4)                                                                                                                                                                                                                                                            | no            |
@@ -382,8 +383,8 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                           |
 | `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
 | `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
-| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only |
-| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                          |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -3215,6 +3216,51 @@ as `content-tab-action`; answer with `host::reply_content_tab(request_id, reply)
 The host accepts replies only from that plugin and window. Content is limited to
 1 Mi UTF-16 units and each side of a diff to 8 Mi, with at most 16 actions and one
 Save action.
+
+### Run devices (API 1.21)
+
+A plugin that knows the devices an app can run on (emulators, simulators,
+phones) can offer them in the title bar, next to the run configurations they
+apply to. Declare a program that lists them; no code is needed:
+
+```toml
+engines.openidea = "^1.21"
+
+[capabilities]
+required = ["process:sh"]
+
+[[contributes.devices]]
+id = "android"                                  # unique within the plugin
+name = "Android Devices"                        # menu heading when devices have no group
+command = "sh"                                  # one installed program: a process: capability
+args = ["./devices/list.sh"]                    # `./x` is a file in the package
+appliesTo = '\b(install\w+|connected\w*AndroidTest)\b'
+runArgs = ["--device", "${device.id}"]          # optional: appended to the arguments of a run
+env = { ANDROID_SERIAL = "${device.id}" }       # optional: added to runs and debug sessions
+prepare = ["sh", "./devices/boot.sh", "${device.id}"]  # optional
+```
+
+- `command` prints a JSON array of devices on stdout:
+  `[{"id": "emulator-5554", "name": "Pixel 8", "detail": "API 35", "group": "Emulators", "running": true}]`.
+  `id` and `name` are required; `detail` is shown after the name, `group`
+  headings the menu, and a `running` device is chosen when nothing is chosen yet.
+  A non-zero exit shows the program's stderr in the menu. Listing may take up
+  to 20 seconds.
+- `appliesTo` is a regular expression matched against a configuration's
+  command line, arguments and parameters. The chooser shows when the selected
+  configuration matches; the first matching provider wins.
+- `runArgs` and `env` expand `${device.id}` and `${device.name}`. `runArgs`
+  apply to runs only; `env` to runs and debug sessions.
+- `prepare` runs before a run or debug session on the chosen device, with
+  `${device.id}` expanded, for example to boot an emulator. The last line it
+  prints is the id the session uses; nothing printed keeps the chosen id. It
+  may take up to 5 minutes.
+- `command` and `prepare[0]` are `process:` capabilities: a provider is offered
+  only while they are granted. They run in the project root. Before-launch
+  tasks and build-on-update runs don't use the device.
+- The choice is kept per project and provider.
+
+`plugins/official/android-devices` is a complete example.
 
 ### Java agents (API 1.10)
 

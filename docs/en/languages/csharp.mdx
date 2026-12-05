@@ -43,6 +43,10 @@ Before it installs csharp-ls or FsAutoComplete, the IDE compares the newest SDK 
 
 A `roslyn-language-server`, `csharp-ls`, `fsautocomplete` or `netcoredbg` already on your `PATH` (for example a global `dotnet tool install --global csharp-ls`) is used as is.
 
+### SDK and global.json
+
+**Settings › Languages & Frameworks › .NET** shows the SDK `dotnet` uses in the project folder (`dotnet --version`, so `global.json` and its `rollForward` apply), the installed SDKs, and the `global.json` it reads, also one in a parent folder. Choosing an **SDK version** writes `sdk.version` to the project folder's `global.json`, creating the file if needed and keeping everything else. The page says when the pinned version is not installed, and when `global.json` is not valid JSON, which depending on the SDK `dotnet` ignores without a message or refuses to start with.
+
 ## Razor
 
 MVC views, Razor Pages (`.cshtml`) and Razor components (`.razor`) open in the Razor editor. It highlights the markup, the C# in `@…` expressions, `@{ … }` blocks, `@if`, `@foreach` and the other statements, directives (`@model`, `@inject`, `@page`, `@addTagHelper`) and `@section` / `@code` blocks without a server. Markup split by C# is still one HTML document: tags pair up across `@if (…) { … }`, renaming an opening tag renames its closing tag, and typing `>` closes the tag, also inside code blocks. Razor blocks and comments fold, a line in a code block is indented by the code around it, **Comment with Block Comment** uses `@* *@`, and typing `*` after `@` closes the comment. Emmet expands in the markup, not in the C#.
@@ -128,6 +132,19 @@ Projects that reference `Microsoft.NET.Test.Sdk`, MSTest, NUnit or xUnit, or set
 Results appear in the test tree of the Run tool window. The IDE asks VSTest for a TRX report and reads it. Projects on Microsoft.Testing.Platform need the `Microsoft.Testing.Extensions.TrxReport` package for that; **Install TRX reporting** adds it in the version matching the project's testing platform.
 
 See [Testing](/en/guide/testing) for the test tree and rerunning failed tests.
+
+### Coverage
+
+**Run with Coverage** works for `dotnet test` configurations, including a single test started from the gutter, and shows the result in the [coverage views](/en/guide/coverage). Each test project needs a collector package:
+
+| Test runner                | Package                                     |
+| -------------------------- | ------------------------------------------- |
+| VSTest (the default)       | `coverlet.collector`                        |
+| Microsoft.Testing.Platform | `Microsoft.Testing.Extensions.CodeCoverage` |
+
+The xUnit, NUnit and MSTest templates already reference `coverlet.collector`. When the package is missing from the project a configuration tests, a notification offers **Install** (`dotnet add <project> package …`). A configuration that tests a solution isn't checked: projects without the package are left out of the report.
+
+Each run writes its results to its own temporary directory, so older reports in `TestResults` are never mixed in, and the reports of several test projects are merged. A stopped run shows no coverage. Remove your own `--results-directory` from the test arguments for coverage runs.
 
 ## Debugging
 

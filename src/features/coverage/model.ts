@@ -29,6 +29,8 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
     }
     case "go":
       return args[0] === "test";
+    case "dotnet":
+      return config.kind === "dotnet-test" || args[0] === "test";
     case "mvn":
     case "mvnw":
     case "gradle":
