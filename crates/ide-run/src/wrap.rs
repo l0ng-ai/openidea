@@ -115,6 +115,19 @@ pub fn probe(argv: &[String], dir: &Path, config: &RunConfig) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Like [`probe`], returning what a successful command printed.
+pub fn capture(argv: &[String], dir: &Path, config: &RunConfig) -> Option<String> {
+    let (program, args) = argv.split_first()?;
+    let program = resolve(program, config, dir);
+    let out = ide_core::process::prepare(Command::new(program).current_dir(dir))
+        .args(args)
+        .envs(&config.env)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| ide_core::output_encoding::decode_tool_output(&out.stdout).to_string())
+}
+
 /// `program` as spawnable: bare names through the configuration's search path.
 fn resolve(program: &str, config: &RunConfig, dir: &Path) -> PathBuf {
     let p = Path::new(program);
