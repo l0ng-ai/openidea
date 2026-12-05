@@ -1368,6 +1368,8 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   if (reveal && useDebug.getState().active === id && frame?.path) {
     void maybeEditorService()?.openFile(frame.path, {
       selection: { line: frame.line, col: frame.column },
+      // Stepping keeps the code still while the execution line is on screen; another frame is centred.
+      scroll: frame === topFrame(s?.frames ?? []) ? "visible" : "center",
       focus: false,
     });
   }
@@ -1491,13 +1493,17 @@ export async function showExecutionPoint(id: DebugSessionId) {
   const top = cur?.frames.find((f) => f.path && f.presentationHint !== "label");
   if (!cur || !top) return;
   selectFrame(id, top.id, false);
-  await revealFrame(top, true);
+  await revealFrame(top, true, "visible");
 }
 
 /** Opens a frame's source at its line (Jump to Source, F4). */
-export async function revealFrame(frame: StackFrame, focus: boolean) {
+export async function revealFrame(frame: StackFrame, focus: boolean, scroll: "center" | "visible" = "center") {
   if (!frame.path) return;
-  await maybeEditorService()?.openFile(frame.path, { selection: { line: frame.line, col: frame.column }, focus });
+  await maybeEditorService()?.openFile(frame.path, {
+    selection: { line: frame.line, col: frame.column },
+    scroll,
+    focus,
+  });
 }
 
 export function updateExecutionPoint() {

@@ -668,6 +668,11 @@ pub async fn build_sync(
         {
             bridge.configure_maven(offline, bridge_profiles.clone());
         }
+        if tool == BuildTool::Maven && model.maven.is_some() {
+            // Sources a generator wrote since the language server last heard of them.
+            let (lsp, root) = (project.lsp.clone(), project.root.clone());
+            tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
+        }
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
         if snapshots.is_empty() {
@@ -1582,6 +1587,53 @@ pub async fn build_dotnet_format(
     clear: Vec<std::path::PathBuf>,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
+    let plan = move |file: &Path| compile::dotnet_format_plan(file, verify);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
+/// Publish a .NET project: `dotnet publish <file> <options>`, streaming like a build;
+/// cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn build_dotnet_publish(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    options: Vec<String>,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let plan = move |file: &Path| compile::dotnet_publish_plan(file, &options);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
+/// `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
+/// streaming like a build; cancellable with `cancel_request(request)`.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn build_dotnet_command(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    command: compile::DotnetCommand,
+    options: Vec<String>,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let plan = move |file: &Path| compile::dotnet_command_plan(file, command, &options);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
+async fn run_dotnet_plan(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    plan: impl FnOnce(&Path) -> IdeResult<compile::BuildPlan> + Send + 'static,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let (root, sink) = (project.root.clone(), project.sink.clone());
@@ -1595,7 +1647,7 @@ pub async fn build_dotnet_format(
                 items: Vec::new(),
             });
         }
-        let plan = compile::dotnet_format_plan(&file, verify)?;
+        let plan = plan(&file)?;
         let result = compile::run(&root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         })?;
@@ -2051,7 +2103,9 @@ mod maven_completion_tests {
 ide_command::domain!(
     build:
     build_compile_file,
+    build_dotnet_command,
     build_dotnet_format,
+    build_dotnet_publish,
     build_model,
     build_run,
     build_sync,

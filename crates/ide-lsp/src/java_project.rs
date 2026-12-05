@@ -2,6 +2,7 @@
 
 use crate::jdtls::{JavaClasspath, SERVER as JDTLS};
 use crate::server::Server;
+use crate::types::LibrarySourceOrigin;
 use crate::{ErrorKind, LspManager, Target, uri};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
 use serde_json::{Value, json};
@@ -12,6 +13,9 @@ use std::time::Duration;
 /// `{ uri, scope: "runtime" | "test" }` → `{ projectRoot, classPaths, modulePaths, jdkHome }`.
 const CLASSPATH: &str = "java-analyzer/projectClasspath";
 const CLASS_FILE: &str = "java-analyzer/classFile";
+const SOURCE_ORIGIN: &str = "java-analyzer/sourceOrigin";
+/// Asked on every reveal of a cached library file, Autoscroll from Source included.
+const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waiting for the server to start and import the project.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -87,6 +91,47 @@ impl LspManager {
         Err(crate::unsupported(&servers, "Java class-file resolution"))
     }
 
+    /// The archive entry behind a library file that a running java-analyzer materialized in its
+    /// cache. `None` when no running server advertises the request or the file isn't in its cache.
+    pub async fn java_source_origin(&self, path: &Path) -> IdeResult<Option<LibrarySourceOrigin>> {
+        // The cache lies outside every server's root: ask the running instances that advertise
+        // the request, without routing (which may create an instance for the path).
+        let running: Vec<_> = self
+            .servers
+            .lock()
+            .iter()
+            .filter_map(|s| s.running().map(|run| (s.clone(), run)))
+            .filter(|(_, run)| run.caps.read().raw["experimental"][SOURCE_ORIGIN] == true)
+            .collect();
+        for (server, run) in running {
+            let target = Target::new(server, run);
+            let params = json!({ "uri": uri::path_to_uri_string(path) });
+            // Another instance (a different module's server) may have materialized the file.
+            let origin = match self
+                .call::<_, Option<RawSourceOrigin>>(&target, SOURCE_ORIGIN, params, None, ORIGIN_TIMEOUT)
+                .await
+            {
+                Ok(Some(origin)) => origin,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::debug!(server = target.server.name, "{SOURCE_ORIGIN}: {e}");
+                    continue;
+                }
+            };
+            let file = |u: &str| {
+                uri::uri_to_path(u).map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| {
+                    IdeError::new(ErrorKind::Protocol, format!("{SOURCE_ORIGIN}: expected a file URI, got {u}"))
+                })
+            };
+            return Ok(Some(LibrarySourceOrigin {
+                archive: file(&origin.archive)?,
+                entry: origin.entry,
+                binary_archive: origin.binary_archive.as_deref().map(file).transpose()?,
+            }));
+        }
+        Ok(None)
+    }
+
     /// Runtime (`test == false`) or test classpath of the module at `path` from the first
     /// Java server other than jdtls. `None` when there is none or it doesn't support the query.
     pub async fn java_server_classpath(
@@ -125,6 +170,14 @@ impl LspManager {
             ))),
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSourceOrigin {
+    archive: String,
+    entry: String,
+    binary_archive: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

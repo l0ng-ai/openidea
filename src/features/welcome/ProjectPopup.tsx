@@ -84,7 +84,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     if (e.kind === "action") void executeAction(e.id);
     // An open project goes to its window.
     else if (e.open && !parseRemoteLocation(e.m.project.path))
-      void call(commands.windowOpenProject(e.m.project.path, false, [])).catch(() => undefined);
+      void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
   };

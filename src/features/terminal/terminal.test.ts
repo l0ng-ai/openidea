@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIT_SETTLE_MS, PROCESS_RESIZE_DELAY_MS, fitScheduler, settledResize } from "./fit";
-import { isAllowedIdeShortcut, terminalKeyAction } from "./keys";
+import { isAllowedIdeAction, isAllowedIdeShortcut, terminalKeyAction } from "./keys";
 import { matchCounter } from "./FindBar";
 import { buildSearchDecorations } from "./theme";
 import { findTerminalLinks, resolvePath, trimUrl } from "./links";
@@ -285,6 +285,24 @@ describe("terminal keys", () => {
     expect(isAllowedIdeShortcut("Ctrl+E", bindings)).toBe(false);
     expect(isAllowedIdeShortcut("Ctrl+K", bindings)).toBe(false);
     expect(isAllowedIdeShortcut("Ctrl+R", bindings)).toBe(false);
+    // The key reaches only the allowed action, not another one bound to it (#7889).
+    expect(isAllowedIdeAction("terminal.new", "Ctrl+Shift+T")).toBe(true);
+    expect(isAllowedIdeAction("editor.reopenClosedTab", "Ctrl+Shift+T")).toBe(false);
+  });
+
+  it("lets Next / Previous Tab switch terminal tabs, except on the shell's Alt+Left / Alt+Right", () => {
+    const bindings: Array<[string, string]> = [
+      ["Ctrl+Right", "editor.nextTab"],
+      ["Meta+Shift+]", "editor.nextTab"],
+      ["Ctrl+Left", "editor.prevTab"],
+      ["Alt+Right", "editor.nextTab"],
+      ["Alt+Left", "editor.prevTab"],
+    ];
+    expect(isAllowedIdeShortcut("Ctrl+Right", bindings)).toBe(true);
+    expect(isAllowedIdeShortcut("Meta+Shift+]", bindings)).toBe(true);
+    expect(isAllowedIdeShortcut("Ctrl+Left", bindings)).toBe(true);
+    expect(isAllowedIdeShortcut("Alt+Right", bindings)).toBe(false);
+    expect(isAllowedIdeShortcut("Alt+Left", bindings)).toBe(false);
   });
 });
 

@@ -20,6 +20,7 @@ import {
 import type {
   BuildKind,
   CommitSelection,
+  ConsoleLinkRule,
   ConsoleRule,
   FileMatches,
   Location,
@@ -829,6 +830,8 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
+  scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
   preview?: boolean;
   /** Open to the side (split right). */
@@ -854,6 +857,8 @@ export interface OpenEditorTab {
   icon: string;
   /** Activation order this session (higher is more recent); 0 if never active. */
   lastActive: number;
+  /** Pinned in some pane. */
+  pinned?: boolean;
 }
 
 /** MIME of a dragged editor tab: the payload is `{ paneId, tabId }` as JSON. */
@@ -1107,6 +1112,18 @@ export interface CommitChanges {
   patch: string;
 }
 
+/** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
+export interface DatabaseService {
+  openConsole(sourceId: string, schema?: string): Promise<void>;
+  /** The console with `sql` filled in, not run. */
+  openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
+  openTableData(sourceId: string, schema: string, table: string, catalog?: string): void;
+}
+
+let databaseServiceImpl: DatabaseService | undefined;
+export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
+export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
 export const maybeCommitService = (): CommitService | undefined => commitServiceImpl;
@@ -1189,6 +1206,73 @@ export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]):
   return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
 }
 
+/** The non-secret identity of a data source selected in the Database tool window (API 1.21). */
+export interface DatabaseSourceContext {
+  sourceId: string;
+  name: string;
+  driver: string;
+  readOnly: boolean;
+}
+
+export type DatabaseSourceMenuProvider = (sources: readonly DatabaseSourceContext[]) => MenuItem[];
+const databaseSourceMenuProviders = new Set<DatabaseSourceMenuProvider>();
+
+export function registerDatabaseSourceMenuProvider(provider: DatabaseSourceMenuProvider): () => void {
+  databaseSourceMenuProviders.add(provider);
+  return () => void databaseSourceMenuProviders.delete(provider);
+}
+
+export function databaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  return [...databaseSourceMenuProviders].flatMap((provider) => provider(sources));
+}
+
+/** The non-secret identity of a database or schema node selected in the Database tool window (API 1.21). */
+export interface DatabaseSchemaContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  kind: "database" | "schema";
+  driver: string;
+}
+
+export type DatabaseSchemaMenuProvider = (schemas: readonly DatabaseSchemaContext[]) => MenuItem[];
+const databaseSchemaMenuProviders = new Set<DatabaseSchemaMenuProvider>();
+
+export function registerDatabaseSchemaMenuProvider(provider: DatabaseSchemaMenuProvider): () => void {
+  databaseSchemaMenuProviders.add(provider);
+  return () => void databaseSchemaMenuProviders.delete(provider);
+}
+
+export function databaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  return [...databaseSchemaMenuProviders].flatMap((provider) => provider(schemas));
+}
+
+/** The non-secret identity of a column node selected in the Database tool window (API 1.21). */
+export interface DatabaseColumnContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  column: string;
+  typeName: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  foreignKey: boolean;
+  driver: string;
+}
+
+export type DatabaseColumnMenuProvider = (columns: readonly DatabaseColumnContext[]) => MenuItem[];
+const databaseColumnMenuProviders = new Set<DatabaseColumnMenuProvider>();
+
+export function registerDatabaseColumnMenuProvider(provider: DatabaseColumnMenuProvider): () => void {
+  databaseColumnMenuProviders.add(provider);
+  return () => void databaseColumnMenuProviders.delete(provider);
+}
+
+export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
+}
+
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
   return () => useCommitCheckProviders.setState((s) => ({ providers: s.providers.filter((x) => x !== p) }));
@@ -1266,6 +1350,20 @@ export const useConsoleRules = create<{ providers: ReadonlyMap<string, readonly 
 /** Replaces the rules of one provider (a plugin id); an empty list removes them. */
 export function setConsoleRules(provider: string, rules: readonly ConsoleRule[]) {
   useConsoleRules.setState((s) => {
+    const providers = new Map(s.providers);
+    if (rules.length) providers.set(provider, rules);
+    else if (!providers.delete(provider)) return s;
+    return { providers };
+  });
+}
+
+export const useConsoleLinks = create<{ providers: ReadonlyMap<string, readonly ConsoleLinkRule[]> }>(() => ({
+  providers: new Map(),
+}));
+
+/** Replaces the clickable link rules of one provider (a plugin id); an empty list removes them (API 1.21). */
+export function setConsoleLinks(provider: string, rules: readonly ConsoleLinkRule[]) {
+  useConsoleLinks.setState((s) => {
     const providers = new Map(s.providers);
     if (rules.length) providers.set(provider, rules);
     else if (!providers.delete(provider)) return s;
@@ -1536,19 +1634,21 @@ export interface ProjectViewRootEntry {
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
-  /** Folder whose contents the node lists (outside the project); omitted for a group of `children`. */
+  /** Folder whose contents the node lists (outside the project, or a `beforeProject` project folder); omitted for a group of `children`. */
   path?: string;
-  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */
   file?: boolean;
-  /** Child nodes of a group node (one per SDK, then its library folders). */
+  /** Child nodes of a group node (one per SDK, then its library folders), or leading virtual nodes of a folder entry (a project's Dependencies). */
   children?: readonly ProjectViewRootEntry[];
+  /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
+  excludeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
-  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
@@ -1805,6 +1905,12 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
       ? [
           action("svn.merge", "Merge From…"),
           action("svn.updateOptions", "Update Directory…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          action("svn.switchUrl", "Switch to URL…"),
+          action("svn.compareWithBranch", "Compare with Branch…"),
+          action("svn.configureBranches", "Configure Branches…"),
+          { kind: "separator" } as MenuItem,
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
@@ -2364,6 +2470,8 @@ export interface RunAnythingItem {
   icon?: string;
   /** Text put in the field when the item is completed with Tab (default: label). */
   completion?: string;
+  /** Whether Enter adds the label to command history (default: true; false for actions such as opening a project). */
+  addToHistory?: boolean;
   run(): void | Promise<void>;
 }
 

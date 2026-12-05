@@ -12,6 +12,7 @@ import {
   produceDirectory,
   produceFile,
   produceFuzz,
+  projectJavaLauncher,
   shebang,
   shellWord,
   fileTargets,
@@ -625,6 +626,26 @@ describe("single-file producers (scratches)", () => {
     )!;
     expect(p.config).toMatchObject({ kind: "application", name: "Hi" });
     expect(p.config!.args.at(-1)).toBe("demo.Hi");
+  });
+
+  it("Java: a single file runs and compiles on the Project JDK, not the java on the PATH", () => {
+    const src = "public class Hi {\n  public static void main(String[] args) {}\n}";
+    // No `java` on the PATH: the Project JDK alone is enough.
+    const jdk: ToolEnv = { ...env({}, { windows: true }), java: "C:/jdk6/bin/java.exe" };
+    expect(run(scratch("Hi.java", src), jdk)).toMatchObject({ command: "C:/jdk6/bin/java.exe", args: ["Hi.java"] });
+    // The `javac` of the same JDK compiles a main class the source launcher would not pick.
+    const two = "class Parent {}\npublic class Test {\n  public static void main(String[] args) {}\n}\n";
+    const compiled = produceContext(scratch("Test.java", two), jdk)!.config!;
+    expect(compiled.command).toContain("C:/jdk6/bin/javac.exe -g");
+    expect(compiled.command).toMatch(/C:\/jdk6\/bin\/java\.exe -cp \S+ Test$/);
+    // A JDK setting is a home, its `bin`, or the launcher; relative to the project root.
+    expect(projectJavaLauncher("D:\\ProgramData\\java\\jdk-6u45", ROOT, true)).toBe(
+      "D:/ProgramData/java/jdk-6u45/bin/java.exe",
+    );
+    expect(projectJavaLauncher("/opt/jdk-17/bin", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("/opt/jdk-17/bin/java", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("tools/jdk", ROOT, false)).toBe("/work/app/tools/jdk/bin/java");
+    expect(projectJavaLauncher("  ", ROOT, false)).toBeNull();
   });
 
   it("Java: a main class after another top-level class compiles with javac, then runs with java -cp", () => {

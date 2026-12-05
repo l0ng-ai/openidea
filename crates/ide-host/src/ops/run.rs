@@ -345,12 +345,19 @@ pub async fn run_start(
         Some(mcp) => mcp.wrap_output(on_output),
         None => on_output,
     };
+    let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
+        Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
+        None => (on_output, None),
+    };
     let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
     if let Some(mcp) = &mcp {
         mcp.started(&result);
+    }
+    if let Some(plugin_output) = &plugin_output {
+        plugin_output.started(&result);
     }
     if let Some(id) = request {
         host.end_request(id);
@@ -527,6 +534,10 @@ async fn start_inner(
         ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
     }
     let run_dir = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
+    // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
+    // first (their launchers have no JEP 330 source mode), and its Eclipse module's class
+    // path is honoured. The rewritten command starts below like any other.
+    java_file::prepare(&project.root, root, &settings, &mut config, &on_output, cancel).await?;
     add_java_agents(&mut config, &on_output, Some(&run_dir));
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));
@@ -930,6 +941,7 @@ pub async fn run_attach(host: &Host, window: &str, id: RunId, on_output: Channel
 
 pub mod commands;
 pub(crate) mod container;
+mod java_file;
 pub use commands::*;
 
 #[cfg(test)]

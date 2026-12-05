@@ -163,6 +163,35 @@ test("Find in Files streams matches by file and opens the chosen one at its line
   await expect.poll(caretLine).toBe("import com.acme.orders.service.OrderService");
 });
 
+test("Find in Files rows tell files of the same name apart by their directory", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate((root) => {
+    const file = (relPath: string) => ({
+      path: `${root}/${relPath}`,
+      relPath,
+      matches: [{ line: 0, text: "<template>repeat</template>", ranges: [[10, 16]], textOffset: 0 }],
+    });
+    window.__ipc.handlers.search_validate = () => null;
+    window.__ipc.handlers.search_start = (args) => {
+      const send = (event: unknown) => window.__ipc.send(args.onEvent, event);
+      setTimeout(() => {
+        for (const relPath of ["src/ward/EnterRegion/index.vue", "src/ward/LeaveRegion/index.vue", "src/App.vue"]) {
+          send({ type: "file", file: file(relPath) });
+        }
+        send({ type: "done", summary: { files: 3, matches: 3, limitHit: false, cancelled: false, elapsedMs: 4 } });
+      }, 20);
+      return null;
+    };
+  }, ROOT);
+  await page.keyboard.press("Meta+Shift+f");
+  const dialog = page.getByRole("dialog", { name: "Find in Files" });
+  await dialog.getByRole("textbox", { name: "Text to find" }).fill("repeat");
+  const rows = dialog.getByRole("listbox", { name: "Matches" }).getByRole("option");
+  await expect(rows).toHaveCount(3);
+  const files = rows.locator("[title$='.vue']");
+  await expect(files).toHaveText(["index.vue EnterRegion", "index.vue LeaveRegion", "App.vue"]);
+});
+
 test("the Find tool window keeps the selected preview and replacement actions when narrowed", async ({
   workbench: page,
 }) => {

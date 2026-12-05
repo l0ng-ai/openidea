@@ -109,6 +109,7 @@ export interface TreeProps<T> {
   isExpandable: (node: T) => boolean;
   /** Called when an expandable node with unloaded children is expanded. */
   loadChildren?: (node: T) => void | Promise<void>;
+  showLoadingRow?: (node: T) => boolean;
   /** Custom row content (after the chevron). Defaults to icon + highlighted label + `getDetail`. */
   renderNode?: (node: T, state: TreeRowState) => ReactNode;
   getIcon?: (node: T, expanded: boolean) => IconName | (string & {}) | undefined;
@@ -163,6 +164,8 @@ export interface TreeProps<T> {
   /** CSS colour the row background is tinted with (File Colors). */
   rowTint?: (node: T) => string | undefined;
   "aria-label"?: string;
+  /** The window's or dialog's initial focus (`[data-autofocus]`). */
+  autoFocus?: boolean;
   handleRef?: Ref<TreeHandle>;
   /** Context key set while the tree itself has keyboard focus. */
   focusContext?: string;
@@ -311,6 +314,7 @@ export function Tree<T>(props: TreeProps<T>) {
     getChildren,
     isExpandable,
     loadChildren,
+    showLoadingRow,
     renderNode,
     getIcon,
     getDetail,
@@ -364,7 +368,7 @@ export function Tree<T>(props: TreeProps<T>) {
         if (isOpen) {
           const children = getChildren(node);
           if (children) walk(children, depth + 1, index, key);
-          else
+          else if (showLoadingRow?.(node) ?? true)
             rows.push({
               node,
               key: `${key}\u0000loading`,
@@ -380,7 +384,7 @@ export function Tree<T>(props: TreeProps<T>) {
     };
     walk(roots, 0, -1, null);
     return rows;
-  }, [roots, expanded, getKey, isExpandable, getChildren]);
+  }, [roots, expanded, getKey, isExpandable, getChildren, showLoadingRow]);
 
   const matchMap = useMemo(() => {
     const m = new Map<string, number[]>();
@@ -867,6 +871,7 @@ export function Tree<T>(props: TreeProps<T>) {
         ref={scrollRef}
         role="tree"
         aria-label={given(props["aria-label"])}
+        data-autofocus={props.autoFocus ? "" : undefined}
         aria-multiselectable={multiSelect || undefined}
         aria-activedescendant={
           leadRow && !leadRow.loading && virtualizer.getVirtualItems().some((v) => v.index === leadIndex)

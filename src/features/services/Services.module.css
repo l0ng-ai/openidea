@@ -697,3 +697,262 @@ button.entityChip:not(:disabled):hover {
   color: var(--warning);
   font-size: var(--fs-small);
 }
+
+/* Container live metrics 2×2 grid inside Dashboard › Resource Usage */
+.resourceBanner {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  column-gap: var(--space-2);
+}
+.resourceBannerLeft {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.resourceBannerControls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.statsStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+.dotWarn {
+  background: var(--warning);
+}
+.statsScrubTime {
+  padding: 0 5px;
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+  color: var(--fg-strong);
+  font-variant-numeric: tabular-nums;
+}
+.statsSegmented > button {
+  min-height: 20px;
+  padding: 0 var(--space-1-5);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+}
+:global([data-compact]) .statsSegmented > button {
+  min-height: 18px;
+  padding: 0 var(--space-1);
+}
+.statsGridWrap {
+  container-type: inline-size;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.statsGridWrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.statsGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+@container (min-width: 520px) {
+  .statsGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.statsCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  padding: 7px 10px 6px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.statsCardTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.statsCardTitle {
+  flex: none;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.statsCardValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
+  font-variant-numeric: tabular-nums;
+}
+.statsValueWarn {
+  color: var(--warning);
+}
+.statsValueDanger {
+  color: var(--danger);
+}
+.statsCardSub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.statsCardMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.statsLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+.statsLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+}
+.statsLegendSwatch {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--info);
+}
+.swatchPrimary {
+  background: var(--info);
+}
+.swatchSecondary {
+  background: var(--chart-series-secondary);
+}
+.swatchDashed {
+  background: repeating-linear-gradient(to right, var(--chart-series-secondary) 0 4px, transparent 4px 6.5px);
+}
+.statsPlotHost {
+  position: relative;
+  width: 100%;
+  height: 82px;
+  margin-top: var(--space-0-5);
+}
+:global([data-compact]) .statsPlotHost {
+  height: 68px;
+}
+.statsEmptyPlot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+}
+.statsSvg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  cursor: crosshair;
+}
+.chartGridLine {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.chartAxisLabel {
+  fill: var(--fg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.chartRefLine {
+  stroke: var(--fg-subtle);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.chartRefWarn {
+  stroke: var(--warning);
+}
+.chartRefDanger {
+  stroke: var(--danger);
+}
+.chartRefLabel {
+  fill: var(--fg-subtle);
+  font-family: var(--font-ui);
+  font-size: var(--fs-tiny);
+}
+.chartStroke {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.chartStrokeDashed {
+  stroke-dasharray: 4 2.5;
+}
+.chartStrokePrimary {
+  stroke: var(--info);
+}
+.chartStrokeSecondary {
+  stroke: var(--chart-series-secondary);
+}
+.chartStrokeWarn {
+  stroke: var(--warning);
+}
+.chartStrokeDanger {
+  stroke: var(--danger);
+}
+.chartAreaPrimary {
+  fill: color-mix(in srgb, var(--info) 15%, transparent);
+}
+.chartAreaSecondary {
+  fill: color-mix(in srgb, var(--chart-series-secondary) 12%, transparent);
+}
+.chartAreaWarn {
+  fill: color-mix(in srgb, var(--warning) 18%, transparent);
+}
+.chartAreaDanger {
+  fill: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+.chartDotPrimary {
+  fill: var(--info);
+}
+.chartDotSecondary {
+  fill: var(--chart-series-secondary);
+}
+.chartDotWarn {
+  fill: var(--warning);
+}
+.chartDotDanger {
+  fill: var(--danger);
+}
+.chartCrosshair {
+  stroke: var(--fg-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  pointer-events: none;
+}
+.chartCrosshairDot {
+  stroke: var(--bg-elev);
+  stroke-width: 1.5;
+  pointer-events: none;
+}

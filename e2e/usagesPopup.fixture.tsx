@@ -141,6 +141,7 @@ function DemoControls() {
   };
   const centered = (next = scenario) => show(window.innerWidth / 2, 80, next);
   const resize = (width: number) => {
+    flushSync(() => dismissUsagesPopup());
     localStorage.setItem(sizeKey, JSON.stringify({ w: width, h: 320 }));
     centered();
   };
@@ -218,6 +219,7 @@ function DemoControls() {
           <button
             type="button"
             onClick={() => {
+              flushSync(() => dismissUsagesPopup());
               localStorage.removeItem(sizeKey);
               centered();
             }}

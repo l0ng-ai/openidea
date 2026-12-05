@@ -36,7 +36,10 @@ export function showLocalChanges(tab: CommitTab = "changes", focus = true) {
 
 /** Commit… (⌘K): focuses the commit message of the Commit window, or opens the Commit dialog. */
 export function openCommit() {
-  if (!isModalCommit()) return showLocalChanges("changes");
+  if (!isModalCommit()) {
+    useCommit.setState((s) => ({ messageFocus: true, focusTick: s.focusTick + 1 }));
+    return showLocalChanges("changes");
+  }
   void import("./CommitDialog").then((m) => m.showCommitDialog());
 }
 

@@ -93,4 +93,25 @@ describe("static notebook output sanitization", () => {
     expect(link?.getAttribute("data-notebook-href")).toBe("./other.py#L8");
     expect(root.querySelector("script,[style]")).toBeNull();
   });
+
+  it("renders single newlines as <br> only when breaks is enabled, preserving hard breaks, code blocks and math", () => {
+    const source =
+      "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\n```python\na = 1\nb = 2\n```\n\n$$\n\\sum_{i=1}^n i\n$$";
+
+    const standard = markdownRoot(source);
+    const standardParagraphs = standard.querySelectorAll("p");
+    expect(standardParagraphs).toHaveLength(2);
+    expect(standardParagraphs[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(standardParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(standard.querySelectorAll("pre br")).toHaveLength(0);
+    expect(standard.querySelectorAll(".katex-display")).toHaveLength(1);
+
+    const broken = markdownRoot(source, { breaks: true });
+    const brokenParagraphs = broken.querySelectorAll("p");
+    expect(brokenParagraphs).toHaveLength(2);
+    expect(brokenParagraphs[0]?.querySelectorAll("br")).toHaveLength(2);
+    expect(brokenParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(broken.querySelectorAll("pre br")).toHaveLength(0);
+    expect(broken.querySelectorAll(".katex-display")).toHaveLength(1);
+  });
 });

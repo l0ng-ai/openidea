@@ -437,7 +437,9 @@ fn read_raw(project: &Element) -> RawPom {
     for p in project.list("profiles", "profile") {
         let mut profile = RawProfile {
             id: p.text_of("id").unwrap_or_else(|| "default".into()),
-            active_by_default: p.at("activation/activeByDefault").is_some_and(|a| a.text.trim() == "true"),
+            active_by_default: p
+                .at("activation/activeByDefault")
+                .is_some_and(|a| a.text.trim().eq_ignore_ascii_case("true")),
             activation_jdk: p.at("activation/jdk").map(|jdk| jdk.text.trim().to_owned()).filter(|jdk| !jdk.is_empty()),
             modules: module_names(p),
             properties: read_properties(p.child("properties")),
@@ -601,10 +603,23 @@ pub fn settings_profiles(settings: &Path) -> Vec<MavenProfile> {
         if profiles.iter().any(|p| p.id == id) {
             continue;
         }
-        let by_default = profile.at("activation/activeByDefault").is_some_and(|e| e.text.trim() == "true");
+        let by_default =
+            profile.at("activation/activeByDefault").is_some_and(|e| e.text.trim().eq_ignore_ascii_case("true"));
         profiles.push(MavenProfile { active_by_default: by_default || active.contains(&id), id, ..Default::default() });
     }
     profiles
+}
+
+/// Profile IDs listed under `<activeProfiles>` in `settings.xml` (may refer to profiles defined in POMs).
+pub fn settings_active_profiles(settings: &Path) -> Vec<String> {
+    let Some(root) = xml::read_text(settings).as_deref().and_then(xml::parse) else {
+        return Vec::new();
+    };
+    root.list("activeProfiles", "activeProfile")
+        .iter()
+        .map(|e| e.text.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 /// `<localRepository>` of a settings file, when it names one: the repository a build
@@ -642,25 +657,88 @@ pub fn local_repository_for(options: &[String]) -> Option<PathBuf> {
 /// A goal of the IDE's own (`help:evaluate`, `dependency:build-classpath`, …) by its plugin's
 /// coordinates rather than its prefix: offline, Maven resolves a prefix only from group metadata
 /// in the local repository, which a repository filled from a private mirror often lacks even when
-/// the plugin itself is there. Uses the newest 3.x version already in `repo`, so nothing is
-/// downloaded, else a pinned one.
-pub fn plugin_goal(goal: &str, repo: Option<&Path>) -> String {
+/// the plugin itself is there. Uses the newest 3.x version already in `repo` that `maven` (the
+/// version of the Maven that runs it, when known) can load, so nothing is downloaded, else a
+/// pinned one for that Maven.
+pub fn plugin_goal(goal: &str, repo: Option<&Path>, maven: Option<MavenVersion>) -> String {
     let (prefix, goal) = goal.split_once(':').expect("prefix:goal");
-    let (artifact, pinned) = match prefix {
-        "help" => ("maven-help-plugin", "3.5.1"),
-        "dependency" => ("maven-dependency-plugin", "3.8.1"),
+    let artifact = match prefix {
+        "help" => "maven-help-plugin",
+        "dependency" => "maven-dependency-plugin",
         _ => unreachable!("not a goal of the IDE's own: {prefix}"),
     };
-    let version = repo.and_then(|repo| newest_local_plugin(repo, artifact, 3)).unwrap_or_else(|| pinned.to_owned());
+    let version = repo
+        .and_then(|repo| newest_local_plugin(repo, artifact, 3, maven))
+        .unwrap_or_else(|| pinned_plugin(artifact, maven).to_owned());
     format!("org.apache.maven.plugins:{artifact}:{version}:{goal}")
 }
 
+/// The version of the IDE's own plugin `artifact` to download for `maven`: the current one,
+/// or the newest that still loads in an older Maven (their `requiredMavenVersion`).
+pub(crate) fn pinned_plugin(artifact: &str, maven: Option<MavenVersion>) -> &'static str {
+    let at_least = |v: MavenVersion| maven.is_none_or(|m| m >= v);
+    match artifact {
+        "maven-help-plugin" if at_least((3, 6, 3)) => "3.5.1",
+        "maven-help-plugin" if at_least((3, 2, 5)) => "3.3.0",
+        "maven-help-plugin" => "3.2.0",
+        "maven-dependency-plugin" if at_least((3, 6, 3)) => "3.8.1",
+        "maven-dependency-plugin" if at_least((3, 2, 5)) => "3.6.1",
+        "maven-dependency-plugin" => "3.1.2",
+        _ => unreachable!("not a plugin of the IDE's own: {artifact}"),
+    }
+}
+
+/// A Maven version as `(major, minor, patch)`.
+pub type MavenVersion = (u64, u64, u64);
+
+fn parse_maven_version(v: &str) -> Option<MavenVersion> {
+    let mut parts = v.trim().split(['.', '-']).map(str::parse::<u64>);
+    let major = parts.next()?.ok()?;
+    let minor = parts.next().and_then(Result::ok).unwrap_or(0);
+    let patch = parts.next().and_then(Result::ok).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// The version of the Maven that `command` starts: a wrapper's `distributionUrl`, else the
+/// `maven-core` jar of the installation the launcher belongs to (`<home>/lib`, or
+/// `<home>/libexec/lib` for Homebrew's layout). `None` when it can't be told (mvnd, another
+/// layout); callers then keep their defaults.
+pub fn maven_version(command: &str) -> Option<MavenVersion> {
+    let path = Path::new(command);
+    let name = path.file_name()?.to_str()?;
+    if name.eq_ignore_ascii_case("mvnw") || name.eq_ignore_ascii_case("mvnw.cmd") {
+        let props = path.parent()?.join(".mvn").join("wrapper").join("maven-wrapper.properties");
+        let text = std::fs::read_to_string(props).ok()?;
+        let url = text.lines().find_map(|l| l.trim().strip_prefix("distributionUrl"))?;
+        let version = url.split("apache-maven-").nth(1)?.split("-bin").next()?;
+        return parse_maven_version(version);
+    }
+    let launcher = if path.components().count() > 1 {
+        path.to_path_buf()
+    } else {
+        ide_core::process::find_executable(command, &ide_core::tool_path::search_path())?
+    };
+    let launcher = dunce::canonicalize(launcher).ok()?;
+    let home = launcher.parent()?.parent()?;
+    [home.join("lib"), home.join("libexec").join("lib")].iter().find_map(|lib| {
+        std::fs::read_dir(lib).ok()?.flatten().find_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            parse_maven_version(name.strip_prefix("maven-core-")?.strip_suffix(".jar")?)
+        })
+    })
+}
+
 /// The newest release of `org.apache.maven.plugins:<artifact>` whose jar is in `repo`,
-/// from major version `min_major` up.
-pub(crate) fn newest_local_plugin(repo: &Path, artifact: &str, min_major: u64) -> Option<String> {
+/// from major version `min_major` up, that `maven` can load (when it is known).
+pub(crate) fn newest_local_plugin(
+    repo: &Path,
+    artifact: &str,
+    min_major: u64,
+    maven: Option<MavenVersion>,
+) -> Option<String> {
     let dir = repo.join("org/apache/maven/plugins").join(artifact);
     let parse = |v: &str| v.split('.').map(|n| n.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
-    std::fs::read_dir(&dir)
+    let mut versions: Vec<(Vec<u64>, String)> = std::fs::read_dir(&dir)
         .ok()?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
@@ -669,8 +747,24 @@ pub(crate) fn newest_local_plugin(repo: &Path, artifact: &str, min_major: u64) -
             n.first().is_some_and(|&major| major >= min_major)
                 && dir.join(v).join(format!("{artifact}-{v}.jar")).is_file()
         })
-        .max()
-        .map(|(_, v)| v)
+        .collect();
+    versions.sort();
+    versions.into_iter().rev().map(|(_, v)| v).find(|v| {
+        maven.is_none_or(|maven| {
+            required_maven_version(&dir.join(v).join(format!("{artifact}-{v}.jar"))).is_none_or(|need| maven >= need)
+        })
+    })
+}
+
+/// The `requiredMavenVersion` a plugin jar's descriptor declares (plugins built since
+/// maven-plugin-plugin 3.x do; older ones run on any Maven 3).
+fn required_maven_version(jar: &Path) -> Option<MavenVersion> {
+    let file = std::fs::File::open(jar).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name("META-INF/maven/plugin.xml").ok()?;
+    let mut text = String::new();
+    entry.read_to_string(&mut text).ok()?;
+    parse_maven_version(&xml::parse(&text)?.text_of("requiredMavenVersion")?)
 }
 
 impl Resolver {
@@ -1708,7 +1802,9 @@ pub fn load_with_linked_jdk(
 
         // The project can activate the profiles of its own POM and its ancestors'.
         for (id, active) in &ctx.profiles {
-            if !model.profiles.iter().any(|x| x.id == *id) {
+            if let Some(existing) = model.profiles.iter_mut().find(|x| x.id == *id) {
+                existing.active_by_default |= *active;
+            } else {
                 model.profiles.push(MavenProfile { id: id.clone(), active_by_default: *active, ..Default::default() });
             }
         }
@@ -2703,6 +2799,84 @@ mod tests {
         zip.finish().unwrap();
     }
 
+    /// A plugin jar whose descriptor declares `requiredMavenVersion` (none when `None`).
+    fn write_plugin_requiring(repo: &Path, artifact: &str, version: &str, maven: Option<&str>) {
+        let dir = repo.join("org/apache/maven/plugins").join(artifact).join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let required = maven.map(|m| format!("<requiredMavenVersion>{m}</requiredMavenVersion>")).unwrap_or_default();
+        let file = std::fs::File::create(dir.join(format!("{artifact}-{version}.jar"))).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("META-INF/maven/plugin.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, format!("<plugin>{required}<mojos/></plugin>").as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+
+    /// #8114: with Maven 3.3.9, a cached maven-help-plugin 3.6.0 (needs Maven 3.9.0) made every
+    /// sync fail; the newest cached version that Maven can load is used, else an older pinned one.
+    #[test]
+    fn plugin_goals_skip_plugins_the_maven_cannot_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let old = Some((3, 3, 9));
+        assert_eq!(
+            plugin_goal("help:effective-pom", Some(repo), old),
+            "org.apache.maven.plugins:maven-help-plugin:3.3.0:effective-pom"
+        );
+        assert_eq!(
+            plugin_goal("dependency:build-classpath", None, old),
+            "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath"
+        );
+        assert_eq!(pinned_plugin("maven-help-plugin", Some((3, 0, 5))), "3.2.0");
+        assert_eq!(pinned_plugin("maven-dependency-plugin", Some((3, 9, 6))), "3.8.1");
+        write_plugin_requiring(repo, "maven-help-plugin", "3.6.0", Some("3.9.0"));
+        write_plugin_requiring(repo, "maven-help-plugin", "3.4.1", Some("3.6.3"));
+        write_plugin_requiring(repo, "maven-help-plugin", "3.3.0", None);
+        assert_eq!(
+            plugin_goal("help:effective-pom", Some(repo), old),
+            "org.apache.maven.plugins:maven-help-plugin:3.3.0:effective-pom"
+        );
+        assert_eq!(
+            plugin_goal("help:effective-pom", Some(repo), Some((3, 9, 6))),
+            "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
+        );
+        // An unknown Maven keeps the newest, as before.
+        assert_eq!(
+            plugin_goal("help:effective-pom", Some(repo), None),
+            "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
+        );
+    }
+
+    #[test]
+    fn maven_version_comes_from_the_wrapper_or_the_installation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".mvn/wrapper")).unwrap();
+        std::fs::write(
+            project.join(".mvn/wrapper/maven-wrapper.properties"),
+            "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.3.9/apache-maven-3.3.9-bin.zip\n",
+        )
+        .unwrap();
+        assert_eq!(maven_version(&project.join("mvnw").to_string_lossy()), Some((3, 3, 9)));
+        assert_eq!(maven_version(&project.join("mvnw.cmd").to_string_lossy()), Some((3, 3, 9)));
+
+        let home = tmp.path().join("apache-maven-3.9.6");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("lib")).unwrap();
+        std::fs::write(home.join("bin/mvn"), "").unwrap();
+        std::fs::write(home.join("lib/maven-core-3.9.6.jar"), "").unwrap();
+        assert_eq!(maven_version(&home.join("bin/mvn").to_string_lossy()), Some((3, 9, 6)));
+
+        // Homebrew: `<prefix>/bin/mvn` starts `libexec/bin/mvn`; the jars are in `libexec/lib`.
+        let brew = tmp.path().join("Cellar/maven/4.0.0");
+        std::fs::create_dir_all(brew.join("bin")).unwrap();
+        std::fs::create_dir_all(brew.join("libexec/lib")).unwrap();
+        std::fs::write(brew.join("bin/mvn"), "").unwrap();
+        std::fs::write(brew.join("libexec/lib/maven-core-4.0.0-rc-5.jar"), "").unwrap();
+        assert_eq!(maven_version(&brew.join("bin/mvn").to_string_lossy()), Some((4, 0, 0)));
+
+        assert_eq!(maven_version(&tmp.path().join("nowhere/bin/mvn").to_string_lossy()), None);
+    }
+
     #[test]
     fn a_plugin_lists_the_goals_its_jar_declares() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2788,7 +2962,7 @@ mod tests {
         assert_eq!(local_repository_for(&explicit), Some(PathBuf::from("/tmp/r")));
         // No repository known: a pinned version, still by coordinates.
         assert_eq!(
-            plugin_goal("dependency:build-classpath", None),
+            plugin_goal("dependency:build-classpath", None, None),
             "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath"
         );
     }

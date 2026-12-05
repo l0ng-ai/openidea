@@ -2,7 +2,7 @@
 import type { ChangedFile, FileStatus, RevisionChange } from "@/bindings";
 import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOneDiff";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { call, commands, type LineEnding } from "@/platform/ipc";
+import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
@@ -236,10 +236,12 @@ export const opensDiffOnActivate = () => {
 
 /**
  * Diffs the user opens (changed files, a log entry's file, Show Diff, Shelf, compare
- * with a revision, Compare actions): the modal commit interface shows them in the front
- * window (#1863), the non-modal one keeps editor tabs. Passive previews, diffs embedded
- * in dedicated surfaces (the comparison window, merge editors) and pull request files
- * (`vcs.openDiff`, with review comments) call openDiff directly.
+ * with a revision, Compare actions). The non-modal commit interface keeps editor tabs or
+ * the diff window (Settings › Version Control › Confirmation). The modal one shows them in
+ * front of the IDE and its Commit dialog (#1863): in the diff window, as IDEA does, or in a
+ * diff dialog when the window can't show the diff (a combined diff, no desktop shell).
+ * Passive previews, diffs embedded in dedicated surfaces (the comparison window, merge
+ * editors) and pull request files (`vcs.openDiff`, with review comments) call openDiff directly.
  */
 export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; focus?: boolean } = {}) {
   if (!vcsDiffInFront()) {
@@ -250,7 +252,12 @@ export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; foc
     return;
   }
   const { openDiffDialog } = await import("./diffDialog");
-  openDiffDialog(data);
+  if (combinedOf(data) || !isTauri()) {
+    openDiffDialog(data);
+    return;
+  }
+  const { showDiffWindow } = await import("./DiffWindow");
+  if (!(await showDiffWindow(data, () => void openDiffDialog(data)))) openDiffDialog(data);
 }
 
 /** A changes-tree file's working diff, on its side of the index under a "by staging state" group. */

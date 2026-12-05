@@ -185,3 +185,16 @@ connect it or request credentials. No SQL execution, connection settings, passwo
 or row data are exposed. Requests respect cancellation and the host I/O deadline;
 missing or invisible tables fail, and each metadata collection is limited to 4096
 entries. Remote projects use the project's existing Database subsystem.
+
+## Connected discovery & SQL execution (API 1.21)
+
+With `engines.openidea = "^1.21"`, plugins can discover schemas/tables without waiting for a table context menu click and execute SQL on already-connected sources:
+
+- Under `database.schema` (medium risk):
+  - `project.connected_data_sources()` (`database.connected-sources`): lists non-secret identities (`source_id`, `name`, `driver`, `database`) of sources already connected in the invoking window.
+  - `project.database_schemas(source_id)` (`database.list-schemas`): lists schemas of an already-connected source.
+  - `project.database_tables(source_id, schema)` (`database.list-tables`): lists tables and views (`name`, `kind`, `comment`) in a schema.
+- Under the separate high-risk `database.query` capability:
+  - `project.database_execute_query(source_id, sql, max_rows)` (`database.execute-query`): runs a SQL statement against an already-connected source (`max_rows` defaults to `100` and is clamped to `1..=1000`; cells are capped at `8192` UTF-16 code units; respects `read_only` sources, cancellation, and I/O timeout).
+
+Both require a trusted, open project and an already-connected source in the invoking window; neither connects a source implicitly or exposes credentials.

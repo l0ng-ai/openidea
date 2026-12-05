@@ -610,6 +610,18 @@ pub struct ExtractInterfaceInfo {
     pub packages: Vec<String>,
 }
 
+/// The archive entry a library file in java-analyzer's cache was extracted or generated from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceOrigin {
+    /// The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub.
+    pub archive: String,
+    /// The path inside `archive`, with the module directory in a JDK 9+ `src.zip`.
+    pub entry: String,
+    /// The class jar when `archive` is a sources jar.
+    pub binary_archive: Option<String>,
+}
+
 /// A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when
 /// none is fatal, and the token that confirms going on despite warnings.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { closeBrackets } from "@codemirror/autocomplete";
 
@@ -24,6 +24,8 @@ const {
   parameterInfoOrLeave,
   parameterTabKeys,
   triggerSignatureHelp,
+  parameterList,
+  signatureOffset,
 } = await import("./signature");
 const { lspDoc } = await import("./lsp");
 
@@ -72,7 +74,7 @@ describe("parameter info replies", () => {
   const named = (name: string) => ({
     status: "ok" as const,
     data: {
-      signatures: [{ label: `${name}(arg)`, documentation: null, parameters: [[2, 5]] }],
+      signatures: [{ label: `f(${name})`, documentation: null, parameters: [[2, 2 + name.length]] }],
       activeSignature: 0,
       activeParameter: 0,
     },
@@ -108,10 +110,10 @@ describe("parameter info replies", () => {
     triggerSignatureHelp(view, true);
     view.dispatch({ selection: { anchor: 8 } });
     triggerSignatureHelp(view, true);
-    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("g"));
     first.resolve(named("f"));
     await settle();
-    expect(shown(view)).toBe("g(arg)");
+    expect(shown(view)).toBe("g");
   });
 
   it("keeps a newer reply when the older request fails after it", async () => {
@@ -121,10 +123,10 @@ describe("parameter info replies", () => {
     triggerSignatureHelp(view, true);
     view.dispatch({ selection: { anchor: 8 } });
     triggerSignatureHelp(view, true);
-    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("g"));
     first.reject(new Error("server gone"));
     await settle();
-    expect(shown(view)).toBe("g(arg)");
+    expect(shown(view)).toBe("g");
   });
 
   it("still shows an older explicit reply when the newer one was dropped for an edit", async () => {
@@ -139,7 +141,7 @@ describe("parameter info replies", () => {
     await settle();
     expect(shown(view)).toBeNull();
     first.resolve(named("f"));
-    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
   });
 
   it.each([
@@ -156,7 +158,7 @@ describe("parameter info replies", () => {
     view.dispatch({ selection: { anchor: 2 } });
     await settle();
     first.resolve(named("f"));
-    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
   });
 
   it.each([
@@ -169,10 +171,10 @@ describe("parameter info replies", () => {
     triggerSignatureHelp(view, true);
     view.dispatch({ selection: { anchor: 8 } });
     triggerSignatureHelp(view, true);
-    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("g"));
     settleOlder(first);
     await settle();
-    expect(shown(view)).toBe("g(arg)");
+    expect(shown(view)).toBe("g");
     expect(view.dom.textContent).not.toContain("No parameters");
     expect(view.dom.textContent).not.toContain("server gone");
   });
@@ -189,14 +191,14 @@ describe("parameter info replies", () => {
     view.dispatch({ selection: { anchor: 8 } });
     triggerSignatureHelp(view, true);
     triggerSignatureHelp(view, true);
-    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("g"));
     view.dispatch({ selection: { anchor: 2 } });
     inside.resolve(named("f"));
     await left;
-    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
     view.dispatch({ selection: { anchor: 8 } });
     a.resolve(named("g2"));
-    await vi.waitFor(() => expect(shown(view)).toBe("g2(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("g2"));
   });
 
   it("shows an older reply asked at the same caret after a newer one", async () => {
@@ -205,9 +207,9 @@ describe("parameter info replies", () => {
     const view = editor();
     triggerSignatureHelp(view, true);
     triggerSignatureHelp(view, true);
-    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
     first.resolve(named("f2"));
-    await vi.waitFor(() => expect(shown(view)).toBe("f2(arg)"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f2"));
   });
 
   it("orders replies per editor, so a split's reply doesn't hide another's", async () => {
@@ -217,10 +219,10 @@ describe("parameter info replies", () => {
     const b = editor("f(x); g(y)", 8);
     triggerSignatureHelp(a, true);
     triggerSignatureHelp(b, true);
-    await vi.waitFor(() => expect(shown(b)).toBe("g(arg)"));
+    await vi.waitFor(() => expect(shown(b)).toBe("g"));
     left.resolve(named("f"));
-    await vi.waitFor(() => expect(shown(a)).toBe("f(arg)"));
-    expect(shown(b)).toBe("g(arg)");
+    await vi.waitFor(() => expect(shown(a)).toBe("f"));
+    expect(shown(b)).toBe("g");
   });
 });
 
@@ -350,5 +352,57 @@ describe("argument navigation", () => {
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-signature")).not.toBeNull());
     expect(tab()).toBe(false);
     expect(view.state.selection.main.head).toBe(5);
+  });
+});
+
+describe("parameter list", () => {
+  const shown = (label: string, parameters: [number, number][]) => parameterList({ label, parameters });
+  it("shows the parameters without the name and return type", () => {
+    expect(shown("execute(BatchMethod<Task> batchMethod) : List<String>", [[8, 37]])).toEqual({
+      label: "BatchMethod<Task> batchMethod",
+      parameters: [[0, 29]],
+    });
+    // Roslyn names the parameters: the types in front of them stay.
+    expect(
+      shown("int Demo.Add(int first, int second)", [
+        [17, 22],
+        [28, 34],
+      ]),
+    ).toEqual({
+      label: "int first, int second",
+      parameters: [
+        [4, 9],
+        [15, 21],
+      ],
+    });
+    expect(
+      shown("f(cb: (x: number) => void, n = g()): void", [
+        [2, 25],
+        [27, 28],
+      ]).label,
+    ).toBe("cb: (x: number) => void, n = g()");
+    expect(
+      shown("(a: int, b: list[int]) -> None", [
+        [1, 7],
+        [9, 21],
+      ]).label,
+    ).toBe("a: int, b: list[int]");
+  });
+  it("says when there are none, and shows a label whose parameters it can't place whole", () => {
+    expect(shown("now() : long", []).label).toBe("<no parameters>");
+    expect(shown("f(a)", [[0, 0]]).label).toBe("f(a)");
+  });
+});
+
+describe("signature request offset", () => {
+  const at = (text: string) => signatureOffset(Text.of(text.replace("|", "").split("\n")), text.indexOf("|"));
+  it("asks past the blanks after `(`", () => {
+    expect(at("outer(inner(|\n    a, b))")).toBe("outer(inner(\n    ".length);
+    expect(at("f(|   a)")).toBe("f(   ".length);
+  });
+  it("asks at the caret elsewhere", () => {
+    expect(at("f(a, | b)")).toBe("f(a, ".length);
+    expect(at("f(|)")).toBe(2);
+    expect(at("|")).toBe(0);
   });
 });

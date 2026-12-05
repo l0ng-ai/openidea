@@ -136,6 +136,11 @@ pub fn select(app: &AppHandle, caller: &str, target: &str) -> IdeResult<()> {
     let result = native_select(app, &previous, &to);
     #[cfg(not(target_os = "macos"))]
     let result = frames::present(app, &previous, target, &to);
+    if let Err(error) = &result {
+        tracing::debug!(caller, target, error = %error.message, "window group select failed");
+    } else {
+        tracing::debug!(caller, target, "window group select succeeded");
+    }
     if result.is_err() {
         let _ = state.groups.lock().select(caller, &previous.selected);
         #[cfg(target_os = "macos")]
@@ -165,8 +170,60 @@ fn native_select(app: &AppHandle, group: &Group, to: &WebviewWindow) -> IdeResul
 
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
-    state.groups.lock().join(anchor, new_window)?;
-    select(app, anchor, new_window)
+    let rollback = {
+        let mut groups = state.groups.lock();
+        if app.get_webview_window(anchor).is_none() || app.get_webview_window(new_window).is_none() {
+            tracing::debug!(anchor, new_window, "window group join failed: window closed");
+            return Err(IdeError::not_found("Window closed"));
+        }
+        prepare_join(&mut groups, anchor, new_window)?
+    };
+    let result = select(app, anchor, new_window);
+    let rolled_back = result.is_err() && rollback_join(&mut state.groups.lock(), anchor, new_window, &rollback);
+    if rolled_back {
+        changed(app);
+    }
+    if let Err(error) = &result {
+        tracing::debug!(anchor, new_window, rolled_back, error = %error.message, "window group join failed");
+    } else {
+        tracing::debug!(anchor, new_window, "window group join succeeded");
+    }
+    result
+}
+
+struct JoinRollback {
+    already_in_anchor_group: bool,
+    previous_selected: Option<String>,
+}
+
+fn prepare_join(
+    groups: &mut ide_workspace::window_groups::WindowGroups,
+    anchor: &str,
+    new_window: &str,
+) -> IdeResult<JoinRollback> {
+    let previous = groups.group(anchor).cloned();
+    let already_in_anchor_group = previous.as_ref().is_some_and(|g| g.members.iter().any(|m| m == new_window));
+    let previous_selected = previous.map(|g| g.selected);
+    groups.join(anchor, new_window)?;
+    Ok(JoinRollback { already_in_anchor_group, previous_selected })
+}
+
+fn rollback_join(
+    groups: &mut ide_workspace::window_groups::WindowGroups,
+    anchor: &str,
+    member: &str,
+    rollback: &JoinRollback,
+) -> bool {
+    let mut reverted = false;
+    if !rollback.already_in_anchor_group {
+        reverted |= groups.detach(member).is_some();
+    }
+    if let Some(selected) = &rollback.previous_selected
+        && groups.group(anchor).is_some_and(|g| g.selected != *selected)
+    {
+        reverted |= groups.select(anchor, selected).is_ok();
+    }
+    reverted
 }
 
 pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
@@ -725,4 +782,50 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepare_join, rollback_join};
+    use ide_workspace::window_groups::WindowGroups;
+
+    fn members(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn rolling_back_a_join_removes_only_the_new_member_and_restores_selection() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b"]), "a").unwrap();
+        let rollback = prepare_join(&mut groups, "b", "c").unwrap();
+
+        assert!(rollback_join(&mut groups, "b", "c", &rollback));
+
+        let group = groups.group("a").unwrap();
+        assert_eq!(group.members, members(&["a", "b"]));
+        assert_eq!(group.selected, "a");
+    }
+
+    #[test]
+    fn rolling_back_the_second_member_dissolves_the_group() {
+        let mut groups = WindowGroups::default();
+        let rollback = prepare_join(&mut groups, "a", "b").unwrap();
+
+        assert!(rollback_join(&mut groups, "a", "b", &rollback));
+
+        assert!(groups.group("a").is_none());
+    }
+
+    #[test]
+    fn rolling_back_a_duplicate_join_preserves_existing_group_and_selection() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b"]), "a").unwrap();
+        let rollback = prepare_join(&mut groups, "b", "a").unwrap();
+
+        assert!(rollback_join(&mut groups, "b", "a", &rollback));
+
+        let group = groups.group("a").unwrap();
+        assert_eq!(group.members, members(&["a", "b"]));
+        assert_eq!(group.selected, "a");
+    }
 }

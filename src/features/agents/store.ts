@@ -82,6 +82,7 @@ import {
   isBusy,
   isInterrupted,
   isWaitingForNetwork,
+  providerIcon,
   sessionKey,
   upsertEntry,
 } from "./model";
@@ -267,6 +268,10 @@ export function updateDraft(patch: Partial<Draft>) {
 export const providerDefaults = (provider: string | undefined): Record<string, string> =>
   (provider && useProject.getState().settings?.agents?.defaults?.[provider]) || {};
 
+/** The logo of agent `id`: a copy of a built-in agent shows the logo of the agent it copies. */
+export const agentIcon = (id: string, providers: readonly AgentProvider[] = useAgents.getState().providers) =>
+  providerIcon(id, providers.find((p) => p.id === id)?.base);
+
 /**
  * New Task settings use the authoritative catalog, retaining an explicitly selected
  * model even if it disappears so the user must choose its replacement.
@@ -307,7 +312,7 @@ export function draftConfig(
         (catalog ?? provider)?.thoughtLevels?.[model],
         draft.thoughtLevels?.[model],
         defaults,
-        provider?.id,
+        provider?.base ?? provider?.id,
       ) ?? []),
     );
   }
@@ -478,6 +483,17 @@ export async function refreshModels(
   await refreshProviderModels(selected, force, model, draftGeneration);
 }
 
+/** Refresh any installed provider's model catalog and optional per-model settings. */
+export async function refreshModelsForProvider(
+  providerId: string,
+  force = true,
+  model: string | null = null,
+): Promise<void> {
+  const provider = useAgents.getState().providers.find((p) => p.id === providerId);
+  if (!provider?.installed || useProject.getState().project?.trusted === false) return;
+  await refreshProviderModels(provider, force, model, null);
+}
+
 /** Discover switch candidates without using or updating the session's settings. */
 export async function refreshTaskModels(id: string, force = true, model: string | null = null): Promise<void> {
   const { tasks, providers } = useAgents.getState();
@@ -514,7 +530,7 @@ async function refreshProviderModels(
   if (
     catalog?.refreshing ||
     (force &&
-      (draftGen === null ||
+      ((draftGen === null && model === null) ||
         requestTarget === undefined ||
         requestTarget === model ||
         (!missingModelSettings && !catalog?.error)) &&

@@ -29,10 +29,11 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  nextProfileChoice,
   nodeIcon,
   nodeLabel,
   pluginCoordinates,
-  profileChecked,
+  profileState,
   withGradleOptions,
   gradleHasTestTask,
   type BuildNode,
@@ -300,13 +301,14 @@ function NodeRow({ node, state }: { node: BuildNode; state: TreeRowState }) {
   const mavenSkipTests = useBuild((s) => s.settings.maven.skipTests);
   const gradleSkipTests = useBuild((s) => s.settings.gradle.skipTests);
   if (node.kind === "profile") {
+    const state = profileState(node.profile, choices);
     return (
       <span className={styles.row} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
         <Checkbox
-          checked={profileChecked(node.profile, choices)}
-          onChange={(v) => setProfile(node.profile, v)}
-          label={node.profile.id}
-          className={styles.profile}
+          checked={state === "default" || state === "enabled"}
+          onChange={() => setProfile(node.profile, nextProfileChoice(node.profile, choices))}
+          label={<span>{node.profile.id}</span>}
+          className={clsx(styles.profile, state === "default" && styles.profileDefault)}
         />
       </span>
     );
@@ -500,7 +502,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
           renderNode={(n, state) => <NodeRow node={n} state={state} />}
           onActivate={(n) => {
             if (n.kind === "profile") {
-              setProfile(n.profile, !profileChecked(n.profile, useBuild.getState().settings.maven.profiles));
+              setProfile(n.profile, nextProfileChoice(n.profile, useBuild.getState().settings.maven.profiles));
               return;
             }
             if (isRunnable(n)) run([n], "run");

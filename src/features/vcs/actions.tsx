@@ -82,6 +82,7 @@ import {
   editableHunk,
   equivalentStagingHunk,
   gotoChange,
+  hasLinkedHistory,
   hunksInSelection,
   rollbackSelectedLines,
   updateStagedLines,
@@ -114,7 +115,17 @@ import {
 } from "./gitMenuDialogs";
 import { showNewWorktree } from "./NewWorktreeDialog";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind, statusOf, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  hasNoCommits,
+  refreshNow,
+  repoName,
+  repoOf,
+  rootOfKind,
+  statusOf,
+  useVcs,
+} from "./store";
 import {
   bulkStagePaths,
   canRestoreUnstaged,
@@ -141,6 +152,8 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
+import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
+import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
 import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnoreNames, svnIgnoreSharedExtension } from "./svnWcOps";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
@@ -163,18 +176,6 @@ function argPath(arg: unknown): string | undefined {
   if (arg && typeof arg === "object" && "path" in arg && typeof (arg as { path: unknown }).path === "string")
     return (arg as { path: string }).path;
   return undefined;
-}
-
-/** Whether Git has no commit of the file: unversioned, ignored, or added and not committed yet. */
-function hasNoCommits(status: { staged: string | null; unstaged: string | null }): boolean {
-  return (
-    status.staged === "added" ||
-    // Subversion schedules an addition in the working copy (no staging area).
-    status.unstaged === "added" ||
-    status.unstaged === "untracked" ||
-    status.unstaged === "ignored" ||
-    status.staged === "ignored"
-  );
 }
 
 function argPaths(arg: unknown): string[] | undefined {
@@ -934,6 +935,18 @@ export function registerVcsActions(): () => void {
           await openVcsDiff({ ...data, line });
           return;
         }
+        // Several selected changed files (a changelist node) open as one diff chain,
+        // as the modal interface does; a path that the tree lists once keeps its group.
+        if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
+          await openVcsDiff({
+            ...withChain(
+              targets.map((t) => changeNodeDiff(t)),
+              0,
+            ),
+            line,
+          });
+          return;
+        }
         for (const target of targets.slice(0, 5)) {
           const data = typeof target === "string" ? groupDiffData(tree, target) : changeNodeDiffData(tree, target);
           // oxlint-disable-next-line no-await-in-loop -- diff tabs open in selection order
@@ -1087,7 +1100,7 @@ export function registerVcsActions(): () => void {
       title: "Annotate with Git Blame",
       category: "Git",
       icon: "history",
-      when: VCS,
+      when: "vcsAvailable || (projectOpen && !gitDisabled)",
       keywords: ["blame", "annotations"],
       toggled: () => {
         if (getContext().diffEditorFocus) {
@@ -1097,15 +1110,16 @@ export function registerVcsActions(): () => void {
         const ed = activeEditor();
         return !!ed && annotationsShown(ed.view);
       },
-      // As in IDEA, a file Git has no commit of (unversioned, ignored, or added and not yet
-      // committed) has nothing to annotate; shown annotations can always be closed.
       enabled: ({ arg, ctx }) => {
-        if (!argPath(arg) && ctx.diffEditorFocus) return !!focusedBlamePane();
-        const ed = activeEditor();
-        const path = argPath(arg) ?? ed?.ctx.path;
-        if (!path || (ed?.ctx.path === path && annotationsShown(ed.view))) return true;
-        const status = statusOf(path);
-        return !status || !hasNoCommits(status);
+        const target = argPath(arg);
+        if (!target && ctx.diffEditorFocus) return !!ctx.vcsAvailable && !!focusedBlamePane();
+        const active = activeEditor();
+        const path = target ?? active?.ctx.path;
+        if (!path) return false;
+        const editor = active?.ctx.path === path ? active : editorsFor(path)[0];
+        if (editor && (annotationsShown(editor.view) || (!ctx.gitDisabled && hasLinkedHistory(editor.view.state))))
+          return true;
+        return !!ctx.vcsAvailable && !!repoOf(path) && !hasNoCommits(statusOf(path));
       },
       run: ({ arg }) => annotate(arg),
     },
@@ -1141,8 +1155,23 @@ export function registerVcsActions(): () => void {
       when: VCS,
       // `{ repos }` (Branches popup with several repositories): in each of them.
       run: ({ arg }) => {
-        const repos = (arg as { repos?: unknown } | undefined)?.repos;
-        void (Array.isArray(repos) && repos.length ? newBranchInRepos(repos as string[]) : newBranch());
+        const options = arg as
+          | {
+              repos?: string[];
+              repo?: string | null;
+              from?: { name: string; remote: boolean };
+              suggestedName?: string;
+              onCreated?: (name: string) => void;
+            }
+          | undefined;
+        if (options?.from && options.suggestedName) {
+          return newBranch(options.from, options.repo, {
+            suggestedName: options.suggestedName,
+            onCreated: options.onCreated,
+          });
+        }
+        const repos = options?.repos;
+        void (Array.isArray(repos) && repos.length ? newBranchInRepos(repos) : newBranch());
       },
     },
     {
@@ -1333,6 +1362,62 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn update", "file", "directory", "folder"],
       run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.browseRepository",
+      title: "Browse Subversion Repository…",
+      category: "Subversion",
+      keywords: ["svn", "repository", "browser", "remote"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        if (!root) {
+          openSvnRepositoryBrowser();
+          return;
+        }
+        void call(commands.svnRepositoryInfo(root))
+          .then((info) => openSvnRepositoryBrowser(info.rootUrl || info.url))
+          .catch(() => openSvnRepositoryBrowser());
+      },
+    },
+    {
+      id: "svn.export",
+      title: "Export from Subversion…",
+      category: "Subversion",
+      keywords: ["svn", "export", "unversioned"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        openSvnExportDialog(root ?? undefined);
+      },
+    },
+    {
+      id: "svn.switchUrl",
+      title: "Switch to URL…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "switch", "branch", "url"],
+      run: ({ arg }) => openSvnSwitchUrlDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.compareWithBranch",
+      title: "Compare with Branch…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "compare", "diff", "branch"],
+      run: ({ arg, ctx }) => {
+        const targetPath = focusedPaths(arg, ctx)[0] ?? null;
+        openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion"), targetPath);
+      },
+    },
+    {
+      id: "svn.configureBranches",
+      title: "Configure Branches…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "branches", "trunk", "tags"],
+      run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
     },
     {
       id: "svn.cleanup",

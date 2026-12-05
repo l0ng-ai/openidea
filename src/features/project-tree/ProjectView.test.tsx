@@ -284,6 +284,39 @@ describe("ProjectView", () => {
     await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "build", "src", "App.kt", "Util.kt", "README.md"]));
   });
 
+  it.each([false, true])("shows a loader only while a folder read is slow (%s)", async (slow) => {
+    const folder = `${ROOT}/src`;
+    const listing = deferred<void>();
+    const readDir = fs.readDir.bind(fs);
+    const read = vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === folder) await listing.promise;
+      return readDir(path);
+    });
+    const { tree, row } = setup();
+    await waitFor(() => expect(row("src")).toBeDefined());
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseDown(row("src"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(row("src")).toHaveAttribute("aria-expanded", "true");
+      expect(read).toHaveBeenCalledWith(folder);
+      expect(within(tree).queryByText("Loading…")).toBeNull();
+      if (slow) {
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(within(tree).getByText("Loading…")).toBeVisible();
+      }
+      await act(async () => listing.resolve());
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(within(tree).getByText("App.kt")).toBeVisible();
+      expect(within(tree).queryByText("Loading…")).toBeNull();
+    } finally {
+      listing.resolve();
+      vi.useRealTimers();
+      read.mockRestore();
+    }
+  });
+
   it("restores visible expansion across workspace roots while a compacted folder is slow", async () => {
     const left = "/left/src/nested/deep";
     const right = "/right/src/package";
@@ -1571,6 +1604,79 @@ it("sorts workspace member roots by the folder names shown in the tree", async (
       "ten.txt",
     ]),
   );
+});
+
+it("expands a .NET solution project node to show Dependencies and files (without bin/obj) and opens files from it", async () => {
+  act(() => setViewOption("showMembers", false));
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+      "/w/acme/App/Models/Order.cs": "class Order {}",
+      "/w/acme/App/bin/Debug/App.dll": "",
+      "/w/acme/App/obj/project.assets.json": "",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    fireEvent.doubleClick(row("Solution 'App'"));
+    await waitFor(() => expect(rows()).toContain("App"));
+    // Clicking/double-clicking the project node expands it rather than opening App.csproj.
+    fireEvent.doubleClick(row("App"));
+    await waitFor(() => expect(rows()).toContain("Program.cs"));
+    expect(openFile).not.toHaveBeenCalled();
+    const visible = rows();
+    const depsIdx = visible.indexOf("Dependencies");
+    const modelsIdx = visible.indexOf("Models");
+    const programIdx = visible.indexOf("Program.cs");
+    expect(depsIdx).toBeGreaterThan(-1);
+    expect(modelsIdx).toBeGreaterThan(depsIdx);
+    expect(programIdx).toBeGreaterThan(modelsIdx);
+    expect(visible).not.toContain("bin");
+    expect(visible).not.toContain("obj");
+
+    fireEvent.doubleClick(row("Program.cs"));
+    expect(openFile).toHaveBeenCalledWith("/w/acme/App/Program.cs", expect.objectContaining({ focus: true }));
+  } finally {
+    disposeRoot();
+  }
 });
 
 it("hides the path beside workspace roots when Show Root Paths is off, keeping it on hover", async () => {

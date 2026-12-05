@@ -370,7 +370,17 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 361,
     projectScope: true,
-    keywords: ["debug", "breakpoint", "hotswap", "hot swap", "reload classes", "recompile"],
+    keywords: [
+      "debug",
+      "breakpoint",
+      "hotswap",
+      "hot swap",
+      "reload classes",
+      "recompile",
+      "built-in server",
+      "port",
+      "http",
+    ],
     sections: [
       {
         options: [
@@ -430,6 +440,19 @@ export const EXECUTION_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
+          },
+        ],
+      },
+      {
+        title: "Built-in Server",
+        options: [
+          {
+            kind: "number",
+            key: "debugger.builtInServerPort",
+            label: "Port",
+            min: 1024,
+            max: 65535,
+            hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
           },
         ],
       },
