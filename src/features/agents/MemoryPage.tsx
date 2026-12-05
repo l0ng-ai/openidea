@@ -220,17 +220,17 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
             {catalog.providers.map((p) => {
               const supported = p.supportedModes ?? [];
               const hasControl = supported.length > 0;
+              const metaParts = [
+                p.noteCount > 0 ? formatMessage(tx("{count} notes"), { count: p.noteCount }) : "",
+                p.rolloutCount > 0 ? formatMessage(tx("{count} rollouts"), { count: p.rolloutCount }) : "",
+              ].filter(Boolean);
               return (
                 <div key={p.provider} className={styles.providerRow}>
                   <div className={styles.providerRowInfo}>
                     <span className={clsx(masterStyles.statusDot, p.mode !== "off" && masterStyles.statusDotOn)} />
                     <Icon name={providerIcon(p.provider)} size={14} />
                     <span>{p.label}</span>
-                    {(p.noteCount > 0 || p.rolloutCount > 0) && (
-                      <span className={styles.providerMeta}>
-                        {formatMessage(tx("{count} notes"), { count: p.noteCount })}
-                      </span>
-                    )}
+                    {metaParts.length > 0 && <span className={styles.providerMeta}>{metaParts.join(" · ")}</span>}
                     {p.origin === "workspace" && (
                       <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
                         <T>Project override</T>
@@ -382,7 +382,11 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
                                 title={entry.warnings?.join("; ") || tx("Untrusted workspace")}
                               />
                             )}
-                            {(entry.paths?.length ?? 0) > 0 && <span className={masterStyles.pill}>paths</span>}
+                            {(entry.paths?.length ?? 0) > 0 && (
+                              <span className={masterStyles.pill}>
+                                <T>Paths</T>
+                              </span>
+                            )}
                             {entry.category && <span className={masterStyles.pill}>{entry.category}</span>}
                           </>
                         }

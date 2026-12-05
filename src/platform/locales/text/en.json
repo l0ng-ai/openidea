@@ -5792,6 +5792,8 @@
   "The SSH key may belong to another account. HTTPS uses the credentials of your Git credential helper, such as GitHub CLI.": "The SSH key may belong to another account. HTTPS uses the credentials of your Git credential helper, such as GitHub CLI.",
   "Other agents manage cross-session auto-memory in their own settings.": "Other agents manage cross-session auto-memory in their own settings.",
   "{count} notes": "{count} notes",
+  "{count} rollouts": "{count} rollouts",
+  "~{tokens} tokens": "~{tokens} tokens",
   "Saved directly in this agent's native config file": "Saved directly in this agent's native config file",
   "Native config": "Native config",
   "Auto-memory mode for {provider}": "Auto-memory mode for {provider}",

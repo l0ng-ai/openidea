@@ -285,4 +285,27 @@ describe("MemoryPage (Rules & Memory)", () => {
     });
     await waitFor(() => expect(screen.queryByRole("heading", { name: "feedback_tests.md" })).toBeNull());
   });
+
+  it("shows rollout count without '0 notes' when a provider has rollouts but no notes", async () => {
+    const rolloutOnly: AgentMemoryCatalog = {
+      ...INITIAL_CATALOG,
+      providers: [
+        {
+          ...INITIAL_CATALOG.providers[1]!,
+          noteCount: 0,
+          rolloutCount: 3,
+        },
+      ],
+    };
+    const backend: MemoryBackend = {
+      list: vi.fn(async () => rolloutOnly),
+      setAuto: vi.fn(async () => rolloutOnly),
+    };
+    render(<MemoryPage backend={backend} />);
+    await screen.findByRole("heading", { name: "AGENTS.md" });
+    fireEvent.click(screen.getByRole("tab", { name: /Auto-Memory/ }));
+
+    expect(screen.getByText("3 rollouts")).toBeInTheDocument();
+    expect(screen.queryByText("0 notes")).toBeNull();
+  });
 });

@@ -85,7 +85,7 @@
 .dialogBody {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-3);
   padding: 12px 16px;
   min-width: min(480px, 84vw);
 }

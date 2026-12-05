@@ -217,7 +217,11 @@ function SessionMemoryRow({ item, onOpen }: { item: SessionMemoryItem; onOpen: (
               <T>Auto</T>
             </PickerPill>
           )}
-          {(entry.paths?.length ?? 0) > 0 && <PickerPill>paths</PickerPill>}
+          {(entry.paths?.length ?? 0) > 0 && (
+            <PickerPill>
+              <T>Paths</T>
+            </PickerPill>
+          )}
         </>
       }
       sub={entry.description || undefined}
