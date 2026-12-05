@@ -12,7 +12,9 @@ import {
   isFavoriteBranch,
   preferredBranchRow,
   pushRecent,
+  resolveRefName,
   scopedExpansion,
+  shortRefName,
   type BranchRow,
   type BranchTreeNode,
 } from "../branches";
@@ -459,5 +461,53 @@ describe("scopedExpansion", () => {
     expect([...scopedExpansion(all, "/r/beta\u0000")]).toEqual([["group:local", false]]);
     expect([...scopedExpansion(all, "/r/gamma\u0000")]).toEqual([]);
     expect([...scopedExpansion(all, "")]).toEqual([["group:remote", false]]);
+  });
+});
+
+describe("git's short ref names", () => {
+  // `git rev-parse --abbrev-ref=strict` in a repository with these refs.
+  const refs = new Set([
+    "refs/heads/main",
+    "refs/heads/release",
+    "refs/tags/release",
+    "refs/heads/heads/release",
+    "refs/heads/tags/x",
+    "refs/tags/x",
+    "refs/remotes/origin/main",
+  ]);
+
+  it("shortens each ref as git does", () => {
+    expect(Object.fromEntries([...refs].map((full) => [full, shortRefName(full, refs)]))).toEqual({
+      "refs/heads/main": "main",
+      "refs/heads/release": "refs/heads/release",
+      "refs/tags/release": "tags/release",
+      "refs/heads/heads/release": "heads/heads/release",
+      "refs/heads/tags/x": "heads/tags/x",
+      "refs/tags/x": "x",
+      "refs/remotes/origin/main": "origin/main",
+    });
+  });
+
+  it("resolves short names in git's order, the tag before the branch", () => {
+    expect(resolveRefName("release", refs)).toBe("refs/tags/release");
+    expect(resolveRefName("heads/release", refs)).toBe("refs/heads/release");
+    expect(resolveRefName("tags/x", refs)).toBe("refs/tags/x");
+    expect(resolveRefName("origin/main", refs)).toBe("refs/remotes/origin/main");
+    expect(resolveRefName("nope", refs)).toBeUndefined();
+  });
+
+  it("resolves every short name back to its own ref", () => {
+    const names = ["x", "heads/x", "tags/x", "remotes/x", "heads/heads/x", "tags/heads/x", "o/x", "refs/heads/x"];
+    const kinds = ["refs/heads/", "refs/tags/", "refs/remotes/"];
+    const all = names.flatMap((n) => kinds.map((k) => k + n));
+    // Every subset of up to four of these refs.
+    for (let a = 0; a < all.length; a++)
+      for (let b = a; b < all.length; b++)
+        for (let c = b; c < all.length; c++)
+          for (let d = c; d < all.length; d++) {
+            const set = new Set([all[a]!, all[b]!, all[c]!, all[d]!]);
+            for (const full of set)
+              expect(resolveRefName(shortRefName(full, set), set), `${full} in ${[...set]}`).toBe(full);
+          }
   });
 });

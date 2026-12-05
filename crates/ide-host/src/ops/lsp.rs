@@ -715,6 +715,23 @@ pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeRe
     Ok(crate::plugins::LineMarkers { markers, late })
 }
 
+/// The languages whose plugin line markers a save of `path` can change: those a plugin declares for
+/// `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
+/// code. By path, not document: closing a tab saves it and then closes its document.
+#[command(trust = trusted)]
+pub async fn plugin_line_marker_languages(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Vec<String>> {
+    let Some(plugins) = editor_providers(ProviderKind::LineMarkers) else {
+        return Ok(Vec::new());
+    };
+    let project = host.project(window)?;
+    let language = blocking(move || Ok(project.documents.language_of(&path, None).language.0)).await?;
+    Ok(plugins.line_marker_languages_with(&language))
+}
+
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
 /// usages). Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
@@ -3832,6 +3849,7 @@ ide_command::domain!(
     plugin_color_presentations,
     plugin_formatters,
     plugin_language_visuals,
+    plugin_line_marker_languages,
     plugin_line_markers,
     prepare_workspace_edit,
     redo_workspace_edit,

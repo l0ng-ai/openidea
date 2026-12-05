@@ -44,6 +44,39 @@ fn search_path() -> OsString {
     ide_core::process::host_var_os("PATH").unwrap_or_default()
 }
 
+/// Where a generator's programs are found, and what they run with.
+pub(crate) struct Toolchain {
+    search: OsString,
+    goroot: Option<PathBuf>,
+}
+
+impl Toolchain {
+    /// The host `PATH`. A generator that needs `go` gets the GOROOT chosen in Settings first on
+    /// it and as `GOROOT`, as Run and gopls do, while that GOROOT still holds a `go`.
+    fn new(def: &Def, values: &Values, goroot: Option<&Path>) -> Self {
+        let search = search_path();
+        let needs_go = needs(def, values, "go");
+        let usable = |g: &&Path| ide_core::tool_path::find_command("go", g.join("bin").as_os_str(), g).is_some();
+        match goroot.filter(|_| needs_go).filter(usable) {
+            Some(goroot) => Toolchain {
+                search: std::env::join_paths(std::iter::once(goroot.join("bin")).chain(std::env::split_paths(&search)))
+                    .unwrap_or(search),
+                goroot: Some(goroot.to_path_buf()),
+            },
+            None => Toolchain { search, goroot: None },
+        }
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env("PATH", &self.search);
+        if let Some(goroot) = &self.goroot {
+            cmd.env("GOROOT", goroot);
+        }
+        cmd
+    }
+}
+
 /// `values` plus every field's rendered default it lacks, `name` included.
 fn with_defaults(def: &Def, name: &str, values: &Values) -> Values {
     let mut out = values.clone();
@@ -96,16 +129,16 @@ pub(crate) fn version_at_least(a: &str, b: &str) -> bool {
     true
 }
 
-fn requirement(r: &RequireDef, values: &Values, search: &OsString) -> Requirement {
+fn requirement(r: &RequireDef, values: &Values, tools: &Toolchain) -> Requirement {
     let program = render(&r.program, values);
     let min = r.min.clone();
-    let found_path = ide_core::process::find_executable(&program, search);
+    let found_path = ide_core::process::find_executable(&program, &tools.search);
     let found = found_path.as_ref().and_then(|path| {
         if r.version_args.is_empty() {
             return Some(String::new());
         }
-        let mut cmd = Command::new(path);
-        cmd.args(&r.version_args).env("PATH", search);
+        let mut cmd = tools.command(path);
+        cmd.args(&r.version_args);
         let (ok, out) = run_quiet(cmd, std::time::Duration::from_secs(20))?;
         // A failing version command (`dotnet` without an SDK) reports no version.
         Some(if ok { parse_version(&out).unwrap_or_default() } else { String::new() })
@@ -118,14 +151,23 @@ fn requirement(r: &RequireDef, values: &Values, search: &OsString) -> Requiremen
     Requirement { program, min, found: found.filter(|v| !v.is_empty()), satisfied, hint: r.hint.clone() }
 }
 
+fn needs(def: &Def, values: &Values, program: &str) -> bool {
+    def.requires.iter().any(|r| matches(&r.when, values) && render(&r.program, values) == program)
+}
+
+/// Whether generator `id` runs `program` for `values`.
+pub fn needs_program(id: &str, values: &Values, program: &str) -> bool {
+    def(id).is_some_and(|def| needs(def, &with_defaults(def, "app", values), program))
+}
+
 /// The programs `id` needs for `values`, and whether this machine has them.
-pub fn requirements(id: &str, values: &Values) -> IdeResult<Vec<Requirement>> {
+pub fn requirements(id: &str, values: &Values, goroot: Option<&Path>) -> IdeResult<Vec<Requirement>> {
     let def = def(id).ok_or_else(|| unknown(id))?;
     let values = with_defaults(def, "app", values);
-    let search = search_path();
+    let tools = Toolchain::new(def, &values, goroot);
     let mut out: Vec<Requirement> = Vec::new();
     for r in def.requires.iter().filter(|r| matches(&r.when, &values)) {
-        let req = requirement(r, &values, &search);
+        let req = requirement(r, &values, &tools);
         if !out.iter().any(|o| o.program == req.program) {
             out.push(req);
         }
@@ -243,13 +285,13 @@ fn run_step(
     step: &StepDef,
     values: &Values,
     project: &Path,
-    search: &OsString,
+    tools: &Toolchain,
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<()> {
     let argv = argv(step, values);
     emit(ScaffoldEvent::Step { text: step.label.clone() });
-    let Some(program) = ide_core::process::find_executable(&argv[0], search) else {
+    let Some(program) = ide_core::process::find_executable(&argv[0], &tools.search) else {
         if step.optional {
             emit(ScaffoldEvent::Line { text: format!("`{}` is not installed; skipped", argv[0]) });
             return Ok(());
@@ -260,8 +302,8 @@ fn run_step(
         Cwd::Project => project.to_path_buf(),
         Cwd::Parent => project.parent().unwrap_or(project).to_path_buf(),
     };
-    let mut cmd = Command::new(program);
-    cmd.args(&argv[1..]).current_dir(cwd).env("PATH", search);
+    let mut cmd = tools.command(&program);
+    cmd.args(&argv[1..]).current_dir(cwd);
     // Official CLIs take their defaults instead of asking when they see a CI run.
     cmd.env("CI", "1").env("NO_COLOR", "1").env("FORCE_COLOR", "0").env("npm_config_yes", "true");
     for (key, value) in &step.env {
@@ -396,14 +438,20 @@ fn download_service(
 }
 
 /// Creates the project `req` describes and returns its directory.
-pub fn create(req: &CreateRequest, cancel: &CancellationToken, emit: Emit) -> IdeResult<PathBuf> {
+pub fn create(
+    req: &CreateRequest,
+    goroot: Option<&Path>,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<PathBuf> {
     let def = def(&req.generator).ok_or_else(|| unknown(&req.generator))?;
-    create_with(def, req, cancel, emit)
+    create_with(def, req, goroot, cancel, emit)
 }
 
 pub(crate) fn create_with(
     def: &Def,
     req: &CreateRequest,
+    goroot: Option<&Path>,
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<PathBuf> {
@@ -431,12 +479,12 @@ pub(crate) fn create_with(
         return Err(IdeError::invalid(format!("{} already exists and is not empty", target.display())));
     }
 
-    let search = search_path();
+    let tools = Toolchain::new(def, &values, goroot);
     let mut missing = def
         .requires
         .iter()
         .filter(|r| matches(&r.when, &values))
-        .map(|r| requirement(r, &values, &search))
+        .map(|r| requirement(r, &values, &tools))
         .filter(|r| !r.satisfied);
     if let Some(r) = missing.next() {
         let need = r.min.as_ref().map(|m| format!(" {m} or later")).unwrap_or_default();
@@ -460,7 +508,7 @@ pub(crate) fn create_with(
         if step.cwd == Cwd::Project {
             std::fs::create_dir_all(&project)?;
         }
-        run_step(step, &values, &project, &search, cancel, emit)?;
+        run_step(step, &values, &project, &tools, cancel, emit)?;
     }
     if !project.is_dir() {
         return Err(IdeError::internal(format!("the generator did not create {}", project.display())));
@@ -474,7 +522,7 @@ pub(crate) fn create_with(
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        run_step(step, &values, &project, &search, cancel, emit)?;
+        run_step(step, &values, &project, &tools, cancel, emit)?;
     }
     let git_dir = project.join(".git");
     if !(req.git && def.git) && git_dir.is_dir() {
