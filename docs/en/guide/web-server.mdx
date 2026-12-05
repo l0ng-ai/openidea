@@ -23,26 +23,26 @@ The quickest way to launch the web IDE (from a repo checkout or inside a contain
 ./scripts/start-web.sh
 ```
 
-It listens on `127.0.0.1:8080` by default (set `OPENIDEA_HOST=0.0.0.0` inside a container; `OPENIDEA_PORT` changes the port), auto-detects the `openidea-server` binary, the built `dist/` folder, and the workspace directory, and stores persistent settings and caches in `~/.openidea` (outside the workspace so indexes and downloaded tools are not watched as project files).
+It listens on `127.0.0.1:8787` by default (set `OPENIDEA_HOST=0.0.0.0` inside a container; `OPENIDEA_PORT` changes the port), auto-detects the `openidea-server` binary, the built `dist/` folder, and the workspace directory, and stores persistent settings and caches in `~/.openidea` (outside the workspace so indexes and downloaded tools are not watched as project files).
 
-Or invoke `openidea-server --web` directly on any host and port (default: `127.0.0.1:8080`):
+Or invoke `openidea-server --web` directly on any host and port (default: `127.0.0.1:8787`):
 
 ```bash
 ./target/release/openidea-server --web \
   --host 0.0.0.0 \
-  --port 8080 \
+  --port 8787 \
   --web-dir ./dist \
   --project /path/to/workspace
 ```
 
-Then open `http://localhost:8080/` in a browser.
+Then open `http://localhost:8787/` in a browser.
 
 ## CLI Options & Environment Variables
 
 | Flag                     | Environment Variable     | Default                    | Description                                                                 |
 | ------------------------ | ------------------------ | -------------------------- | --------------------------------------------------------------------------- |
 | `--host <addr>`          | `OPENIDEA_HOST`          | `127.0.0.1`                | Bind address (use `0.0.0.0` inside containers)                              |
-| `--port <port>`          | `OPENIDEA_PORT`          | `8080`                     | TCP port for HTTP and WebSocket traffic                                     |
+| `--port <port>`          | `OPENIDEA_PORT`          | `8787`                     | TCP port for HTTP and WebSocket traffic                                     |
 | `--base-path <prefix>`   | `OPENIDEA_BASE_PATH`     | _(auto)_                   | Optional reverse-proxy URL prefix                                           |
 | `--web-dir <dir>`        | `OPENIDEA_WEB_DIR`       | auto-detected `dist/`      | Built frontend directory                                                    |
 | `--project <path>`       | `OPENIDEA_WORKSPACE_DIR` | _(none)_                   | Workspace folder opened automatically on startup                            |

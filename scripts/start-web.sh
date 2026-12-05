@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # Environment variables (all optional):
 #   OPENIDEA_HOST            Bind address (default: 127.0.0.1; 0.0.0.0 in a container)
-#   OPENIDEA_PORT            Listen port (default: 8080)
+#   OPENIDEA_PORT            Listen port (default: 8787)
 #   OPENIDEA_WORKSPACE_DIR   Workspace folder to open on startup (default: the
 #                            first argument if it is a folder, else /workspace if
 #                            it exists, else the current directory)
@@ -24,7 +24,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 HOST="${OPENIDEA_HOST:-127.0.0.1}"
-PORT="${OPENIDEA_PORT:-8080}"
+PORT="${OPENIDEA_PORT:-8787}"
 
 # Limit glibc malloc arenas so bursty thread pools do not retain excess RSS in containers.
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
