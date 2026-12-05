@@ -43,6 +43,8 @@ export function clearCrossTasksMirror() {
 
 /** Subscribes once per window to every project's agent events; defensive while the command lands. */
 let subscribed = false;
+/** Live `useCrossTasksSubscription` consumers; the channel lives while at least one is enabled. */
+let consumers = 0;
 async function subscribeAll(): Promise<boolean> {
   const subscribeAllCommand = (
     commands as { agentSubscribeAll?: (subscriber: string, onEvent: Channel<AgentEvent>) => Promise<unknown> }
@@ -84,27 +86,50 @@ async function subscribeAll(): Promise<boolean> {
   }
 }
 
+/** Detaches the window's cross-project channel; defensive while the command lands. */
+function unsubscribeAll() {
+  const unsubscribe = (commands as { agentUnsubscribeAll?: (subscriber: string) => Promise<unknown> })
+    .agentUnsubscribeAll;
+  if (typeof unsubscribe !== "function" || !isTauri()) return;
+  void call(unsubscribe(windowLabel()) as never).catch(() => {});
+}
+
 /**
- * Keeps the cross-project mirror live while `enabled`: the channel subscription once per
- * window, a snapshot on mount/focus and every `REFRESH_MS`. Disabled consumers pay nothing;
- * the channel subscription stays attached once made (the backend detaches it when the
- * window closes).
+ * Keeps the cross-project mirror live while `enabled`: the channel subscription while any
+ * consumer is live, a snapshot on enable/focus and every `REFRESH_MS`. When the last
+ * consumer goes away the channel is detached, so nothing polls or receives in the background.
  */
 export function useCrossTasksSubscription(enabled = true) {
   const version = useMirrorVersion();
   useEffect(() => {
-    if (!enabled || subscribed) return;
-    subscribed = true;
-    let cancelled = false;
-    void subscribeAll()
-      .then((ok) => {
-        if (!ok && !cancelled) subscribed = false;
-      })
-      .catch(() => {
-        if (!cancelled) subscribed = false;
-      });
+    if (!enabled) return;
+    consumers++;
+    if (!subscribed) {
+      subscribed = true;
+      void subscribeAll()
+        .then((ok) => {
+          if (!ok) {
+            subscribed = false;
+            return;
+          }
+          // The subscribe resolved after the last consumer left (cleanup already detached
+          // the previous handle only when it had one): guard with `subscribed` so a
+          // takeover by a new consumer or a completed cleanup is not detached twice.
+          if (consumers === 0 && subscribed) {
+            subscribed = false;
+            unsubscribeAll();
+          }
+        })
+        .catch(() => {
+          subscribed = false;
+        });
+    }
     return () => {
-      cancelled = true;
+      consumers--;
+      if (consumers === 0 && subscribed) {
+        subscribed = false;
+        unsubscribeAll();
+      }
     };
   }, [enabled]);
   useEffect(() => {

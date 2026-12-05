@@ -187,12 +187,16 @@ export function activate(): () => void {
         });
       let stopTitle = retitle();
       let stopTool = retool();
-      const stopTrack = useProject.subscribe((s, prev) => {
-        if (s.settings?.agents?.placement?.topMenu !== prev.settings?.agents?.placement?.topMenu) {
+      // Resolved placement on both sides: a partial settings object reads the same here
+      // as at registration.
+      const stopTrack = useProject.subscribe((_s, prev) => {
+        const next = settings().placement;
+        const before = resolveAgentSettings(prev.settings?.agents).placement;
+        if (next.topMenu !== before.topMenu) {
           stopTitle();
           stopTitle = retitle();
         }
-        if (s.settings?.agents?.placement?.panel !== prev.settings?.agents?.placement?.panel) {
+        if (next.panel !== before.panel) {
           stopTool();
           stopTool = retool();
         }
