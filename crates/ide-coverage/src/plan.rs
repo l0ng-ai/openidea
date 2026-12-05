@@ -9,7 +9,22 @@ const GRADLE_INIT: &str = r#"// Written by OpenIDEA for Run with Coverage.
 import org.gradle.util.GradleVersion
 // `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
 def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
-allprojects { p ->
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+if (GradleVersion.current() >= GradleVersion.version('8.8')) {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+eachProject { p ->
     p.plugins.withId('java') {
         p.apply plugin: 'jacoco'
         each(p.tasks.withType(Test)) { t -> t.finalizedBy('jacocoTestReport') }
@@ -581,5 +596,69 @@ mod tests {
             prepare(dir.path(), &cfg("make", "make", &["all"]), dir.path()),
             CoveragePrepared::Unsupported { .. }
         ));
+    }
+
+    /// The coverage init script on a real Gradle, with and without Isolated Projects (#8261).
+    /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
+    #[test]
+    fn gradle_init_script_configures_each_project() {
+        let gradle = std::env::var_os("JAVA_HOME").and_then(|_| {
+            std::env::var_os("OPENIDEA_TEST_GRADLE")
+                .map(std::path::PathBuf::from)
+                .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()))
+        });
+        let Some(gradle) = gradle else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let version = std::process::Command::new(&gradle).arg("--version").output().unwrap();
+        let version =
+            String::from_utf8_lossy(&version.stdout).lines().find_map(|l| l.strip_prefix("Gradle ").map(str::to_owned));
+        let mut parts = version
+            .expect("a `Gradle x.y` line")
+            .trim()
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect::<Vec<_>>();
+        parts.resize(2, 0);
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let script = base.join("coverage.init.gradle");
+        std::fs::write(&script, GRADLE_INIT).unwrap();
+        for (name, props) in [
+            ("plain", ""),
+            (
+                "isolated",
+                "org.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
+            ),
+        ] {
+            let root = base.join(name);
+            for (rel, text) in [
+                ("gradle.properties", format!("org.gradle.daemon=false\n{props}")),
+                ("settings.gradle", "include 'lib'\n".to_owned()),
+                ("build.gradle", String::new()),
+                // The configuration cache stores the resolved JaCoCo agent.
+                ("lib/build.gradle", "plugins { id 'java' }\nrepositories { mavenCentral() }\n".to_owned()),
+            ] {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let out = std::process::Command::new(&gradle)
+                .args(["--console=plain", "--init-script"])
+                .arg(&script)
+                .arg(":lib:test")
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            if name == "isolated" && (parts[0], parts[1]) < (8, 8) {
+                // Before Gradle 8.8 the script reads every project, as it always did: Isolated Projects rejects that.
+                assert!(!out.status.success(), "{text}");
+                continue;
+            }
+            assert!(out.status.success(), "{name}:\n{text}");
+            assert!(text.contains("> Task :lib:jacocoTestReport"), "{name}:\n{text}");
+        }
     }
 }
