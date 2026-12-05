@@ -159,6 +159,44 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
 }
 
 #[tokio::test]
+async fn sqlserver_scripts_keep_go_batches_and_routine_bodies_whole() {
+    let Ok(server) = std::env::var("OPENIDEA_TEST_SQLSERVER") else { return };
+    let mut parts = server.splitn(4, ':');
+    let source = DataSource {
+        driver: DbDriver::SqlServer,
+        host: parts.next().unwrap().into(),
+        port: Some(parts.next().unwrap().parse().unwrap()),
+        user: parts.next().unwrap().into(),
+        database: "tempdb".into(),
+        ssl: DbSslMode::Disable,
+        ..Default::default()
+    };
+    let pool = Pool::connect(&source, parts.next(), None).await.unwrap();
+    let cancel = CancellationToken::new();
+    let (table, proc) =
+        (format!("dbo.oi_split_{}", std::process::id()), format!("dbo.oi_split_p_{}", std::process::id()));
+    // An SSMS-style script, run statement by statement as the console does.
+    let script = format!(
+        "CREATE TABLE {table} (a int)\nGO\nCREATE PROCEDURE {proc} AS\nBEGIN\n  SET NOCOUNT ON;\n  \
+         INSERT INTO {table} VALUES (1);\n  INSERT INTO {table} VALUES (2);\nEND\nGO\nEXEC {proc}"
+    );
+    for statement in ide_db::split::split(&script, DbDriver::SqlServer) {
+        pool.execute(&statement.text, 10, &cancel).await.unwrap();
+    }
+    assert_eq!(pool.rows(&format!("SELECT count(*) FROM {table}"), 1).await.unwrap(), [[Some("2".into())]]);
+    // Without GO, SQL Server reads the rest of the batch as the body.
+    let body = format!("CREATE PROCEDURE {proc}_q AS SELECT 1 AS one; SELECT 2 AS two;");
+    for statement in ide_db::split::split(&body, DbDriver::SqlServer) {
+        pool.execute(&statement.text, 10, &cancel).await.unwrap();
+    }
+    let definition = pool.rows(&format!("SELECT OBJECT_DEFINITION(OBJECT_ID('{proc}_q'))"), 1).await.unwrap();
+    assert_eq!(definition, [[Some(body)]]);
+    pool.execute(&format!("DROP PROCEDURE {proc}; DROP PROCEDURE {proc}_q; DROP TABLE {table}"), 1, &cancel)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn sqlserver_creates_from_a_held_model_and_force_drops_a_held_database() {
     let Ok(server) = std::env::var("OPENIDEA_TEST_SQLSERVER") else { return };
     let mut parts = server.splitn(4, ':');
