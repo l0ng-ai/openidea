@@ -71,7 +71,7 @@ import {
   matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { layoutActions, layoutWrapper } from "./views/editorLayout";
+import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
@@ -114,7 +114,8 @@ interface MenuDecl {
     | "database.schema.context"
     | "database.column.context"
     | "openIn"
-    | "runConsole.toolbar";
+    | "runConsole.toolbar"
+    | "customEditor.toolbar";
   view?: string | null;
   command: string;
   when?: string | null;
@@ -448,6 +449,17 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     const action = pluginActionId(pluginId, decl.command);
     const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
+  }
+  if (decl.menu === "customEditor.toolbar" && decl.view) {
+    const action = pluginActionId(pluginId, decl.command);
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    return registerMenuSlotItem(customEditorToolbarSlot(pluginId, decl.view), {
+      action,
+      label,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+    });
   }
   if (
     decl.menu === "commit.message" ||
