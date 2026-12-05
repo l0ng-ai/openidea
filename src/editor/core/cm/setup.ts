@@ -73,6 +73,7 @@ import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
 import { zeroWidthJoiners } from "./joiners";
+import { scrollRepaint } from "./scrollRepaint";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -423,6 +424,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     zeroWidthJoiners,
+    scrollRepaint(),
     history(),
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
