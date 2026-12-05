@@ -1362,7 +1362,8 @@ impl Repo {
     /// Deletions have `lines == 0` and `start` = the line of the current text that now
     /// follows the removed block (equal to the line count when removed at the end).
     /// Files absent from the base yield one `Added` hunk; ignored files, binary files and
-    /// paths outside the worktree yield no hunks.
+    /// paths outside the worktree yield no hunks. A staged rename is compared with HEAD's
+    /// copy under the name it was committed as.
     pub fn line_hunks(
         &self,
         path: &Path,
@@ -1377,7 +1378,14 @@ impl Repo {
             return Ok(Vec::new());
         }
         let repo = self.gix()?;
-        let base = repo::blob_at(&repo, &rel, if against_index { ":0" } else { "HEAD" })?;
+        let rev = if against_index { ":0" } else { "HEAD" };
+        let mut base = repo::blob_at(&repo, &rel, rev)?;
+        if base.is_none()
+            && !against_index
+            && let Some(committed) = self.committed_path(&rel)
+        {
+            base = repo::blob_at(&repo, &committed, rev)?;
+        }
         match base {
             Some(base) if text_encoding::is_binary(&base, encoding) => Ok(Vec::new()),
             Some(base) => Ok(diff::line_hunks(&text_encoding::decode(&base, encoding), current_text)),
@@ -1525,7 +1533,8 @@ impl Repo {
         let _scope = self.execution_scope();
         // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
         // covers all name variants of the same person.
-        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
+        let [c, utf8] = cli::UTF8_LOG_OUTPUT;
+        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()

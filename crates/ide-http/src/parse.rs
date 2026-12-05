@@ -108,12 +108,15 @@ fn request_line(line: &str) -> Option<(String, String)> {
     } else {
         return None;
     };
-    // Drop a trailing protocol version.
-    let url = match target.rsplit_once(char::is_whitespace) {
-        Some((u, v)) if v.starts_with("HTTP/") => u.trim(),
+    Some((method, without_version(target).to_owned()))
+}
+
+/// `target` without a trailing protocol version (`… HTTP/1.1`).
+fn without_version(target: &str) -> &str {
+    match target.rsplit_once(char::is_whitespace) {
+        Some((url, version)) if version.starts_with("HTTP/") => url.trim(),
         _ => target,
-    };
-    Some((method, url.to_owned()))
+    }
 }
 
 fn looks_like_url(t: &str) -> bool {
@@ -172,11 +175,14 @@ pub fn parse(text: &str) -> HttpFile {
             i += 1;
         }
         let Some((req_idx, (method, mut url))) = request else { continue };
-        // Multi-line query: indented continuation lines.
+        // A long request target goes on indented lines: one starting with `/`, `?` or `&`, and any one
+        // after a part ending in `?` or `&` (`…/html?`, then `firstname=John&`, as IntelliJ IDEA's "Put
+        // query parameters on separate lines" writes them). Line breaks and indents are not sent.
         while i < lines.len() {
             let l = lines[i];
-            let t = l.trim();
-            if l.starts_with([' ', '\t']) && (t.starts_with('?') || t.starts_with('&') || t.starts_with('/')) {
+            let t = without_version(l.trim());
+            let continues = url.ends_with(['?', '&']) || t.starts_with(['?', '&', '/']);
+            if l.starts_with([' ', '\t']) && !t.is_empty() && continues {
                 url.push_str(t);
                 i += 1;
             } else {
@@ -333,6 +339,33 @@ https://example.com/health
         assert_eq!(f.requests[0].block.method, "DELETE");
         assert_eq!(f.requests[0].block.index, 0);
         assert_eq!(f.requests[0].headers, vec![("A".into(), "b".into())]);
+    }
+
+    #[test]
+    fn joins_a_request_target_written_on_separate_lines() {
+        let url = |text: &str| parse(text).requests[0].block.url.clone();
+        // The two layouts of IntelliJ IDEA's documentation, "Break long requests into several lines".
+        let f = parse(
+            "GET https://example.com:8080/api/get/html?\n    firstname=John&\n    lastname=Doe&\n    planet=Tatooine&\n    town=Freetown\nAccept: */*\n",
+        );
+        assert_eq!(
+            f.requests[0].block.url,
+            "https://example.com:8080/api/get/html?firstname=John&lastname=Doe&planet=Tatooine&town=Freetown"
+        );
+        assert_eq!(f.requests[0].headers, vec![("Accept".into(), "*/*".into())]);
+        assert_eq!(
+            url("GET http://example.com:8080\n    /api\n    /html\n    /get\n    ?id=123\n    &value=content\n"),
+            "http://example.com:8080/api/html/get?id=123&value=content"
+        );
+        // A first line ending in `&`, tabs, and the protocol version after the last part.
+        assert_eq!(
+            url("GET https://example.com/api?a=1&\n\tb=2&\n\tc=3 HTTP/1.1\n"),
+            "https://example.com/api?a=1&b=2&c=3"
+        );
+        // Indented lines after a target that is complete stay headers.
+        let f = parse("GET https://example.com/api\n  Accept: */*\n");
+        assert_eq!(f.requests[0].block.url, "https://example.com/api");
+        assert_eq!(f.requests[0].headers, vec![("Accept".into(), "*/*".into())]);
     }
 
     #[test]

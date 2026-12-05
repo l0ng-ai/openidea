@@ -33,9 +33,9 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { getChunks, getOriginalDoc, mergeViewSiblings, type Chunk } from "@codemirror/merge";
-import { defaultKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
@@ -663,8 +663,9 @@ export function viewerBase(opts: {
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     highlightActiveLine(),
     opts.findBar
-      ? [findExtension(), keymap.of(defaultKeymap)]
-      : [search({ top: true }), keymap.of([...searchKeymap, ...defaultKeymap])],
+      ? [findExtension(), keymap.of(editorBaseKeymap)]
+      : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
+    embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
     viewerTheme,
     changedLines,

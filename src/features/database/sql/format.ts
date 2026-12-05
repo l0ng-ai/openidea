@@ -5,7 +5,9 @@
  * subqueries aligned after their parenthesis, CREATE TABLE bodies one
  * definition per line. Comments are kept, and keywords and unquoted identifiers
  * take the case of Code Style › SQL › Case; each statement is replaced on its
- * own, so text between statements is left alone.
+ * own, so text between statements is left alone. So are the client commands
+ * SQL Server's `GO`, SQL*Plus's `/` and MySQL's `DELIMITER` (lines of their own
+ * that end the statement before them); after `DELIMITER x`, statements end at `x`.
  */
 import type { SqlCaseStyle, SqlWordCase } from "@/platform/editorSettings";
 import {
@@ -13,6 +15,7 @@ import {
   isReserved,
   joinKeywords,
   predicateKeywords,
+  sqlWordUpper,
   statementStarters,
   type SqlDriver,
 } from "./dialect";
@@ -52,35 +55,126 @@ export function formatSql(
   ].sort((a, b) => a.from - b.from);
 
   const edits: SqlEdit[] = [];
-  let start = 0;
-  let depth = 0;
-  const flush = (end: number) => {
+  let statement: Item[] = [];
+  const flush = () => {
+    const done = statement;
+    statement = [];
     // Comments before a statement stay where they are.
-    let a = start;
-    while (a < end && items[a]!.kind === "comment") a++;
-    if (a >= end) return;
-    const first = items[a]!;
-    const last = items[end - 1]!;
+    const a = done.findIndex((it) => it.kind !== "comment");
+    if (a < 0) return;
+    const first = done[a]!;
+    const last = done.at(-1)!;
     if (range && (last.to < range.from || first.from > range.to)) return;
-    const line = text.lastIndexOf("\n", first.from - 1) + 1;
-    const lead = text.slice(line, first.from);
+    const lead = text.slice(lineStart(text, first.from), first.from);
     const indent = /^[ \t]*$/.test(lead) ? lead : "";
-    edits.push({
-      from: first.from,
-      to: last.to,
-      insert: formatStatement(items.slice(a, end), indent, driver, wordCase),
-    });
+    edits.push({ from: first.from, to: last.to, insert: formatStatement(done.slice(a), indent, driver, wordCase) });
   };
-  items.forEach((it, i) => {
+  let depth = 0;
+  let delimiter = ";";
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]!;
+    const afterSeparator = separatorEnd(text, items, i, driver);
+    if (afterSeparator >= 0) {
+      flush();
+      depth = 0;
+      i = afterSeparator - 1;
+      continue;
+    }
+    const command =
+      driver === "mysql" && statement.every((s) => s.kind === "comment") ? delimiterCommand(text, items, i) : null;
+    if (command) {
+      statement = [];
+      delimiter = command.delimiter;
+      i = command.next - 1;
+      continue;
+    }
+    if (delimiter !== ";" && it.kind !== "comment") {
+      // One statement up to the delimiter, `;` of a routine body included; the delimiter stays as written.
+      const end = delimiterAt(text, items, i, delimiter);
+      let j = i;
+      for (; j < items.length && items[j]!.to <= end; j++) statement.push(items[j]!);
+      // `end$$`: the delimiter ends a word.
+      if (j < items.length && items[j]!.from < end) statement.push(part(items[j]!, items[j]!.from, end, text, driver));
+      flush();
+      const resume = end + delimiter.length;
+      while (j < items.length && items[j]!.to <= resume) j++;
+      if (j < items.length && items[j]!.from < resume) items[j] = part(items[j]!, resume, items[j]!.to, text, driver);
+      i = j - 1;
+      continue;
+    }
+    statement.push(it);
     if (it.kind === "punct" && it.text === "(") depth++;
     else if (it.kind === "punct" && it.text === ")") depth = Math.max(0, depth - 1);
-    else if (it.kind === "punct" && it.text === ";" && depth === 0) {
-      flush(i + 1);
-      start = i + 1;
-    }
-  });
-  flush(items.length);
+    else if (it.kind === "punct" && it.text === ";" && depth === 0) flush();
+  }
+  flush();
   return edits;
+}
+
+const lineStart = (text: string, at: number) => text.lastIndexOf("\n", at - 1) + 1;
+
+function lineEnd(text: string, at: number): number {
+  const end = text.indexOf("\n", at);
+  return end < 0 ? text.length : end;
+}
+
+/**
+ * After a client's separator line, the index of the next item; else -1. SQL Server's `GO [count]` alone on its
+ * line (comments aside); SQL*Plus's `/` alone on its line, which `split.rs` of ide-db also ends a statement at.
+ */
+function separatorEnd(text: string, items: readonly Item[], i: number, driver: SqlDriver): number {
+  const it = items[i]!;
+  const go = driver === "sqlServer" && it.kind === "word" && it.upper === "GO";
+  const slash = driver === "oracle" && isP(it, "/");
+  if ((!go && !slash) || text.slice(lineStart(text, it.from), it.from).trim()) return -1;
+  const end = lineEnd(text, it.to);
+  if (slash) return text.slice(it.to, end).trim() ? -1 : i + 1;
+  let next = i + 1;
+  const count = items[next];
+  if (count?.kind === "number" && count.from < end && /^\d+$/.test(count.text)) next++;
+  for (let k = next; k < items.length && items[k]!.from < end; k++) if (items[k]!.kind !== "comment") return -1;
+  return next;
+}
+
+/**
+ * MySQL's `DELIMITER x` as the mysql client reads it, first on its line at the start of a statement:
+ * the delimiter it sets (unquoted up to a blank, or quoted) and the index after its line.
+ */
+function delimiterCommand(text: string, items: readonly Item[], i: number): { delimiter: string; next: number } | null {
+  const it = items[i]!;
+  if (it.kind !== "word" || it.upper !== "DELIMITER") return null;
+  const from = lineStart(text, it.from);
+  for (let k = i - 1; k >= 0 && items[k]!.to > from; k--) if (items[k]!.kind !== "comment") return null;
+  const end = lineEnd(text, it.to);
+  const rest = text.slice(it.to, end);
+  const arg = rest.trim();
+  const quote = arg[0] === "'" || arg[0] === '"' || arg[0] === "`" ? arg[0] : null;
+  const delimiter = quote ? arg.slice(1, Math.max(1, arg.indexOf(quote, 1))) : arg.split(/[ \t]/, 1)[0]!;
+  if (!/^[ \t]/.test(rest) || !delimiter) return null;
+  let next = i + 1;
+  while (next < items.length && items[next]!.from < end) next++;
+  return { delimiter, next };
+}
+
+/** Where the next `delimiter` from item `i` on starts outside strings, quoted names and comments; else the end. */
+function delimiterAt(text: string, items: readonly Item[], i: number, delimiter: string): number {
+  let k = i;
+  let at = text.indexOf(delimiter, items[i]!.from);
+  while (at >= 0) {
+    while (k < items.length && items[k]!.to <= at) k++;
+    let opaque: Item | undefined;
+    for (let m = k; m < items.length && items[m]!.from < at + delimiter.length && !opaque; m++)
+      if (items[m]!.kind === "string" || items[m]!.kind === "quoted" || items[m]!.kind === "comment") opaque = items[m];
+    if (!opaque) return at;
+    at = text.indexOf(delimiter, opaque.to);
+  }
+  return text.length;
+}
+
+/** The part of `it` from `from` to `to`. */
+function part(it: Item, from: number, to: number, text: string, driver: SqlDriver): Item {
+  const t = text.slice(from, to);
+  return { ...it, text: t, upper: it.kind === "word" ? sqlWordUpper(t, driver) : t, from, to };
 }
 
 const NEWLINE_CLAUSES = new Set([
@@ -178,6 +272,8 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
   const frames: Frame[] = [{ kind: "query", indent: 0, clause: "", count: 0, between: false }];
   let prev: Item | null = null;
   let unary = false;
+  /** The last token was a `;` inside the statement: the next statement of a routine body starts a line. */
+  let ended = false;
   const isClause = (word: string) =>
     NEWLINE_CLAUSES.has(word) || ((driver === "snowflake" || driver === "duckdb") && word === "QUALIFY");
 
@@ -190,6 +286,8 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
     const afterLineComment = prev?.kind === "comment" && /^(--|#|\/\/)/.test(prev.text);
     if (afterLineComment) {
       newline(isQuery && frame.clause in ITEM_COLUMN ? frame.indent + ITEM_COLUMN[frame.clause]! : frame.indent);
+    } else if (ended && it.kind !== "comment") {
+      newline(frame.indent);
     } else if (it.kind === "punct" && it.text === ")" && frame.kind === "create") {
       newline(frames.at(-2)!.indent);
     } else if (isQuery && word && frame.count > 0) {
@@ -226,6 +324,11 @@ function formatStatement(items: Item[], base: string, driver: SqlDriver, wordCas
 
     // Bookkeeping and breaks after the token.
     frame.count++;
+    if (it.kind !== "comment") ended = isP(it, ";") && frames.length === 1;
+    if (ended) {
+      frame.clause = "";
+      frame.between = false;
+    }
     if (isQuery && word) {
       if (isClause(word)) frame.clause = word;
       else if (word === "ON" && frame.clause === "VALUES") frame.clause = "CONFLICT";
