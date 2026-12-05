@@ -188,6 +188,11 @@ impl FtpFs {
             return Ok(self.is_dir("/").await.then(|| folder("/", "/")));
         };
         let name = &path[dir.len()..].trim_start_matches('/');
+        // The login folder's parent is often off limits, and a refused listing can leave the
+        // server unable to open the next data connection (bunny.net over FTPS).
+        if path == self.home.trim_end_matches('/') {
+            return Ok(self.is_dir(path).await.then(|| folder(name, path)));
+        }
         match self.list(dir).await {
             Ok(entries) => Ok(entries.into_iter().find(|e| e.name == *name)),
             // Servers that lock the user into a folder may refuse to list its parent.
@@ -426,7 +431,7 @@ mod tests {
                     ("TYPE", _) => "200 Type set\r\n".into(),
                     ("PWD", _) => "257 \"/zone/\" is current directory.\r\n".into(),
                     ("FEAT", _) => "211-Extensions supported:\r\n UTF8\r\n211 End\r\n".into(),
-                    ("CWD", "/zone" | "/zone/" | "/zone/data" | "/locked/home") => "250 OK\r\n".into(),
+                    ("CWD", "/zone" | "/zone/" | "/zone/data" | "/shared" | "/locked/home") => "250 OK\r\n".into(),
                     ("CWD", _) => "550 No such folder\r\n".into(),
                     ("PASV", _) => {
                         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -466,10 +471,17 @@ mod tests {
             FtpConnection { host: "127.0.0.1".into(), port: Some(port), user: "zone".into(), passive: true };
         let fs = FtpFs::connect(&connection, false, Some("pw".into())).await.unwrap();
 
-        let home = fs.stat("/zone").await.unwrap().expect("the login folder");
+        // The login folder: `CWD` only, its parent is never listed.
+        let home = fs.stat("/zone/").await.unwrap().expect("the login folder");
         assert!(home.is_dir);
         assert_eq!((home.name.as_str(), home.path.as_str()), ("zone", "/zone"));
         assert_eq!((home.size, home.mtime, home.permissions.as_str()), (0, None, ""));
+        assert!(!seen.lock().unwrap().iter().any(|c| c == "LIST /"));
+
+        // Another folder whose parent is refused.
+        let shared = fs.stat("/shared").await.unwrap().expect("a folder found with CWD");
+        assert!(shared.is_dir);
+        assert_eq!((shared.name.as_str(), shared.path.as_str()), ("shared", "/shared"));
 
         // The parent listing works: no `CWD` fallback.
         let data = fs.stat("/zone/data").await.unwrap().expect("a listed folder");
