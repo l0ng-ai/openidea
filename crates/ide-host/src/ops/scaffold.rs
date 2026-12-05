@@ -33,8 +33,15 @@ pub async fn scaffold_options(
 
 /// The programs a generator needs for `values`, and whether they are installed.
 #[command(trust = always)]
-pub async fn scaffold_requirements(generator: String, values: Values) -> IdeResult<Vec<Requirement>> {
-    blocking(move || ide_scaffold::requirements(&generator, &values)).await
+pub async fn scaffold_requirements(host: &Host, generator: String, values: Values) -> IdeResult<Vec<Requirement>> {
+    let goroot = goroot(host);
+    blocking(move || ide_scaffold::requirements(&generator, &values, goroot.as_deref())).await
+}
+
+/// The GOROOT chosen in the global settings (those of new projects). Without one, `go` comes
+/// from `PATH`, where a version manager picks it for the target folder.
+fn goroot(host: &Host) -> Option<PathBuf> {
+    host.global_settings.read_effective(|s| ide_sdk::apply::absolute_setting_path(&s.languages.go.goroot))
 }
 
 /// Whether a project named `name` cannot be created in `location`: something other than an
@@ -61,8 +68,9 @@ pub async fn scaffold_create(
 ) -> IdeResult<IpcPath> {
     // Trusted because the user just created it; a failed or cancelled run leaves no files behind.
     let cancel = host.begin_request(request);
+    let goroot = goroot(host);
     let result = blocking(move || {
-        ide_scaffold::create(&req, &cancel, &|e| {
+        ide_scaffold::create(&req, goroot.as_deref(), &cancel, &|e| {
             let _ = on_event.send(e);
         })
     })
