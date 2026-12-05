@@ -5,6 +5,10 @@ description: Run OpenIDEA in a web browser on a configurable host and port, dire
 
 OpenIDEA can run as a headless web application using `openidea-server --web`. The server hosts the built frontend assets and exposes the full Rust IDE backend (files, search, LSP code intelligence, integrated terminal, Git, run/debug, settings) over a single HTTP + WebSocket port.
 
+## From the Desktop App
+
+The desktop app can run the same web IDE embedded in its own process: Settings › Tools › Web Server › Start Web Server. It listens on the address and port configured on that page (default `127.0.0.1:8787`), authenticates with the same username and password, and needs the built frontend assets on disk (a repo checkout's `dist/`; in a packaged app set `OPENIDEA_WEB_DIR`). While the server runs, OpenIDEA keeps running in the background with all windows closed and shows its tray icon; Quit stops the server too. The standalone `openidea-server --web` process keeps working unchanged.
+
 ## Build
 
 Build both the frontend bundle and `openidea-server`:

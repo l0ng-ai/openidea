@@ -399,7 +399,8 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::AskpassDone { .. }
         | IdeEvent::FileApiConfirm { .. }
         | IdeEvent::FileApiConfirmDone { .. }
-        | IdeEvent::NotebookKernel { .. } => true,
+        | IdeEvent::NotebookKernel { .. }
+        | IdeEvent::WebServerStatusChanged => true,
     }
 }
 

@@ -40,6 +40,7 @@ mod theme_frame;
 mod titlebar;
 mod tray;
 mod updates;
+mod web_server;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -347,8 +348,9 @@ pub fn run() {
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
+                        let keep_for_web = state.web_server.is_running();
                         w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations,
+                            settings.general.close_without_welcome || keep_for_automations || keep_for_web,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -412,6 +414,7 @@ pub fn run() {
                     ide_agent::AgentShutdownReason::Quit
                 };
                 ide_db::stop_external_tunnels_on_exit();
+                state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

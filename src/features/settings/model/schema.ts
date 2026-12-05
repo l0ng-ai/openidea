@@ -342,6 +342,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
   },
+  webServer: {
+    username: "user",
+    password: "user",
+    token: "",
+    port: 8787,
+    host: "127.0.0.1",
+  },
   ...DEFAULT_WORKFLOW,
 };
 
