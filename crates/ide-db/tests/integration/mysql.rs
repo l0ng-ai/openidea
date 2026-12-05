@@ -2,7 +2,7 @@
 //! `OPENIDEA_TEST_MYSQL=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbRowEdit};
+use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbRowEdit};
 
 const SCHEMAS: [&str; 2] = ["oi_bin_meta", "oi_数据"];
 
@@ -13,6 +13,14 @@ fn server() -> Option<(String, u16, String, String)> {
 }
 
 async fn manager(tmp: &tempfile::TempDir, startup_script: &str) -> Option<DbManager> {
+    manager_with_properties(tmp, startup_script, Vec::new()).await
+}
+
+async fn manager_with_properties(
+    tmp: &tempfile::TempDir,
+    startup_script: &str,
+    properties: Vec<DbProperty>,
+) -> Option<DbManager> {
     let (host, port, user, password) = server()?;
     let root = tmp.path().to_path_buf();
     let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
@@ -24,6 +32,7 @@ async fn manager(tmp: &tempfile::TempDir, startup_script: &str) -> Option<DbMana
         host,
         port: Some(port),
         user,
+        properties,
         options: DbOptions { startup_script: startup_script.into(), ..Default::default() },
         ..Default::default()
     }])
@@ -433,5 +442,107 @@ async fn table_grants_list_table_privileges() -> IdeResult<()> {
     for stmt in ["DROP DATABASE oi_grants", "DROP USER 'oi_grant_reader'@'%', 'oi_grant_writer'@'%'"] {
         db.execute("m", stmt, 10, &c).await?;
     }
+    Ok(())
+}
+
+/// The MySQL/MariaDB read-only session: a query runs; writes, executable comments and
+/// `INTO OUTFILE` are refused. Skipped without `OPENIDEA_TEST_MYSQL`.
+#[tokio::test]
+async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
+        format!("INSERT INTO {table} VALUES (1)"),
+    ] {
+        db.execute("m", &stmt, 1, &c).await?;
+    }
+
+    let rows = db.execute_read_only_query("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into())]]);
+
+    let write = db
+        .execute_read_only_query("m", &format!("INSERT INTO {table} VALUES (2)"), 1, &c)
+        .await
+        .expect_err("the read-only transaction refuses a write");
+    assert!(
+        write.message.to_ascii_lowercase().contains("read only") || write.message.contains("1792"),
+        "{}",
+        write.message
+    );
+    let comment = db
+        .execute_read_only_query("m", "SELECT 1 /*! , 2 */", 1, &c)
+        .await
+        .expect_err("an executable comment is refused before the server runs it");
+    assert!(comment.message.contains("executable comment"), "{}", comment.message);
+    let outfile = db
+        .execute_read_only_query("m", &format!("SELECT * FROM {table} INTO OUTFILE '/tmp/openidea-ro'"), 1, &c)
+        .await
+        .expect_err("INTO OUTFILE is refused");
+    assert!(outfile.message.contains("INTO OUTFILE"), "{}", outfile.message);
+    // `--` followed by a non-ASCII space is two minus signs to the server, not a comment; the
+    // guard must read it the same way instead of hiding the executable comment behind it.
+    for payload in [
+        "SELECT 1 --\u{00a0}/*! x */".to_owned(),
+        format!(
+            "SELECT 1 --\u{00a0}/*! FROM (SELECT 1 AS \u{00a0}) d; START TRANSACTION READ WRITE; \
+             DELETE FROM {table}; */"
+        ),
+        "SELECT 1 --\u{00a0}/*! FROM (SELECT 1 AS \u{00a0}) d INTO OUTFILE '/tmp/openidea-ro' */".to_owned(),
+    ] {
+        let error = db
+            .execute_read_only_query("m", &payload, 1, &c)
+            .await
+            .expect_err("the executable comment is refused before the server runs it");
+        assert!(error.message.contains("executable comment"), "{payload}: {}", error.message);
+    }
+
+    let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into())]], "nothing else was written");
+    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    Ok(())
+}
+
+/// A source configured with an unsafe connection charset (`charset=gbk`) cannot make the server
+/// read a statement differently than the client: the read-only connection is pinned to utf8mb4,
+/// so an ASCII backslash is never swallowed as the second byte of a GBK character. Skipped
+/// without `OPENIDEA_TEST_MYSQL`.
+#[tokio::test]
+async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_charset() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) =
+        manager_with_properties(&tmp, "", vec![DbProperty { name: "charset".into(), value: "gbk".into() }]).await
+    else {
+        return Ok(());
+    };
+    let c = CancellationToken::new();
+    let charsets = db
+        .execute_read_only_query(
+            "m",
+            "SELECT @@SESSION.character_set_client, @@SESSION.character_set_connection",
+            1,
+            &c,
+        )
+        .await?;
+    assert_eq!(charsets.rows, vec![vec![Some("utf8mb4".into()), Some("utf8mb4".into())]]);
+
+    let table = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE TABLE {table} (id INT)"),
+        format!("INSERT INTO {table} VALUES (1)"),
+    ] {
+        db.execute("m", &stmt, 1, &c).await?;
+    }
+    // Read as GBK, the `\` would be consumed as the second byte of a character, the string would
+    // end early and the tail would run as two more statements.
+    let payload = format!("SELECT '中\\' ; START TRANSACTION READ WRITE; DELETE FROM {table}; -- '");
+    db.execute_read_only_query("m", &payload, 1, &c).await?;
+    let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
+    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
     Ok(())
 }

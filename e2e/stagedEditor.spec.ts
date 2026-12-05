@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { EditorView } from "@codemirror/view";
-import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
+import { expect, fieldText, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
 
 test("edits the staged version and keeps an unsaved draft when the index changes", async ({ workbench: page }) => {
   const root = "/dev/acme-api";
@@ -907,7 +907,7 @@ test("Amend previews the original commit independently of the staged changes", a
   const changes = panel.getByRole("tree", { name: "Changes", exact: true });
   await message.fill("Unsent draft");
   await amend.check();
-  await expect(message).toHaveValue("Original commit\n\nDescription");
+  await expect.poll(() => fieldText(message)).toBe("Original commit\n\nDescription");
   await expect(changes.getByRole("treeitem", { name: /Original commit 1 file/ })).toHaveAttribute(
     "aria-expanded",
     "true",
@@ -930,5 +930,5 @@ test("Amend previews the original commit independently of the staged changes", a
   await expect(await ipcCalls(page, "vcs_commit")).toHaveLength(0);
   await amend.uncheck();
   await expect(changes.getByText("Original commit", { exact: true })).toHaveCount(0);
-  await expect(message).toHaveValue("Unsent draft");
+  await expect.poll(() => fieldText(message)).toBe("Unsent draft");
 });

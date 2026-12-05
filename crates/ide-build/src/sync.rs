@@ -499,11 +499,9 @@ pub fn sync_gradle_model(
         "-q".into(),
         // The init script reports the evaluated projects, even when a build enables the configuration cache.
         "-Dorg.gradle.configuration-cache=false".into(),
-        "--init-script".into(),
-        init_script.to_string_lossy().into_owned(),
-        "tasks".into(),
-        "--all".into(),
     ];
+    args.extend(gradle::no_isolated_projects(&root.join(&model.dir), &options.env));
+    args.extend(["--init-script".into(), init_script.to_string_lossy().into_owned(), "tasks".into(), "--all".into()]);
     if options.offline {
         args.push("--offline".into());
     }
@@ -1207,5 +1205,43 @@ mod tests {
         // `-T1` pins the daemon serial so the dependency trees stay parseable.
         assert!(args.contains("-T1"), "args: {args}");
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
+    }
+
+    /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
+    #[test]
+    fn gradle_sync_lists_tasks_of_builds_that_enable_isolated_projects() {
+        let has_jdk = std::env::var_os("JAVA_HOME").is_some();
+        let gradle = std::env::var_os("OPENIDEA_TEST_GRADLE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()));
+        let Some(gradle) = gradle.filter(|_| has_jdk) else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            (
+                "gradle.properties",
+                "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
+            ),
+            ("settings.gradle", "rootProject.name = 'root'\ninclude 'lib'\n"),
+            ("build.gradle", ""),
+            ("lib/build.gradle", "plugins { id 'java' }\n"),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut model = gradle::load(&root).unwrap();
+        model.command = gradle.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        sync_gradle_model(&root, &cache, &model, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let loaded = crate::load(&root, &cache, None);
+        let build = &loaded.gradle[0];
+        assert_eq!(build.sync_error, None);
+        let lib = build.projects.iter().find(|p| p.path == ":lib").expect("the reported :lib project");
+        assert!(lib.tasks.iter().any(|t| t.name == "compileJava"), "{:?}", lib.tasks);
     }
 }

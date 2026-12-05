@@ -60,6 +60,28 @@ describe("directory compare actions", () => {
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Select two directories to compare" }));
   });
 
+  it("compares the two files selected in the Project view from Find Action", async () => {
+    const unselect = provideProjectViewSelection(() => ["/p/a.txt", "/p/b.txt"]);
+    try {
+      await getAction("diff.compareFiles")!.run({ ctx: { projectOpen: true } });
+      expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/b.txt" }));
+      expect(mocks.notify).not.toHaveBeenCalled();
+    } finally {
+      unselect();
+    }
+  });
+
+  it("does not compare a selected directory as a file", async () => {
+    const unselect = provideProjectViewSelection(() => ["/p/left", "/p/b.txt"]);
+    try {
+      await getAction("diff.compareFiles")!.run({ ctx: { projectOpen: true } });
+      expect(mocks.openDiff).not.toHaveBeenCalled();
+      expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Select two files to compare" }));
+    } finally {
+      unselect();
+    }
+  });
+
   it("uses the native folder picker for Compare With on a local directory", async () => {
     mocks.pick.mockResolvedValue("/p/right");
     await getAction("diff.compareWith")!.run({ ctx: {}, arg: { path: "/p/left", directory: true } });

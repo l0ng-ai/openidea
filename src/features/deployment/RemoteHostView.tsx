@@ -115,6 +115,18 @@ export function RemoteHostView() {
         disabled: !entries.length,
         run: () => void downloadTo(server, entries),
       },
+      ...(server.kind === "sftp" && server.sshConfig
+        ? [
+            { kind: "separator" as const },
+            {
+              id: "sshSession",
+              label: "Start SSH Session in Directory",
+              icon: "terminal" as const,
+              disabled: !target,
+              run: () => target && void executeAction("ssh.startSession", { id: server.sshConfig, cwd: target }),
+            },
+          ]
+        : []),
       { kind: "separator" },
       {
         id: "newFolder",
