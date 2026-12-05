@@ -453,6 +453,37 @@ export function buildLineTree(lines: readonly Branch[], favorites: readonly stri
   return [...top.map((b) => leaf(b, b.name)), ...folder("branches"), ...folder("tags")];
 }
 
+// git's rules for a short ref name, in the order `git rev-parse` tries them after a full ref name
+// (its `%s` rule, which also reads files such as HEAD).
+const REF_RULES: readonly [string, string][] = [
+  ["refs/", ""],
+  ["refs/tags/", ""],
+  ["refs/heads/", ""],
+  ["refs/remotes/", ""],
+  ["refs/remotes/", "/HEAD"],
+];
+
+/** The full ref the short name `name` resolves to among `refs` (full names), as `git rev-parse` does. */
+export function resolveRefName(name: string, refs: { has(name: string): boolean }): string | undefined {
+  if (name.startsWith("refs/") && refs.has(name)) return name;
+  for (const [prefix, suffix] of REF_RULES) if (refs.has(prefix + name + suffix)) return prefix + name + suffix;
+  return undefined;
+}
+
+/**
+ * git's shortest name for the full ref `full` that no other ref of `refs` takes
+ * (`git rev-parse --abbrev-ref=strict`): `main`, or `tags/release` beside a branch `release`.
+ */
+export function shortRefName(full: string, refs: { has(name: string): boolean }): string {
+  for (let i = REF_RULES.length - 1; i >= 0; i--) {
+    const [prefix, suffix] = REF_RULES[i]!;
+    if (!full.startsWith(prefix) || !full.endsWith(suffix) || full.length <= prefix.length + suffix.length) continue;
+    const short = full.slice(prefix.length, full.length - suffix.length);
+    if (REF_RULES.every(([p, s], j) => j === i || !refs.has(p + short + s))) return short;
+  }
+  return full;
+}
+
 /** A Subversion line that is a tag (`tags/…`): shown with the tag icon. */
 export function isTagLine(name: string | null | undefined): boolean {
   return !!name?.startsWith("tags/");
