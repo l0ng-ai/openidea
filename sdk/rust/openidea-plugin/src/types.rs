@@ -440,8 +440,8 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths watched with [`crate::host::watch_paths`] changed (`Event::WatchedFilesChanged`, API 1.18).
     WatchedFilesChanged,
-    /// Project tree directories newly expanded (`Event::Other` `"project-tree-expanded"`,
-    /// JSON array of absolute directory paths).
+    /// Project tree folders newly expanded, or already expanded when the plugin subscribes
+    /// (`Event::Other` `"project-tree-expanded"`, a JSON array of absolute paths; API 1.21).
     ProjectTreeExpanded,
 }
 

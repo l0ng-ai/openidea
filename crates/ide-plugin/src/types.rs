@@ -239,7 +239,8 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
     WatchedFilesChanged,
-    /// Project tree directories the user newly expanded: JSON absolute path array (`Event::Other`).
+    /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
+    /// a JSON array of absolute paths (`Event::Other`).
     ProjectTreeExpanded,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
@@ -493,7 +494,7 @@ pub enum WorkbenchEvent {
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
     /// `project` is the project the watch belongs to, `generation` is unset.
     WatchedFilesChanged(FilesChanged),
-    /// Project tree directories newly expanded; absolute directory paths.
+    /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21).
     ProjectTreeExpanded(Vec<String>),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.

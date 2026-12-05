@@ -1979,6 +1979,31 @@ export function provideProjectViewSelection(get: () => string[]): () => void {
 /** Selected project view paths (absolute); empty without a project view. */
 export const projectViewSelection = (): string[] => projectSelection?.() ?? [];
 
+// Project view folders whose contents are shown, for plugins that decorate the tree as it
+// opens (the `project-tree-expanded` event). Provided by features/project-tree.
+let projectExpanded: (() => string[]) | undefined;
+const projectExpandedListeners = new Set<(paths: readonly string[]) => void>();
+
+export function provideProjectViewExpanded(get: () => string[]): () => void {
+  projectExpanded = get;
+  return () => {
+    if (projectExpanded === get) projectExpanded = undefined;
+  };
+}
+
+/** Expanded project view folders (absolute paths); empty without a project view. */
+export const projectViewExpanded = (): string[] => projectExpanded?.() ?? [];
+
+/** Called by the project view with the folders it newly expanded. */
+export function notifyProjectViewExpanded(paths: readonly string[]): void {
+  for (const listener of projectExpandedListeners) listener(paths);
+}
+
+export function onProjectViewExpanded(listener: (paths: readonly string[]) => void): () => void {
+  projectExpandedListeners.add(listener);
+  return () => projectExpandedListeners.delete(listener);
+}
+
 // Commit / Local Changes selection while that tool window has focus. Provided by
 // features/vcs so Deployment (and similar) shortcuts see multi-file picks there.
 let changesSelection: (() => string[]) | undefined;

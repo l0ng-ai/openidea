@@ -484,7 +484,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 18)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output")) {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
+            {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
             if !seen.insert(event) {
@@ -1127,6 +1128,21 @@ mod net_ask_api_tests {
                 } else {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{kind} {engine}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn project_tree_expanded_requires_api_1_21() {
+        for engine in ["^1.20", "^1.21"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:project-tree-expanded\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.21" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
             }
         }
     }
