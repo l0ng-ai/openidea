@@ -129,6 +129,16 @@ pub const FALLBACKS: [(&str, &[&str]); 5] = [
     ("debugger", &["gdb", "lldb-dap"]),
 ];
 
+/// The Visual Studio equivalents of [`FALLBACKS`]: MSVC uses `cl` for both languages and
+/// `nmake` when no Ninja is on `PATH`; its debugger integration is not part of this support.
+pub const VISUAL_STUDIO_FALLBACKS: [(&str, &[&str]); 5] = [
+    ("cmake", &["cmake"]),
+    ("buildTool", &["ninja", "nmake", "jom"]),
+    ("cCompiler", &["cl"]),
+    ("cxxCompiler", &["cl"]),
+    ("debugger", &["lldb-dap"]),
+];
+
 /// MinGW and MSYS2 installs in their usual places (Windows only): directories holding
 /// `bin/gcc.exe`, MSYS2's environments first.
 pub fn detect_mingw() -> Vec<PathBuf> {

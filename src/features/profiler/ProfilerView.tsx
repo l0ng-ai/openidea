@@ -5,9 +5,9 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import type { Profile } from "@/platform/ipc";
-import { Button, EmptyState, Icon, IconButton, Input, Tabs, Tree, T } from "@/ui";
-import { editorService } from "@/workbench/contributions";
+import { call, commands, type Profile } from "@/platform/ipc";
+import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
+import { editorService, notifications } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
 import {
   callSites,
@@ -21,7 +21,14 @@ import {
   share,
   type CallSite,
 } from "./model";
-import { activeSnapshot, closeSnapshot, useProfiler, type ProfilerTab } from "./store";
+import {
+  activeSnapshot,
+  closeSnapshot,
+  setSnapshotThread,
+  useProfiler,
+  type ProfilerTab,
+  type Snapshot,
+} from "./store";
 import styles from "./Profiler.module.css";
 import { useTx } from "@/platform/i18n";
 
@@ -49,6 +56,8 @@ function profileSummary(profile: Profile, tx: ReturnType<typeof useTx>): string 
   const total = profile.total ?? 0;
   if (profile.mode === "allocations") {
     const size = formatWeight(total, profile.unit);
+    // memray reports what was allocated when memory use was highest, not everything the run allocated.
+    if (profile.profiler === "memray") return `memray · ${tx`${size} at peak memory`}`;
     return `${profile.profiler} · ${tx`${size} allocated`}`;
   }
   if (profile.mode === "liveObjects") {
@@ -395,6 +404,48 @@ function CallSiteList({
   );
 }
 
+let latestThread = 0;
+
+/** "All threads merged" and each thread of a yappi run, busiest first. */
+function ThreadSelect({ snapshot }: { snapshot: Snapshot }) {
+  const tx = useTx();
+  const { spec, profile } = snapshot;
+  if (!spec || spec.kind !== "pythonRun" || profile.threads.length < 2) return null;
+  const options = [
+    { value: "all", label: tx("All threads merged") },
+    ...profile.threads.map((t) => ({
+      value: String(t.id),
+      label: `${t.name} (${formatWeight((t.total ?? 0) * 1000, "ms")})`,
+    })),
+  ];
+  const select = (v: string) => {
+    const thread = v === "all" ? null : Number(v);
+    const mine = ++latestThread;
+    void call(commands.profilerCollect({ ...spec, thread }))
+      // Only the last pick counts when the reads finish out of order.
+      .then((p) => mine === latestThread && setSnapshotThread(snapshot.id, p, thread))
+      .catch((e) => {
+        if (mine !== latestThread) return;
+        notifications().notify({
+          group: "run",
+          level: "error",
+          key: "profiler-thread",
+          title: tx("Couldn't show that thread"),
+          body: e instanceof Error ? e.message : String(e),
+        });
+      });
+  };
+  return (
+    <Select
+      aria-label={tx("Thread")}
+      variant="ghost"
+      value={snapshot.thread == null ? "all" : String(snapshot.thread)}
+      options={options}
+      onChange={select}
+    />
+  );
+}
+
 export function ProfilerView() {
   const tx = useTx();
   const snapshot = useProfiler((s) => activeSnapshot(s));
@@ -432,6 +483,7 @@ export function ProfilerView() {
             { id: "methods", label: "Method List" },
           ]}
         />
+        <ThreadSelect snapshot={snapshot} />
         <span className={styles.muted}>{profileSummary(profile, tx)}</span>
         {tab !== "tree" && (
           <Input

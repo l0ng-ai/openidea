@@ -1063,6 +1063,17 @@ pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::
     host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
 }
 
+/// The archive entry behind a library file in java-analyzer's cache, for selecting it under
+/// External Libraries. `None` for other files and servers without the request.
+#[command(trust = trusted)]
+pub async fn lsp_library_source_origin(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Option<LibrarySourceOrigin>> {
+    host.project(window)?.lsp.java_source_origin(&path).await
+}
+
 async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
     let bytes = tokio::fs::read(path).await?;
     ide_build::jbuild::class_file_name(&bytes)
@@ -3684,6 +3695,7 @@ ide_command::domain!(
     lsp_java_move,
     lsp_java_move_destinations,
     lsp_java_source_types,
+    lsp_library_source_origin,
     lsp_library_sources,
     lsp_message_request_answer,
     lsp_prepare_rename,

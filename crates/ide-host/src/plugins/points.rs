@@ -59,6 +59,7 @@ fn command(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
 }
 
 /// Registers every first-party extension point.
+#[allow(clippy::too_many_arguments)]
 pub fn register_builtin_points(
     registry: &ExtensionRegistry,
     ui: &Arc<UiStore>,
@@ -67,6 +68,7 @@ pub fn register_builtin_points(
     java_agents: &Arc<super::java_agents::JavaAgents>,
     providers: &Arc<super::providers::Providers>,
     skills: &Arc<super::skills::PluginSkills>,
+    devices: &Arc<super::devices::Devices>,
 ) -> Result<(), String> {
     registry.register(Arc::new(UiPoint::new(COMMANDS, ui.clone(), command)))?;
     registry.register(Arc::new(super::theme::ThemesPoint::new(ui.clone())))?;
@@ -75,6 +77,7 @@ pub fn register_builtin_points(
     registry.register(Arc::new(super::run_detectors::RunDetectorsPoint::new(run_detectors.clone())))?;
     registry.register(Arc::new(super::java_agents::JavaAgentsPoint::new(java_agents.clone())))?;
     registry.register(Arc::new(super::skills::SkillsPoint::new(skills.clone())))?;
+    registry.register(Arc::new(super::devices::DevicesPoint::new(devices.clone())))?;
     registry.register(Arc::new(super::navigation::IndexersPoint))?;
     registry.register(Arc::new(super::providers::ProvidersPoint::new(providers.clone())))?;
     registry.register(Arc::new(UiPoint::new(super::providers::SECRETS_POINT, ui.clone(), super::providers::secret)))?;

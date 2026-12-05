@@ -2,8 +2,8 @@
  * Icon set: JetBrains new-UI ("expui") icons from intellij-community / intellij-plugins
  * (Apache-2.0 / MIT, see THIRD_PARTY_LICENSES.md), vendored as-is under
  * `./expui/<group>/<name>.svg` with their `_dark` and `@20x20` variants; `./expui/flutter/`
- * holds the Flutter plugin's tool window icons (BSD-3-Clause). File types
- * whose JetBrains icons are not open source use OpenIDEA's own icons drawn in the same
+ * holds the Flutter plugin's tool window icons (BSD-3-Clause). Additional and customized file types
+ * use OpenIDEA's own icons drawn in the same
  * style, under `./openidea/<group>/<name>.svg` (paths prefixed `openidea/`). Project type
  * logos under `./brands/` come from Simple Icons (CC0-1.0; see THIRD_PARTY_LICENSES.md). Names are the
  * contract used by actions (`Action.icon`) and contributions (`ToolWindowContribution.icon`).
@@ -113,7 +113,7 @@ const ICONS = {
   "file-code": "fileTypes/anyType",
   "file-text": "fileTypes/text",
   "file-json": "fileTypes/json",
-  "file-md": "fileTypes/markdown",
+  "file-md": "openidea/fileTypes/markdown",
   "file-word": "openidea/fileTypes/word",
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",

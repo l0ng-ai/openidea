@@ -507,6 +507,17 @@ async fn start_inner(
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
+    // A CMake profile's Visual Studio toolchain: vcvarsall can take seconds the first time.
+    if config.extras.params.contains_key("cmakeToolchain") {
+        let mut applied = config.clone();
+        let tool_settings = settings.clone();
+        config = host
+            .blocking(move || {
+                super::build::apply_cmake_toolchain(&mut applied, &tool_settings)?;
+                Ok(applied)
+            })
+            .await?;
+    }
     let root = &root;
     // Configurations made in the UI name bare tools (`godot`) that may live outside PATH.
     // Maven re-applies too: a config listed before a settings change (daemon toggle,

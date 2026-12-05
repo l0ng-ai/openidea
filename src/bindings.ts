@@ -1244,6 +1244,18 @@ export const commands = {
 	lspJavaMove: (request: RequestId, doc: DocId, kind: string, args: string, confirmation: string | null) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_java_move", { request, doc, kind, args, confirmation })),
 	lspJavaMoveDestinations: (request: RequestId, doc: DocId, kind: string, args: string) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_java_move_destinations", { request, doc, kind, args })),
 	lspJavaSourceTypes: (request: RequestId, doc: DocId, projectName: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_java_source_types", { request, doc, projectName })),
+	/**
+	 *  The archive entry behind a library file in java-analyzer's cache, for selecting it under
+	 *  External Libraries. `None` for other files and servers without the request.
+	 */
+	lspLibrarySourceOrigin: (path: string) => typedError<{
+	/**  The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub. */
+	archive: string,
+	/**  The path inside `archive`, with the module directory in a JDK 9+ `src.zip`. */
+	entry: string,
+	/**  The class jar when `archive` is a sources jar. */
+	binaryArchive: string | null,
+} | null, IdeError>(__TAURI_INVOKE("lsp_library_source_origin", { path })),
 	lspLibrarySources: (request: RequestId, uri: string, pos: Pos, sources: string | null) => typedError<{
 	/**
 	 *  File path; for virtual targets the URI itself (equal to `uri`), which
@@ -1611,6 +1623,12 @@ export const commands = {
 	pluginDebugAttachTarget: (config: string, run: RunId) => typedError<AttachableProcess, IdeError>(__TAURI_INVOKE("plugin_debug_attach_target", { config, run })),
 	/**  Project-scoped decoration snapshots; the window filters to its current root. */
 	pluginDecorationSets: () => __TAURI_INVOKE<{ [key in string]: DecorationSet[] }>("plugin_decoration_sets"),
+	/**  Gets a device ready (boots an emulator…) and returns the id to run with. */
+	pluginDevicePrepare: (pluginId: string, providerId: string, deviceId: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_device_prepare", { pluginId, providerId, deviceId })),
+	/**  Device providers (simulators, emulators…) of enabled plugins whose programs are granted. */
+	pluginDeviceProviders: () => typedError<DeviceProvider[], IdeError>(__TAURI_INVOKE("plugin_device_providers")),
+	/**  The devices a provider lists now, its command running in this window's project. */
+	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	pluginEndpoints: (pluginId: string) => typedError<PluginEndpoint[], IdeError>(__TAURI_INVOKE("plugin_endpoints", { pluginId })),
 	/**  Kinds of workbench events plugins want (re-fetch on `subscriptionsChanged`). */
 	pluginEventKinds: () => __TAURI_INVOKE<EventKind[]>("plugin_event_kinds"),
@@ -2220,6 +2238,13 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("sdk_container_python_refresh")),
 	/**  Installed interpreters / toolchains of `kind`; project-local ones first. */
 	sdkDetect: (kind: SdkKind) => typedError<Sdk[], IdeError>(__TAURI_INVOKE("sdk_detect", { kind })),
+	/**  Writes `sdk.version` to the project's `global.json`, creating the file if needed. */
+	sdkDotnetPin: (version: string) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_dotnet_pin", { version })),
+	/**
+	 *  The .NET SDK `dotnet` resolves in the project, the installed ones and the `global.json` that
+	 *  applies. Runs `dotnet` in the project folder, where `global.json` may name SDK folders inside it.
+	 */
+	sdkDotnetStatus: () => typedError<DotnetStatus, IdeError>(__TAURI_INVOKE("sdk_dotnet_status")),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
 	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
@@ -2595,7 +2620,7 @@ export const commands = {
 	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
 	 */
 	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
-	/**  Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows). */
+	/**  Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows). */
 	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
 	/**
 	 *  Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
@@ -7294,6 +7319,11 @@ export type CoverageReportSpec =
 { kind: "simpleCov"; path: IpcPath; base: IpcPath } | 
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
 { kind: "jacoco"; dir: IpcPath } | 
+/**
+ *  The Cobertura reports `dotnet test` left in its results directory `dir`: one per test
+ *  project and target framework. `hint` explains why there might be none.
+ */
+{ kind: "cobertura"; runner: string; dir: IpcPath; base: IpcPath; hint: string } | 
 /**  The tool's raw data is exported to lcov by `argv` first (coverage.py: `… -m coverage lcov -o <lcov>`). */
 { kind: "exported"; runner: string; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; lcov: IpcPath } | 
 /**  An Xcode result bundle, read with `xcrun xccov`; only files under `root` are kept. */
@@ -8602,6 +8632,31 @@ export type DevContainerResourceStatus = {
 	hostRequirements: HostRequirementsCheck,
 };
 
+/**  One device a provider listed. */
+export type Device = {
+	id: string,
+	name: string,
+	/**  Secondary text (`iOS 26.0`). */
+	detail?: string | null,
+	/**  Heading the device is listed under (`iOS Simulators`, `Physical Devices`). */
+	group?: string | null,
+	/**  Booted / connected: preferred when nothing is selected yet. */
+	running?: boolean,
+};
+
+/**  A device provider of an enabled plugin, as the UI sees it. */
+export type DeviceProvider = {
+	pluginId: string,
+	id: string,
+	name: string,
+	/**  Regular expression over a configuration's command line, arguments and parameters. */
+	appliesTo: string,
+	/**  Appended to run arguments; `${device.id}` / `${device.name}` expand. */
+	runArgs: string[],
+	/**  Added to the environment of runs and debug sessions (same expansions). */
+	env: { [key in string]: string },
+};
+
 export type Diagnostic = {
 	range: Range,
 	severity: Severity,
@@ -9105,6 +9160,16 @@ export type DocumentTextChange = {
 
 /**  A `dotnet` command the .NET tool window runs on a solution or project file. */
 export type DotnetCommand = "build" | "clean" | "restore";
+
+export type DotnetStatus = {
+	/**  `dotnet` is on the project's search path. */
+	found: boolean,
+	/**  `dotnet --list-sdks` in the project folder, newest first. */
+	sdks: Sdk[],
+	/**  `dotnet --version` in the project folder; `None` when no installed SDK satisfies it. */
+	effective: string | null,
+	globalJson: GlobalJson | null,
+};
 
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
 export type DownloadProgress = {
@@ -10463,6 +10528,19 @@ export type GithubSettings = {
 	 *  Empty means automatic (`gh`'s own active account, with no `GH_TOKEN` injected).
 	 */
 	account?: string,
+};
+
+/**  The `global.json` `dotnet` reads for the project: the nearest one at or above its folder. */
+export type GlobalJson = {
+	path: IpcPath,
+	/**  In the project folder itself, which is the file pinning writes. */
+	inProject: boolean,
+	/**  Why it doesn't parse; depending on the SDK, `dotnet` then ignores it or fails to start. */
+	error: string | null,
+	/**  `sdk.version`. */
+	version: string | null,
+	/**  `sdk.rollForward`. */
+	rollForward: string | null,
 };
 
 export type GoBuildTags = {
@@ -12606,6 +12684,16 @@ export type LibraryRoot = {
 	path: IpcPath,
 };
 
+/**  The archive entry a library file in java-analyzer's cache was extracted or generated from. */
+export type LibrarySourceOrigin = {
+	/**  The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub. */
+	archive: string,
+	/**  The path inside `archive`, with the module directory in a JDK 9+ `src.zip`. */
+	entry: string,
+	/**  The class jar when `archive` is a sources jar. */
+	binaryArchive: string | null,
+};
+
 /**  Coverage of one source line. */
 export type LineCoverage = {
 	/**  0-based. */
@@ -13676,6 +13764,10 @@ export type MethodSignature = {
 	methodName: string,
 	parameters: SignatureParameter[],
 	exceptions: SignatureException[],
+	/**  A constructor has no return type; the dialog hides that field. */
+	isConstructor?: boolean,
+	/**  jdtls can keep the old signature as a delegating overload; java-analyzer cannot. */
+	delegateSupported?: boolean,
 };
 
 /**  Per-function totals (a recursive function's samples count once in `total`). */
@@ -14958,7 +15050,7 @@ export type ProcessMemory = {
 };
 
 export type Profile = {
-	/**  `node --cpu-prof`, `py-spy`, `async-profiler`, `perf`. */
+	/**  `node --cpu-prof`, `yappi`, `cProfile`, `py-spy`, `async-profiler`, `perf`. */
 	profiler: string,
 	/**  `ms` (time-weighted), `samples` (sample or live-object counts) or `bytes` (allocated). */
 	unit: string,
@@ -14974,6 +15066,8 @@ export type Profile = {
 	 *  from them, so below the first level it is an estimate. Empty for sampled profiles.
 	 */
 	calls: CallEdge[],
+	/**  The threads of a yappi run, busiest first; empty when the profiler does not tell them apart. */
+	threads: ProfileThread[],
 };
 
 export type ProfileFrame = {
@@ -15033,9 +15127,16 @@ export type ProfileSpec =
 { kind: "snapshotFile"; path: IpcPath; root: IpcPath | null } | 
 /**
  *  What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
- *  Relative source files resolve against `root`.
+ *  Relative source files resolve against `root`. `thread`: a yappi run's thread to show
+ *  (`Profile::threads`), else all threads merged.
  */
-{ kind: "pythonRun"; profiler: string; dir: IpcPath; root: IpcPath } | 
+{ kind: "pythonRun"; profiler: string; dir: IpcPath; root: IpcPath; thread: number | null } | 
+/**
+ *  The `memray.bin` capture `python_profile.py` wrote in `dir`, read with
+ *  `<python> -m memray transform csv`: what was allocated at the memory peak.
+ *  Relative source files resolve against `root`, where the command runs.
+ */
+{ kind: "memray"; python: string[]; dir: IpcPath; root: IpcPath; env: { [key in string]: string } } | 
 /**
  *  Collapsed-stack files with extension `ext` in `dir`; relative frame files resolve
  *  against `base`. `jvm_root`: map JVM class frames to sources below it. For the
@@ -15044,6 +15145,14 @@ export type ProfileSpec =
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
 /**  `perf script -i <data>` output. */
 { kind: "perf"; perf: string; data: IpcPath; cwd: IpcPath; env: { [key in string]: string } };
+
+/**  A thread of a yappi run. Its own profile is `collect`ed with the spec's `thread` set to `id`. */
+export type ProfileThread = {
+	id: number,
+	name: string,
+	/**  Seconds the thread ran (wall clock). */
+	total: number | null,
+};
 
 /**  A command line that installs a missing profiler. */
 export type ProfilerInstall = {
@@ -15513,8 +15622,9 @@ export type PythonSettings = {
 	 */
 	testRunner?: string,
 	/**
-	 *  What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
-	 *  is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+	 *  What Profile runs Python under (Settings › Python › Profiler): `auto` (yappi when the
+	 *  interpreter can import it, else py-spy where it is installed and samples without root, else
+	 *  cProfile), `cprofile`, `py-spy` or `yappi`.
 	 */
 	profiler?: string,
 	/**
@@ -18444,15 +18554,17 @@ export type ToolUpdate = {
 
 /**
  *  Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
- *  detected: from the MinGW directory, else from `PATH`.
+ *  detected from the toolchain installation when it has them, else from `PATH`.
  */
 export type Toolchain = {
 	name?: string,
 	kind?: ToolchainKind,
-	/**  The MinGW directory (the one holding `bin`). */
+	/**  The MinGW directory (the one holding `bin`), or the Visual Studio installation directory. */
 	path?: string,
+	/**  `vcvarsall.bat`'s architecture argument (`x64`, `x86`, `x64_arm64` …); empty is the host's. */
+	arch?: string,
 	cmake?: string,
-	/**  `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja. */
+	/**  `CMAKE_MAKE_PROGRAM`: make, mingw32-make, nmake or ninja. */
 	buildTool?: string,
 	cCompiler?: string,
 	cxxCompiler?: string,
@@ -18466,7 +18578,12 @@ export type ToolchainKind =
  *  A MinGW / MSYS2 directory: its `bin` goes first on `PATH`, with gcc, g++,
  *  mingw32-make and gdb from there.
  */
-"mingw";
+"mingw" | 
+/**
+ *  A Visual Studio installation: configure, build and run get the environment its
+ *  `vcvarsall.bat` sets up (Windows only).
+ */
+"visualStudio";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 
