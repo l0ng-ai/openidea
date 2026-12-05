@@ -3,6 +3,7 @@ import { setContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { isUncommitted } from "./blame";
+import { committedPath } from "./changes";
 import { revealCommit } from "./logStore";
 import { repoOf, statusOf, useVcs } from "./store";
 import { repositoryPath } from "./repositoryPaths";
@@ -48,8 +49,8 @@ export function hasFileHistory(path: string | null | undefined): boolean {
   // A working copy of another system lists every file it does not have as unversioned (or added):
   // the others have a committed revision.
   const git = (useVcs.getState().kinds[repo] ?? "git") === "git";
-  if (git && !historyFiles.get(repo)?.files.has(path)) return false;
   const status = statusOf(path);
+  if (git && !historyFiles.get(repo)?.files.has(committedPath(status, path))) return false;
   return ![status?.staged, status?.unstaged].some(
     (kind) => kind === "untracked" || kind === "ignored" || kind === "added" || kind === "deleted",
   );

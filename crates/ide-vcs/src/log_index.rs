@@ -2,7 +2,7 @@
 //! projections are deliberately never cached as commit metadata.
 
 use crate::Commit;
-use crate::repo::{gx, to_string};
+use crate::repo::{commit_encoding, commit_text, gx, to_string};
 use gix::ObjectId;
 use gix::bstr::ByteSlice;
 use ide_core::IdeResult;
@@ -13,9 +13,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::SystemTime;
 
 // v3: summaries follow git's subject (the first paragraph on one line), not the first line.
-pub(crate) const COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v3");
-const STALE_COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v2");
-const MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v1");
+// v4 and messages v2: text is decoded from the encoding the commit names, not always UTF-8.
+pub(crate) const COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v4");
+const STALE_COMMITS: [TableDefinition<&str, &[u8]>; 2] =
+    [TableDefinition::new("summaries-v2"), TableDefinition::new("summaries-v3")];
+const MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v2");
+const STALE_MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v1");
 const MAX_MEMORY_COMMITS: usize = 4096;
 const MAX_MEMORY_MESSAGES: usize = 1024;
 const MAX_DIRTY_BATCH: usize = 16_384;
@@ -362,9 +365,11 @@ impl LogIndex {
             let commit = repo.find_commit(id).map_err(gx)?;
             let author = commit.author().map_err(gx)?;
             let committer = commit.committer().map_err(gx)?;
-            let raw = commit.message_raw_sloppy();
-            let summary_text = subject(raw.as_bstr());
-            let message_truncated = raw.trim() != summary_text.as_bytes();
+            let encoding = commit_encoding(&commit);
+            let text = |bytes: &[u8]| commit_text(bytes.trim().as_bstr(), encoding);
+            let message = text(commit.message_raw_sloppy());
+            let summary_text = subject(message.as_bytes().as_bstr());
+            let message_truncated = message != summary_text;
             let record = Arc::new(Commit {
                 id: key.clone(),
                 short_id: key[..key.len().min(8)].to_string(),
@@ -373,10 +378,10 @@ impl LogIndex {
                 graph_dashed: Vec::new(),
                 dashed: Vec::new(),
                 on_current_branch: None,
-                author: to_string(author.name.trim().as_bstr()),
-                email: to_string(author.email.trim().as_bstr()),
-                committer: to_string(committer.name.trim().as_bstr()),
-                committer_email: to_string(committer.email.trim().as_bstr()),
+                author: text(author.name),
+                email: text(author.email),
+                committer: text(committer.name),
+                committer_email: text(committer.email),
                 time_ms: author.time().map(|t| t.seconds as f64 * 1000.0).unwrap_or(0.0),
                 commit_time_ms: committer.time().map(|t| t.seconds as f64 * 1000.0).unwrap_or(0.0),
                 summary: summary_text.clone(),
@@ -418,7 +423,8 @@ impl LogIndex {
         let message = if let Some(message) = cached {
             message
         } else {
-            let message = to_string(repo.find_commit(id).map_err(gx)?.message_raw_sloppy()).trim_end().to_string();
+            let commit = repo.find_commit(id).map_err(gx)?;
+            let message = commit_text(commit.message_raw_sloppy(), commit_encoding(&commit)).trim_end().to_string();
             if self.db.is_some() {
                 self.dirty_messages.push((key, message.clone()));
             }
@@ -492,7 +498,12 @@ pub(crate) fn subject(message: &gix::bstr::BStr) -> String {
 /// Drops tables an older version wrote, so outdated summaries don't stay on disk.
 fn drop_stale_tables(db: &Database) {
     let Ok(txn) = db.begin_write() else { return };
-    if txn.delete_table(STALE_COMMITS).unwrap_or(false) {
+    let mut dropped = false;
+    for table in STALE_COMMITS {
+        dropped |= txn.delete_table(table).unwrap_or(false);
+    }
+    dropped |= txn.delete_table(STALE_MESSAGES).unwrap_or(false);
+    if dropped {
         let _ = txn.commit();
     }
 }

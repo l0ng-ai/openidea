@@ -6,7 +6,7 @@ import { trackEditorCopies } from "./references";
 import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
-import { FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
+import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 
@@ -152,6 +152,26 @@ describe("Composer dropped paths", () => {
       { path: "/p/src/dir", rel: "src/dir/" },
     ]);
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
+  });
+
+  it("references the files dragged from the Commit tool window's Changes tree", () => {
+    const box = renderComposer();
+    const restore = document.elementFromPoint;
+    document.elementFromPoint = () => box;
+    try {
+      act(() => {
+        const drag = dragSession({ type: CHANGES_DRAG, payload: "/p/docs/a.md\n/p/docs/b.md\n" });
+        expect(drag.move(0, 0)).toBe(true);
+        expect(drag.drop(0, 0)).toBe(true);
+      });
+    } finally {
+      document.elementFromPoint = restore;
+    }
+    expect(composerDraft(ID).files).toEqual([
+      { path: "/p/docs/a.md", rel: "docs/a.md" },
+      { path: "/p/docs/b.md", rel: "docs/b.md" },
+    ]);
+    expect(textOf(box)).toBe("@docs/a.md @docs/b.md ");
   });
 
   it("references the file of an editor tab dragged onto it and ignores other tabs", () => {

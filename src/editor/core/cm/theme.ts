@@ -201,7 +201,6 @@ export const openideaTheme = EditorView.theme({
     fontWeight: "var(--fw-code, 400)",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-    fontVariantLigatures: "none",
   },
   ".cm-scroller": { overscrollBehavior: "contain" },
   ".cm-content": {
@@ -213,9 +212,6 @@ export const openideaTheme = EditorView.theme({
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
   ".cm-line": { padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 ${LINE_INSET}px` },
   ...caretStyles,
-  "&.cm-openidea-ligatures :is(.cm-scroller, .cm-openidea-sticky, .cm-openidea-scopeContext)": {
-    fontVariantLigatures: "normal",
-  },
   "&.cm-openidea-methodSeparators .cm-openidea-methodSeparator": {
     boxShadow: "inset 0 1px 0 var(--border-method-separator, var(--border))",
   },

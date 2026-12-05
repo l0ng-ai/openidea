@@ -6,6 +6,7 @@ import { openCodeLocation } from "@/editor/api";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors, tokenSpans, useLineTokens } from "@/editor/lineTokens";
 import { save } from "@/platform/dialog";
 import { writeDesktopText } from "@/platform/desktopFiles";
@@ -542,6 +543,7 @@ function UsagesPreview({ node }: { node: Node | null }) {
     const group = usage && search?.groups.find((g) => g.path === usage.path);
     return (group?.usages ?? []).map((u) => ({ line: u.line, ranges: [[u.col, u.endCol] as const] }));
   }, [usage, search?.groups]);
+  const tabSize = useFileTabSize(usage?.path ?? null);
   return (
     <div
       className={styles.sourcePreview}
@@ -558,6 +560,7 @@ function UsagesPreview({ node }: { node: Node | null }) {
         load={previewText}
         colorize={previewColors}
         editorLayout
+        tabSize={tabSize}
         className={styles.sourceText}
       />
     </div>

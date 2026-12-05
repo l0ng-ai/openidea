@@ -65,7 +65,8 @@ describe("Paste from History chooser", () => {
     const preview = EditorView.findFromDOM(content)!;
     expect(preview.state.readOnly).toBe(true);
     expect(preview.state.facet(language)?.name).toBe("javascript");
-    expect(preview.dom.style.getPropertyValue("--openidea-editor-font-size")).toBe("17px");
+    // The size the target editor's font zoom adds to; the font itself is the root's.
+    expect(preview.dom.style.getPropertyValue("--openidea-editor-base-size")).toBe("17px");
     expect(preview.state.doc.toString()).toBe("const newest = 1;\n// detail");
     expect(content.querySelector("span")).not.toBeNull();
     fireEvent.click(options()[1]!);

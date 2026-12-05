@@ -361,7 +361,7 @@ impl Handler for Dialect {
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
         if self.v2() && method == "session/request_permission" {
-            return self.on_request_with_data(method, params);
+            return self.inner.on_request_raw(method, v1_permission_request(params), raw);
         }
         self.inner.on_request_raw(method, params, raw)
     }
