@@ -182,6 +182,27 @@ beforeEach(() => {
 });
 
 describe("editable result grid", () => {
+  it("logs a binary key and value as the bytes the submit writes", async () => {
+    backend.driver = "mysql";
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["0x0102", "0xCAFE"]]);
+    tab.outcome.result!.columns = [
+      { name: "id", typeName: "VARBINARY" },
+      { name: "name", typeName: "BLOB" },
+    ];
+    await act(async () => render(<ResultsView />));
+    fireEvent.doubleClick(await screen.findByRole("gridcell", { name: "0xCAFE" }));
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value: "0xCAFF" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      { kind: "update", key: [{ column: "id", value: "0x0102" }], values: [{ column: "name", value: "0xCAFF" }] },
+    ]);
+    expect(useDatabase.getState().output.map((line) => line.text)).toContain(
+      "UPDATE public.users SET name = X'CAFF' WHERE id = X'0102'",
+    );
+  });
+
   it("keeps every cell of a pasted row in the submitted edits", async () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
