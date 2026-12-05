@@ -350,8 +350,14 @@ impl RawOsActivation {
             }
         }
         let running_family = family_of(os);
-        // Absent fields impose no constraint (Maven matches only what the POM names).
-        let ok = |value: Option<&String>, f: &dyn Fn(&str) -> bool| value.as_deref().is_none_or(|v| f(v.trim()));
+        // Absent fields impose no constraint (Maven matches only what the POM names); a leading
+        // `!` negates the field, as in Maven's `<family>!windows</family>`.
+        let ok = |value: Option<&String>, f: &dyn Fn(&str) -> bool| {
+            value.is_none_or(|v| match v.trim().strip_prefix('!') {
+                Some(negated) => !f(negated.trim()),
+                None => f(v.trim()),
+            })
+        };
         let name_ok = ok(self.name.as_ref(), &|v| {
             v.eq_ignore_ascii_case(os) || v.eq_ignore_ascii_case(running_family) || family_of(v) == running_family
         });
@@ -3646,9 +3652,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (windows, this_machine) = match std::env::consts::OS {
-            "macos" => ("windows", "<family>mac</family>"),
-            "linux" => ("windows", "<family>unix</family>"),
-            _ => ("linux", "<family>windows</family>"),
+            "macos" => ("<family>windows</family>", "<family>mac</family>"),
+            "linux" => ("<family>windows</family>", "<family>unix</family>"),
+            _ => ("<name>linux</name>", "<family>windows</family>"),
         };
         write(
             root,
@@ -3665,7 +3671,6 @@ mod tests {
             .as_str(),
         );
         let model = load_with_repo(root, None);
-        dbg!(&model.profiles);
         let profile = |id: &str| model.profiles.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("missing {id}"));
         assert!(
             profile("this-platform").active_by_default,
@@ -3685,6 +3690,23 @@ mod tests {
         );
         let model = load_with_repo(root, None);
         assert!(!model.profiles.iter().any(|p| p.id == "by-name" && p.active_by_default));
+
+        // A negated family matches every other platform, as in Maven.
+        let other = if std::env::consts::OS == "windows" { "mac" } else { "windows" };
+        write(
+            root,
+            "pom.xml",
+            format!(
+                r#"<project><groupId>demo</groupId><artifactId>demo</artifactId><version>1.0</version>
+                  <profiles>
+                    <profile><id>not-other</id><activation><os><family>!{other}</family></os></activation></profile>
+                  </profiles>
+                </project>"#
+            )
+            .as_str(),
+        );
+        let model = load_with_repo(root, None);
+        assert!(model.profiles.iter().any(|p| p.id == "not-other" && p.active_by_default));
     }
 
     #[test]
