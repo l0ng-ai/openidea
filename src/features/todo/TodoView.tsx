@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
+import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
 import { basename, relativeDir, useProject } from "@/platform/project";
@@ -782,6 +783,7 @@ function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview 
   const highlights = item ? [{ line: item.line, ranges: [[item.col, item.col + item.text.length] as const] }] : [];
   const snapshot: TodoReviewFile | undefined = review?.files.find(({ path }) => path === item?.path);
   const load = useCallback(async () => snapshot?.text ?? "", [snapshot]);
+  const tabSize = useFileTabSize(snapshot?.path ?? null);
   if (review)
     return (
       <SourcePreview
@@ -790,6 +792,7 @@ function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview 
         highlights={highlights}
         load={load}
         colorize={previewColors}
+        tabSize={tabSize}
       />
     );
   return (

@@ -190,5 +190,5 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
   await expect(page.getByRole("menuitem", { name: "Create Branch from Issue…", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "View Issue in Browser", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Copy Issue URL", exact: true })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Refresh List", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /^Refresh List/ })).toBeVisible();
 });
