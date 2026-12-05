@@ -5,6 +5,7 @@ use crate::ops::Channel;
 use ide_command::command;
 
 use ide_core::{IdeError, IdeResult, RequestId};
+use ide_sdk::dotnet::DotnetStatus;
 use ide_sdk::python::PythonPackage;
 use ide_sdk::{Sdk, SdkKind};
 use std::path::PathBuf;
@@ -58,6 +59,26 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
             sdks.push(sdk);
         }
         sdks
+    })
+    .await
+}
+
+/// The .NET SDK `dotnet` resolves in the project, the installed ones and the `global.json` that
+/// applies. Runs `dotnet` in the project folder, where `global.json` may name SDK folders inside it.
+#[command(trust = outside_restricted)]
+pub async fn sdk_dotnet_status(host: &Host, window: &str) -> IdeResult<DotnetStatus> {
+    host.require_trust_if_project(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || Ok(ide_sdk::dotnet::status(&root))).await
+}
+
+/// Writes `sdk.version` to the project's `global.json`, creating the file if needed.
+#[command(trust = outside_restricted)]
+pub async fn sdk_dotnet_pin(host: &Host, window: &str, version: String) -> IdeResult<()> {
+    host.require_trust_if_project(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || {
+        ide_sdk::dotnet::pin(&root, &version).map_err(|e| IdeError::invalid(format!("Cannot write global.json: {e}")))
     })
     .await
 }
@@ -300,51 +321,76 @@ pub async fn sdk_project_libraries(
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     let cancel = host.begin_project_request(window, request);
     let container = container_python::library_group(host, &root, &settings);
-    let libraries = {
-        let (root, settings, cancel, on_groups) = (root.clone(), settings.clone(), cancel.clone(), on_groups.clone());
-        tokio::task::spawn_blocking(move || {
-            if let Some(group) = &container {
-                let _ = on_groups.send(vec![group.clone()]);
-            }
-            let groups = ide_sdk::libraries::project_libraries_stream(&root, &settings, &[], &cancel, &|groups| {
-                let _ = on_groups.send(groups);
-            });
-            container.into_iter().chain(groups).collect::<Vec<_>>()
-        })
-    };
-    let dependencies = {
-        let cancel = cancel.clone();
-        tokio::task::spawn_blocking(move || {
-            if cancel.is_cancelled() {
-                return Vec::new();
-            }
-            let model = crate::ops::build::load(&root, &cache, &settings);
-            let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(&root, &model)
-                .into_iter()
-                .map(|c| ide_sdk::libraries::BuildDependency {
-                    gradle: c.gradle,
-                    group: c.group_id,
-                    artifact: c.artifact_id,
-                    version: c.version,
-                })
-                .collect();
-            if cancel.is_cancelled() {
-                return Vec::new();
-            }
-            let groups = ide_sdk::libraries::dependency_groups(&root, &settings, &deps);
-            if !cancel.is_cancelled() {
-                let _ = on_groups.send(groups.clone());
-            }
-            groups
-        })
-    };
-    let (libraries, dependencies) = tokio::join!(libraries, dependencies);
+    let settings_key = serde_json::to_string(&(&settings.languages, &settings.project_structure)).unwrap_or_default();
+    let result = project
+        .libraries_flight
+        .run(
+            |epoch| (epoch, settings_key.clone()),
+            &cancel,
+            on_groups,
+            |leader_cancel, fanout| {
+                let (root, cache, settings, container) =
+                    (root.clone(), cache.clone(), settings.clone(), container.clone());
+                async move {
+                    let libraries = {
+                        let (root, settings, cancel, on_groups) =
+                            (root.clone(), settings.clone(), leader_cancel.clone(), fanout.clone());
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(group) = &container {
+                                let _ = on_groups.send(vec![group.clone()]);
+                            }
+                            let groups = ide_sdk::libraries::project_libraries_stream(
+                                &root,
+                                &settings,
+                                &[],
+                                &cancel,
+                                &|groups| {
+                                    let _ = on_groups.send(groups);
+                                },
+                            );
+                            container.into_iter().chain(groups).collect::<Vec<_>>()
+                        })
+                    };
+                    let dependencies = {
+                        let cancel = leader_cancel.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if cancel.is_cancelled() {
+                                return Vec::new();
+                            }
+                            let model = crate::ops::build::load(&root, &cache, &settings);
+                            let deps: Vec<ide_sdk::libraries::BuildDependency> =
+                                ide_build::dependency_coordinates(&root, &model)
+                                    .into_iter()
+                                    .map(|c| ide_sdk::libraries::BuildDependency {
+                                        gradle: c.gradle,
+                                        group: c.group_id,
+                                        artifact: c.artifact_id,
+                                        version: c.version,
+                                    })
+                                    .collect();
+                            if cancel.is_cancelled() {
+                                return Vec::new();
+                            }
+                            let groups = ide_sdk::libraries::dependency_groups(&root, &settings, &deps);
+                            if !cancel.is_cancelled() {
+                                let _ = fanout.send(groups.clone());
+                            }
+                            groups
+                        })
+                    };
+                    let (libraries, dependencies) = tokio::join!(libraries, dependencies);
+                    if leader_cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    Ok(ide_sdk::libraries::merge_groups(
+                        [libraries.map_err(join_error)?, dependencies.map_err(join_error)?].concat(),
+                    ))
+                }
+            },
+        )
+        .await;
     host.end_request(request);
-    if cancel.is_cancelled() {
-        return Err(IdeError::cancelled());
-    }
-    let groups =
-        ide_sdk::libraries::merge_groups([libraries.map_err(join_error)?, dependencies.map_err(join_error)?].concat());
+    let groups = result?;
     if host.project(window).is_ok_and(|current| std::sync::Arc::ptr_eq(&current, &project)) {
         host.mcp_reports
             .set_libraries(window, groups.iter().flat_map(|g| g.roots.iter().map(|r| r.path.0.clone())).collect());
@@ -669,6 +715,8 @@ mod tests {
 ide_command::domain!(
     sdk:
     sdk_detect,
+    sdk_dotnet_pin,
+    sdk_dotnet_status,
     sdk_flutter_at,
     sdk_jdk_at,
     sdk_locate_tools,

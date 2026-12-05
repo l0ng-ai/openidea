@@ -170,6 +170,18 @@ impl Watcher {
         &self.root
     }
 
+    /// Whether an ordinary file can produce a change in this watcher's batch
+    /// (including the ignored-file bucket). Excluded files and paths outside
+    /// a flat watch need a different source of notifications.
+    pub fn covers_file(&self, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.root) else { return false };
+        !rel.as_os_str().is_empty()
+            && (self.inner.state.mode != WatchMode::Flat || path.parent() == Some(self.root.as_path()))
+            && EventFilter::git_internal(rel).is_none()
+            && !crate::encoding::is_atomic_temp(path)
+            && !self.excludes.read().is_excluded(rel)
+    }
+
     /// Repository enclosing the watched root, if any.
     pub fn repo_root(&self) -> Option<&Path> {
         self.rules.repo_root()
@@ -1046,6 +1058,14 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
+                    if !is_dir && crate::is_generated_source(rel) {
+                        let generated = &mut batch.generated;
+                        match change {
+                            Change::Created => generated.created.push(path.clone()),
+                            Change::Removed => generated.removed.push(path.clone()),
+                            _ => generated.modified.push(path.clone()),
+                        }
+                    }
                     if ignored {
                         batch.ignored.push(path);
                     }
@@ -1538,6 +1558,52 @@ mod tests {
         assert_eq!(batch.removed, vec![root.join("target")]);
     }
 
+    /// Generated sources below excluded or ignored build output are reported for language
+    /// servers only; other build output, and the generated folders themselves, are not.
+    #[test]
+    fn generated_sources_in_build_output_are_reported_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "build/\n").unwrap();
+        let api = root.join("target/generated-sources/openapi/src/main/java/api");
+        let test = root.join("target/generated-test-sources/test-annotations/t");
+        let gradle = root.join("build/generated/sources/annotationProcessor/java/main/g");
+        for dir in [&api, &test, &gradle, &root.join("target/classes/api"), &root.join("build/classes")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let files = [
+            api.join("OwnersApi.java"),
+            test.join("T.java"),
+            gradle.join("G.java"),
+            root.join("target/classes/api/OwnersApi.class"),
+            root.join("build/classes/G.class"),
+        ];
+        for f in &files {
+            std::fs::write(f, "x").unwrap();
+        }
+        let filter = EventFilter::new(root.clone(), &["**/target".into()]);
+        let create_file = EventKind::Create(CreateKind::File);
+        let mut events: Vec<_> = files.iter().map(|f| ev(create_file, vec![f.clone()])).collect();
+        events.push(ev(EventKind::Create(CreateKind::Folder), vec![api.clone()]));
+        let batch = filter.batch(&events);
+        assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty(), "{batch:?}");
+        let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
+        expected.sort();
+        assert_eq!(batch.generated.created, expected);
+        // The index still hears of ignored files.
+        assert!(batch.ignored.contains(&gradle.join("G.java")));
+
+        let modify = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        let batch = filter.batch(&[ev(modify, vec![api.join("OwnersApi.java")])]);
+        assert_eq!(batch.generated.modified, vec![api.join("OwnersApi.java")]);
+        assert!(!batch.is_empty());
+
+        std::fs::remove_file(api.join("OwnersApi.java")).unwrap();
+        let batch = filter.batch(&[ev(EventKind::Remove(RemoveKind::File), vec![api.join("OwnersApi.java")])]);
+        assert_eq!(batch.generated.removed, vec![api.join("OwnersApi.java")]);
+    }
+
     #[test]
     fn git_internal_paths() {
         let g = |s: &str| EventFilter::git_internal(Path::new(s));
@@ -1805,6 +1871,27 @@ mod tests {
 
     fn all_paths(b: &[FsBatch]) -> BTreeSet<PathBuf> {
         b.iter().flat_map(|b| b.created.iter().chain(&b.modified).chain(&b.removed).cloned()).collect()
+    }
+
+    #[test]
+    fn file_coverage_tracks_exclusions_and_watch_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let sink: SharedSink = Arc::new(|_e: IdeEvent| {});
+        let watcher =
+            Watcher::start_with(&root, vec!["target".into()], sink.clone(), Box::new(|_| {}), WatchMode::Recursive)
+                .unwrap();
+        assert!(watcher.covers_file(&root.join("src/main.rs")));
+        assert!(!watcher.covers_file(&root.join("target/generated-sources/Api.java")));
+        assert!(!watcher.covers_file(&root.with_extension("outside")));
+        assert!(!watcher.covers_file(&root.join(".git/HEAD")));
+        watcher.set_excludes(&["dist".into()]);
+        assert!(watcher.covers_file(&root.join("target/generated-sources/Api.java")));
+        assert!(!watcher.covers_file(&root.join("dist/generated.ts")));
+
+        let flat = Watcher::start_with(&root, Vec::new(), sink, Box::new(|_| {}), WatchMode::Flat).unwrap();
+        assert!(flat.covers_file(&root.join("file.txt")));
+        assert!(!flat.covers_file(&root.join("src/file.txt")));
     }
 
     #[test]

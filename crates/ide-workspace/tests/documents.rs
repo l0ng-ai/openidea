@@ -57,6 +57,57 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn unwatched_sync_leaves_covered_documents_to_the_watcher() {
+    let f = fixture();
+    let watched = f.root.join("watched.txt");
+    let unwatched = f.root.join("unwatched.txt");
+    for path in [&watched, &unwatched] {
+        fs::write(path, "original\n").unwrap();
+    }
+    let watched_doc = f.docs.open(&watched).unwrap();
+    let unwatched_doc = f.docs.open(&unwatched).unwrap();
+    for path in [&watched, &unwatched] {
+        fs::write(path, "rewritten source\n").unwrap();
+    }
+
+    f.docs.sync_unwatched_from_disk(|path| path == watched);
+
+    assert_eq!(f.docs.snapshot(watched_doc.id).unwrap().version, watched_doc.version);
+    assert_eq!(f.docs.snapshot(unwatched_doc.id).unwrap().text, "rewritten source\n");
+}
+
+#[test]
+fn has_unwatched_documents_tracks_open_disk_buffers() {
+    let f = fixture();
+    let watched = f.root.join("watched.txt");
+    let unwatched = f.root.join("unwatched.txt");
+    let binary = f.root.join("blob.bin");
+    fs::write(&watched, "a\n").unwrap();
+    fs::write(&unwatched, "b\n").unwrap();
+    fs::write(&binary, b"\0\0binary").unwrap();
+    let is_watched = |path: &Path| path == watched;
+
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let _virtual_doc =
+        f.docs.open_virtual("test://virtual", LanguageId::plain_text(), "v", "utf-8", false, false).unwrap();
+    let untitled = f.docs.open_untitled(None).unwrap();
+    let _binary_doc = f.docs.open(&binary).unwrap();
+    let _watched_doc = f.docs.open(&watched).unwrap();
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let unwatched_doc = f.docs.open(&unwatched).unwrap();
+    assert!(f.docs.has_unwatched_documents(is_watched));
+
+    f.docs.close(unwatched_doc.id);
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let saved_outside = f.root.join("saved-unwatched.txt");
+    f.docs.save_as(untitled.id, &saved_outside).unwrap();
+    assert!(f.docs.has_unwatched_documents(is_watched));
+}
+
+#[test]
 fn own_disk_changes_preserve_the_open_documents_encoding() {
     let f = fixture();
     let path = f.root.join("query.sql");
@@ -2313,4 +2364,38 @@ fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
     f.docs.edit(id, 1, change(0, 0, "y")).unwrap();
     assert!(f.docs.autosave(id).unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
+}
+
+#[test]
+fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
+    let f = fixture();
+    let src = f.root.join("app/src");
+    fs::create_dir_all(&src).unwrap();
+    let latin = ide_vfs::encode("Größe = \"€\"", "iso-8859-15", false).unwrap();
+    let (clean, dirty, chosen, outside) =
+        (src.join("A.java"), src.join("B.java"), src.join("C.java"), f.root.join("D.java"));
+    for path in [&clean, &dirty, &chosen, &outside] {
+        fs::write(path, &latin).unwrap();
+    }
+    let a = f.docs.open(&clean).unwrap();
+    let b = f.docs.open(&dirty).unwrap();
+    f.docs.replace_all(b.id, "edited").unwrap();
+    let c = f.docs.open(&chosen).unwrap();
+    f.docs.set_encoding(c.id, "windows-1252", true).unwrap();
+    let d = f.docs.open(&outside).unwrap();
+    assert_ne!(a.encoding, "iso-8859-15");
+
+    f.docs.set_pom_encodings(vec![(src.clone(), "iso-8859-15".into())]);
+    let s = f.docs.snapshot(a.id).unwrap();
+    assert_eq!((s.text.as_str(), s.encoding.as_str(), s.dirty), ("Größe = \"€\"", "iso-8859-15", false));
+    assert!(f.events.lock().iter().any(
+        |e| matches!(e, IdeEvent::DocEncoding { doc, encoding, .. } if *doc == a.id && encoding == "iso-8859-15")
+    ));
+    assert_eq!(f.docs.snapshot(b.id).unwrap().text, "edited", "unsaved changes stay");
+    assert_eq!(f.docs.snapshot(c.id).unwrap().encoding, "windows-1252", "a chosen encoding stays");
+    assert_eq!(f.docs.snapshot(d.id).unwrap().encoding, d.encoding, "outside the module");
+
+    // The POM no longer names it: back to what the file is detected as.
+    f.docs.set_pom_encodings(Vec::new());
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
 }

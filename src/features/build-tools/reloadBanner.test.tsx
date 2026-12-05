@@ -41,6 +41,7 @@ const model = (syncedAt: number | null, stale: boolean, gradleBuilds: GradleMode
           dependencies: [],
           profiles: [],
           javaVersion: 21,
+          sourceEncoding: null,
           command: null,
           options: [],
           env: {},

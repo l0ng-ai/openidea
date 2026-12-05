@@ -55,6 +55,7 @@ import {
   Tree,
   acquirePopup,
   fileIconName,
+  hasIcon,
   useFileIconRevision,
   folderIconName,
   themedFolderIconName,
@@ -69,7 +70,7 @@ import {
 import { badgeKind } from "@/ui/symbolKind";
 import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
-import { contextMenuItems, menuGroupContext, newMenuItems } from "./contextMenu";
+import { contextMenuItems, newMenuItems, projectViewMenuGroupContext } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
 import { presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
 import {
@@ -87,6 +88,7 @@ import {
   keyLike,
   memberNodes,
   nodeKeyFor,
+  pathOfKey,
   PLACEHOLDER_SUFFIX,
   visibleInfo,
   type ProjectNode,
@@ -169,7 +171,7 @@ export function showQuickPreview(path?: string): boolean {
 
 const getKey = (n: ProjectNode) => n.key;
 const decoratedLabel = (n: ProjectNode, fallback = n.label) =>
-  n.placeholder || n.member ? n.label : (getFileDecoration(n.path)?.label ?? fallback);
+  n.placeholder || n.member || n.virtualFolder ? n.label : (getFileDecoration(n.path)?.label ?? fallback);
 
 function iconFor(
   node: ProjectNode,
@@ -182,6 +184,10 @@ function iconFor(
   libraryDir: boolean,
 ): string {
   if (node.placeholder) return node.placeholder === "dir" ? "folder" : "file";
+  if (node.virtualFolder)
+    return node.icon && hasIcon(node.icon)
+      ? node.icon
+      : (themedFolderIconName(node.label, expanded, false) ?? "folder");
   if (node.icon) return node.icon;
   if (node.dir) {
     // A folder with a role keeps the role icon unless the icon theme names it for that role.
@@ -361,7 +367,8 @@ const Row = memo(function Row({
 }: RowProps) {
   // Memoised: redraw this row itself when the file icon theme changes.
   useFileIconRevision();
-  const deco = useFileDecoration(node.path);
+  const decoration = useFileDecoration(node.virtualFolder ? "" : node.path);
+  const deco = node.virtualFolder ? {} : decoration;
   const root = useProjectTree((s) => s.root);
   const detected = useDetectedRoots();
   const build = useProjectPresentation();
@@ -406,7 +413,7 @@ const Row = memo(function Row({
   return (
     <span
       className={clsx(styles.content, cut && styles.cut, dropTarget && styles.dropTarget)}
-      data-project-path={node.placeholder ? undefined : node.path}
+      data-project-path={node.placeholder || node.virtualFolder ? undefined : node.path}
       data-project-key={node.key}
       data-project-icon={icon}
       data-project-type-badge={typeBadge}
@@ -691,10 +698,11 @@ export function ProjectView() {
 
   // Select a revealed path once its row exists.
   useEffect(() => {
-    if (!revealRequest) return;
+    if (!revealRequest || revealRequest.projectionPending) return;
     const { path, focus, seq, explain } = revealRequest;
-    const exact = model.keyOfPath.get(path);
-    const loadingAncestors = info.pending.some((p) => p === path || isInside(path, p));
+    const exact = model.keyOfPath.get(path) ?? (model.byKey.has(path) ? path : undefined);
+    const waitPath = pathOfKey(path);
+    const loadingAncestors = info.pending.some((p) => p === waitPath || isInside(waitPath, p));
     if (!exact && loadingAncestors) return;
     const key = exact ?? nodeKeyFor(model, path);
     clearRevealRequest(seq);
@@ -733,7 +741,8 @@ export function ProjectView() {
   );
 
   const loadChildren = useCallback(
-    (n: ProjectNode) => (n.member ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path)),
+    (n: ProjectNode) =>
+      n.member || n.virtualFolder ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path),
     [],
   );
   const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
@@ -745,6 +754,7 @@ export function ProjectView() {
       if (!n.dir && !children) return n.group ? undefined : outlineRows.get(n.path);
       if (
         !children ||
+        model.projectedDirectories?.has(n.key) ||
         !decorationProviders.size ||
         options.sortBy !== "name" ||
         !children.some((child) => decoratedLabel(child) !== child.label)
@@ -793,7 +803,8 @@ export function ProjectView() {
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
-    const m = selectModel(useProjectTree.getState());
+    const state = useProjectTree.getState();
+    const m = selectModel(state);
     if (!node) {
       const rootNode = m.roots[0];
       if (!rootNode) return;
@@ -810,12 +821,17 @@ export function ProjectView() {
       if (items.length) showContextMenu(e, items);
       return;
     }
-    if (target.every((n) => n.group) || target.some((n) => n.member)) return;
+    if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
     // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
-    void Promise.all([prepareMenuGroups("projectView", menuGroupContext(target)), prepareLibraryTargets(target)]).then(
-      () => showContextMenu(at, contextMenuItems(target, at)),
-    );
+    void Promise.all([
+      prepareMenuGroups("projectView", projectViewMenuGroupContext(target)),
+      prepareLibraryTargets(target.filter((n) => !n.virtualFolder)),
+    ]).then(() => {
+      if (useProjectTree.getState().mode !== state.mode) return;
+      const items = contextMenuItems(target, at);
+      if (items.length) showContextMenu(at, items);
+    });
   }, []);
 
   const focusTree = useCallback(() => requestAnimationFrame(() => handle.current?.focus()), []);
@@ -825,7 +841,7 @@ export function ProjectView() {
 
   const onRowClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
     if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (node.placeholder || node.group || dragged.current) return;
+    if (node.placeholder || (node.group && !node.virtualFolder) || dragged.current) return;
     const { options: o, editing: ed } = useProjectTree.getState();
     if (ed) return;
     if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;
@@ -935,7 +951,9 @@ export function ProjectView() {
         const m = selectModel(useProjectTree.getState());
         const keys = before.has(node.key) ? [...before] : [node.key];
         if (before.has(node.key)) setSelection(before, lead);
-        nodes = keys.map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
+        nodes = keys
+          .map((k) => m.byKey.get(k))
+          .filter((n): n is ProjectNode => !!n && !n.placeholder && !n.virtualFolder);
         // A project root is a folder to a target outside the tree (the terminal, an editor, an
         // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
         // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.

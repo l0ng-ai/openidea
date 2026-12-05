@@ -20,6 +20,7 @@ export function ImagePreview({ image, onClose }: { image: AgentImage | null; onC
     <Dialog
       open={image !== null}
       onClose={onClose}
+      dismissOnBackdrop
       title={image?.name ?? tx("Image")}
       width="min(90vw, 1000px)"
       buttons={[

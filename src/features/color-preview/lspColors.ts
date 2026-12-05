@@ -4,7 +4,7 @@
  * picking a color writes it the way the server presents it (`textDocument/colorPresentation`).
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
+import { ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import {
   offsetsToRange,
   rangeToOffsets,
@@ -19,9 +19,9 @@ import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppea
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, type DocumentColor } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { lineSwatches } from "./gutter";
+import { colorGutter, colorMarkers, limitSwatches, lineSwatches } from "./gutter";
+import { pluginSwatches } from "./pluginColors";
 import { ProviderSwatch, mapColors } from "./providerSwatch";
-import styles from "./ColorPreview.module.css";
 
 const setColors = StateEffect.define<DocumentColor[]>();
 const colors = StateField.define<DocumentColor[]>({
@@ -66,21 +66,26 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0) return [];
   return [
     colors,
-    gutter({
-      class: `${styles.gutter} cm-openidea-gutter-colors cm-lsp-color-preview`,
-      markers: (view) =>
-        gutterIconsOn(view.state, "colors")
-          ? RangeSet.of(
-              view.state.field(colors).map((c) =>
-                new ProviderSwatch(`lsp:${c.server}`, c, view, async (chosen) => {
-                  const list = await call(commands.lspColorPresentations(ctx.doc, chosen));
-                  return list.map((p) => ({ label: p.label, changes: textEditsToChanges(view.state.doc, p.edits) }));
-                }).range(view.state.doc.line(c.range.start.line + 1).from),
-              ),
-              true,
-            )
-          : RangeSet.empty,
-    }),
+    colorGutter,
+    colorMarkers.of((view) =>
+      gutterIconsOn(view.state, "colors")
+        ? RangeSet.of(
+            limitSwatches(
+              view.state,
+              ctx.language,
+              view.state.field(colors),
+              (c) => c.range,
+              pluginSwatches(view.state, ctx.language).map(([, c]) => c.range),
+            ).map((c) =>
+              new ProviderSwatch(`lsp:${c.server}`, c, view, async (chosen) => {
+                const list = await call(commands.lspColorPresentations(ctx.doc, chosen));
+                return list.map((p) => ({ label: p.label, changes: textEditsToChanges(view.state.doc, p.edits) }));
+              }).range(view.state.doc.line(c.range.start.line + 1).from),
+            ),
+            true,
+          )
+        : RangeSet.empty,
+    ),
     ViewPlugin.define(
       (view) =>
         new (class {

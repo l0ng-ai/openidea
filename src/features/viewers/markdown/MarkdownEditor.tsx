@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Text } from "@codemirror/state";
+import { EditorSelection, Text } from "@codemirror/state";
 import { editorController } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
@@ -65,11 +65,13 @@ import {
 import { followMarkdownSource } from "./splitScroll";
 import {
   installMarkdownSourceScroll,
+  previewClickNavigation,
   publishPreviewSelection,
   publishPreviewTop,
   stepMarkdownPreviewFontZoom,
   useLiveMarkdown,
 } from "./live";
+import { previewLineAtClick, pulsePreviewLine } from "./previewNavigation";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, MERMAID_SELECTOR, renderMermaidIn } from "./mermaid";
 import { declaresMathMacros } from "@/editor/lsp/markdownMath";
@@ -730,6 +732,7 @@ function MarkdownPreview({
   const follower = useRef<ReturnType<typeof followMarkdownSource> | null>(null);
   const caretLine = useLiveMarkdown((s) => s[path]?.caretLine ?? 0);
   const caretSeq = useLiveMarkdown((s) => s[path]?.caretSeq ?? 0);
+  const navSeq = useLiveMarkdown((s) => s[path]?.navSeq ?? 0);
   const find = useLiveMarkdown((s) => s[path]?.find ?? null);
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
@@ -789,6 +792,8 @@ function MarkdownPreview({
   const [diagramsDrawn, setDiagramsDrawn] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const seenCaret = useRef(caretSeq);
+  const seenNav = useRef(navSeq);
+  const cancelPulse = useRef<(() => void) | null>(null);
   const seenFindMatch = useRef<number | null>(null);
   /** scrollTop set by navigation, whose scroll event isn't the user's. */
   const scrolledTo = useRef<number | null>(null);
@@ -1277,13 +1282,15 @@ function MarkdownPreview({
     if (root.scrollTop >= saved) restoreRetry.current = null;
   }, [markup, diagramsDrawn, fontZoom, fontSize, path, sync]);
 
-  // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol…).
+  // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol, Back/Forward…).
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !shown || caretSeq === seenCaret.current) return;
     // First-open navigation can arrive before the destination’s Markdown is rendered.
     if (!sync && renderedSource !== text) return;
     seenCaret.current = caretSeq;
+    const navigated = navSeq !== seenNav.current;
+    seenNav.current = navSeq;
     if (sync) return;
     if (find && find.currentMatchIndex >= 0) {
       const { current } = findPreviewMatches(root, find);
@@ -1304,7 +1311,8 @@ function MarkdownPreview({
       restoreRetry.current = null;
     }
     setShownLine(path, caretLine);
-  }, [caretSeq, caretLine, shown, sync, path, find, renderedSource, text]);
+    if (navigated) cancelPulse.current = pulsePreviewLine(root, caretLine, styles.navPulse ?? "");
+  }, [caretSeq, caretLine, navSeq, shown, sync, path, find, renderedSource, text]);
 
   // Search (⌘F) and selection occurrence highlights in the preview.
   useLayoutEffect(() => {
@@ -1379,6 +1387,8 @@ function MarkdownPreview({
   useEffect(() => {
     const root = ref.current;
     return () => {
+      cancelPulse.current?.();
+      cancelPulse.current = null;
       if (root) {
         clearPreviewHighlights(root);
         invalidatePreviewIndex(root);
@@ -1470,13 +1480,38 @@ function MarkdownPreview({
     });
   };
 
+  const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
+    const view =
+      slot?.live ?? editorsFor(path).find((ed) => ed.tabId === tabId)?.view ?? editorsFor(path)[0]?.view ?? null;
+    if (!view) return false;
+    const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
+    const pos = view.state.doc.line(targetLine + 1).from;
+    if (!sync) setShownLine(path, targetLine);
+    view.dispatch({
+      selection: EditorSelection.cursor(pos),
+      ...(sync && revealEditor ? { effects: EditorView.scrollIntoView(pos, { y: "center" }) } : {}),
+      userEvent,
+      annotations: previewClickNavigation.of(true),
+    });
+    return true;
+  };
+
   const onClick = (e: MouseEvent) => {
-    const a = (e.target as Element).closest("a");
+    if (e.defaultPrevented || e.button !== 0) return;
+    const root = ref.current;
+    const el = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+    const a = el?.closest<HTMLAnchorElement>("a[href]") ?? null;
     if (!a) {
-      const details = (e.target as Element).closest("summary")?.parentElement;
-      if (details instanceof HTMLDetailsElement && ref.current) {
-        toggled.current.set([...ref.current.querySelectorAll("details")].indexOf(details), !details.open);
+      const details = el?.closest("summary")?.parentElement;
+      if (details instanceof HTMLDetailsElement && root) {
+        toggled.current.set([...root.querySelectorAll("details")].indexOf(details), !details.open);
+        return;
       }
+      if (!root || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      // In Split mode the source editor keeps its own caret: a click in the preview is reading, not navigating.
+      if (sync) return;
+      const clickedLine = previewLineAtClick(root, blocks.current, el, e.clientY, renderedSource.lines);
+      if (clickedLine !== null) recordPreviewLine(clickedLine, "select.pointer", true);
       return;
     }
     e.preventDefault();
@@ -1484,19 +1519,33 @@ function MarkdownPreview({
     const target = resolveLink(filePath, rawHref);
     if (!target) return;
     const request = ++linkRequest.current;
+    const originLine = root ? previewLineAtClick(root, blocks.current, a, e.clientY, renderedSource.lines) : null;
     const scrollTo = (id: string) => {
-      const root = ref.current;
       if (!root) return;
       const anchor =
-        root.querySelector(`[id="${CSS.escape(id)}"]`) ??
-        root.querySelector(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
+        root.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) ??
+        root.querySelector<HTMLElement>(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
+      if (originLine !== null) recordPreviewLine(originLine, "select.pointer", false);
       anchor?.scrollIntoView();
+      if (!sync) {
+        scrolledTo.current = root.scrollTop;
+        restoreRetry.current = null;
+      }
+      const destLine =
+        (anchor
+          ? previewLineAtClick(root, blocks.current, anchor, anchor.getBoundingClientRect().top, renderedSource.lines)
+          : null) ?? headingLine(renderedSource.toString(), id);
+      if (destLine !== null) {
+        recordPreviewLine(destLine, "select.reveal", true);
+        if (!sync) cancelPulse.current = pulsePreviewLine(root, destLine, styles.navPulse ?? "");
+      }
     };
     if (target.kind === "external") openExternal(target.url);
     else if (target.kind === "anchor") scrollTo(target.id);
     else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
     else
       void (async () => {
+        if (originLine !== null) recordPreviewLine(originLine, "select.pointer", false);
         const docsTarget =
           isMdxPath(filePath) && rawHref.trim().startsWith("/")
             ? await resolveDocsRootDocLink(filePath, rawHref, allowedRoots)

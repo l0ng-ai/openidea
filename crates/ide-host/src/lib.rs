@@ -31,6 +31,7 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub(crate) mod singleflight;
 pub mod svn;
 mod swiftlint;
 pub mod trust;

@@ -51,22 +51,23 @@ export function loadImages(root: HTMLElement, cwd: string, imagesState: MessageI
   let alive = true;
   const held: HTMLButtonElement[] = [];
   const images = [...root.querySelectorAll<HTMLImageElement>("img")];
+  const sizeImage = (img: HTMLImageElement, size: { w: number; h: number }) => {
+    img.style.setProperty("--image-fit-width", `calc(var(--image-preview-height) * ${size.w / size.h})`);
+    return applyImageZoomWidth(img, size);
+  };
   const bindUrl = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
     const svgSize = svgDataUrlSize(url);
-    if (svgSize && applyImageZoomWidth(img, svgSize) && asyncLoad) imagesState.onLoaded?.();
+    if (svgSize && sizeImage(img, svgSize) && asyncLoad) imagesState.onLoaded?.();
     img.onload = () => {
       if (!alive) return;
-      if (!img.hasAttribute("data-natural-width") && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        if (applyImageZoomWidth(img, { w: img.naturalWidth, h: img.naturalHeight }) && asyncLoad) {
-          imagesState.onLoaded?.();
-        }
-      } else if (asyncLoad) {
-        imagesState.onLoaded?.();
+      if (!svgSize && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        sizeImage(img, { w: img.naturalWidth, h: img.naturalHeight });
       }
+      if (asyncLoad) imagesState.onLoaded?.();
     };
     img.src = url;
-    if (!img.hasAttribute("data-natural-width") && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      applyImageZoomWidth(img, { w: img.naturalWidth, h: img.naturalHeight });
+    if (!svgSize && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      sizeImage(img, { w: img.naturalWidth, h: img.naturalHeight });
     }
   };
   for (const img of images) {

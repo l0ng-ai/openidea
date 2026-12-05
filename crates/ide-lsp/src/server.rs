@@ -157,6 +157,8 @@ pub struct Server {
     pub config: LanguageServerConfig,
     /// `config` with the settings hook applied, as the current instance was launched.
     effective: Mutex<Option<LanguageServerConfig>>,
+    /// BCP 47 locale sent in `initialize` for the current (or last) instance.
+    effective_locale: Mutex<Option<String>>,
     pub resolved_binary: RwLock<Option<PathBuf>>,
     languages: Mutex<Vec<LanguageId>>,
     state: Mutex<State>,
@@ -225,6 +227,7 @@ impl Server {
             root,
             config,
             effective: Mutex::new(None),
+            effective_locale: Mutex::new(None),
             resolved_binary: RwLock::new(None),
             languages: Mutex::new(vec![language]),
             state: Mutex::new(State {
@@ -288,6 +291,17 @@ impl Server {
         let st = self.state.lock();
         if st.generation == generation && matches!(st.conn, Conn::Starting | Conn::Ready(_)) {
             *self.effective.lock() = Some(config);
+        }
+    }
+
+    pub fn effective_locale(&self) -> Option<String> {
+        self.effective_locale.lock().clone()
+    }
+
+    pub fn set_effective_locale(&self, generation: u64, locale: String) {
+        let st = self.state.lock();
+        if st.generation == generation && matches!(st.conn, Conn::Starting | Conn::Ready(_)) {
+            *self.effective_locale.lock() = Some(locale);
         }
     }
 

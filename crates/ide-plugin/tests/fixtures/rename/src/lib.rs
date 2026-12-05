@@ -1,5 +1,6 @@
-//! API 1.21 fixture for `rename-provider`: prepare-rename and cross-file workspace rename.
-use openidea_plugin::providers::Document;
+//! API 1.21 fixture for `rename-provider`: prepare-rename and cross-file workspace rename,
+//! co-exported alongside `providers`.
+use openidea_plugin::providers::{Document, Providers};
 use openidea_plugin::{
     Error, Invocation, Plugin, Position, PrepareRename, Range, RenameProvider, TextEdit, host, register_plugin,
 };
@@ -12,6 +13,8 @@ impl Plugin for Fixture {
         Err(Error::NotFound(id.into()))
     }
 }
+
+impl Providers for Fixture {}
 
 fn find_symbol(text: &str, needle: &str) -> Option<Range> {
     for (line_idx, line) in text.lines().enumerate() {
@@ -56,4 +59,4 @@ impl RenameProvider for Fixture {
     }
 }
 
-register_plugin!(Fixture, rename);
+register_plugin!(Fixture, providers, rename);
