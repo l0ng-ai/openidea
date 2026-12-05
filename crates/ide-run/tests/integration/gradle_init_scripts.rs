@@ -23,7 +23,7 @@ const TEST: &str = r#"package l;
 class LTest {
     @org.junit.jupiter.api.Test
     void ok() {
-        System.out.println("TEST vm=" + System.getProperty("openidea.vm"));
+        System.out.println("TEST vm=" + System.getProperty("openidea.vm") + " late=" + System.getProperty("openidea.late"));
     }
 }
 "#;
@@ -195,5 +195,7 @@ fn run_debug_and_test_scripts_configure_each_project() {
         assert_eq!(app_line(&out, "openidea"), "APP openidea enc=UTF-8 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
         // Test tasks always run, also on a cache hit.
         assert_test_events(&out);
+        // The test task the build configures in its own `afterEvaluate` ran with that setting.
+        assert!(out.contains("out='TEST vm=1 late=1"), "{out}");
     }
 }
