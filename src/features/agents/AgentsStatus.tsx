@@ -12,9 +12,10 @@ import {
   useAutomationsSync,
 } from "./automationsModel";
 import { isInterrupted, TOOL_WINDOW } from "./model";
-import { openTask, useAgents } from "./store";
+import { useAgents } from "./store";
 import { useAgentSettings } from "./agentSettings";
 import { mirrorTasks, useCrossTasksSubscription } from "./crossTasks";
+import { jumpToTask } from "./taskSwitcher/jump";
 import styles from "./Agents.module.css";
 import autoStyles from "./Automations.module.css";
 
@@ -57,7 +58,19 @@ export function AgentsStatus() {
         <button
           type="button"
           className={styles.statusItem}
-          onClick={() => (target ? openTask(target.id) : toolWindowService().show(TOOL_WINDOW, true))}
+          onClick={() =>
+            target
+              ? // Counts from every project: a mirrored task goes through the jump rules
+                // (focus its window, or switch this window's project); local ones open here.
+                jumpToTask({
+                  task: target,
+                  local: tasks.has(target.id),
+                  remote: !tasks.has(target.id),
+                  windowLabel: null,
+                  unread: unread.has(target.id) || !!target.unread,
+                })
+              : toolWindowService().show(TOOL_WINDOW, true)
+          }
         >
           {input.length > 0 && (
             <span className={styles.statusPart}>

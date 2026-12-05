@@ -152,6 +152,29 @@ describe("AllProjectsSection", () => {
     expect(within(list).getByText("zeta")).toBeTruthy();
   });
 
+  it("scope=current keeps only this project's rows", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [task("remote", { isolation: "worktree", cwd: "/other" })],
+    } as never);
+    useProject.setState({
+      settings: { agents: { panel: { scope: "current" } } } as never,
+    } as never);
+    try {
+      render(<AllProjectsSection />);
+      const list = await screen.findByRole("list", { name: "All projects" });
+      expect(
+        within(list)
+          .getAllByRole("button")
+          .map((o) => o.getAttribute("title")),
+      ).toEqual(["Task one"]);
+    } finally {
+      // Later tests must see the default scope=all again.
+      useProject.setState({ settings: undefined } as never);
+    }
+  });
+
   it("tones the status word of a needs-input task with warning", async () => {
     const { commands } = await import("@/platform/ipc");
     vi.mocked(commands.agentAllTasks).mockResolvedValue({
@@ -242,6 +265,31 @@ describe("AllProjectsSection", () => {
     render(<AllProjectsSection />);
     expect(await screen.findByRole("list", { name: "All projects" })).toBeTruthy();
     expect(screen.getByText("Task one")).toBeTruthy();
+  });
+
+  it("keyboard focus tracks the visible rows in scope=current", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [task("remote", { isolation: "worktree", cwd: "/other" })],
+    } as never);
+    useProject.setState({
+      settings: { agents: { panel: { scope: "current" } } } as never,
+    } as never);
+    try {
+      render(<AllProjectsSection />);
+      const list = await screen.findByRole("list", { name: "All projects" });
+      const section = list.parentElement!;
+      // Only this project's row is visible, so the first ArrowDown focuses it and Enter opens it.
+      fireEvent.keyDown(section, { key: "ArrowDown" });
+      const buttons = within(list).getAllByRole("button");
+      expect(buttons[0]!.getAttribute("data-focused")).toBe("true");
+      fireEvent.keyDown(section, { key: "Enter" });
+      expect(jumpModule.jumpToTask).toHaveBeenCalled();
+      expect(vi.mocked(jumpModule.jumpToTask).mock.calls[0]![0].task.id).toBe("one");
+    } finally {
+      useProject.setState({ settings: undefined } as never);
+    }
   });
 
   it("Enter activates the focused row", async () => {

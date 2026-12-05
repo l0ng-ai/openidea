@@ -196,6 +196,15 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentPlacementSettings)]
     pub placement: AgentPlacementSettings,
+    /// Clicking a task of another project (`[agents.navigation]`): focus its window, or
+    /// switch this window's project to it. User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentNavigationSettings)]
+    pub navigation: AgentNavigationSettings,
+    /// Which projects the Agents panel lists (`[agents.panel]`). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPanelSettings)]
+    pub panel: AgentPanelSettings,
 }
 
 /// Which tasks the agents status bar item counts.
@@ -268,6 +277,46 @@ impl Default for AgentPlacementSettings {
     }
 }
 
+/// What clicking another project's task does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentNavigationClick {
+    /// Focus (or open) the window bound to the task's project.
+    #[default]
+    Window,
+    /// Switch this window's project to the task's.
+    Project,
+}
+
+/// Clicking a task of another project (`[agents.navigation]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentNavigationSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentNavigationClick)]
+    pub click: AgentNavigationClick,
+}
+
+/// Which projects the Agents panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentPanelScope {
+    /// Only the current project's tasks.
+    Current,
+    /// Every open project's tasks.
+    #[default]
+    All,
+}
+
+/// Which projects the Agents panel lists (`[agents.panel]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPanelSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPanelScope)]
+    pub scope: AgentPanelScope,
+}
+
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
@@ -304,6 +353,8 @@ impl Default for AgentSettings {
             automations: AgentAutomationSettings::default(),
             status_bar: AgentStatusBarSettings::default(),
             placement: AgentPlacementSettings::default(),
+            navigation: AgentNavigationSettings::default(),
+            panel: AgentPanelSettings::default(),
         }
     }
 }

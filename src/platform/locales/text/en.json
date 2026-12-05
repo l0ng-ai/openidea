@@ -5973,5 +5973,12 @@
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
   "Default agent": "Default agent",
   "Last used": "Last used",
-  "Applies when starting a new task; the agent you pick during a task is kept for the next one.": "Applies when starting a new task; the agent you pick during a task is kept for the next one."
+  "Applies when starting a new task; the agent you pick during a task is kept for the next one.": "Applies when starting a new task; the agent you pick during a task is kept for the next one.",
+  "Clicking a task in another project": "Clicking a task in another project",
+  "Focus the window already showing it, or switch this window to its project.": "Focus the window already showing it, or switch this window to its project.",
+  "Focus its window": "Focus its window",
+  "Switch this window to its project": "Switch this window to its project",
+  "Agents panel lists tasks from": "Agents panel lists tasks from",
+  "Could not open the project": "Could not open the project",
+  "Panel": "Panel"
 }

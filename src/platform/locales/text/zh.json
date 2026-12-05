@@ -12851,5 +12851,12 @@
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "在本项目中始终拒绝，即使已被允许。支持 * 和 ? 通配符。",
   "Default agent": "默认智能体",
   "Last used": "上次使用",
-  "Applies when starting a new task; the agent you pick during a task is kept for the next one.": "在开始新任务时生效；你在任务中选择的智能体会保留到下一次。"
+  "Applies when starting a new task; the agent you pick during a task is kept for the next one.": "在开始新任务时生效；你在任务中选择的智能体会保留到下一次。",
+  "Clicking a task in another project": "点击其他项目的任务时",
+  "Focus the window already showing it, or switch this window to its project.": "聚焦已在显示它的窗口，或将当前窗口切换到它所在的项目。",
+  "Focus its window": "聚焦它的窗口",
+  "Switch this window to its project": "将当前窗口切换到它的项目",
+  "Agents panel lists tasks from": "智能体面板列出的任务范围",
+  "Could not open the project": "无法打开项目",
+  "Panel": "面板"
 }

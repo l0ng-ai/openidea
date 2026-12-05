@@ -4348,6 +4348,46 @@ export type AgentModelPricing = {
 	tiers?: { [key in string]: AgentTokenPricing },
 };
 
+/**  What clicking another project's task does. */
+export type AgentNavigationClick = 
+/**  Focus (or open) the window bound to the task's project. */
+"window" | 
+/**  Switch this window's project to the task's. */
+"project";
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings = AgentNavigationSettings_Serialize | AgentNavigationSettings_Deserialize;
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Deserialize = {
+	click?: AgentNavigationClick,
+};
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Serialize = {
+	click: AgentNavigationClick,
+};
+
+/**  Which projects the Agents panel lists. */
+export type AgentPanelScope = 
+/**  Only the current project's tasks. */
+"current" | 
+/**  Every open project's tasks. */
+"all";
+
+/**  Which projects the Agents panel lists (`[agents.panel]`). */
+export type AgentPanelSettings = AgentPanelSettings_Serialize | AgentPanelSettings_Deserialize;
+
+/**  Which projects the Agents panel lists (`[agents.panel]`). */
+export type AgentPanelSettings_Deserialize = {
+	scope?: AgentPanelScope,
+};
+
+/**  Which projects the Agents panel lists (`[agents.panel]`). */
+export type AgentPanelSettings_Serialize = {
+	scope: AgentPanelScope,
+};
+
 export type AgentPermissionOption = {
 	id: string,
 	name: string,
@@ -5040,6 +5080,13 @@ export type AgentSettings_Deserialize = {
 	statusBar?: AgentStatusBarSettings_Deserialize,
 	/**  Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock. */
 	placement?: AgentPlacementSettings_Deserialize,
+	/**
+	 *  Clicking a task of another project (`[agents.navigation]`): focus its window, or
+	 *  switch this window's project to it. User settings only.
+	 */
+	navigation?: AgentNavigationSettings_Deserialize,
+	/**  Which projects the Agents panel lists (`[agents.panel]`). User settings only. */
+	panel?: AgentPanelSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -5135,6 +5182,13 @@ export type AgentSettings_Serialize = {
 	statusBar: AgentStatusBarSettings_Serialize,
 	/**  Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock. */
 	placement: AgentPlacementSettings_Serialize,
+	/**
+	 *  Clicking a task of another project (`[agents.navigation]`): focus its window, or
+	 *  switch this window's project to it. User settings only.
+	 */
+	navigation: AgentNavigationSettings_Serialize,
+	/**  Which projects the Agents panel lists (`[agents.panel]`). User settings only. */
+	panel: AgentPanelSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */

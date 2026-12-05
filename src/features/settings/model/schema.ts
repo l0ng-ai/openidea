@@ -345,6 +345,12 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       topMenu: "left-before-project",
       panel: "left",
     },
+    navigation: {
+      click: "window",
+    },
+    panel: {
+      scope: "all",
+    },
   },
   mcpServer: {
     enabled: false,
@@ -493,6 +499,22 @@ function agentPlacementSettings(v: unknown): Required<Required<AgentSettings>["p
   return {
     topMenu: oneOf(a.topMenu, ["left-before-project", "current"] as const, d.topMenu ?? "left-before-project"),
     panel: oneOf(a.panel, ["left", "current"] as const, d.panel ?? "left"),
+  };
+}
+
+function agentNavigationSettings(v: unknown): Required<Required<AgentSettings>["navigation"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.navigation;
+  return {
+    click: oneOf(a.click, ["window", "project"] as const, d.click ?? "window"),
+  };
+}
+
+function agentPanelSettings(v: unknown): Required<Required<AgentSettings>["panel"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.panel;
+  return {
+    scope: oneOf(a.scope, ["current", "all"] as const, d.scope ?? "all"),
   };
 }
 
@@ -674,6 +696,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       automations: agentAutomationSettings(agents.automations),
       statusBar: agentStatusBarSettings(agents.statusBar),
       placement: agentPlacementSettings(agents.placement),
+      navigation: agentNavigationSettings(agents.navigation),
+      panel: agentPanelSettings(agents.panel),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
