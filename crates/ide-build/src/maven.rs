@@ -324,6 +324,8 @@ struct RawProfile {
     managed: Vec<RawDep>,
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
+    compiler: CompilerLevel,
+    managed_compiler: CompilerLevel,
 }
 
 /// `<activation><os>`: the fields the POM names, all of which Maven requires to match.
@@ -390,9 +392,49 @@ struct RawPom {
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
     profiles: Vec<RawProfile>,
-    /// `maven-compiler-plugin` `<release>` / `<source>` of `<build><plugins>`, else of
-    /// `<pluginManagement>`.
-    compiler_release: Option<String>,
+    /// Of `<build><plugins>`.
+    compiler: CompilerLevel,
+    /// Of `<pluginManagement>`.
+    managed_compiler: CompilerLevel,
+}
+
+/// The Java level of a `maven-compiler-plugin` `<configuration>`.
+#[derive(Clone, Debug, Default)]
+struct CompilerLevel {
+    release: Option<String>,
+    source: Option<String>,
+    target: Option<String>,
+}
+
+impl CompilerLevel {
+    /// The configuration of the compiler plugin among the plugins at `path` of `e`.
+    fn read(e: &Element, path: &str) -> Self {
+        let config = e
+            .list(path, "plugin")
+            .into_iter()
+            .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"))
+            .and_then(|p| p.child("configuration"));
+        let value = |name: &str| config.and_then(|c| c.text_of(name));
+        Self { release: value("release"), source: value("source"), target: value("target") }
+    }
+
+    /// Maven merges a plugin's configuration element by element: what `own` sets wins.
+    fn merge(&mut self, own: &Self) {
+        for (value, own) in
+            [(&mut self.release, &own.release), (&mut self.source, &own.source), (&mut self.target, &own.target)]
+        {
+            if own.is_some() {
+                value.clone_from(own);
+            }
+        }
+    }
+
+    /// The configuration the plugin runs with: its own, then what `<pluginManagement>` adds.
+    fn with_managed(&self, managed: &Self) -> Self {
+        let mut config = managed.clone();
+        config.merge(self);
+        config
+    }
 }
 
 fn read_dep(e: &Element) -> Option<RawDep> {
@@ -447,16 +489,6 @@ fn read_build(e: &Element, plugins: &mut Vec<RawPlugin>, managed: &mut Vec<RawPl
     managed.extend(e.list("build/pluginManagement/plugins", "plugin").into_iter().filter_map(read_plugin));
 }
 
-/// `maven-compiler-plugin` `<release>` / `<source>` among the plugins at `path`.
-fn compiler_level(project: &Element, path: &str) -> Option<String> {
-    project
-        .list(path, "plugin")
-        .into_iter()
-        .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"))
-        .and_then(|p| p.child("configuration"))
-        .and_then(|c| c.text_of("release").or_else(|| c.text_of("source")))
-}
-
 fn read_raw(project: &Element) -> RawPom {
     let parent = project.child("parent").and_then(|p| {
         Some(ParentRef {
@@ -485,8 +517,8 @@ fn read_raw(project: &Element) -> RawPom {
         ..RawPom::default()
     };
     read_build(project, &mut pom.plugins, &mut pom.managed_plugins);
-    pom.compiler_release =
-        compiler_level(project, "build/plugins").or_else(|| compiler_level(project, "build/pluginManagement/plugins"));
+    pom.compiler = CompilerLevel::read(project, "build/plugins");
+    pom.managed_compiler = CompilerLevel::read(project, "build/pluginManagement/plugins");
     for p in project.list("profiles", "profile") {
         let mut profile = RawProfile {
             id: p.text_of("id").unwrap_or_else(|| "default".into()),
@@ -510,6 +542,8 @@ fn read_raw(project: &Element) -> RawPom {
                 .into_iter()
                 .filter_map(read_dep)
                 .collect(),
+            compiler: CompilerLevel::read(p, "build/plugins"),
+            managed_compiler: CompilerLevel::read(p, "build/pluginManagement/plugins"),
             ..RawProfile::default()
         };
         read_build(p, &mut profile.plugins, &mut profile.managed_plugins);
@@ -578,12 +612,16 @@ struct Inherited {
     managed: Vec<RawDep>,
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
-    /// The nearest `maven-compiler-plugin` `<release>` / `<source>`: a module usually
-    /// inherits its compiler level from the parent's (managed) plugin configuration.
-    compiler_release: Option<String>,
+    /// A module usually inherits its compiler level from the parent's (managed) plugin
+    /// configuration.
+    compiler: CompilerLevel,
+    managed_compiler: CompilerLevel,
     /// `<id>`, `activeByDefault`, OS-activation matched on this machine: profiles of the POM and
     /// its ancestors — Maven lets a child enable a parent's profiles with `-P`.
     profiles: Vec<(String, bool, bool)>,
+    /// The POM or an ancestor names a parent that is neither in the project nor in the local
+    /// repository, so what it sets is unknown.
+    parent_missing: bool,
 }
 
 fn merge_by<T: Clone>(base: &mut Vec<T>, own: &[T], key: impl Fn(&T) -> String) {
@@ -904,7 +942,7 @@ impl Resolver {
         let mut ctx = match &pom.parent {
             Some(parent) if depth < MAX_PARENT_DEPTH => match self.parent_path(&dir, parent) {
                 Some(pp) => self.context(&pp, depth + 1),
-                None => Inherited::default(),
+                None => Inherited { parent_missing: true, ..Inherited::default() },
             },
             _ => Inherited::default(),
         };
@@ -915,15 +953,16 @@ impl Resolver {
         merge_by(&mut ctx.deps, &pom.deps, RawDep::key);
         merge_plugins(&mut ctx.plugins, &pom.plugins);
         merge_plugins(&mut ctx.managed_plugins, &pom.managed_plugins);
-        if pom.compiler_release.is_some() {
-            ctx.compiler_release = pom.compiler_release.clone();
-        }
+        ctx.compiler.merge(&pom.compiler);
+        ctx.managed_compiler.merge(&pom.managed_compiler);
         let active = self.active(&pom.profiles).cloned().collect::<Vec<_>>();
         for p in &active {
             merge_by(&mut ctx.properties, &p.properties, |(k, _)| k.clone());
             merge_by(&mut ctx.deps, &p.deps, RawDep::key);
             merge_plugins(&mut ctx.plugins, &p.plugins);
             merge_plugins(&mut ctx.managed_plugins, &p.managed_plugins);
+            ctx.compiler.merge(&p.compiler);
+            ctx.managed_compiler.merge(&p.managed_compiler);
         }
         merge_by(
             &mut ctx.profiles,
@@ -1860,11 +1899,23 @@ pub fn load_with_linked_jdk(
             })
             .collect();
 
-        let jv = ["maven.compiler.release", "java.version", "maven.compiler.source", "maven.compiler.target"]
-            .iter()
-            .find_map(|k| props.get(*k).map(|v| i(v)))
-            .or_else(|| ctx.compiler_release.as_deref().map(i))
-            .and_then(|v| java_version(&v));
+        // As maven-compiler-plugin hands it to javac: `release` wins over `source` and `target`, and
+        // the plugin's configuration over the `maven.compiler.*` property it defaults to.
+        let compiler = ctx.compiler.with_managed(&ctx.managed_compiler);
+        let mut levels = vec![
+            compiler.release,
+            props.get("maven.compiler.release").cloned(),
+            compiler.source,
+            props.get("maven.compiler.source").cloned(),
+            compiler.target,
+            props.get("maven.compiler.target").cloned(),
+        ];
+        // `java.version` reaches the compiler only through a parent such as spring-boot-starter-parent,
+        // which is unknown until it is in the local repository.
+        if ctx.parent_missing {
+            levels.push(props.get("java.version").cloned());
+        }
+        let jv = levels.into_iter().flatten().find_map(|v| java_version(&i(&v)));
         let source_encoding = props
             .get("project.build.sourceEncoding")
             .map(|v| i(v).trim().to_owned())
@@ -3225,6 +3276,63 @@ mod tests {
     }
 
     #[test]
+    fn the_compiler_plugin_decides_the_java_level_before_the_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = |config: &str| {
+            format!(
+                "<plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>{config}</configuration></plugin></plugins>"
+            )
+        };
+        let build = |config: &str| format!("<build>{}</build>", plugins(config));
+        let managed = |config: &str| format!("<build><pluginManagement>{}</pluginManagement></build>", plugins(config));
+        let properties = |props: &str| format!("<properties>{props}</properties>");
+        // spring-boot-starter-parent passes `java.version` on as `maven.compiler.release`.
+        let boot = properties(
+            "<java.version>17</java.version><maven.compiler.release>${java.version}</maven.compiler.release>",
+        );
+        let parent = |content: &str| {
+            format!(
+                "<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging>\
+                 <modules><module>app</module></modules>{content}</project>"
+            )
+        };
+        let module = |parent: &str, content: &str| {
+            format!("<project>{parent}<artifactId>app</artifactId><version>1</version>{content}</project>")
+        };
+        let local = "<parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>";
+        let unknown = "<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId>\
+                       <version>3.4.1</version><relativePath/></parent>";
+        // (parent, module): what `mvn compile` passes to javac for each, with the parent in the project.
+        let cases = [
+            (boot.clone(), module(local, &build("<release>21</release>"))),
+            (
+                managed("<release>21</release>"),
+                module(local, &properties("<maven.compiler.release>17</maven.compiler.release>")),
+            ),
+            (
+                properties("<maven.compiler.release>17</maven.compiler.release>"),
+                module(local, &build("<source>11</source><target>11</target>")),
+            ),
+            (build("<release>17</release>"), module(local, &build("<source>21</source>"))),
+            (
+                properties("<java.version>17</java.version>"),
+                module(local, &properties("<maven.compiler.source>11</maven.compiler.source>")),
+            ),
+            (properties("<java.version>17</java.version>"), module(local, "")),
+            // Before its parent is downloaded, `java.version` is all there is to go by.
+            (String::new(), module(unknown, &properties("<java.version>17</java.version>"))),
+        ];
+        let mut levels = Vec::new();
+        for (i, (parent_content, module)) in cases.iter().enumerate() {
+            let root = tmp.path().join(i.to_string());
+            write(&root, "pom.xml", &parent(parent_content));
+            write(&root, "app/pom.xml", module);
+            levels.push(load_with_repo(&root, None).projects.iter().find(|p| p.dir == "app").unwrap().java_version);
+        }
+        assert_eq!(levels, [Some(21), Some(21), Some(17), Some(17), Some(11), None, Some(17)]);
+    }
+
+    #[test]
     fn source_encoding_comes_from_the_pom_properties_and_is_inherited() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -3718,7 +3826,8 @@ mod tests {
             &repo,
             "org/boot/boot-parent/3.0/boot-parent-3.0.pom",
             r#"<project><groupId>org.boot</groupId><artifactId>boot-parent</artifactId><version>3.0</version>
-              <properties><java.version>17</java.version><lib.version>9.9</lib.version></properties>
+              <properties><java.version>17</java.version><lib.version>9.9</lib.version>
+                <maven.compiler.release>${java.version}</maven.compiler.release></properties>
               <dependencyManagement><dependencies>
                 <dependency><groupId>org.boot</groupId><artifactId>bom</artifactId><version>${project.parent.version}</version><type>pom</type><scope>import</scope></dependency>
                 <dependency><groupId>org.boot</groupId><artifactId>web</artifactId><version>${lib.version}</version></dependency>
