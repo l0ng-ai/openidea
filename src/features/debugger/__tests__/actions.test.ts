@@ -70,13 +70,16 @@ vi.mock("@/editor/api", async (importOriginal) => {
   return { ...real, activeEditor: () => editor.current };
 });
 
-const opened = vi.hoisted(() => [] as Array<{ path: string; focus: boolean | undefined }>);
+const opened = vi.hoisted(
+  () => [] as Array<{ path: string; focus: boolean | undefined; scroll?: "center" | "visible" | undefined }>,
+);
 vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
   return {
     ...real,
     maybeEditorService: () => ({
-      openFile: async (path: string, o?: { focus?: boolean }) => void opened.push({ path, focus: o?.focus }),
+      openFile: async (path: string, o?: { focus?: boolean; scroll?: "center" | "visible" }) =>
+        void opened.push({ path, focus: o?.focus, ...(o?.scroll ? { scroll: o.scroll } : {}) }),
       saveAll,
     }),
   };
@@ -101,7 +104,14 @@ import {
   removeAllSpecial,
   useSpecialBreakpoints,
 } from "../breakpoints/special";
-import { publishContext, updateExecutionPoint, useExecutionPoint, useDebug, type DebugSession } from "../state";
+import {
+  publishContext,
+  selectFrame,
+  updateExecutionPoint,
+  useExecutionPoint,
+  useDebug,
+  type DebugSession,
+} from "../state";
 import { useJsProfile, watchProfiledSessions } from "../js/profile";
 import { focusDebugView, blurDebugView } from "../ui/focusedView";
 import { useOverlays } from "../ui/popoverStore";
@@ -458,7 +468,16 @@ describe("debugger actions (IDEA parity)", () => {
     await executeAction("debug.showExecutionPoint");
     await settle();
     expect(useDebug.getState().sessions[3]!.selectedFrame).toBe(70);
-    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true });
+    // Like a step: the execution line stays where it is when it is already on screen.
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true, scroll: "visible" });
+  });
+
+  it("scrolls only when needed to the top frame, and centres any other frame", () => {
+    paused();
+    selectFrame(3, 70);
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: false, scroll: "visible" });
+    selectFrame(3, 71);
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: false, scroll: "center" });
   });
 
   it("Jump to Source and Set Value go to the focused debugger view", async () => {
@@ -474,7 +493,7 @@ describe("debugger actions (IDEA parity)", () => {
     // No view focused: the selected frame's source.
     await executeAction("debug.jumpToSource");
     await settle();
-    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true });
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true, scroll: "center" });
   });
 
   it("puts no new breakpoint on a blank line", async () => {

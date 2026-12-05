@@ -131,6 +131,7 @@ for line in sys.stdin:
         env: Vec::new(),
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
+        base: None,
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     let models: Vec<_> = found

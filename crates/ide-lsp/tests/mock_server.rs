@@ -511,6 +511,53 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    let api = h.root.join("target/generated-sources/openapi/src/main/java/api");
+    std::fs::create_dir_all(&api).unwrap();
+    let owners = api.join("OwnersApi.java");
+    std::fs::write(&owners, "package api; public interface OwnersApi {}").unwrap();
+    let (_, main) = h.open("Main.java", "import api.OwnersApi; class Main { OwnersApi owners; }");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let resent = || {
+        s.notified("textDocument/didChange")
+            .iter()
+            .filter(|v| v["textDocument"]["uri"] == uri_of(&main) && v["contentChanges"][0]["text"].is_string())
+            .count()
+    };
+    let changes = || -> Vec<(String, u64)> {
+        s.notified("workspace/didChangeWatchedFiles")
+            .iter()
+            .flat_map(|v| v["changes"].as_array().cloned().unwrap_or_default())
+            .map(|c| (c["uri"].as_str().unwrap_or_default().to_owned(), c["type"].as_u64().unwrap_or_default()))
+            .collect()
+    };
+    let owners_uri = uri_of(&owners);
+
+    // A Maven build or reload generated the sources while the server ran.
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes() == vec![(owners_uri.clone(), 1)]).await;
+    // The open file that refers to them is checked again.
+    eventually(|| resent() == 1).await;
+    // Nothing new: nothing sent.
+    h.mgr.notify_generated_sources(&h.root).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(changes().len(), 1);
+    // Regenerated, then cleaned.
+    let file = std::fs::File::options().write(true).open(&owners).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+    drop(file);
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 2))).await;
+    std::fs::remove_file(&owners).unwrap();
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 3))).await;
+    h.mgr.shutdown_all().await;
+}
+
 // ------------------------------------------------------------------ tests
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10063,4 +10110,172 @@ async fn spring_bean_markers_follow_the_servers_features() {
     eventually(|| !beans.notified("textDocument/didOpen").is_empty()).await;
     assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
     assert!(beans.requested("java-analyzer/springBeanMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extract_interface_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/extractInterfaceInfo": true,
+        "java-analyzer/extractInterface": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    // "/* 😀 */ " is 9 UTF-16 units (😀 = 2) and 11 UTF-8 bytes (😀 = 4).
+    let (doc, path) =
+        h.open("MainImpl.java", "package app;\n/* 😀 */ public class MainImpl {\n    public void hello() {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+
+    // Caret on `MainImpl`: UTF-16 col 22 -> UTF-8 byte col 24.
+    let caret = Pos::new(1, 22);
+    ja.respond(
+        "java-analyzer/extractInterfaceInfo",
+        json!({
+            "interfaceName": "Main",
+            "members": [{
+                "name": "hello",
+                "typeName": "void",
+                "parameters": [],
+                "handleIdentifier": "hello()",
+            }],
+            "packages": ["app"],
+        }),
+    );
+    let info = h.mgr.extract_interface_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "MainImpl");
+    assert_eq!(info.members.len(), 1);
+    assert_eq!(info.members[0].handle_identifier, "hello()");
+    assert_eq!(
+        ja.requested("java-analyzer/extractInterfaceInfo")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 24 } })
+    );
+    assert!(jdtls.requested("java/checkExtractInterfaceStatus").is_empty());
+
+    // Null info (e.g. caret outside a class name) reports InvalidInput rather than a protocol error.
+    ja.respond("java-analyzer/extractInterfaceInfo", Value::Null);
+    let err = h.mgr.extract_interface_info(doc, Pos::new(0, 0), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+
+    // Edit request sends handles + recovered package and converts CreateFile + TextDocumentEdit.
+    let iface_path = path.with_file_name("Main.java");
+    let iface_uri = uri_of(&iface_path);
+    ja.respond(
+        "java-analyzer/extractInterface",
+        json!({
+            "edit": {
+                "documentChanges": [
+                    { "kind": "create", "uri": iface_uri },
+                    {
+                        "textDocument": { "uri": iface_uri, "version": null },
+                        "edits": [{
+                            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                            "newText": "package app;\n\npublic interface Main {\n    void hello();\n}\n",
+                        }],
+                    },
+                    {
+                        "textDocument": { "uri": uri_of(&path), "version": null },
+                        "edits": [{
+                            "range": { "start": { "line": 1, "character": 32 }, "end": { "line": 1, "character": 32 } },
+                            "newText": " implements Main",
+                        }],
+                    },
+                ],
+            },
+            "problems": [],
+        }),
+    );
+    let pkg: Value = serde_json::from_str(&info.packages[0]).unwrap();
+    let res = h
+        .mgr
+        .extract_interface(doc, caret, vec!["hello()".into()], "Main".into(), pkg, None, Default::default())
+        .await
+        .unwrap();
+    assert!(res.problems.is_empty());
+    assert!(res.confirmation.is_none());
+    let edit = res.edit.expect("expected workspace edit");
+    assert!(matches!(&edit.files[0], FileEdit::Create { path: p, .. } if p.as_ref() == iface_path.as_path()));
+    // UTF-8 byte col 32 on line 1 (`/* 😀 */ public class MainImpl|`) converts back to UTF-16 col 30.
+    assert!(matches!(
+        &edit.files[2],
+        FileEdit::Edit { edits, .. } if edits[0].range == rng(1, 30, 1, 30) && edits[0].new_text == " implements Main"
+    ));
+    assert_eq!(
+        ja.requested("java-analyzer/extractInterface")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 1, "character": 24 },
+            "name": "Main",
+            "package": "app",
+            "members": ["hello()"],
+        })
+    );
+    assert!(jdtls.requested("java/getRefactorEdit").is_empty());
+
+    // Pre-cancelled token returns Cancelled without falling back to jdtls.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = h.mgr.extract_interface_info(doc, caret, cancel).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(jdtls.requested("java/checkExtractInterfaceStatus").is_empty());
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extract_interface_falls_back_to_jdtls_without_capability() {
+    // Older java-analyzer without the experimental capability: route to jdtls instead.
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())],
+        |_| {},
+    );
+    let (doc, path) = h.open("Shape.java", "package a;\npublic class Shape { public double area() { return 0; } }\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !jdtls.notified("textDocument/didOpen").is_empty()).await;
+
+    jdtls.respond(
+        "java/checkExtractInterfaceStatus",
+        json!({
+            "subTypeName": "Shape",
+            "members": [{ "name": "area", "typeName": "double", "parameters": [], "handleIdentifier": "h1" }],
+            "destinationResponse": { "destinations": [{ "displayName": "a", "isParentOfSelectedFile": true }] },
+        }),
+    );
+    let info = h.mgr.extract_interface_info(doc, Pos::new(1, 13), Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "Shape");
+    assert_eq!(jdtls.requested("java/checkExtractInterfaceStatus").len(), 1);
+    assert!(ja.requested("java-analyzer/extractInterfaceInfo").is_empty());
+
+    jdtls.respond(
+        "java/getRefactorEdit",
+        json!({
+            "edit": { "changes": { uri_of(&path): [] } },
+        }),
+    );
+    let pkg: Value = serde_json::from_str(&info.packages[0]).unwrap();
+    let res = h
+        .mgr
+        .extract_interface(doc, Pos::new(1, 13), vec!["h1".into()], "HasArea".into(), pkg, None, Default::default())
+        .await
+        .unwrap();
+    assert!(res.edit.is_some());
+    assert_eq!(jdtls.requested("java/getRefactorEdit").len(), 1);
+    assert!(ja.requested("java-analyzer/extractInterface").is_empty());
+    h.mgr.shutdown_all().await;
+
+    // Without jdtls and without the capability, reports Unavailable.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package a;\npublic class Shape {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let err = h.mgr.extract_interface_info(doc, Pos::new(1, 13), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    h.mgr.shutdown_all().await;
 }

@@ -404,6 +404,33 @@ pub struct FsBatch {
     pub ignored: Vec<PathBuf>,
     /// Subtrees whose ignore rules changed (including repository-level rules).
     pub ignore_rules: Vec<PathBuf>,
+    /// Files changed, created or removed in generated source folders below excluded or
+    /// ignored build output (see [`is_generated_source`]). Only language servers hear of
+    /// them: a code generator's output reaches a running server without a restart, while
+    /// the rest of the build folder stays out of the project's views and index.
+    pub generated: GeneratedChanges,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GeneratedChanges {
+    pub created: Vec<PathBuf>,
+    pub modified: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
+impl GeneratedChanges {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.modified.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// Whether `rel` (relative to a project folder) is in a folder build tools write generated
+/// sources to: Maven's `generated-sources` / `generated-test-sources` and Gradle's
+/// `build/generated`.
+pub fn is_generated_source(rel: &Path) -> bool {
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str()).collect();
+    parts.iter().any(|p| *p == "generated-sources" || *p == "generated-test-sources")
+        || parts.windows(2).any(|w| w[0] == "build" && w[1] == "generated")
 }
 
 impl FsBatch {
@@ -415,6 +442,7 @@ impl FsBatch {
             && self.excluded_dirs.is_empty()
             && self.ignored.is_empty()
             && self.ignore_rules.is_empty()
+            && self.generated.is_empty()
     }
 }
 

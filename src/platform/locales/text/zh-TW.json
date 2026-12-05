@@ -7798,7 +7798,7 @@
   "CPU": "處理器 (CPU)",
   "Memory": "記憶體",
   "Network I/O": "網路 I/O",
-  "Block I/O": "磁碟 I/O",
+  "Disk I/O": "磁碟 I/O",
   "PIDs": "程序數 (PIDs)",
   "Metrics unavailable": "指標不可用",
   "Port Bindings": "埠繫結",

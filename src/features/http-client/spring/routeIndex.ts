@@ -4,7 +4,7 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { constantPool, resetConstantPool } from "./constants";
-import { controllersOf } from "./endpoints";
+import { controllersOf, mappedInterfaces } from "./endpoints";
 import { controllerMethods, feignMethods, type HttpShape } from "./feign";
 import { parseSource } from "./source";
 
@@ -87,15 +87,21 @@ async function scan(root: string, project: ProjectInfo | null): Promise<RouteInd
     if (!isSameOrInside(path, base)) continue;
     for (const { paths, methods, service } of feignMethods(source.text))
       clients.push({ path, paths, methods, service });
-    if (!source.text.includes("Controller")) continue;
+    // Controllers, and the interfaces whose mappings they implement.
+    if (!source.text.includes("Controller") && !source.text.includes("interface")) continue;
     parsed.push({ source, path, base, file: parseSource(source.text) });
   }
   // Mapping paths built from other classes' constants need those classes first.
   const pool = constantPool();
   await pool.load(parsed.map((p) => p.file));
+  const interfaces = mappedInterfaces(
+    parsed.map((p) => p.file),
+    (file) => pool.resolverFor(file),
+  );
   for (const { source, path, base, file } of parsed) {
+    if (!source.text.includes("Controller")) continue;
     controllers.push(...controllerMethods(source.text, file).map((method) => ({ ...method, path })));
-    for (const controller of controllersOf(file, pool.resolverFor(file))) {
+    for (const controller of controllersOf(file, pool.resolverFor(file), interfaces)) {
       for (const endpoint of controller.endpoints) {
         const at = lineCol(source.text, endpoint.offset);
         // A mapping without a path answers nothing to look up by URL; the method

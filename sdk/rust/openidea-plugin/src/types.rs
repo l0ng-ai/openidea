@@ -256,6 +256,59 @@ pub struct ConsoleRule {
     pub enabled: bool,
 }
 
+/// A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleLinkRule {
+    pub pattern: String,
+    pub ignore_case: bool,
+    pub command: String,
+    pub argument: Option<String>,
+    pub tooltip: Option<String>,
+    pub foreground: Option<String>,
+    pub styles: Vec<String>,
+    pub enabled: bool,
+}
+
+impl ConsoleLinkRule {
+    /// An enabled, case-sensitive rule whose matches invoke `command`.
+    pub fn new(pattern: &str, command: &str) -> Self {
+        Self {
+            pattern: pattern.to_owned(),
+            ignore_case: false,
+            command: command.to_owned(),
+            argument: None,
+            tooltip: None,
+            foreground: None,
+            styles: Vec::new(),
+            enabled: true,
+        }
+    }
+    pub fn ignore_case(mut self) -> Self {
+        self.ignore_case = true;
+        self
+    }
+    pub fn argument(mut self, arg: &str) -> Self {
+        self.argument = Some(arg.to_owned());
+        self
+    }
+    pub fn tooltip(mut self, tip: &str) -> Self {
+        self.tooltip = Some(tip.to_owned());
+        self
+    }
+    pub fn foreground(mut self, color: &str) -> Self {
+        self.foreground = Some(color.to_owned());
+        self
+    }
+    pub fn style(mut self, style: &str) -> Self {
+        self.styles.push(style.to_owned());
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
 impl ConsoleRule {
     /// An enabled, case-sensitive rule that styles only the matched text.
     pub fn new(pattern: &str) -> Self {
@@ -362,6 +415,8 @@ pub enum EventKind {
     SettingsChanged,
     InputModeChanged,
     RunStarted,
+    /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
+    RunOutput,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -397,6 +452,7 @@ impl EventKind {
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
             Self::RunStarted => "run-started",
+            Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -414,6 +470,16 @@ impl EventKind {
             Self::Scheduled => "scheduled",
         }
     }
+}
+
+/// Stdout/stderr output delivered by `run-output` events (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutputEvent {
+    pub run_id: String,
+    pub config_id: Option<String>,
+    pub stream: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1073,4 +1139,38 @@ pub struct DatabaseTableSchema {
     pub columns: Vec<DatabaseColumn>,
     pub indexes: Vec<DatabaseIndex>,
     pub foreign_keys: Vec<DatabaseForeignKey>,
+}
+/// Non-secret identity of an already-connected project data source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedDataSource {
+    pub source_id: String,
+    pub name: String,
+    pub driver: String,
+    pub database: Option<String>,
+}
+/// Summary of a table or view inside a connected schema (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseTableSummary {
+    pub name: String,
+    pub kind: String,
+    pub comment: Option<String>,
+}
+/// Column metadata returned by [`Project::database_execute_query`](crate::Project::database_execute_query) (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryColumn {
+    pub name: String,
+    pub type_name: String,
+}
+/// Bounded result of executing SQL against an already-connected project source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryResult {
+    pub columns: Vec<DatabaseQueryColumn>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub affected: Option<u64>,
+    pub has_more: bool,
+    pub elapsed_ms: u64,
 }

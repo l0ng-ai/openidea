@@ -1,0 +1,20 @@
+id = "odin"
+name = "Odin"
+extensions = ["odin"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = false }
+tree-sitter = "odin"
+
+[[language-servers]]
+name = "ols"
+command = "ols"
+root-markers = ["ols.json", "odinfmt.json"]
+install-hint = "Install OLS (https://github.com/DanielGavin/ols/releases)"
+
+[debugger]
+adapter = "codelldb"
+command = "codelldb"
+args = ["--port", "${port}"]
+transport = "tcp"
+install-hint = "Install CodeLLDB in Settings › Languages & Frameworks › Language Servers"

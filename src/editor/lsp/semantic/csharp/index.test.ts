@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { Text } from "@codemirror/state";
+import { semanticRanges } from "../index";
+
+const token = (text: string, type: string, modifiers: string[]) =>
+  semanticRanges(
+    Text.of([text]),
+    { tokenTypes: [type], tokenModifiers: modifiers, data: [0, 0, text.length, 0, (1 << modifiers.length) - 1] },
+    false,
+    "csharp",
+  )[0]?.className.split(" ");
+
+describe("C# semantic tokens", () => {
+  it.each([
+    ["interface", [], "cm-sem-csharp-interface"],
+    ["enum", [], "cm-sem-csharp-enum"],
+    ["struct", [], "cm-sem-csharp-struct"],
+    ["typeParameter", [], "cm-sem-csharp-type-parameter"],
+  ])("gives %s names Rider's own colour", (type, modifiers, cls) => {
+    expect(token("IRepository", type, modifiers)).toContain(cls);
+  });
+
+  it("keeps the class name's colour under the new attributes, so schemes without them look as today", () => {
+    expect(token("IRepository", "interface", [])).toContain("cm-sem-type");
+    expect(token("T", "typeParameter", [])).toContain("cm-sem-typeParameter");
+    expect(token("Repository", "class", [])).toEqual(["cm-sem-type"]);
+    expect(token("Repository", "class", ["defaultLibrary"])).toEqual(["cm-sem-type", "cm-sem-builtin"]);
+  });
+
+  it("colours predefined types as keywords", () => {
+    expect(token("int", "class", ["defaultLibrary"])).toEqual(["cm-sem-csharp-predefined-type"]);
+    expect(token("string", "type", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+    expect(token("bool", "struct", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+  });
+
+  it("leaves type names that merely contain a predefined word alone", () => {
+    expect(token("integerQueue", "class", [])).toEqual(["cm-sem-type"]);
+    expect(token("Console", "class", ["defaultLibrary"])).toEqual(["cm-sem-type", "cm-sem-builtin"]);
+  });
+});

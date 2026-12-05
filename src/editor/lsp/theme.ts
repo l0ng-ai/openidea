@@ -647,6 +647,13 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-java-abstract-class": inheritedStyle("java-abstract-class", "type"),
   ".cm-sem-java-enum": inheritedStyle("java-enum", "type"),
   ".cm-sem-java-type-parameter": inheritedStyle("java-type-parameter", "type"),
+  // Rider's C# Interface / Enum / Struct / Type parameter: unset, they keep the type colour,
+  // and the predefined types (`int`, `string`, …) keep the keyword colour.
+  ".cm-sem-csharp-interface": inheritedStyle("csharp-interface", "type"),
+  ".cm-sem-csharp-enum": inheritedStyle("csharp-enum", "type"),
+  ".cm-sem-csharp-struct": inheritedStyle("csharp-struct", "type"),
+  ".cm-sem-csharp-type-parameter": inheritedStyle("csharp-type-parameter", "type"),
+  ".cm-sem-csharp-predefined-type": inheritedStyle("csharp-predefined-type", "keyword"),
   // IDEA colours declarations, calls stay (nearly) plain text.
   ".cm-sem-function": semanticStyle("function-call", "function"),
   // Keep role selectors at one class so static/deprecated modifiers can override their styles.
