@@ -75,18 +75,6 @@ describe("Dialog chrome", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("macOS: a title-bar close button when the caller asks for one", () => {
-    const onClose = vi.fn();
-    render(
-      <Dialog open onClose={onClose} title="image.png" platform="mac" titleBarClose>
-        <p>image</p>
-      </Dialog>,
-    );
-    const bar = document.querySelector("[data-dialog-titlebar]") as HTMLElement;
-    fireEvent.click(within(bar).getByRole("button", { name: "Close" }));
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
   it("Windows / Linux: title then a close button, default leftmost", () => {
     const onClose = vi.fn();
     show("other", onClose);

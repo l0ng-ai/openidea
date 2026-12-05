@@ -142,8 +142,6 @@ export interface DialogProps {
   "aria-label"?: string;
   /** Close when clicking outside (default: only for `top` popups). */
   dismissOnBackdrop?: boolean;
-  /** Show a close button in the title bar, including on macOS (default: Windows / Linux only). */
-  titleBarClose?: boolean;
   /** Close when the app window loses focus (default: popups only; never modal dialogs). */
   closeOnDeactivate?: boolean;
   /**
@@ -243,7 +241,6 @@ function DialogInner({
   popup: asPopup = false,
   className,
   dismissOnBackdrop,
-  titleBarClose,
   closeOnDeactivate,
   restoreFocus,
   takesFocus = true,
@@ -563,13 +560,10 @@ function DialogInner({
             </div>
           )
         ) : platform === "mac" ? (
-          // A sheet over the window: the title heads the content, with no window buttons unless
-          // the caller asks for one (Esc and backdrop clicks still close it).
+          // A sheet over the window, as the dialog windows look: the title heads the content, no
+          // window buttons of its own (Esc and Cancel or Close close it).
           <div className={clsx(styles.titleBar, styles.macTitleBar)} data-dialog-drag="" data-dialog-titlebar="">
             <span className={styles.title}>{title}</span>
-            {titleBarClose && (
-              <IconButton icon="close" title={tx("Close")} size="small" tabIndex={-1} onClick={onClose} />
-            )}
           </div>
         ) : (
           <div className={styles.titleBar} data-dialog-drag="" data-dialog-titlebar="">
