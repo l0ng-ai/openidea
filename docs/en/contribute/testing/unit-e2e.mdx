@@ -15,7 +15,7 @@ description: "Running and writing Rust tests with cargo nextest, frontend tests 
 ```sh
 cargo nextest run --workspace              # everything, as CI does
 cargo nextest run -p ide-text              # one crate
-cargo nextest run -p ide-host --test vcs_flow   # one integration test file
+cargo nextest run -p ide-host --test integration vcs_flow::   # one integration test module
 ```
 
 - Unit tests sit next to the code (`#[cfg(test)]` modules or a `tests.rs`); integration tests in `crates/<crate>/tests/`. `ide-host` has the most: opening projects, trust, VCS flows, run configurations, plugins, the remote protocol.

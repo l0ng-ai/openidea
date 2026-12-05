@@ -124,6 +124,7 @@ export default defineConfig(() => ({
     sourcemap: true,
   },
   test: {
+    pool: "threads",
     environment: "jsdom",
     globals: false,
     setupFiles: ["./src/test/setup.ts"],
