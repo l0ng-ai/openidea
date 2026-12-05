@@ -30,7 +30,8 @@ export type TestEvent =
       reportName?: string;
     }
   | { type: "location"; path: string[]; location: TestLocation }
-  | { type: "output"; path: string[]; line: string }
+  /** `failure`: a line of the failure's message or stack trace, which no cap on the test's output leaves out. */
+  | { type: "output"; path: string[]; line: string; failure?: boolean }
   /** The runner named the test at `from` in full: its results and its tests' are now at `into`. */
   | { type: "move"; from: string[]; into: string[] }
   | { type: "summary"; passed?: number; failed?: number; skipped?: number; durationMs?: number }

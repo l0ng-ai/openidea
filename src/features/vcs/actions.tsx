@@ -905,9 +905,10 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "diff",
       when: VCS,
-      // ⌘D duplicates the line inside a text editor; Git › Show Diff still works there.
-      // In the Git Log's changed files it shows the commit's diff instead.
-      keyWhen: "!editorTextFocus && !diffEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
+      // ⌘D duplicates the line inside a text editor, a diff or a preview; Git › Show Diff still
+      // works there. In the Git Log's changed files it shows the commit's diff instead.
+      keyWhen:
+        "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
       run: async ({ arg, ctx }) => {
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;

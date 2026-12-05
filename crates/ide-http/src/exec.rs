@@ -776,4 +776,21 @@ mod tests {
         assert_eq!(r.redirects[1].location, format!("http://127.0.0.1:{port}/c"));
         assert_eq!(seen[2].0.lines().next().unwrap(), "GET /c HTTP/1.1");
     }
+
+    #[tokio::test]
+    async fn sends_query_parameters_written_on_separate_lines() {
+        let (port, server) = scripted(vec![response("200 OK", "", "ok")]).await;
+        let text = format!(
+            "GET http://127.0.0.1:{port}/api/get/html?\n    firstname=John&\n    lastname=Doe&\n    town=Freetown\nAccept: */*\n"
+        );
+        let input = crate::RunInput { text: &text, index: 0, file: None, root: None, env: None };
+        let exchange = crate::run(input, &CancellationToken::new()).await.unwrap();
+        let (head, _) = &server.await.unwrap()[0];
+        assert_eq!(
+            head.lines().next().unwrap(),
+            "GET /api/get/html?firstname=John&lastname=Doe&town=Freetown HTTP/1.1"
+        );
+        assert!(head.to_ascii_lowercase().contains("\r\naccept: */*"), "{head}");
+        assert_eq!(exchange.response.unwrap().status, 200);
+    }
 }

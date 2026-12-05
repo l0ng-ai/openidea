@@ -102,6 +102,41 @@ pub fn lsp_text_edit(text: &DocText, enc: Encoding, e: &TextEdit) -> lsp::TextEd
     lsp::TextEdit { range: lsp_range(text, enc, e.range), new_text: e.new_text.clone() }
 }
 
+/// Saturates the `line` and `character` of each position in a server's message to `u32`, the type
+/// they are read into, where one out of range rejects the whole message. bash-language-server
+/// formats a file up to `Number.MAX_VALUE` (a float on the wire); applying an edit clamps a
+/// position past the end of the text.
+pub(crate) fn clamp_positions(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(clamp_positions),
+        Value::Object(fields) => {
+            if fields.contains_key("line") && fields.contains_key("character") {
+                for key in ["line", "character"] {
+                    if let Some(number) = fields.get_mut(key) {
+                        saturate(number);
+                    }
+                }
+            }
+            for (key, value) in fields.iter_mut() {
+                // Opaque payloads must survive resolve/execute round trips unchanged.
+                if !matches!(key.as_str(), "data" | "arguments") {
+                    clamp_positions(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Makes a number that isn't a `u32` one: saturated, without its fraction.
+fn saturate(number: &mut Value) {
+    let Some(n) = number.as_f64() else { return };
+    let saturated = n.clamp(0.0, f64::from(u32::MAX)) as u32;
+    if number.as_u64() != Some(u64::from(saturated)) {
+        *number = saturated.into();
+    }
+}
+
 // ---------------------------------------------------------------- kinds
 
 pub fn symbol_kind(k: lsp::SymbolKind) -> SymbolKind {
@@ -1162,6 +1197,26 @@ pub fn ranges_overlap(a: lsp::Range, b: lsp::Range) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn positions_are_saturated_to_u32_and_nothing_else_changes() {
+        let mut value = json!({
+            "range": { "start": { "line": -1, "character": 2.5 }, "end": { "line": f64::MAX, "character": 7 } },
+            "position": { "line": 4_294_967_296_u64, "character": 3 },
+            "foldingRange": { "startLine": 1e10, "endLine": 2 },
+            "data": { "line": -1, "character": 0.5 },
+        });
+        clamp_positions(&mut value);
+        assert_eq!(
+            value,
+            json!({
+                "range": { "start": { "line": 0, "character": 2 }, "end": { "line": u32::MAX, "character": 7 } },
+                "position": { "line": u32::MAX, "character": 3 },
+                "foldingRange": { "startLine": 1e10, "endLine": 2 },
+                "data": { "line": -1, "character": 0.5 },
+            })
+        );
+    }
 
     #[test]
     fn code_action_diagnostics_use_ide_coordinates_and_round_trip_for_resolve() {

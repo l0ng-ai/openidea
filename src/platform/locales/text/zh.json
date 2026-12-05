@@ -12739,6 +12739,7 @@
   "{imageCount} images": "{imageCount} 张图片",
   "{title} actions": "{title} 操作",
   "{n}/{count} files": "{n}/{count} 个文件",
+  "… {count} lines not shown …": "… {count} 行未显示 …",
   "1 File Updated": "1 个文件已更新",
   "{files} Files Updated": "{files} 个文件已更新",
   "1 item": "1 项",
