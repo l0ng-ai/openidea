@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTurnSummary } from "@/bindings";
 import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
 import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
@@ -45,6 +45,8 @@ import {
   useAgentCommands,
   useAgents,
 } from "../store";
+import { openTaskChanges } from "./ChangesTab";
+import { setChangesOptions } from "../changesOptions";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -520,6 +522,7 @@ export function UserMessage({
           )}
         </div>
       )}
+      {entry.doneMs != null && entry.turnSummary != null && <TurnDiff task={task} summary={entry.turnSummary} />}
     </div>
   );
 }
@@ -536,6 +539,30 @@ function mentionFilesOf(text: string, cwd: string): FileRef[] {
     out.push({ path: resolveTyped(cwd, mention.rel), rel: mention.rel });
   }
   return out;
+}
+
+/**
+ * What the finished turn changed, as a quiet line under the message: click opens the task's
+ * Changes tab on the last turn. Only the task's last turn has a live scope, so the line stays
+ * for it alone; the counts stay readable on older turns.
+ */
+function TurnDiff({ task, summary }: { task: RowTask; summary: AgentTurnSummary }) {
+  const tx = useTx();
+  return (
+    <button
+      type="button"
+      className={styles.turnDiff}
+      aria-label={tx("Open the changes of the last turn")}
+      onClick={() => {
+        setChangesOptions({ scope: "turn" });
+        openTaskChanges(task.id);
+      }}
+    >
+      {summary.files === 1 ? tx`${summary.files} file changed` : tx`${summary.files} files changed`}
+      <span className={styles.added}>+{summary.added}</span>
+      <span className={styles.removed}>−{summary.removed}</span>
+    </button>
+  );
 }
 
 /** An earlier message edited in place using the full Composer: sending runs the conversation again from it. */
