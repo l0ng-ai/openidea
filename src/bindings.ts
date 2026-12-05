@@ -19405,6 +19405,10 @@ export type WebServerSettings = {
 	 *  Bearer header). Empty means the login form is the only way in.
 	 */
 	token?: string,
+	/**  Listen port used when neither `--port`/`OPENIDEA_PORT` nor a CLI flag is given. */
+	port?: number | null,
+	/**  Bind address used when neither `--host`/`OPENIDEA_HOST` nor a CLI flag is given. */
+	host?: string | null,
 };
 
 export type WebsocketReady = {

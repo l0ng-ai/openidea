@@ -12842,5 +12842,9 @@
   "Sign-in password for the web IDE. Default: user": "Web IDE 的登录密码。默认：user",
   "Sign-in username for the web IDE. Default: user": "Web IDE 的登录用户名。默认：user",
   "Access token": "访问令牌",
-  "Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.": "可选的固定令牌，也可用于认证（?token= 链接和 Bearer 头）。留空表示只能通过登录表单进入。"
+  "Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.": "可选的固定令牌，也可用于认证（?token= 链接和 Bearer 头）。留空表示只能通过登录表单进入。",
+  "Listener": "监听",
+  "Enter a port between 1 and 65535.": "请输入 1 到 65535 之间的端口。",
+  "Used when --port and OPENIDEA_PORT are absent.": "在未指定 --port 和 OPENIDEA_PORT 时使用。",
+  "Used when --host and OPENIDEA_HOST are absent.": "在未指定 --host 和 OPENIDEA_HOST 时使用。"
 }
