@@ -28,7 +28,8 @@ beforeEach(async () => {
         id: "vcs.showDiff",
         title: "Show Diff",
         when: "vcsAvailable",
-        keyWhen: "!editorTextFocus && !diffEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
+        keyWhen:
+          "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
         run: showDiff,
       },
       {

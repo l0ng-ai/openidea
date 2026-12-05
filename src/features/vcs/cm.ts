@@ -33,9 +33,9 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { getChunks, getOriginalDoc, mergeViewSiblings, type Chunk } from "@codemirror/merge";
-import { defaultKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
@@ -46,6 +46,7 @@ import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import { caretExtension, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
+import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
@@ -411,9 +412,7 @@ export const viewerTheme = EditorView.theme(
       fontFamily: "var(--openidea-editor-font, var(--font-mono))",
       fontWeight: "var(--fw-code, 400)",
       lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-      fontVariantLigatures: "none",
     },
-    "&.cm-openidea-ligatures .cm-scroller": { fontVariantLigatures: "normal" },
     ".cm-content": {
       padding: "0 0 4px",
       caretColor: "var(--caret, var(--fg-strong))",
@@ -650,19 +649,23 @@ const lineNumbersAfter: Extension = gutter({
  * Base extensions for a read-only (or editable) viewer pane. `findBar`: the
  * viewer shows the editor's find bar (FindPanel) instead of CodeMirror's panel.
  * `lineNumbers: "after"` puts them on the right, for the left pane of a side-by-side diff.
+ * `path`: the file shown, whose tab size the pane draws tabs with.
  */
 export function viewerBase(opts: {
   readOnly: boolean;
   lineNumbers?: boolean | "after";
   findBar?: boolean;
+  path?: string;
 }): Extension[] {
   return [
     opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
     viewerEditorLook(),
+    opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     highlightActiveLine(),
     opts.findBar
-      ? [findExtension(), keymap.of(defaultKeymap)]
-      : [search({ top: true }), keymap.of([...searchKeymap, ...defaultKeymap])],
+      ? [findExtension(), keymap.of(editorBaseKeymap)]
+      : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
+    embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
     viewerTheme,
     changedLines,

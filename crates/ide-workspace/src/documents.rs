@@ -1253,7 +1253,8 @@ impl Documents {
         })
     }
 
-    /// Copies the current buffer without changing the source; an existing target is never overwritten.
+    /// Copies the document without changing the source: an unmodified one as its file's bytes, as a
+    /// closed file is copied, one with unsaved changes as its buffer. An existing target is never overwritten.
     pub fn copy_as(&self, doc: DocId, target: &Path) -> IdeResult<bool> {
         // Keep the operation lock across the target check and write so opening cannot race the copy.
         let _operation = self.operations.lock();
@@ -1281,7 +1282,13 @@ impl Documents {
         }
         // Claims the name, so whatever exists there is refused; `write_to` would replace it.
         ide_vfs::create_file(&target)?;
-        Self::write_to(&st, &target).inspect_err(|_| {
+        // Re-encoding a clean buffer would unify mixed line endings and empty a binary file opened as text.
+        let copied = if st.dirty || st.disk_conflict || !st.path.is_file() {
+            Self::write_to(&st, &target).map(|_| ())
+        } else {
+            std::fs::copy(&st.path, &target).map(|_| ()).map_err(IdeError::from)
+        };
+        copied.inspect_err(|_| {
             let _ = std::fs::remove_file(&target);
         })?;
         Ok(true)
@@ -1459,15 +1466,13 @@ impl Documents {
                 }
                 let defaults = self.file_defaults();
                 let enabled = defaults.native_to_ascii_for(&st.path);
+                let before = Self::encoding_state(st);
                 let loaded = Self::load_as(&st.path, encoding, enabled)?;
                 st.native_to_ascii = enabled;
                 st.encoding = loaded.encoding.clone();
                 st.encoding_chosen = true;
                 st.has_bom = loaded.has_bom;
-                self.replace_locked(doc, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms, loaded.source_bytes);
-                // Reloading is not an edit: the buffer matches the file again.
-                self.set_dirty(doc, st, false);
+                self.take_disk_text(doc, st, &loaded, before)?;
                 return Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom });
             }
             if st.read_only {
@@ -1530,6 +1535,44 @@ impl Documents {
         }
     }
 
+    /// Another program can make the file read-only or writable without touching its text or
+    /// stamp (`chmod`, a VCS sync). Binary, too large and archive documents stay read-only.
+    fn follow_read_only(&self, doc: DocId, st: &mut DocState, meta: &std::fs::Metadata) {
+        let read_only = !st.observed || meta.permissions().readonly();
+        if read_only != st.read_only {
+            st.read_only = read_only;
+            self.sink.emit(IdeEvent::DocReadOnly { doc, read_only });
+        }
+    }
+
+    /// The buffer takes its file's text, just read from disk again, with the line separator found
+    /// in it (`.editorconfig`'s when it sets one) and the file's read-only state. `before`: what
+    /// the editor shows, for `announce_encoding`.
+    fn take_disk_text(
+        &self,
+        doc: DocId,
+        st: &mut DocState,
+        loaded: &ide_vfs::LoadedText,
+        before: (String, bool, LineEnding),
+    ) -> IdeResult<()> {
+        let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
+        // Text without a line break has no separator to find: the buffer keeps its own, which for
+        // an empty file came from the settings.
+        let found = loaded.text.contains(['\n', '\r']).then(|| LineEnding::detect(&loaded.text));
+        if let Some(le) = ec_eol.or(found) {
+            st.doc.set_line_ending(le);
+        }
+        self.replace_locked(doc, st, &loaded.text)?;
+        st.synced(loaded.mtime_ms, loaded.source_bytes);
+        // Reloading is not an edit: the buffer matches the file again.
+        self.set_dirty(doc, st, false);
+        self.announce_encoding(doc, st, before);
+        if let Ok(meta) = std::fs::metadata(&st.path) {
+            self.follow_read_only(doc, st, &meta);
+        }
+        Ok(())
+    }
+
     /// Load Changes from Disk: drops the buffer's unsaved changes and reads its file again in
     /// the buffer's encoding, after the file changed on disk (`IdeEvent::DocDiskConflict`).
     pub fn discard_and_reload(&self, doc: DocId) -> IdeResult<()> {
@@ -1541,11 +1584,7 @@ impl Documents {
             let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
-            self.replace_locked(doc, st, &loaded.text)?;
-            st.synced(loaded.mtime_ms, loaded.source_bytes);
-            self.set_dirty(doc, st, false);
-            self.announce_encoding(doc, st, before);
-            Ok(())
+            self.take_disk_text(doc, st, &loaded, before)
         })
     }
 
@@ -1694,6 +1733,8 @@ impl Documents {
                     return Ok(());
                 }
                 let Ok(meta) = std::fs::metadata(&st.path) else { return Ok(()) };
+                // Before the stamp checks below: a permission change alone does not move it.
+                self.follow_read_only(id, st, &meta);
                 let mtime = ide_vfs::mtime_ms(&meta);
                 let unchanged = mtime == st.disk_mtime && meta.len() == st.disk_len;
                 // Blind scans trust the stamp. OS events are authoritative, but they also
@@ -1747,14 +1788,9 @@ impl Documents {
                     return Ok(());
                 }
                 let before = Self::encoding_state(st);
-                st.encoding = loaded.encoding;
+                st.encoding = loaded.encoding.clone();
                 st.has_bom = loaded.has_bom;
-                let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
-                st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
-                self.replace_locked(id, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms, loaded.source_bytes);
-                self.announce_encoding(id, st, before);
-                Ok(())
+                self.take_disk_text(id, st, &loaded, before)
             });
             if let Err(e) = result {
                 tracing::warn!("reload {}: {e}", path.display());

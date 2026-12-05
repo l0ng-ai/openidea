@@ -32,6 +32,7 @@ import {
 } from "@/platform/projectRoots";
 import {
   Button,
+  CHANGES_DRAG,
   Checkbox,
   EmptyState,
   Icon,
@@ -162,8 +163,6 @@ import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import styles from "./CommitView.module.css";
 
-/** MIME type of files dragged onto a change list (absolute paths, newline-separated). */
-const CHANGES_MIME = "application/x-openidea-changes";
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
 /** Shown text of a node: group names are translated, except the names of user change lists. */
@@ -1338,14 +1337,14 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             // changelist takes dropped files into it. Dragging a change-list
             // header moves all its files, and dragging the Unversioned Files
             // header adds all of them to Git and into the list, as in PyCharm's
-            // Commit view.
+            // Commit view. Dropped on an agent composer, the files are `@` references.
             const list = n.changelist;
             const dnd = {
               ...(list !== undefined && {
                 ref: (el: HTMLSpanElement | null) =>
                   el
                     ? registerDropTarget(el, {
-                        accepts: (type) => type === CHANGES_MIME,
+                        accepts: (type) => type === CHANGES_DRAG,
                         over: () => setDropTarget(list),
                         leave: () => setDropTarget(null),
                         drop: (data) => {
@@ -1364,7 +1363,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                         ? filesOf(selectedNodes().filter((node) => node.group !== "ignored")).map((f) => f.path)
                         : n.files.map((f) => f.path);
                     startPointerDrag(e, e.currentTarget, {
-                      type: CHANGES_MIME,
+                      type: CHANGES_DRAG,
                       payload: paths.map(stripSlash).join("\n"),
                     });
                   },
