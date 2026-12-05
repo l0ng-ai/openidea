@@ -300,6 +300,7 @@ pub(super) fn gradle_step(
         &["--console=plain", "--no-configuration-cache"],
         &subdir(root, &g.dir),
     );
+    step.args.extend(crate::gradle::no_isolated_projects(&step.cwd, &g.env));
     step.args.extend(["--init-script".to_owned(), init.to_string_lossy().into_owned()]);
     step.args.push(format!("-Popenidea.build.output={}", output_root.display()));
     if let Some(file) = model_file {
