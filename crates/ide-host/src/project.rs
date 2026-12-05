@@ -1003,6 +1003,16 @@ impl Host {
         for (key, text, dirty) in &carried {
             let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
         }
+        // A module's sources use the encoding of its POM. Reading the build model can take a while in a
+        // large reactor, so it doesn't hold up the window: files it restores before then are decoded again.
+        if project.is_trusted() {
+            let (project, config) = (project.clone(), self.config_dir.clone());
+            self.runtime.spawn_blocking(move || {
+                if let Err(e) = crate::ops::build::load_source_encodings(&project, &config) {
+                    tracing::warn!("build model of {}: {e}", project.root.display());
+                }
+            });
+        }
         project.lsp.prewarm_java_configuration();
         if let Some(bridge) = &project.kotlin_bridge {
             bridge.start(&self.runtime);
