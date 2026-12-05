@@ -9702,7 +9702,7 @@
   "Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.": "自動選擇時，Vue 2 專案使用 3.0.x，Vue 3 專案使用最新版本。",
   "Enter latest, 3.0.x, or an exact Vue Language Server version.": "請輸入 latest、3.0.x 或 Vue 語言伺服器的確切版本。",
   "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].": "Ruff 會讀取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。選擇 Ruff 後，它會先於語言伺服器格式化 Python，即使所在的 pyproject.toml 含有 [tool.black]。",
-  "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff.": "此處選擇了 Ruff，Black 頁也選擇了 Black。兩者都選擇時由 Black 格式化 Python；要將本頁的格式化改用 Ruff，請把此處的格式化工具改回自動。",
+  "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic to format with Ruff.": "此處選擇了 Ruff，Black 頁也選擇了 Black。兩者都選擇時由 Black 格式化 Python；要改用 Ruff 格式化，請把 Black 頁的格式化工具改回自動。",
   "Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.": "此處選擇了 Black，Ruff 頁也選擇了 Ruff。兩者都選擇時由 Black 格式化 Python。",
   "Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.": "在含 [tool.black] 的 pyproject.toml 所在目錄及其子目錄中，Black 取代 Ruff 格式化 Python。選擇 Black 後，沒有 [tool.black] 時也由它格式化，並優先於已選擇的 Ruff。",
   "CSharpier formatting failed": "CSharpier 格式化失敗",
