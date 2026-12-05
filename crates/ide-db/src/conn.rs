@@ -1433,6 +1433,46 @@ impl Pool {
         r
     }
 
+    /// Runs one statement in a driver-enforced read-only session: a write (including one in a
+    /// `WITH` clause) fails in the database, whatever the statement text looks like. Drivers
+    /// without such a session are refused rather than guarded by a keyword check.
+    pub async fn execute_read_only(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        if self.transaction_read_only() {
+            // The pool runs every statement in a verified `BEGIN READ ONLY` transaction.
+            return self.execute_from(sql, 0, max_rows, cancel).await;
+        }
+        let driver = self.driver();
+        if !matches!(self, Pool::Sqlite(_) | Pool::Postgres(_) | Pool::Mysql(_) | Pool::Oracle(_)) {
+            return Err(read_only_unsupported(driver));
+        }
+        // A dedicated connection keeps the transaction or PRAGMA off every pooled connection.
+        let mut conn = Held::acquire_own(self).await?;
+        if let Err(e) = open_read_only_session(&mut conn, driver).await {
+            conn.discard().await;
+            return Err(e);
+        }
+        let result = match conn.execute_from(self, sql, 0, max_rows, cancel).await {
+            Ok(result) => result,
+            Err(e) => {
+                // A failed or cancelled statement must not return an open transaction or query_only.
+                conn.discard().await;
+                return Err(e);
+            }
+        };
+        match close_read_only_session(&mut conn, driver).await {
+            Ok(()) => Ok(result),
+            Err(e) => {
+                conn.discard().await;
+                Err(e)
+            }
+        }
+    }
+
     /// Runs `statements` in one transaction; each must change `expect_one`
     /// row when flagged (table editor submits).
     pub async fn transaction(&self, statements: &[(String, bool)]) -> IdeResult<u64> {
@@ -1527,6 +1567,64 @@ impl Pool {
                 result
             }
         }
+    }
+}
+
+fn driver_name(driver: DbDriver) -> &'static str {
+    match driver {
+        DbDriver::Sqlite => "SQLite",
+        DbDriver::Postgres => "PostgreSQL",
+        DbDriver::Mysql => "MySQL",
+        DbDriver::SqlServer => "SQL Server",
+        DbDriver::Clickhouse => "ClickHouse",
+        DbDriver::Oracle => "Oracle",
+        DbDriver::Snowflake => "Snowflake",
+        DbDriver::Jdbc => "JDBC",
+    }
+}
+
+fn read_only_unsupported(driver: DbDriver) -> IdeError {
+    IdeError::invalid(format!(
+        "{} has no read-only session: OpenIDEA refuses to run statements on it without one",
+        driver_name(driver)
+    ))
+}
+
+/// Opens the driver's read-only session, then checks that the server took it.
+async fn open_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<()> {
+    match driver {
+        DbDriver::Sqlite => {
+            conn.command("PRAGMA query_only = ON").await?;
+            if read_only_setting(conn, "PRAGMA query_only").await?.as_deref() != Some("1") {
+                return Err(IdeError::invalid("SQLite did not enter a read-only session: PRAGMA query_only is not 1"));
+            }
+        }
+        DbDriver::Postgres => {
+            conn.command("BEGIN READ ONLY").await?;
+            if read_only_setting(conn, "SHOW transaction_read_only").await?.as_deref() != Some("on") {
+                return Err(IdeError::invalid(
+                    "PostgreSQL did not enter a read-only transaction: transaction_read_only is not on",
+                ));
+            }
+        }
+        DbDriver::Mysql => conn.command("START TRANSACTION READ ONLY").await?,
+        DbDriver::Oracle => conn.command("SET TRANSACTION READ ONLY").await?,
+        _ => return Err(read_only_unsupported(driver)),
+    }
+    Ok(())
+}
+
+async fn read_only_setting(conn: &mut Held, sql: &str) -> IdeResult<Option<String>> {
+    let (_, rows, _, _, _) = conn.fetch_rows(sql, 1).await?;
+    Ok(rows.into_iter().next().and_then(|row| row.into_iter().next().flatten()))
+}
+
+/// Ends the read-only session a successful statement ran in.
+async fn close_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<()> {
+    match driver {
+        DbDriver::Sqlite => conn.command("PRAGMA query_only = OFF").await,
+        DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle => conn.command("ROLLBACK").await,
+        _ => Ok(()),
     }
 }
 
@@ -2283,5 +2381,38 @@ mod tests {
         assert_eq!(bytes_text(name, Cells::Display), "oi_数据");
         assert_eq!(bytes_text(vec![0xCA, 0xFE], Cells::Display), "0xCAFE");
         assert_eq!(bytes_text(vec![b'a', 0xFF], Cells::Text), "a\u{FFFD}");
+    }
+
+    #[tokio::test]
+    async fn read_only_execution_refuses_writes_and_leaves_the_pool_usable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("read-only.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        pool.execute("CREATE TABLE t (x INTEGER)", 1, &cancel).await.unwrap();
+
+        let result = pool.execute_read_only("SELECT 1", 1, &cancel).await.unwrap();
+        assert_eq!(result.rows, vec![vec![Some("1".into())]]);
+
+        let refused = pool.execute_read_only("INSERT INTO t VALUES (1)", 10, &cancel).await.unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::InvalidInput);
+        assert!(refused.message.to_lowercase().contains("readonly"), "{}", refused.message);
+
+        // The guarded statement changed nothing, and the PRAGMA did not stay on the pool.
+        pool.execute("INSERT INTO t VALUES (2)", 1, &cancel).await.unwrap();
+        let rows = pool.execute("SELECT x FROM t", 10, &cancel).await.unwrap().rows;
+        assert_eq!(rows, vec![vec![Some("2".into())]]);
+    }
+
+    #[test]
+    fn drivers_without_a_read_only_session_are_refused() {
+        for driver in [DbDriver::SqlServer, DbDriver::Clickhouse, DbDriver::Snowflake, DbDriver::Jdbc] {
+            let error = read_only_unsupported(driver);
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+            assert!(error.message.contains(driver_name(driver)), "{}", error.message);
+            assert!(error.message.contains("no read-only session"), "{}", error.message);
+        }
     }
 }
