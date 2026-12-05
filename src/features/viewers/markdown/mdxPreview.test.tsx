@@ -7,7 +7,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { commands, emitLocalIdeEvent, type ProjectInfo, type Settings, type TrustStatus } from "@/platform/ipc";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrlModule from "@/platform/openUrl";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { MDX_FRAME_CSP, MDX_FRAME_HOST_PATH, SANDBOX_FRAME_TAG } from "@/platform/sandboxFrame";
 import { FRAME_CSP } from "@/features/plugins/views/frame";
@@ -627,6 +629,54 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
         mime: null,
       });
     });
+
+    // 4b. Forwarded navigation shortcuts over the MessagePort invoke allowed actions (Back/Forward).
+    const prevOs = usePlatform.getState().os;
+    const prevKeymap = useKeymap.getState();
+    const backSpy = vi.fn();
+    const forwardSpy = vi.fn();
+    usePlatform.setState({ os: "macos" });
+    useKeymap.setState({ preset: "intellij-macos", overrides: {}, extensions: {} });
+    const offBack = registerAction({ id: "navigate.back", title: "Back", category: "Navigate", run: backSpy });
+    const offForward = registerAction({
+      id: "navigate.forward",
+      title: "Forward",
+      category: "Navigate",
+      run: forwardSpy,
+    });
+    const offDispatcher = installKeyboardDispatcher(window);
+    try {
+      guestPort.postMessage({
+        tag: MDX_FRAME_TAG,
+        op: "keydown",
+        key: "ArrowLeft",
+        code: "ArrowLeft",
+        metaKey: true,
+        altKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      });
+      guestPort.postMessage({
+        tag: MDX_FRAME_TAG,
+        op: "keydown",
+        key: "ArrowRight",
+        code: "ArrowRight",
+        metaKey: true,
+        altKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      });
+      await waitFor(() => {
+        expect(backSpy).toHaveBeenCalledTimes(1);
+        expect(forwardSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      offDispatcher();
+      offBack();
+      offForward();
+      usePlatform.setState({ os: prevOs });
+      useKeymap.setState(prevKeymap);
+    }
 
     // 5. Reloading the host frame closes the previous MessagePort and rotates the bootstrap nonce.
     windowPosted.length = 0;
