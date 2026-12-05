@@ -58,6 +58,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
+	/**  Checks out (or creates and checks out) a Git branch in an idle task's working directory. */
+	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
 	/**  Installs the exact version offered if the selected installation still matches. */
@@ -5189,6 +5191,8 @@ export type AgentTask_Deserialize = {
 	recoveryWindowMins?: number | null,
 	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
 	automation?: AgentTaskAutomation_Deserialize | null,
+	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
+	promptSuggestions?: string[],
 };
 
 export type AgentTask_Serialize = {
@@ -5254,6 +5258,8 @@ export type AgentTask_Serialize = {
 	recoveryWindowMins?: number | null,
 	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
 	automation?: AgentTaskAutomation_Serialize | null,
+	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
+	promptSuggestions?: string[],
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -13837,6 +13843,8 @@ export type NewAgentTask_Deserialize = {
 	isolation: Isolation,
 	/**  Branch to start the worktree from; the current branch when `None`. */
 	base: string | null,
+	/**  Reuse an existing managed worktree directory instead of creating a new one (`Isolation::Worktree` only). */
+	worktreePath?: IpcPath | null,
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`). */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode). */
@@ -13865,6 +13873,8 @@ export type NewAgentTask_Serialize = {
 	isolation: Isolation,
 	/**  Branch to start the worktree from; the current branch when `None`. */
 	base: string | null,
+	/**  Reuse an existing managed worktree directory instead of creating a new one (`Isolation::Worktree` only). */
+	worktreePath?: IpcPath | null,
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`). */
 	mcpOverrides: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode). */

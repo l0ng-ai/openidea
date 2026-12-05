@@ -6684,6 +6684,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::from([("slack".into(), false)]),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -6747,6 +6748,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
@@ -6797,6 +6799,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
@@ -6825,6 +6828,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
                 config: Vec::new(),
                 isolation: Isolation::Local,
                 base: None,
+                worktree_path: None,
                 mcp_overrides: BTreeMap::new(),
                 skill_overrides: BTreeMap::new(),
                 memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
@@ -6871,6 +6875,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::from([
@@ -7020,6 +7025,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             config: vec![AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() }],
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -7048,6 +7054,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             config: vec![],
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -7772,4 +7779,163 @@ async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
     // The single-threaded runtime has not started the spawned turn yet.
     assert_eq!(mgr.task_snapshot(&task.id).unwrap().status, AgentStatus::Starting);
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_worktree_delete_preserves_checkout_across_subdirs() {
+    let repo = Checkout::new(Eol::Lf);
+    std::fs::create_dir_all(repo.dir.join("packages").join("app")).unwrap();
+    repo.write("packages/app/a.txt", "hello\n");
+    repo.commit("init");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let root_task = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Reuse the same worktree for a task rooted in a subdirectory of the repository.
+    let sub_task = mgr
+        .create(NewAgentTask {
+            project_root: Some(IpcPath(repo.dir.join("packages").join("app"))),
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            worktree_path: Some(root_task.cwd.clone()),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_ne!(root_task.cwd.0, sub_task.cwd.0);
+    assert!(sub_task.cwd.0.starts_with(&root_task.cwd.0));
+
+    // Deleting the root task with `remove_worktree = true` MUST keep the shared worktree intact.
+    mgr.delete(&root_task.id, true).await.unwrap();
+    assert!(sub_task.cwd.0.exists(), "shared worktree was deleted while subdir sibling still exists");
+
+    // Deleting the final surviving task removes the worktree.
+    mgr.delete(&sub_task.id, true).await.unwrap();
+    assert!(!root_task.cwd.0.exists(), "worktree should be removed once no tasks share it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checkout_branch_guards_archived_untrusted_busy_siblings_and_updates_base_commit() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    // Create a diverged branch with its own commit.
+    repo.git(&["checkout", "-q", "-b", "feat/diverged"]);
+    repo.write("diverged.txt", "from diverged\n");
+    repo.commit("diverged commit");
+    let diverged_head = worktree::head_of(&repo.dir).unwrap().1;
+    repo.git(&["checkout", "-q", "main"]);
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let wt_a = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let wt_b = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            worktree_path: Some(wt_a.cwd.clone()),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let original_base_commit = wt_a.base_commit.clone();
+
+    // 1. Busy sibling blocks checkout on the shared worktree.
+    mgr.task(&wt_b.id).unwrap().state.lock().busy = true;
+    let err = mgr.checkout_branch(&wt_a.id, "feat/diverged", false).await.unwrap_err();
+    assert!(err.to_string().contains("running"), "unexpected error: {err}");
+    mgr.task(&wt_b.id).unwrap().state.lock().busy = false;
+
+    // 2. Creating a new branch (`create == true`) updates `branch` on both siblings while preserving `base_commit`.
+    let out = mgr.checkout_branch(&wt_a.id, "feat/new-from-wt", true).await.unwrap();
+    assert_eq!(out, ide_vcs::CheckoutOutcome::Done);
+    let snap_a = mgr.task_snapshot(&wt_a.id).unwrap();
+    let snap_b = mgr.task_snapshot(&wt_b.id).unwrap();
+    assert_eq!(snap_a.branch.as_deref(), Some("feat/new-from-wt"));
+    assert_eq!(snap_b.branch.as_deref(), Some("feat/new-from-wt"));
+    assert_eq!(snap_a.base_commit, original_base_commit);
+    assert_eq!(snap_b.base_commit, original_base_commit);
+
+    // 3. Switching to an existing diverged branch (`create == false`) updates `branch`, `base`,
+    //    and `base_commit` on both siblings so unrelated commits don't pollute Changes.
+    let out = mgr.checkout_branch(&wt_a.id, "feat/diverged", false).await.unwrap();
+    assert_eq!(out, ide_vcs::CheckoutOutcome::Done);
+    let snap_a = mgr.task_snapshot(&wt_a.id).unwrap();
+    let snap_b = mgr.task_snapshot(&wt_b.id).unwrap();
+    assert_eq!(snap_a.branch.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_b.branch.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_a.base.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_a.base_commit.as_deref(), Some(diverged_head.as_str()));
+    assert_eq!(snap_b.base_commit.as_deref(), Some(diverged_head.as_str()));
+    let grouped = mgr.grouped_changes(&wt_a.id).await.unwrap();
+    assert!(grouped.commits.is_empty(), "unrelated commits on switched branch leaked into Changes");
+    assert!(grouped.uncommitted.is_empty());
+
+    // 4. Archived task rejects branch checkout.
+    mgr.archive(&wt_a.id).unwrap();
+    let err = mgr.checkout_branch(&wt_a.id, "feat/new-from-wt", false).await.unwrap_err();
+    assert!(err.to_string().contains("archived"), "unexpected error: {err}");
+
+    // 5. Untrusted local repo rejects `checkout_branch`.
+    let local_task = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    mgr.set_repo_trust_hook(Arc::new(|_| false));
+    let err = mgr.checkout_branch(&local_task.id, "feat/diverged", false).await.unwrap_err();
+    assert!(err.to_string().contains("not trusted"), "unexpected error: {err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_clears_prompt_suggestions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    {
+        let handle = mgr.task(&task.id).unwrap();
+        *handle.state.lock().task.prompt_suggestions = vec!["Follow up".into()];
+    }
+    assert_eq!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.as_slice(), ["Follow up"]);
+
+    mgr.rollback(&task.id, 0, false).await.unwrap();
+    assert!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.is_empty());
 }
