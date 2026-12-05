@@ -286,7 +286,7 @@ impl Smoke {
         let (_, target) = self.locate(to).await;
         let want = self.path(to.file);
         self.retry("go to definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if locs.iter().any(|l| *l.path == *want && l.range.start.line == target.line) => Ok(()),
                 _ => Err(found),

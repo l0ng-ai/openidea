@@ -289,7 +289,7 @@ function docPopupFocused(): boolean {
 function definitionOf(doc: number, pos: Pos): () => Promise<Location | null> {
   let found: Promise<Location | null> | null = null;
   return () =>
-    (found ??= lspRequest(() => commands.lspGoto(doc, pos, "definition")).then(
+    (found ??= lspRequest(() => commands.lspGoto(doc, pos, "definition", null)).then(
       (locs) => locs[0] ?? null,
       () => null,
     ));
@@ -425,7 +425,7 @@ export async function quickDefinition(view: EditorView, kind: "definition" | "ty
   const stale = () => !view.dom.isConnected || view.state.doc !== source || docOf(view) !== doc;
   if (kind === "definition" && showPhpConstructDocumentation(view, pos)) return;
   try {
-    const found = await requestNavigation(view, pos, kind);
+    const found = await requestNavigation(view, pos, kind, true);
     if (stale()) return;
     const seen = new Set<string>();
     const locations = found.filter((l) => {

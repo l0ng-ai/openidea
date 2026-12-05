@@ -19,18 +19,27 @@ pub type Lookup<'a> = Box<dyn Fn(&Path) -> Option<Arc<DocText>> + Send + Sync + 
 /// the identity; otherwise line text comes from open documents or disk.
 type MapLocation<'a> = Box<dyn Fn(Location) -> Option<Location> + Send + Sync + 'a>;
 type MapEdit<'a> = Box<dyn Fn(&mut WorkspaceEdit) + Send + Sync + 'a>;
+type MapVersion<'a> = Box<dyn Fn(&Path, i32) -> i32 + Send + Sync + 'a>;
 
 pub struct Conv<'a> {
     pub enc: Encoding,
     map_location: Option<MapLocation<'a>>,
     map_edit: Option<MapEdit<'a>>,
+    map_version: Option<MapVersion<'a>>,
     lookup: Lookup<'a>,
     cache: Mutex<HashMap<PathBuf, Option<Arc<DocText>>>>,
 }
 
 impl<'a> Conv<'a> {
     pub fn new(enc: Encoding, lookup: impl Fn(&Path) -> Option<Arc<DocText>> + Send + Sync + 'a) -> Self {
-        Self { enc, lookup: Box::new(lookup), cache: Mutex::new(HashMap::new()), map_location: None, map_edit: None }
+        Self {
+            enc,
+            lookup: Box::new(lookup),
+            cache: Mutex::new(HashMap::new()),
+            map_location: None,
+            map_edit: None,
+            map_version: None,
+        }
     }
 
     pub fn with_injections(
@@ -40,6 +49,13 @@ impl<'a> Conv<'a> {
     ) -> Self {
         self.map_location = Some(Box::new(location));
         self.map_edit = Some(Box::new(edit));
+        self
+    }
+
+    /// Maps a version the servers hold for `path` to the editor's own, since a
+    /// revision swap moves the servers' counter away from the editor's.
+    pub fn with_versions(mut self, version: impl Fn(&Path, i32) -> i32 + Send + Sync + 'a) -> Self {
+        self.map_version = Some(Box::new(version));
         self
     }
 
@@ -661,7 +677,11 @@ pub fn workspace_edit(conv: &Conv, e: lsp::WorkspaceEdit) -> WorkspaceEdit {
             })
             .map(|e| conv.text_edit(&path, e))
             .collect();
-        files.push(FileEdit::Edit { path: path.into(), edits, version: e.text_document.version });
+        let version = e.text_document.version.map(|v| match &conv.map_version {
+            Some(map) => map(&path, v),
+            None => v,
+        });
+        files.push(FileEdit::Edit { path: path.into(), edits, version });
     };
     if let Some(changes) = e.document_changes {
         match changes {
@@ -1548,6 +1568,21 @@ mod tests {
         merge_workspace_edit(&mut edit, workspace_edit(&conv, incoming(Some(8))));
         assert_eq!(edit.files.len(), 2, "inconsistent version guards must not be discarded");
         assert!(matches!(edit.files[1], FileEdit::Edit { version: Some(8), .. }));
+    }
+
+    /// A revision swap moves the servers' counter away from the editor's: their
+    /// guards still name the editor's version, which is what applying checks.
+    #[test]
+    fn workspace_edits_map_swapped_versions_back_to_the_editor() {
+        let conv = Conv::utf16().with_versions(|_, v| v - 2);
+        let incoming = serde_json::from_value(json!({
+            "documentChanges": [{
+                "textDocument": { "uri": "file:///a.rs", "version": 7 },
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "x" }]
+            }]
+        }))
+        .unwrap();
+        assert!(matches!(workspace_edit(&conv, incoming).files[0], FileEdit::Edit { version: Some(5), .. }));
     }
 
     #[test]
