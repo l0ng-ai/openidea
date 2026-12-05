@@ -499,7 +499,8 @@ function replaceFinished(name: string, configId?: string, defer = false): Replac
  * An attach to `process` this soon after a session on it ended may be to such a JVM.
  */
 const RELISTEN_MS = 3000;
-const JDWP_ADAPTERS = new Set(["java-debug", "kotlin-debug-adapter"]);
+/** The JVM debuggers, whose test workers reconnect to the same run (`DebugToolWindow`'s `JVM_ADAPTERS`). */
+const JDWP_ADAPTERS = new Set(["java-debug", "kotlin-debug-adapter", "kotlin-lsp"]);
 export function justDetached(process: RunId | null | undefined, adapter?: string): boolean {
   if (process == null) return false;
   if (adapter && !JDWP_ADAPTERS.has(adapter)) return false;

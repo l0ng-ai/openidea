@@ -10,6 +10,7 @@
  * The TRX test tree and console output stay in the Run tab, as for Java and Xcode debug runs.
  */
 import { executeAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
 import { call, commands, type AttachableProcess, type RunConfig } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { buildTask } from "./buildTask";
@@ -138,7 +139,7 @@ async function prepareDotnetTestDebug(config: RunConfig): Promise<RunConfig | nu
   if (!isDotnetProjectFile(project)) {
     notifyError(
       config.name,
-      new Error("Debugging Microsoft.Testing.Platform tests requires a single .csproj, .fsproj or .vbproj."),
+      new Error(tx("Debugging Microsoft.Testing.Platform tests requires a single .csproj, .fsproj or .vbproj.")),
     );
     return null;
   }
@@ -167,7 +168,7 @@ async function prepareDotnetTestDebug(config: RunConfig): Promise<RunConfig | nu
   }
   const targetPath = resolved.params?.targetPath;
   if (!targetPath) {
-    notifyError(config.name, new Error("Could not resolve the test assembly path."));
+    notifyError(config.name, new Error(tx("Could not resolve the test assembly path.")));
     return null;
   }
   const params: Record<string, string> = { ...prepared.params, ...resolved.params, runner: "mtp" };
