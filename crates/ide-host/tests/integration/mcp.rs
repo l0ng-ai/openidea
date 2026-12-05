@@ -3398,6 +3398,33 @@ async fn execute_sql_query_refuses_several_statements_and_writes_before_asking()
     assert_eq!(count.rows, vec![vec![Some("150".into())]]);
 }
 
+/// A statement that passes the `SELECT`/`WITH` allowlist but writes through a CTE is refused by the
+/// driver-enforced read-only session (`PRAGMA query_only`), not by the keyword check. Unlike the
+/// gated PostgreSQL test, this runs everywhere SQLite does.
+#[tokio::test(flavor = "multi_thread")]
+async fn execute_sql_query_refuses_a_cte_write_through_the_read_only_session() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let error = confirmed_error(
+        &h,
+        "execute_sql_query",
+        json!({"connectionId": "db", "sql": "WITH d AS (SELECT 1) DELETE FROM users"}),
+    )
+    .await;
+    assert!(error.to_ascii_lowercase().contains("readonly"), "{error}");
+    let count = h
+        .host
+        .project("main")
+        .unwrap()
+        .db
+        .execute("db", "SELECT count(*) FROM users", 1, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(count.rows, vec![vec![Some("150".into())]], "the session refused the write before it ran");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn execute_sql_query_can_be_denied_without_changing_the_database() {
     let h = Harness::new();

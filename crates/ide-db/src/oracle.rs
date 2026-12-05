@@ -315,8 +315,10 @@ fn open(state: &State) -> Result<OracleHandle, OracleError> {
     Ok(OracleHandle { conn: Some(conn), context })
 }
 
-/// Runs `f` with the connection on the blocking pool. Cancelling drops the
-/// connection instead of returning it (its statement keeps running server-side).
+/// Runs `f` with the connection on the blocking pool. Cancelling stops the wait and drops the
+/// connection instead of returning it, but only when the blocking call ends: the driver has no
+/// break API, so the statement keeps running server-side until it finishes, and closing the
+/// connection then rolls its transaction back.
 async fn with_conn<T>(
     c: &mut OracleConnection,
     cancel: &CancellationToken,

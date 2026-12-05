@@ -1993,9 +1993,11 @@ impl DbManager {
     }
 
     /// Runs `statement` in a driver-enforced read-only session (see [`Pool::execute_read_only`]).
-    /// Not recorded in the query history: it runs outside the console, only after the caller
-    /// confirmed the exact statement. `id` is one data source id; callers that expose this to
-    /// agents must also require one unqualified id and a source that is not plugin-owned.
+    /// Exactly one statement is required: SQL that splits into several is refused at the
+    /// connection layer, so a direct caller cannot smuggle in a second one. Not recorded in the
+    /// query history: it runs outside the console, only after the caller confirmed the exact
+    /// statement. `id` is one data source id; callers that expose this to agents must also require
+    /// one unqualified id and a source that is not plugin-owned.
     pub async fn execute_read_only_query(
         &self,
         id: &str,

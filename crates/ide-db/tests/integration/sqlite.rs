@@ -535,8 +535,9 @@ async fn data_sources_edited_on_disk_close_their_connections() -> IdeResult<()> 
 async fn a_dropped_or_cancelled_read_only_query_leaves_the_pool_writable() -> IdeResult<()> {
     let (_tmp, db) = setup().await;
     let pool = db.pool("s1").await?;
-    // CPU-bound and touches no table, so it holds no file lock while it runs.
-    let slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2000000) \
+    // CPU-bound and touches no table, so it holds no file lock while it runs. Large enough that
+    // it cannot finish within the 50 ms before the abort, even on a fast machine.
+    let slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) \
                 SELECT count(*) FROM c";
     let spawn = |cancel: CancellationToken| {
         let pool = pool.clone();
@@ -558,11 +559,12 @@ async fn a_dropped_or_cancelled_read_only_query_leaves_the_pool_writable() -> Id
     assert_eq!(error.kind, ErrorKind::Cancelled);
 
     // Let either worker finish: a dropped session's connection must close, not return with
-    // query_only still on. Take every idle connection the pool has and read the PRAGMA.
+    // query_only still on. Take every connection the pool has (4 pool + 4 console sessions) and
+    // read the PRAGMA, so a poisoned slot cannot hide in the unchecked rest.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let c = CancellationToken::new();
     let mut held = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..8 {
         let mut conn = ide_db::Held::acquire(&pool).await?;
         let rows = conn.execute(&pool, "PRAGMA query_only", 1, &c).await?.rows;
         assert_eq!(rows, vec![vec![Some("0".into())]], "a pooled connection kept query_only");

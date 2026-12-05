@@ -1004,6 +1004,15 @@ mod tests {
     }
 
     #[test]
+    fn saving_refuses_duplicate_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = DataSource { id: "a".into(), name: "one".into(), ..Default::default() };
+        let duplicate = vec![source.clone(), DataSource { name: "two".into(), ..source }];
+        let error = save(tmp.path(), &duplicate).unwrap_err();
+        assert!(error.message.contains("duplicate data source id 'a'"), "{}", error.message);
+    }
+
+    #[test]
     fn visibility_change_preserves_patterns_unavailable_names_and_other_scopes() {
         let mut introspection = DbIntrospection {
             schemas: vec!["app_*".into(), "unavailable_?".into()],
