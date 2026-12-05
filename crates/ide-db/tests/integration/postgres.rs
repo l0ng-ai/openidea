@@ -234,6 +234,32 @@ async fn postgres_read_only_is_checked_before_and_after_startup_sql() -> IdeResu
     Ok(())
 }
 
+/// A data-changing statement hidden in a CTE is not a query: the read-only session refuses it
+/// in the database, whatever the statement text looks like, and the table keeps its rows.
+#[tokio::test]
+async fn a_write_hidden_in_a_cte_is_refused_by_the_read_only_session() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let table = format!("public.oi_cte_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY, name TEXT)"),
+        format!("INSERT INTO {table} VALUES (1, 'kept')"),
+    ] {
+        db.execute("p", &stmt, 10, &c).await?;
+    }
+    let statement = format!("WITH d AS (DELETE FROM {table} RETURNING *) SELECT * FROM d");
+    let error = db
+        .execute_read_only_query("p", &statement, 10, &c)
+        .await
+        .expect_err("the read-only transaction must refuse a DELETE in a CTE");
+    assert!(error.message.contains("25006"), "{}", error.message);
+    let rows = db.execute("p", &format!("SELECT id, name FROM {table} ORDER BY id"), 10, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into()), Some("kept".into())]]);
+    db.execute("p", &format!("DROP TABLE {table}"), 10, &c).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn active_schema_context_drives_the_executing_connection() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();
