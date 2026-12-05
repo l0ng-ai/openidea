@@ -114,6 +114,8 @@ describe("IDEA keymap parity", () => {
     ["editor.toggleLocalGutterIcons", [], []],
     ["editor.toggleLocalIndentGuides", [], []],
     ["editor.toggleBreadcrumbs", [], []],
+    // PopupHector: Configure Current File Analysis.
+    ["editor.highlightingLevel", ["Meta+Alt+Shift+H"], ["Ctrl+Alt+Shift+H"]],
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
@@ -143,12 +145,16 @@ describe("IDEA keymap parity", () => {
     ["editor.right", [], []],
     ["editor.lineStart", [], []],
     ["editor.lineEnd", [], []],
+    ["editor.textStart", [], []],
+    ["editor.textEnd", [], []],
     ["editor.upWithSelection", [], []],
     ["editor.downWithSelection", [], []],
     ["editor.leftWithSelection", [], []],
     ["editor.rightWithSelection", [], []],
     ["editor.lineStartWithSelection", [], []],
     ["editor.lineEndWithSelection", [], []],
+    ["editor.textStartWithSelection", [], []],
+    ["editor.textEndWithSelection", [], []],
     // EditorForwardParagraph / EditorBackwardParagraph (and with Selection) have no shortcut.
     ["editor.paragraphForward", [], []],
     ["editor.paragraphBackward", [], []],

@@ -1,6 +1,7 @@
 //! Operations delegated to the git CLI (all writes, plus blame and textual diffs).
 
 use crate::TextEncoding;
+use crate::case_rename;
 use crate::cli::{self, run};
 use crate::push_report;
 use crate::repo::{gx, resolve};
@@ -126,6 +127,11 @@ pub(crate) fn blame(
         Some(rev) => check_rev(rev)?,
         None => "HEAD",
     };
+    // A staged rename's history is under the name HEAD has; the lines stay this file's, so their
+    // origin is reported against `rel`.
+    let committed = (revision == "HEAD").then(|| r.committed_path(&rel)).flatten();
+    let history = committed.as_deref().unwrap_or(&rel);
+    let history_path = committed.as_deref().map_or_else(|| path.to_path_buf(), |name| r.abs_path(name));
     let disk = match std::fs::read(r.abs_path(&rel)) {
         Ok(bytes) => bytes,
         Err(_) if current_text.is_some() => Vec::new(),
@@ -133,7 +139,8 @@ pub(crate) fn blame(
     };
     let text = current_text.map(str::to_owned).unwrap_or_else(|| decode(&disk, encoding).into_owned());
     let ignore = ignore_revs_args(r);
-    let mut args = vec!["--literal-pathspecs", "blame", "--porcelain"];
+    let mut args = cli::UTF8_LOG_OUTPUT.to_vec();
+    args.extend(["--literal-pathspecs", "blame", "--porcelain"]);
     if options.ignore_whitespace {
         args.push("-w");
     }
@@ -146,9 +153,17 @@ pub(crate) fn blame(
         args.push("--no-textconv");
     }
     args.extend(ignore.iter().map(String::as_str));
-    let plain_args = [args.as_slice(), &[revision, "--", &rel]].concat();
+    let plain_args = [args.as_slice(), &[revision, "--", history]].concat();
     if encoding.has_ascii_conversion() {
-        return converted_blame(r, path, (&rel, revision), &text, encoding, &plain_args, options.ignore_whitespace);
+        return converted_blame(
+            r,
+            &history_path,
+            (&rel, revision),
+            &text,
+            encoding,
+            &plain_args,
+            options.ignore_whitespace,
+        );
     }
     let contents = match current_text {
         Some(_) if crate::diff::normalize_eol(&text) == crate::diff::normalize_eol(&decode(&disk, encoding)) => disk,
@@ -169,7 +184,7 @@ pub(crate) fn blame(
     let line_count = text.split_inclusive('\n').count();
     let tracked_in_head = {
         let repo = r.gix()?;
-        crate::repo::blob_at(&repo, &rel, revision)?.is_some()
+        crate::repo::blob_at(&repo, history, revision)?.is_some()
     };
     if !tracked_in_head {
         return Ok(uncommitted_lines(line_count));
@@ -185,7 +200,7 @@ pub(crate) fn blame(
         if revision != "HEAD" {
             args.push(revision);
         }
-        args.extend(["--", &rel]);
+        args.extend(["--", history]);
         let out = cli::run_raw(r.root(), &args, Some(&contents))?;
         if out.code == Some(0) {
             (out, true)
@@ -206,7 +221,7 @@ pub(crate) fn blame(
         }
     }
     if !contents_blame {
-        let base = r.file_at(path, Some(revision), encoding)?.unwrap_or_default();
+        let base = r.file_at(&history_path, Some(revision), encoding)?.unwrap_or_default();
         for hunk in blame_hunks(&base, &text, options.ignore_whitespace).into_iter().rev() {
             let start = (hunk.old_start as usize).min(lines.len());
             let end = (start + hunk.old_lines as usize).min(lines.len());
@@ -356,7 +371,7 @@ pub(crate) fn restore_unstaged(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
 }
 
 pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
-    let rel = r.rel_paths(paths)?;
+    let rel = case_rename::with_both_names(r, r.rel_paths(paths)?)?;
     if r.has_head()? {
         run_paths(r, &["restore", "--staged"], &rel)
     } else {
@@ -395,7 +410,7 @@ pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> Ide
         return crate::patch::stage_converted_patch(r, &patch, encoding);
     }
     let bytes = crate::patch::encode_text_patch(r, &patch, encoding)?;
-    run(r.root(), &["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "--recount", "-"], Some(&bytes))
+    run(r.root(), &[&crate::patch::APPLY[..], &["--cached", "--unidiff-zero", "--recount", "-"]].concat(), Some(&bytes))
         .map(|_| ())
 }
 
@@ -474,6 +489,13 @@ pub(crate) fn discard(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
             }
         }
     }
+    // Git leaves a file that has its content alone, so its old name would not come back.
+    for rename in case_rename::unstaged(r, paths)? {
+        let file = r.abs_path(&rename.new);
+        if tracked.contains(&rename.old) && (file.is_file() || file.is_symlink()) {
+            rename.remove_file(r)?;
+        }
+    }
     run_paths(r, &["restore", "--worktree"], &tracked)?;
     // A plain restore leaves a submodule alone. This one checks out the commit the index
     // records there and restores its tracked files, keeping its untracked ones.
@@ -492,6 +514,28 @@ pub(crate) fn discard(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
         }
     }
     Ok(())
+}
+
+/// `message` as `git commit -F` expects it: in `i18n.commitEncoding`, which Git names in the
+/// commit's `encoding` header (UTF-8 when unset or unknown). Text that encoding cannot represent
+/// is refused rather than committed as replacement characters.
+pub(crate) fn commit_message_bytes(r: &Repo, message: &str) -> IdeResult<Vec<u8>> {
+    let label = match r.gix()?.config_snapshot().string("i18n.commitEncoding") {
+        Some(label) => label.to_str_lossy().trim().to_owned(),
+        None => return Ok(message.as_bytes().to_vec()),
+    };
+    let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes())
+        .filter(|encoding| *encoding != encoding_rs::UTF_8 && encoding.output_encoding() == *encoding)
+    else {
+        return Ok(message.as_bytes().to_vec());
+    };
+    let (bytes, _, unmappable) = encoding.encode(message);
+    if unmappable {
+        return Err(IdeError::invalid(format!(
+            "The commit message has characters that {label} (i18n.commitEncoding) cannot represent"
+        )));
+    }
+    Ok(bytes.into_owned())
 }
 
 pub(crate) fn commit_metadata_flags(
@@ -542,6 +586,7 @@ pub(crate) fn commit(
         args.extend(["-F", "-"]);
         return crate::commit_rewrite::amend(r, target, message, &args, options, encoding);
     }
+    let encoded;
     let stdin = if options.amend && message.trim().is_empty() {
         args.push("--no-edit");
         None
@@ -550,7 +595,8 @@ pub(crate) fn commit(
             return Err(IdeError::invalid("commit message is empty"));
         }
         args.extend(["-F", "-"]);
-        Some(message.as_bytes())
+        encoded = commit_message_bytes(r, message)?;
+        Some(encoded.as_slice())
     };
     if selects(options) {
         commit_selected(r, &args, stdin, options, encoding)?;
@@ -634,7 +680,7 @@ pub(crate) fn fill_commit_index(
         let paths: Vec<PathBuf> = paths.iter().map(|p| p.0.clone()).collect();
         r.rel_paths(&paths)
     };
-    let exclude = rel_paths(&options.exclude)?;
+    let exclude = case_rename::with_both_names(r, rel_paths(&options.exclude)?)?;
     if !exclude.is_empty() {
         let args: &[&str] = if r.has_head()? {
             &["--literal-pathspecs", "reset", "-q", "HEAD", "--"]
@@ -866,7 +912,7 @@ pub(crate) fn pending_changes(
     let names = cli::run_env(r.root(), &[&base[..], &["--name-status", "-z"]].concat(), None, env)?;
     let patch = cli::run_env(
         r.root(),
-        &[&base[..], &["--patch", "--src-prefix=a/", "--dst-prefix=b/", "--full-index"]].concat(),
+        &[&base[..], &crate::patch::DIFF_FORMAT, &["--patch", "--full-index"]].concat(),
         None,
         env,
     )?;
@@ -1448,7 +1494,8 @@ pub(crate) fn undo_commit(r: &Repo, commit: &str) -> IdeResult<String> {
             return Err(IdeError::invalid("only the latest commit of the current branch can be undone"));
         }
         let c = repo.find_commit(head).map_err(gx)?;
-        let message = crate::repo::to_string(c.message_raw_sloppy()).trim_end().to_string();
+        let encoding = crate::repo::commit_encoding(&c);
+        let message = crate::repo::commit_text(c.message_raw_sloppy(), encoding).trim_end().to_string();
         (message, c.parent_ids().count(), repo.head_name().map_err(gx)?.is_some())
     };
     match parents {

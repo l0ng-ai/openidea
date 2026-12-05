@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import clsx from "clsx";
 import { create } from "zustand";
 import type { Branch } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, useActions } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
@@ -24,11 +25,13 @@ import {
   T,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { isGitActionArgument, useGitBranchActions } from "@/workbench/gitActions";
 import type { PopupAnchor } from "@/ui/Popup";
 import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
 import { useActiveRepository, useWidgetBranch } from "./activeRepository";
 import {
   buildBranchRows,
+  popupActionLabel,
   preferredBranchRow,
   scopedExpansion,
   withExpanded,
@@ -38,6 +41,7 @@ import {
 import { branchPresentation, extensionPopupActions, useBranchWidgetExtensions } from "./branchWidgetExtensions";
 import { branchMenu, commonBranchMenu, inRepo, tagMenu } from "./branchMenu";
 import { recentBranches, configuredRemoteNames, toggleFavoriteBranch, useFavoriteBranchesOf } from "./branchOps";
+import { gitBranchPopupActions } from "./gitPluginActions";
 import { inProgress, operationTitle, type InProgress } from "./operations";
 import {
   branchRepositoryRoots,
@@ -181,7 +185,7 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
         )}
         {/* Like IDEA's widget: icons only; counts are in the tooltip. */}
         <BranchSync behind={branch.behind} ahead={ahead} unfetched={!!pending} showCounts={false} onSelect={openSync} />
-        {toolbar && <Icon name="chevron-down" size={14} className={styles.chevron} />}
+        {toolbar && <Icon name="chevron-down" size={16} className={styles.widgetChevron} />}
       </BarButton>
     </>
   );
@@ -429,7 +433,23 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
   const multi = roots.length > 1;
   const worktreeFor = useBranchWorktrees();
   const extensions = useBranchWidgetExtensions((s) => s.extensions);
-  const actions = useMemo(() => [...POPUP_ACTIONS, ...extensionPopupActions(extensions)], [extensions]);
+  const kinds = useVcs((s) => s.kinds);
+  const menu = useGitBranchActions((s) => s["git.branches.popup"]);
+  const registered = useActions((s) => s.actions);
+  const context = useContextKeys();
+  const actions = useMemo(
+    () => [
+      ...POPUP_ACTIONS,
+      ...extensionPopupActions(extensions),
+      ...gitBranchPopupActions(
+        roots.filter((root) => (kinds[root] ?? "git") === "git"),
+        menu,
+        registered,
+        context,
+      ),
+    ],
+    [extensions, roots, kinds, menu, registered, context],
+  );
   // ⌥⌘N is also Inline (enabled while a popup is open over an editor): the search field handles it here.
   useEffect(() => registerKeyClaim((_e, stroke) => isNewBranchStroke(stroke)), []);
   const [initialSize] = useState(loadPopupSize);
@@ -585,12 +605,13 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
       void executeAction(id, { repo: root });
       return;
     }
-    void (root ? focusRepo(root) : Promise.resolve()).then(() => executeAction(id, arg));
+    void (root && !isGitActionArgument(arg) ? focusRepo(root) : Promise.resolve()).then(() => executeAction(id, arg));
   };
   const activate = (i: number) => {
     const row = rows[i];
     if (!row) return;
     if (row.type === "action") {
+      if (row.action.disabled) return;
       run(row.action.id, row.action.arg);
     } else if (row.type === "group") {
       if (!query.trim()) setOpen(row.key, !row.expanded);
@@ -885,6 +906,7 @@ function MultiRepoPanel({
     const row = rows[i];
     if (!row) return;
     if (row.type === "action") {
+      if (row.action.disabled) return;
       onClose();
       void executeAction(row.action.id, row.action.id === "vcs.newWorktree" ? { repo: current } : row.action.arg);
     } else if (row.type === "group") {
@@ -1176,7 +1198,11 @@ function BranchRowView({
   if (row.type === "action") {
     const keys = shortcutLabel(row.action.id);
     return (
-      <span className={styles.row} data-row-key={row.key}>
+      <span
+        className={clsx(styles.row, row.action.disabled && styles.disabledAction)}
+        data-row-key={row.key}
+        aria-disabled={row.action.disabled || undefined}
+      >
         {row.action.checked === false ? (
           <span className={styles.rowIcon} style={{ width: 14 }} />
         ) : (
@@ -1186,7 +1212,12 @@ function BranchRowView({
             className={styles.rowIcon}
           />
         )}
-        <HighlightedText className={styles.label} text={tx(row.action.label)} indices={row.matches} tone="accent" />
+        <HighlightedText
+          className={styles.label}
+          text={popupActionLabel(row.action)}
+          indices={row.action.disabled ? null : row.matches}
+          tone="accent"
+        />
         {keys && <span className={styles.keys}>{keys}</span>}
       </span>
     );

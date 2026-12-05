@@ -4,7 +4,9 @@
 //!
 //! A shim speaks ACP v1 as the agent side, plus:
 //! - `agentCapabilities.sessionCapabilities.fork` and `session/fork`
-//!   (`{ sessionId, cwd, mcpServers }` → a `session/new` result for the copy);
+//!   (`{ sessionId, cwd, mcpServers }` → a `session/new` result for the copy). With
+//!   `_meta.openidea.forkTurns`, the copy keeps only the source's first that many turns;
+//!   the result repeats it in its `_meta.openidea.forkTurns` when the shim cut the copy;
 //! - `agentCapabilities._meta.openidea.rollback` and `_openidea/rollback`
 //!   (`{ sessionId, turns }`: drops the last `turns` user turns from the session);
 //! - `agentCapabilities._meta.openidea.steer` and `_openidea/steer`
@@ -16,8 +18,49 @@ pub(crate) mod codex;
 pub(crate) mod copilot;
 
 use ide_jsonrpc::{Framing, Handler, Peer};
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct VersionCacheKey {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: Option<u64>,
+    #[cfg(unix)]
+    ino: Option<u64>,
+}
+
+impl VersionCacheKey {
+    fn of(real: &Path) -> Self {
+        let meta = std::fs::metadata(real).ok();
+        #[cfg(unix)]
+        let ino = meta.as_ref().map(std::os::unix::fs::MetadataExt::ino);
+        Self {
+            path: real.to_path_buf(),
+            modified: meta.as_ref().and_then(|m| m.modified().ok()),
+            len: meta.as_ref().map(std::fs::Metadata::len),
+            #[cfg(unix)]
+            ino,
+        }
+    }
+}
+
+struct CachedVersion {
+    version: Vec<u64>,
+    checked_at: Instant,
+}
+
+type VersionSlot = Arc<Mutex<Option<CachedVersion>>>;
+
+fn version_cache() -> &'static Mutex<HashMap<VersionCacheKey, VersionSlot>> {
+    static CACHE: OnceLock<Mutex<HashMap<VersionCacheKey, VersionSlot>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
 
 /// The newest install of `command` on the `PATH` a child sees, by its `--version`.
 /// Several installs are common (npm, Homebrew, the vendor's own installer), and the first
@@ -36,25 +79,67 @@ fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
     let names =
         ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
     let mut seen = Vec::new();
-    let candidates: Vec<PathBuf> = std::env::split_paths(search)
+    let candidates: Vec<(PathBuf, PathBuf)> = std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
         .filter(|p| p.is_file())
-        .filter(|p| {
-            let real = dunce::canonicalize(p).unwrap_or_else(|_| p.clone());
-            let new = !seen.contains(&real);
-            seen.push(real);
-            new
+        .filter_map(|p| {
+            let real = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if seen.contains(&real) {
+                return None;
+            }
+            seen.push(real.clone());
+            Some((p, real))
         })
         .collect();
     if candidates.len() < 2 {
-        return candidates.into_iter().next().map_or_else(|| command.to_owned(), |p| p.to_string_lossy().into_owned());
+        return candidates
+            .into_iter()
+            .next()
+            .map_or_else(|| command.to_owned(), |(p, _)| p.to_string_lossy().into_owned());
     }
+    // Probe distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
+    // `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
+    let versions: Vec<Option<Vec<u64>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = candidates.iter().map(|(p, real)| s.spawn(|| cached_version_of(p, real))).collect();
+        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
     candidates
         .into_iter()
-        .filter_map(|p| version_of(&p).map(|v| (v, p)))
+        .zip(versions)
+        .filter_map(|((p, _), v)| v.map(|v| (v, p)))
         .max_by(|a, b| a.0.cmp(&b.0))
         .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
+}
+
+fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
+    let key = VersionCacheKey::of(real);
+    let slot = {
+        let mut cache = version_cache().lock();
+        if cache.len() > 64 {
+            cache.retain(|_, slot| {
+                slot.try_lock()
+                    .is_none_or(|guard| guard.as_ref().is_some_and(|c| c.checked_at.elapsed() < VERSION_CACHE_TTL))
+            });
+        }
+        cache.entry(key).or_default().clone()
+    };
+    let mut guard = slot.lock();
+    if let Some(cached) = guard.as_ref()
+        && cached.checked_at.elapsed() < VERSION_CACHE_TTL
+    {
+        return Some(cached.version.clone());
+    }
+    match version_of(program) {
+        Some(version) => {
+            *guard = Some(CachedVersion { version: version.clone(), checked_at: Instant::now() });
+            Some(version)
+        }
+        None => {
+            *guard = None;
+            None
+        }
+    }
 }
 
 /// `x.y.z` from `<program> --version` ("codex-cli 0.164.0", "2.1.312 (Claude Code)").
@@ -141,5 +226,78 @@ mod tests {
             let search = std::env::join_paths(paths).unwrap();
             assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newest_install_caches_versions_and_invalidates_on_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        let old_log = dir.path().join("old.log");
+        let new_log = dir.path().join("new.log");
+        for (path, log, version) in [(&old, &old_log, "2.9.0"), (&new, &new_log, "2.10.0")] {
+            std::fs::create_dir_all(path).unwrap();
+            let executable = path.join("agent");
+            std::fs::write(&executable, format!("#!/bin/sh\nprintf 'x\\n' >> '{}'\necho {version}\n", log.display()))
+                .unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let search = std::env::join_paths([&old, &new]).unwrap();
+        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
+        assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
+
+        // Replacing the older binary with a newer version invalidates only its cache entry.
+        let upgraded = old.join("agent");
+        std::fs::write(&upgraded, format!("#!/bin/sh\nprintf 'x\\n' >> '{}'\necho 2.11.0\n", old_log.display()))
+            .unwrap();
+        std::fs::set_permissions(&upgraded, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(newest_install_in("agent", &search), upgraded.to_string_lossy());
+        assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 2);
+        assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newest_install_deduplicates_concurrent_probes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        let old_log = dir.path().join("old.log");
+        let new_log = dir.path().join("new.log");
+        for (path, log, version) in [(&old, &old_log, "2.9.0"), (&new, &new_log, "2.10.0")] {
+            std::fs::create_dir_all(path).unwrap();
+            let executable = path.join("agent");
+            std::fs::write(
+                &executable,
+                format!("#!/bin/sh\nsleep 0.05\nprintf 'x\\n' >> '{}'\necho {version}\n", log.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let search = std::env::join_paths([&old, &new]).unwrap();
+        let expected = new.join("agent").to_string_lossy().into_owned();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        newest_install_in("agent", &search)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                assert_eq!(handle.join().unwrap(), expected);
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
+        assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
     }
 }

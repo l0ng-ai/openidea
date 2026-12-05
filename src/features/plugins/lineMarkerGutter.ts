@@ -7,6 +7,7 @@
 import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, shownAgain, type EditorDocContext } from "@/editor/api";
+import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { navigationButton } from "./navigationButton";
 import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
@@ -117,8 +118,7 @@ class PluginMarker extends GutterMarker {
 }
 
 class MarkersPlugin {
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private generation = 0;
+  private refresh = new CoalescedRefresh((ticket) => void this.run(ticket), DEBOUNCE_MS);
   private skipped = false;
   private off: () => void;
 
@@ -130,36 +130,25 @@ class MarkersPlugin {
       if (event.type !== "documentIndexesChanged") return;
       // The shown markers stay (mapped through edits) until the new ones arrive: clearing them
       // collapsed the icon area after every edit and shifted the code sideways (#7422).
-      this.generation++;
-      this.schedule();
+      this.refresh.schedule();
     });
-    const offIcons = onMarkerIconsChanged(() => {
-      this.generation++;
-      this.schedule();
-    });
+    const offIcons = onMarkerIconsChanged(() => this.refresh.schedule());
     this.off = () => {
       offBackend();
       offIcons();
     };
-    this.schedule();
+    this.refresh.schedule();
   }
 
   update(u: ViewUpdate) {
-    if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
+    if (u.docChanged || (this.skipped && shownAgain(u))) this.refresh.schedule();
   }
 
-  private schedule() {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.run(), DEBOUNCE_MS);
-  }
-
-  private async run() {
-    this.timer = null;
-    const gen = ++this.generation;
+  private async run(ticket: number) {
     const text = this.view.state.doc;
     try {
       const markers = await commands.pluginLineMarkers(this.doc);
-      if (gen !== this.generation || this.view.state.doc !== text || !this.view.dom.isConnected) return;
+      if (!this.refresh.current(ticket) || this.view.state.doc !== text || !this.view.dom.isConnected) return;
       if (markers.status !== "ok") return;
       const resolved = await Promise.all(
         markers.data.map(async (marker) => ({
@@ -167,9 +156,10 @@ class MarkersPlugin {
           icon: await resolveMarkerIcon(marker.pluginId, marker.icon),
         })),
       );
-      if (gen !== this.generation || this.view.state.doc !== text) return;
+      if (!this.refresh.current(ticket) || this.view.state.doc !== text) return;
       this.skipped = !this.view.dom.isConnected;
       if (this.skipped) return;
+      this.refresh.show(ticket);
       const placed = placeMarkers(text, resolved);
       if (!placed.length && !this.view.state.field(markersField).length) return;
       this.view.dispatch({ effects: setMarkers.of(placed) });
@@ -180,8 +170,7 @@ class MarkersPlugin {
 
   destroy() {
     this.off();
-    if (this.timer) clearTimeout(this.timer);
-    this.generation++;
+    this.refresh.close();
   }
 }
 

@@ -4,6 +4,7 @@ import { useEditorBanners, type EditorBanner, type EditorBannerContribution } fr
 import { useDocMeta } from "../model/document";
 import styles from "./EditorArea.module.css";
 import { classFileBreakpointReason } from "@/platform/classFiles";
+import { sourceOriginArchiveName, useLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { gitRevisionOf } from "@/platform/virtualDocs";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
@@ -14,7 +15,6 @@ const TEXT = {
   tooLarge: "The file is too large: editing and code insight are disabled.",
   codeInsightDisabled: "Code insight is disabled for this file because of its size.",
   readOnly: "The file is read-only.",
-  library: "Library source (read-only).",
 } as const;
 
 /** Notice above read-only / binary / too-large documents. */
@@ -23,15 +23,14 @@ export const documentBanner: EditorBannerContribution = {
   order: -10,
   useBanner: (path) => {
     const banner = useDocMeta((s) => s[path]?.banner ?? null);
-    return banner
-      ? { text: TEXT[banner], icon: banner === "readOnly" || banner === "library" ? "lock" : "info" }
-      : null;
+    return banner ? { text: TEXT[banner], icon: banner === "readOnly" ? "lock" : "info" } : null;
   },
 };
 
 /**
- * Notice above a library class opened from a language server (IDEA's
- * "Decompiled .class file" / library source bar): read-only, with its origin.
+ * Notice above a class opened from a language server (IDEA's "Decompiled .class file" bar):
+ * read-only, with its origin. Library sources get none unless there is something to act on;
+ * the status bar's lock shows they are read-only.
  */
 export function VirtualBanner({
   decompiled,
@@ -60,6 +59,8 @@ export function VirtualBanner({
     if (sources.choose)
       actions.push({ label: "Choose Sources…", run: () => void executeAction("editor.chooseSources", path) });
   }
+  const librarySource = !decompiled && !gitRevisionOf(path) && !path.startsWith("csharp:");
+  if (librarySource && !reason && !actions.length && !sources.message && !sources.busy) return null;
   return (
     <Banner icon={decompiled ? "info" : "lock"} level="warning" actions={actions}>
       <span>
@@ -122,6 +123,13 @@ function ContributedBanner({ banner, path }: { banner: EditorBannerContribution;
   ) : null;
 }
 
+/** Decompiled-stub notice for a java-analyzer materialized cache file. */
+function MaterializedLibraryBanner({ path }: { path: string }) {
+  const origin = useLibrarySourceOrigin(path);
+  if (!origin?.decompiled) return null;
+  return <VirtualBanner path={path} decompiled={true} description={sourceOriginArchiveName(origin)} />;
+}
+
 /** Banners features contribute for `path` (`registerEditorBanner`), in order. */
 export function EditorBanners({ path }: { path: string }) {
   const map = useEditorBanners((s) => s.banners);
@@ -131,6 +139,7 @@ export function EditorBanners({ path }: { path: string }) {
   );
   return (
     <>
+      <MaterializedLibraryBanner path={path} />
       {banners.map((b) => (
         <ContributedBanner key={b.id} banner={b} path={path} />
       ))}

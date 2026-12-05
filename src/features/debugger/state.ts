@@ -996,6 +996,8 @@ export async function startSession(
     show?: boolean;
     /** Starts the backend session instead of `debugStart` (a notebook kernel's debugger). */
     start?: () => Promise<DebugSessionId>;
+    /** What "Install and Debug" repeats instead of this session alone (a debugger whose program starts once it listens). */
+    retry?: () => void;
   } = {},
 ): Promise<DebugSessionId | null> {
   if (!isTauri()) {
@@ -1108,9 +1110,11 @@ export async function startSession(
           {
             label: missing.action ?? "Install and Debug",
             run: () =>
-              void executeAction("tools.install", missing.tool).then(() =>
-                missing.manual ? undefined : startSession(launch, options),
-              ),
+              void executeAction("tools.install", missing.tool).then(() => {
+                if (missing.manual) return;
+                if (options.retry) options.retry();
+                else void startSession(launch, options);
+              }),
           },
         ],
       });
@@ -1125,6 +1129,11 @@ export async function startSession(
     });
     return null;
   }
+}
+
+/** Names the run a session debugs, once that run has started: Stop then ends it too. */
+export function linkProcess(id: DebugSessionId, process: RunId) {
+  patch(id, { process });
 }
 
 /** Stops an associated Run process through its owner, which records the user's stop intent. */
@@ -1247,7 +1256,11 @@ export async function rerunSession(id: DebugSessionId, options: { show?: boolean
     // A session debugged in place from Services reruns there too.
     const show = options.show ?? (root.inPlace ? false : undefined);
     if (root.runConfig)
-      await executeAction("run.debugConfig", show === false ? { config: root.runConfig, show: false } : root.runConfig);
+      await executeAction("run.debugConfig", {
+        config: root.runConfig,
+        saved: true,
+        ...(show === false ? { show: false } : {}),
+      });
     else await startSession(launch!, { show });
   } finally {
     rerunOf = null;
@@ -1355,6 +1368,8 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   if (reveal && useDebug.getState().active === id && frame?.path) {
     void maybeEditorService()?.openFile(frame.path, {
       selection: { line: frame.line, col: frame.column },
+      // Stepping keeps the code still while the execution line is on screen; another frame is centred.
+      scroll: frame === topFrame(s?.frames ?? []) ? "visible" : "center",
       focus: false,
     });
   }
@@ -1478,13 +1493,17 @@ export async function showExecutionPoint(id: DebugSessionId) {
   const top = cur?.frames.find((f) => f.path && f.presentationHint !== "label");
   if (!cur || !top) return;
   selectFrame(id, top.id, false);
-  await revealFrame(top, true);
+  await revealFrame(top, true, "visible");
 }
 
 /** Opens a frame's source at its line (Jump to Source, F4). */
-export async function revealFrame(frame: StackFrame, focus: boolean) {
+export async function revealFrame(frame: StackFrame, focus: boolean, scroll: "center" | "visible" = "center") {
   if (!frame.path) return;
-  await maybeEditorService()?.openFile(frame.path, { selection: { line: frame.line, col: frame.column }, focus });
+  await maybeEditorService()?.openFile(frame.path, {
+    selection: { line: frame.line, col: frame.column },
+    scroll,
+    focus,
+  });
 }
 
 export function updateExecutionPoint() {

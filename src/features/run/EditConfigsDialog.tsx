@@ -232,14 +232,22 @@ function EditConfigsDialog() {
   }, [draft, formErrorsById, types]);
   // Only configurations added or changed here keep the dialog from saving: one that was already
   // invalid when it opened (an older temporary, a project file) doesn't block the others.
+  // What the form on screen reports about itself (a plugin's `setErrors`) blocks too.
   const [opened] = useState(() => new Map(initialConfigs.map((c) => [c.id, JSON.stringify(c)])));
   const [savedUnedited] = useState(() => (useRun.getState().editDirty ? target : null));
+  const shownId = mode === "configs" && selection?.type === "config" ? selection.id : null;
   const blocking = useMemo(
     () =>
       draft
-        .filter((c) => errorsById[c.id] && (c.id === savedUnedited || opened.get(c.id) !== JSON.stringify(c)))
+        .filter(
+          (c) =>
+            errorsById[c.id] &&
+            (c.id === savedUnedited ||
+              (c.id === shownId && formErrorsById[c.id]) ||
+              opened.get(c.id) !== JSON.stringify(c)),
+        )
         .map((c) => c.id),
-    [draft, errorsById, opened, savedUnedited],
+    [draft, errorsById, formErrorsById, opened, savedUnedited, shownId],
   );
   const invalid = blocking.length > 0;
   const errors = (current && errorsById[current.id]) ?? {};

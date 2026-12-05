@@ -174,6 +174,7 @@ impl Plugin for Api14 {
                             .into_iter()
                             .map(|r| [r.start.line, r.start.character, r.end.line, r.end.character])
                             .collect::<Vec<_>>(),
+                        e.visible_lines().unwrap(),
                     )
                 });
                 received.push(serde_json::json!({ "kind": kind, "data": data, "editor": editor }));

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getAction } from "@/platform/actions";
+import { getAction, registerAction } from "@/platform/actions";
 import {
   provideToolWindowService,
   useContributions,
@@ -71,7 +71,11 @@ describe("standalone .NET tool window removal", () => {
       "dotnet.build /repo/src/App/App.csproj",
       "dotnet.restore /repo/src/App/App.csproj",
       "dotnet.clean /repo/src/App/App.csproj",
+      "dotnet.format /repo/src/App/App.csproj",
+      "dotnet.formatVerify /repo/src/App/App.csproj",
+      "dotnet.publish /repo/src/App/App.csproj",
       "separator",
+      "dotnet.project.editFile /repo/src/App/App.csproj",
       "dotnet.project.addReference [object Object]",
       "separator",
     ]);
@@ -79,11 +83,37 @@ describe("standalone .NET tool window removal", () => {
       "dotnet.build /repo/Demo.sln",
       "dotnet.restore /repo/Demo.sln",
       "dotnet.clean /repo/Demo.sln",
+      "dotnet.format /repo/Demo.sln",
+      "dotnet.formatVerify /repo/Demo.sln",
       "separator",
       "dotnet.solution.addProject [object Object]",
       "separator",
     ]);
+    expect(actions("/repo/Demo.slnx")).toContain("dotnet.format /repo/Demo.slnx");
+    expect(actions("/repo/App.vbproj")).toContain("dotnet.formatVerify /repo/App.vbproj");
+    // `dotnet format` has no F# support.
+    expect(actions("/repo/App.fsproj").filter((a) => a?.startsWith("dotnet.format"))).toEqual([]);
     expect(actions("/repo/src/App/Program.cs")).toEqual([]);
+  });
+
+  it("runs dotnet format through the Build window's action, with and without verifying", async () => {
+    const runs: unknown[] = [];
+    const off = registerAction({ id: "build.dotnetFormat", title: "x", run: ({ arg }) => void runs.push(arg) });
+    try {
+      await getAction("dotnet.format")!.run({ ctx: {}, arg: "/repo/Demo.sln" });
+      await getAction("dotnet.formatVerify")!.run({ ctx: {}, arg: "/repo/App.csproj" });
+      await getAction("dotnet.format")!.run({ ctx: {}, arg: "/repo/App.fsproj" });
+      expect(runs).toEqual([
+        { file: "/repo/Demo.sln", verify: false },
+        { file: "/repo/App.csproj", verify: true },
+      ]);
+    } finally {
+      off();
+    }
+    // Both are in Find Action.
+    expect(getAction("dotnet.format")).toMatchObject({ title: "Run dotnet format" });
+    expect(getAction("dotnet.format")!.hidden).toBeFalsy();
+    expect(getAction("dotnet.formatVerify")!.hidden).toBeFalsy();
   });
 
   it("keeps .NET solutions and projects visible in the Project tool window's file tree", () => {

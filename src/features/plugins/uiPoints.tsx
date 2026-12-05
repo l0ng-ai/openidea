@@ -13,6 +13,7 @@
  * - `editorPanels`: a web page at the right edge of every editor group, following its text editor;
  * - `overlays`: a web page floating over the workbench that never takes the focus;
  * - `dialogs`: a web page in a modal, resizable dialog that `views.reveal(id)` opens;
+ * - `cloneSources`: an entry of the Clone Repository dialog's source list, whose page picks a repository;
  * - `fileIcons`: icons for the files a plugin knows, whatever icon theme is in use;
  * - `fileTemplates`: entries of the New menu;
  * - `commitChecks`: before-commit checks listed in Commit Options, run by the plugin's code.
@@ -26,7 +27,13 @@ import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
 import {
   addContributedFileTemplate,
+  registerDatabaseColumnMenuProvider,
+  registerDatabaseSchemaMenuProvider,
+  registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
+  type DatabaseColumnContext,
+  type DatabaseSchemaContext,
+  type DatabaseSourceContext,
   type DatabaseTableContext,
 } from "@/workbench/contributions";
 import {
@@ -42,10 +49,13 @@ import {
   registerTextEditorWrapper,
   type ContextMenuId,
   type ContributedCommitProblem,
+  type ProjectViewMenuContext,
   type ServiceContext,
   type ServiceItemAction,
   type ToolWindowAnchor,
 } from "@/workbench/contributions";
+import { projectViewPaneId, registerProjectViewPane } from "@/workbench/projectViewPanes";
+import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
 import { pluginIconName } from "./pluginIcon";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
@@ -64,7 +74,7 @@ import {
   matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { layoutActions, layoutWrapper } from "./views/editorLayout";
+import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
@@ -84,6 +94,7 @@ import { pluginServiceProvider } from "./views/serviceProvider";
 import { WebView } from "./views/WebView";
 import { registerLogActions } from "./views/logActions";
 import { projectSettings, type SettingsDecl } from "./settings";
+import { defineCloneSourceUiPoint } from "./cloneSource";
 
 // --- menus ------------------------------------------------------------------------
 
@@ -102,9 +113,17 @@ interface MenuDecl {
     | "services.context"
     | "services.toolbar"
     | "database.table.context"
-    | "openIn";
+    | "git.branches.popup"
+    | "git.branch.context"
+    | "database.source.context"
+    | "database.schema.context"
+    | "database.column.context"
+    | "openIn"
+    | "runConsole.toolbar"
+    | "customEditor.toolbar";
   view?: string | null;
   command: string;
+  projectViewContext?: boolean;
   when?: string | null;
   /** Groups the plugin's entries of one context menu under this label. */
   submenu?: string | null;
@@ -156,23 +175,65 @@ function flattenSingleGroups(items: MenuItem[]): MenuItem[] {
   );
 }
 
+function resourceWhenContext(
+  paths: readonly string[],
+  dirs?: readonly boolean[],
+): Record<string, string | boolean | number> | undefined {
+  const path = paths[0];
+  if (!path) return undefined;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const resourceFilename = slash >= 0 ? path.slice(slash + 1) : path;
+  const resourceDir = slash > 0 ? path.slice(0, slash) : slash === 0 ? path.slice(0, 1) : "";
+  const resourceIsDir = Boolean(dirs?.[0]);
+  const dot = resourceIsDir ? -1 : resourceFilename.lastIndexOf(".");
+  const resourceExtname = dot > 0 ? resourceFilename.slice(dot) : "";
+  return {
+    resourcePath: path,
+    resourceFilename,
+    resourceExtname,
+    resourceDir,
+    resourceIsDir,
+    resourceSelectionCount: paths.length,
+  };
+}
+
 /** Plugin items of a context menu: their command's action with the menu's file as argument. */
 export function pluginMenuItems(
   menu: ContextMenuId,
   paths: readonly string[],
   position?: { line: number; column: number },
+  dirs?: readonly boolean[],
+  projectView?: ProjectViewMenuContext,
 ): MenuItem[] {
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
+  const resource =
+    menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
+  const evalCtx =
+    resource || projectView
+      ? {
+          ...getContext(),
+          ...resource,
+          ...(projectView && {
+            projectViewId: projectView.viewId,
+            projectViewNodeKind: projectView.nodes[0]?.kind,
+          }),
+        }
+      : undefined;
   for (const { pluginId, decl } of contextItems.values()) {
-    if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined)) continue;
+    if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined, evalCtx)) continue;
+    if (projectView && !paths.length && !decl.projectViewContext) continue;
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
     // The editor menu runs with the focused editor; the others name their file.
+    const arg =
+      decl.projectViewContext && projectView
+        ? { projectView, paths: [...paths] }
+        : { path: paths[0], paths: [...paths], ...(position ?? {}) };
     addGrouped(out, groups, pluginId, decl.submenu, {
       kind: "action",
       action,
-      arg: menu === "editor" ? undefined : { path: paths[0], paths: [...paths], ...(position ?? {}) },
+      arg: menu === "editor" ? undefined : arg,
     });
   }
   return flattenSingleGroups(out);
@@ -231,6 +292,119 @@ export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableConte
 }
 
 registerDatabaseTableMenuProvider(pluginDatabaseTableMenuItems);
+
+/** Database source menu commands (API 1.21). */
+export function pluginDatabaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  if (!sources.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    sources: sources.map(({ sourceId, name, driver, readOnly }) => ({ sourceId, name, driver, readOnly })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.source.context") continue;
+    if (
+      !sources.every((source) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: source.driver,
+          databaseObjectKind: "source",
+          databaseSourceId: source.sourceId,
+          databaseReadOnly: source.readOnly,
+          databaseSelectionCount: sources.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseSourceMenuProvider(pluginDatabaseSourceMenuItems);
+
+/** Database/schema menu commands (API 1.21). */
+export function pluginDatabaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  if (!schemas.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    schemas: schemas.map(({ sourceId, catalog, schema, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.schema.context") continue;
+    if (
+      !schemas.every((entry) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: entry.driver,
+          databaseObjectKind: entry.kind,
+          databaseSchema: entry.schema,
+          databaseSelectionCount: schemas.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseSchemaMenuProvider(pluginDatabaseSchemaMenuItems);
+
+/** Database column menu commands (API 1.21). */
+export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  if (!columns.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    columns: columns.map(
+      ({ sourceId, catalog, schema, table, column, typeName, nullable, primaryKey, foreignKey, driver }) => ({
+        sourceId,
+        catalog,
+        schema,
+        table,
+        column,
+        typeName,
+        nullable,
+        primaryKey,
+        foreignKey,
+        driver,
+      }),
+    ),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.column.context") continue;
+    if (
+      !columns.every((col) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: col.driver,
+          databaseObjectKind: "column",
+          databaseSchema: col.schema,
+          databaseTable: col.table,
+          databaseColumn: col.column,
+          databaseColumnType: col.typeName,
+          databaseSelectionCount: columns.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseColumnMenuProvider(pluginDatabaseColumnMenuItems);
 
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
@@ -293,12 +467,36 @@ export function pluginServiceActions(services: readonly ServiceContext[]): Servi
 }
 
 function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
+  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context") {
+    const id = pluginActionId(pluginId, decl.command);
+    return registerGitBranchAction(decl.menu, {
+      id,
+      title: decl.commandTitle ?? getAction(id)?.title,
+      when: decl.when ?? undefined,
+    });
+  }
   if (decl.menu === "tools") {
     const action = pluginActionId(pluginId, decl.command);
     const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
   }
-  if (decl.menu === "commit.message" || decl.menu === "editor.title" || decl.menu === "mainToolbar") {
+  if (decl.menu === "customEditor.toolbar" && decl.view) {
+    const action = pluginActionId(pluginId, decl.command);
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    return registerMenuSlotItem(customEditorToolbarSlot(pluginId, decl.view), {
+      action,
+      label,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+    });
+  }
+  if (
+    decl.menu === "commit.message" ||
+    decl.menu === "editor.title" ||
+    decl.menu === "mainToolbar" ||
+    decl.menu === "runConsole.toolbar"
+  ) {
     const action = pluginActionId(pluginId, decl.command);
     const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
@@ -388,11 +586,45 @@ interface KeymapDecl {
 
 interface StatusDecl {
   id: string;
-  text: string;
+  text?: string;
+  icon?: string | null;
+  iconDark?: string | null;
   tooltip?: string | null;
   command?: string | null;
   align: "left" | "right";
   priority: number;
+}
+
+function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  let disposed = false;
+  const initialIcon = decl.icon
+    ? decl.icon.endsWith(".svg")
+      ? pluginIconName(pluginId, plugin?.icon ?? null)
+      : decl.icon
+    : undefined;
+  const reg = declareStatusItem(pluginId, decl.id, {
+    item: { text: decl.text ?? "", tooltip: decl.tooltip ?? null, command: decl.command ?? null },
+    icon: initialIcon,
+    align: decl.align,
+    priority: decl.priority,
+  });
+  if (decl.icon?.endsWith(".svg")) {
+    const prefix = `statusBarIcon/${decl.id}/`;
+    void pluginsBackend()
+      .assets(pluginId, prefix)
+      .then((assets) => {
+        if (disposed) return;
+        const light = assets.find(([id]) => id === `${prefix}light`)?.[1];
+        if (!light) return;
+        const dark = assets.find(([id]) => id === `${prefix}dark`)?.[1];
+        reg.setIcon(pluginIconName(pluginId, { light, dark: dark ?? null }));
+      })
+      .catch((e: unknown) => console.warn(`plugin ${pluginId}: statusBar icon ${decl.id}`, e));
+  }
+  return () => {
+    disposed = true;
+    reg.dispose();
+  };
 }
 
 // --- settings ---------------------------------------------------------------------
@@ -573,12 +805,7 @@ export function defineViewUiPoints(): () => void {
     }),
     defineUiPoint<StatusDecl>("statusBar", {
       title: "Status Bar Items",
-      project: ({ pluginId, decl }) =>
-        declareStatusItem(pluginId, decl.id, {
-          item: { text: decl.text, tooltip: decl.tooltip ?? null, command: decl.command ?? null },
-          align: decl.align,
-          priority: decl.priority,
-        }),
+      project: ({ pluginId, decl }, { plugin }) => projectStatusBar(pluginId, decl, plugin),
     }),
     defineUiPoint<SettingsDecl>("settings", {
       title: "Settings",
@@ -589,6 +816,7 @@ export function defineViewUiPoints(): () => void {
       title: "Tool Windows",
       project: ({ pluginId, decl }, { index }) => projectView(pluginId, decl, index),
     }),
+    defineCloneSourceUiPoint(),
     defineUiPoint<CustomEditorDecl>("customEditors", {
       title: "Editors",
       project: ({ pluginId, decl }) => {
@@ -643,6 +871,17 @@ export function defineViewUiPoints(): () => void {
     defineUiPoint<RunAnythingDecl>("runAnything", {
       title: "Run Anything",
       project: ({ pluginId, decl }) => projectRunAnything(pluginId, decl),
+    }),
+    defineUiPoint<{ id: string; title: string; weight?: number }>("projectViewPanes", {
+      title: "Project Views",
+      project: ({ pluginId, decl }) =>
+        registerProjectViewPane({
+          id: projectViewPaneId(pluginId, decl.id),
+          title: decl.title,
+          weight: decl.weight ?? 0,
+          modifyChildren: (parent, children, settings, signal) =>
+            pluginsBackend().projectViewModify(pluginId, decl.id, parent, children, JSON.stringify(settings), signal),
+        }),
     }),
     defineUiPoint<MarkerIconDecl>("markerIcons", {
       title: "Marker Icons",
@@ -730,11 +969,14 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
       id: "plugins",
       menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
       order: 90,
+      virtualProjectFolders: true,
       items: (menu, ctx) => {
         const items = pluginMenuItems(
           menu,
           ctx.paths,
           ctx.line === undefined ? undefined : { line: ctx.line, column: ctx.column ?? 0 },
+          ctx.dirs,
+          menu === "projectView" ? ctx.projectView : undefined,
         );
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {

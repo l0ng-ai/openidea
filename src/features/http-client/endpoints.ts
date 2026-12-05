@@ -32,13 +32,18 @@ const DEFAULT_HOSTS: Record<string, string> = {
   Symfony: "http://127.0.0.1:8000",
 };
 
+/** The endpoint as an HTTP Client request block, with the development server's address resolved. */
+export async function endpointRequest(endpoint: EndpointEntry): Promise<string> {
+  // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
+  const host =
+    (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
+    (await findHost(endpoint.path, useProject.getState().project?.root ?? null, sourceReader));
+  return renderEndpoint(endpoint, host);
+}
+
 export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {
   try {
-    // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
-    const host =
-      (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
-      (await findHost(endpoint.path, useProject.getState().project?.root ?? null, sourceReader));
-    await appendGeneratedRequests([renderEndpoint(endpoint, host)]);
+    await appendGeneratedRequests([await endpointRequest(endpoint)]);
   } catch (e) {
     notifications().notify({ level: "error", title: tx("Cannot generate the HTTP request"), body: String(e) });
   }

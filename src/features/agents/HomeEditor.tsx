@@ -1,7 +1,7 @@
 /** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
-import type { AgentProbe, Branch } from "@/bindings";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
@@ -9,6 +9,7 @@ import { basename, useProject } from "@/platform/project";
 import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
 import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { AgentBranchPicker } from "./AgentBranchPicker";
 import { Composer } from "./Composer";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
@@ -38,7 +39,76 @@ import {
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "./agentSettings";
+import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
+
+const NO_WORKTREES: Worktree[] = [];
+
+/** Normalizes separators, trailing slashes, and Windows drive-letter casing for worktree matching. */
+export function normalizeWorktreePath(path: string): string {
+  const slashes = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[A-Za-z]:(?:\/|$)/.test(slashes) ? `${slashes.slice(0, 1).toLowerCase()}${slashes.slice(1)}` : slashes;
+}
+
+function matchLiveWorktree(cwd: string, liveByPath: ReadonlyMap<string, Worktree>): Worktree | undefined {
+  const normCwd = normalizeWorktreePath(cwd);
+  const exact = liveByPath.get(normCwd);
+  if (exact) return exact;
+  for (const [wtRoot, wt] of liveByPath) {
+    if (normCwd.startsWith(`${wtRoot}/`)) return wt;
+  }
+  return undefined;
+}
+
+export interface ReusableWorktree {
+  cwd: string;
+  branch: string | null;
+  title: string;
+  updatedMs: number;
+}
+
+/**
+ * Picks up to 8 live reusable worktrees for `root`.
+ * When `worktreesLoaded` is true, strictly filters against `worktrees` (matching both exact
+ * worktree roots and subdirectory project checkouts across Windows/POSIX path formats) so
+ * deleted/pruned worktrees are never offered even when zero live secondary worktrees exist.
+ */
+export function selectReusableWorktrees(
+  tasks: Iterable<AgentTask>,
+  worktrees: readonly Worktree[],
+  worktreesLoaded: boolean,
+  root: string,
+  fallbackProjectRoot: string,
+): ReusableWorktree[] {
+  const liveByPath = new Map(
+    worktrees.filter((w) => !w.main && !w.prunable).map((w) => [normalizeWorktreePath(w.path), w]),
+  );
+  const normRoot = root ? normalizeWorktreePath(root) : "";
+  const seen = new Set<string>();
+  const out: ReusableWorktree[] = [];
+  const candidates = [...tasks]
+    .filter((t) => {
+      if (t.isolation !== "worktree") return false;
+      const taskRoot = t.projectRoot ?? fallbackProjectRoot;
+      if (normRoot && taskRoot && normalizeWorktreePath(taskRoot) !== normRoot) return false;
+      return worktreesLoaded ? matchLiveWorktree(t.cwd, liveByPath) !== undefined : t.status !== "archived";
+    })
+    .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
+  for (const t of candidates) {
+    const live = matchLiveWorktree(t.cwd, liveByPath);
+    const key = live ? normalizeWorktreePath(live.path) : normalizeWorktreePath(t.cwd);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      cwd: t.cwd,
+      branch: live?.branch ?? t.branch ?? null,
+      title: t.title,
+      updatedMs: t.updatedMs ?? t.createdMs ?? 0,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 export function HomeEditor({ docked = false, input }: { docked?: boolean; input?: EditorInput }) {
   const tx = useTx();
@@ -62,11 +132,18 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const [repoState, setRepoState] = useState<{
     root: string;
     branches: Branch[];
+    worktrees: Worktree[];
+    worktreesLoaded: boolean;
     current: string | null;
     isGit: boolean;
   } | null>(null);
-  const branches = repoState?.root === root ? repoState.branches : [];
-  const current = repoState?.root === root ? repoState.current : null;
+  const [repoRefreshTick, setRepoRefreshTick] = useState(0);
+  const repoLoaded = repoState?.root === root;
+  const branches = repoLoaded ? repoState.branches : [];
+  const worktrees = repoLoaded ? repoState.worktrees : NO_WORKTREES;
+  const worktreesLoaded = repoLoaded && repoState.worktreesLoaded;
+  const current = repoLoaded ? repoState.current : null;
+  const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
@@ -87,18 +164,40 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!shown) return;
     let live = true;
     const repo = project?.workspace ? root : null;
-    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo))])
-      .then(([info, list]) => {
+    const loadWorktrees =
+      typeof commands.vcsWorktrees === "function"
+        ? call(commands.vcsWorktrees(repo)).then(
+            (list) => ({ list, loaded: true }),
+            () => ({ list: [] as Worktree[], loaded: false }),
+          )
+        : Promise.resolve({ list: [] as Worktree[], loaded: false });
+    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo)), loadWorktrees])
+      .then(([info, list, wt]) => {
         if (!live) return;
-        setRepoState({ root, branches: list.filter((b) => !b.remote), current: info.head, isGit: true });
+        setRepoState({
+          root,
+          branches: list,
+          worktrees: wt.list,
+          worktreesLoaded: wt.loaded,
+          current: info.head,
+          isGit: true,
+        });
       })
       .catch(() => {
-        if (live) setRepoState({ root, branches: [], current: null, isGit: false });
+        if (live)
+          setRepoState({
+            root,
+            branches: [],
+            worktrees: [],
+            worktreesLoaded: false,
+            current: null,
+            isGit: false,
+          });
       });
     return () => {
       live = false;
     };
-  }, [root, project?.workspace, shown]);
+  }, [root, project?.workspace, shown, repoRefreshTick]);
 
   const provider = providers.find((p) => p.id === draft.provider) ?? providers[0];
   const probe = useProbe(provider?.installed ? provider.id : null, provider?.command, shown);
@@ -162,6 +261,19 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
   const isolation = isGit ? draft.isolation : "local";
   const base = draft.base ?? current;
+  const reusableWorktrees = useMemo(
+    () =>
+      isGit && repoLoaded
+        ? selectReusableWorktrees(tasks.values(), worktrees, worktreesLoaded, root, project?.root ?? "")
+        : [],
+    [isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
+  );
+  const selectedWorktree =
+    isolation === "worktree" && draft.worktreePath
+      ? (reusableWorktrees.find((w) => normalizeWorktreePath(w.cwd) === normalizeWorktreePath(draft.worktreePath!)) ??
+        null)
+      : null;
+  const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
   const canStart =
     canSend(composer) &&
     !!provider?.installed &&
@@ -179,7 +291,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!canStart) return;
     setStarting(true);
     setError(null);
-    startTask(isolation, project?.workspace ? root : null)
+    startTask(isolation, project?.workspace ? root : null, selectedWorktree?.cwd ?? null)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setStarting(false));
   };
@@ -220,15 +332,37 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           onOpenSkills={openSkills}
           onOpenMemory={openMemory}
           disabled={!canStart}
-          addMenu={
-            provider
+          addMenu={[
+            ...(provider
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
                   { id: "memory", label: "Memory…", icon: "history", run: openMemory },
                 ]
-              : undefined
-          }
+              : []),
+            { kind: "separator" },
+            {
+              id: "automation",
+              label: "New Agent Automation…",
+              icon: "clock",
+              run: () =>
+                openAutomationDialog({
+                  prefillPrompt: composer.text.trim(),
+                  prefillSettings: {
+                    projectRoot: root || null,
+                    isolation,
+                    base: isolation === "worktree" ? draft.base : null,
+                    provider: provider?.id ?? draft.provider,
+                    config: config.filter(
+                      (o) => o.category !== "permissions" && o.category !== "approval" && o.category !== "mode",
+                    ),
+                    mcpOverrides: draft.mcpOverrides,
+                    skillOverrides: draft.skillOverrides,
+                    memoryOverrides: draft.memoryOverrides,
+                  },
+                }),
+            },
+          ]}
           toolbar={
             <>
               <span className={styles.agentPicker} {...tooltipAttrs(agentTitle, undefined, true)}>
@@ -322,7 +456,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               }))}
               onChange={(path) => {
                 setSelected(path);
-                updateDraft({ base: null });
+                updateDraft({ base: null, worktreePath: null });
               }}
             />
           ) : projectLabel ? (
@@ -336,7 +470,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               variant="ghost"
               aria-label="Isolation"
               alignDetails
-              value={isolation}
+              value={isolationValue}
               options={[
                 {
                   value: "local",
@@ -350,27 +484,62 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   icon: "branch",
                   detail: tx("away from your changes"),
                 },
+                ...(reusableWorktrees.length > 0
+                  ? [
+                      { value: "__existing_worktrees__", label: "Existing worktrees", section: true },
+                      ...reusableWorktrees.map((wt) => ({
+                        value: `wt:${wt.cwd}`,
+                        label: wt.branch || basename(wt.cwd),
+                        verbatim: true,
+                        icon: "branch" as const,
+                        detail: wt.title,
+                        verbatimDetail: true,
+                      })),
+                    ]
+                  : []),
               ]}
-              renderValue={(o) => (o?.value === "worktree" ? tx("Worktree") : tx("Local"))}
-              onChange={(isolation) => updateDraft({ isolation, isolationChosen: true })}
+              renderValue={(o) => {
+                if (o?.value.startsWith("wt:")) {
+                  return `${tx("Worktree")} · ${basename(o.value.slice(3))}`;
+                }
+                return o?.value === "worktree" ? tx("Worktree") : tx("Local");
+              }}
+              onChange={(next) => {
+                if (next.startsWith("wt:")) {
+                  updateDraft({ isolation: "worktree", isolationChosen: true, worktreePath: next.slice(3) });
+                } else {
+                  updateDraft({
+                    isolation: next as "local" | "worktree",
+                    isolationChosen: true,
+                    worktreePath: null,
+                  });
+                }
+              }}
             />
           )}
           {/* A folder that isn't a repository has no branch: the one Git found below it isn't where the agent runs. */}
           {isolation === "local" && isGit && current && (
-            <span className={styles.project} title={current}>
-              <Icon name="branch" size={14} />
-              <span className={styles.label}>{current}</span>
-            </span>
-          )}
-          {isolation === "worktree" && branches.length > 0 && (
-            <Select
-              variant="ghost"
-              aria-label="Base branch"
-              searchable
-              value={base}
-              options={branches.map((b) => ({ value: b.name, label: b.name, verbatim: true, icon: "branch" }))}
-              onChange={(b) => updateDraft({ base: b === current ? null : b })}
+            <AgentBranchPicker
+              mode="checkout"
+              repo={project?.workspace ? root : null}
+              branches={branches}
+              value={current}
+              onCheckedOut={() => setRepoRefreshTick((n) => n + 1)}
             />
+          )}
+          {isolation === "worktree" && !selectedWorktree && branches.length > 0 && (
+            <AgentBranchPicker
+              mode="base"
+              branches={branches}
+              value={base}
+              onSelectBase={(b) => updateDraft({ base: b === current ? null : b })}
+            />
+          )}
+          {isolation === "worktree" && selectedWorktree && (
+            <span className={styles.project} title={selectedWorktree.cwd}>
+              <Icon name="branch" size={13} />
+              <span className={styles.label}>{selectedWorktree.branch ?? basename(selectedWorktree.cwd)}</span>
+            </span>
           )}
         </div>
         {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}

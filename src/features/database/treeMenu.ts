@@ -2,7 +2,13 @@
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
-import { databaseTableMenuItems, notifications } from "@/workbench/contributions";
+import {
+  databaseColumnMenuItems,
+  databaseSchemaMenuItems,
+  databaseSourceMenuItems,
+  databaseTableMenuItems,
+  notifications,
+} from "@/workbench/contributions";
 import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
 import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
@@ -69,7 +75,7 @@ function dataSourceItems(): MenuItem[] {
   return [
     {
       label: "Data Source",
-      icon: "database",
+      icon: "toolwindow-database",
       submenu: [
         ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent.map(vendorItem), sep] : []),
         ...VENDORS.filter((v) => !recentIds.has(v.id)).map(vendorItem),
@@ -195,19 +201,72 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
 /** Context menu of a tree node (`null`: the empty area). */
 export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   const builtin = builtinNodeMenu(n, selection);
-  if (n?.kind !== "table") return builtin;
+  if (!n) return builtin;
   const selected = selection.some((node) => node.key === n.key) ? selection : [n];
-  // Mixed selections cannot be represented as a table command; do not silently drop nodes.
-  if (!selected.every((node) => node.kind === "table")) return builtin;
-  const tables = selected.map((node) => ({
-    sourceId: node.id,
-    catalog: node.catalog ?? null,
-    schema: node.schema,
-    table: node.table.name,
-    kind: node.table.kind,
-    driver: sourceById(node.id)?.driver ?? "",
-  }));
-  const plugins = databaseTableMenuItems(tables);
+  let plugins: MenuItem[] = [];
+  if (n.kind === "source") {
+    const sources = selected.filter(
+      (node): node is Extract<DbNode, { kind: "source" }> => node.kind === "source" && !!node.source.id,
+    );
+    if (sources.length === selected.length) {
+      plugins = databaseSourceMenuItems(
+        sources.map((node) => ({
+          sourceId: node.source.id!,
+          name: node.source.name ?? "",
+          driver: node.source.driver ?? "",
+          readOnly: !!node.source.readOnly,
+        })),
+      );
+    }
+  } else if (n.kind === "schema" || n.kind === "database") {
+    const schemas = selected.filter(
+      (node): node is Extract<DbNode, { kind: "schema" | "database" }> =>
+        node.kind === "schema" || node.kind === "database",
+    );
+    if (schemas.length === selected.length) {
+      plugins = databaseSchemaMenuItems(
+        schemas.map((node) => ({
+          sourceId: node.id,
+          catalog: node.catalog ?? null,
+          schema: node.kind === "schema" ? node.schema : node.name,
+          kind: node.kind,
+          driver: sourceById(node.id)?.driver ?? "",
+        })),
+      );
+    }
+  } else if (n.kind === "table") {
+    // Mixed selections cannot be represented as a table command; do not silently drop nodes.
+    const tableNodes = selected.filter((node): node is Extract<DbNode, { kind: "table" }> => node.kind === "table");
+    if (tableNodes.length === selected.length) {
+      const tables = tableNodes.map((node) => ({
+        sourceId: node.id,
+        catalog: node.catalog ?? null,
+        schema: node.schema,
+        table: node.table.name,
+        kind: node.table.kind,
+        driver: sourceById(node.id)?.driver ?? "",
+      }));
+      plugins = databaseTableMenuItems(tables);
+    }
+  } else if (n.kind === "column") {
+    const columnNodes = selected.filter((node): node is Extract<DbNode, { kind: "column" }> => node.kind === "column");
+    if (columnNodes.length === selected.length) {
+      plugins = databaseColumnMenuItems(
+        columnNodes.map((node) => ({
+          sourceId: node.id,
+          catalog: node.catalog ?? null,
+          schema: node.schema,
+          table: node.table,
+          column: node.column.name,
+          typeName: node.column.dataType,
+          nullable: node.column.nullable,
+          primaryKey: node.column.primaryKey,
+          foreignKey: node.foreignKey,
+          driver: sourceById(node.id)?.driver ?? "",
+        })),
+      );
+    }
+  }
   return plugins.length ? [...builtin, sep, ...plugins] : builtin;
 }
 

@@ -40,12 +40,16 @@ import {
   customSection,
   groupMembers,
   pinnedMembers,
+  projectGroups,
+  projectSection,
   sectionOfTask,
   statusGroups,
   statusSection,
   type OrganizeGroup,
 } from "./organize";
+import { setTaskListOptions, useTaskListOptions } from "./taskListOptions";
 import {
+  agentIcon,
   externalKey,
   forkExternalSession,
   importExternalSession,
@@ -77,9 +81,26 @@ import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 
+/** The window's projects when it holds several (a workspace), else none. */
+function useWorkspaceProjects(): readonly string[] {
+  const projects = useProject((s) => s.project?.workspace?.projects);
+  return projects && projects.length > 1 ? projects : NO_PROJECTS;
+}
+const NO_PROJECTS: readonly string[] = [];
+
 export function AgentsHeaderActions() {
+  const several = useWorkspaceProjects().length > 1;
+  const byProject = useTaskListOptions((s) => s.groupByProject);
   return (
     <>
+      {several && (
+        <IconButton
+          icon="folder"
+          title="Group by Project"
+          pressed={byProject}
+          onClick={() => setTaskListOptions({ groupByProject: !byProject })}
+        />
+      )}
       <IconButton icon="plus" action="agents.newTask" />
       <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
     </>
@@ -90,6 +111,7 @@ type Node =
   | { kind: "pinned"; tasks: AgentTask[] }
   | { kind: "custom"; group: OrganizeGroup; tasks: AgentTask[] }
   | { kind: "group"; group: TaskGroup }
+  | { kind: "project"; root: string; tasks: AgentTask[] }
   | { kind: "task"; task: AgentTask };
 
 function nodeKey(n: Node): string {
@@ -100,14 +122,18 @@ function nodeKey(n: Node): string {
       return customSection(n.group.id);
     case "group":
       return statusSection(n.group.status);
+    case "project":
+      return projectSection(n.root);
     case "task":
       return n.task.id;
   }
 }
 
-/** Where a task shows: the pinned section first, else its group, else its status group. */
-function keysOf(task: AgentTask): string[] {
-  return [sectionOfTask(task, useAgents.getState().organize)];
+/** Where a task shows: the pinned section first, else its group, else its status group (or its project's). */
+function keysOf(task: AgentTask, rootOf: ((task: AgentTask) => string) | null): string[] {
+  const section = sectionOfTask(task, useAgents.getState().organize);
+  const kept = section === statusSection("archived") || section === statusSection("automated");
+  return [rootOf && section.startsWith("g:") && !kept ? projectSection(rootOf(task)) : section];
 }
 
 type DropIndicator = { kind: "section"; key: string } | { kind: "row"; key: string; position: "before" | "after" };
@@ -215,9 +241,22 @@ export function AgentsView() {
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
-  useEffect(() => () => setFocusedTaskList(null), []);
   const organize = useAgents((s) => s.organize);
   const pinned = useMemo(() => new Set(organize.pinned), [organize.pinned]);
+  const workspaceProjects = useWorkspaceProjects();
+  const groupByProject = useTaskListOptions((s) => s.groupByProject);
+  // Tasks list under their project only while the window holds several.
+  const rootOf = useMemo(
+    () =>
+      groupByProject && workspaceProjects.length > 1 && project
+        ? (task: AgentTask) => task.projectRoot ?? project.root
+        : null,
+    [groupByProject, workspaceProjects, project],
+  );
+  const rootOfRef = useRef(rootOf);
+  useEffect(() => {
+    rootOfRef.current = rootOf;
+  }, [rootOf]);
   const [query, setQuery] = useState("");
   const treeRef = useRef<TreeHandle>(null);
   // Follow the active session tab.
@@ -228,7 +267,7 @@ export function AgentsView() {
         if (!task) return;
         setSelected((current) => (current.has(task) ? current : new Set([task])));
         const known = useAgents.getState().tasks.get(task);
-        const keys = known ? keysOf(known) : [];
+        const keys = known ? keysOf(known, rootOfRef.current) : [];
         if (keys.length)
           setCollapsed((c) => (keys.some((k) => c.has(k)) ? new Set([...c].filter((k) => !keys.includes(k))) : c));
       }),
@@ -256,9 +295,17 @@ export function AgentsView() {
         const members = groupMembers(all, organize, group.id);
         return matches && !members.length ? [] : [{ kind: "custom", group, tasks: members }];
       }),
-      ...statusGroups(all, organize).map((group): Node => ({ kind: "group", group })),
+      ...(() => {
+        const groups = statusGroups(all, organize);
+        if (!rootOf) return groups.map((group): Node => ({ kind: "group", group }));
+        const split = projectGroups(groups, workspaceProjects, rootOf);
+        return [
+          ...split.projects.map((p): Node => ({ kind: "project", ...p })),
+          ...split.rest.map((group): Node => ({ kind: "group", group })),
+        ];
+      })(),
     ];
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated]);
+  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects]);
   const expanded = useMemo(
     () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
     [roots, collapsed, matches],
@@ -271,6 +318,18 @@ export function AgentsView() {
   /** Every task the current drag carries, in list order; set when it starts. */
   const draggedIdsRef = useRef<string[]>([]);
   const [tasksEl, setTasksEl] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!tasksEl) return;
+    // A focused element that React removes gets no blur: a row's button, or the list behind a docked session.
+    const onFocusIn = (e: FocusEvent) => {
+      if (!(e.target instanceof Element && tasksEl.contains(e.target))) setFocusedTaskList(null);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      setFocusedTaskList(null);
+    };
+  }, [tasksEl]);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   useEffect(() => {
     if (!tasksEl) return;
@@ -331,7 +390,8 @@ export function AgentsView() {
           apply: () => moveTasksToStatusGroup(movable.map((t) => t.id)),
         };
       }
-      if (searchingRef.current) return null;
+      // Manual order is per status group; rows under a project keep its attention order.
+      if (searchingRef.current || rootOfRef.current) return null;
       const target = tasks.get(targetKey);
       if (!target || sourceIds.includes(target.id)) return null;
       const movable = sources.filter((t) => canReorderTask(t, target, organize));
@@ -589,7 +649,9 @@ export function AgentsView() {
               ? "Pinned"
               : n.kind === "custom"
                 ? n.group.name
-                : n.group.label
+                : n.kind === "project"
+                  ? basename(n.root)
+                  : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
@@ -649,6 +711,8 @@ export function AgentsView() {
               return <GroupRow label={<T>Pinned</T>} count={n.tasks.length} />;
             case "custom":
               return <GroupRow label={n.group.name} count={n.tasks.length} />;
+            case "project":
+              return <GroupRow icon="folder" label={basename(n.root)} count={n.tasks.length} />;
             case "group":
               return (
                 <GroupRow
@@ -694,7 +758,7 @@ export function AgentsView() {
               const tooltip = tooltipParts.join(" · ");
               return (
                 <span className={styles.row} title={tooltip}>
-                  <Icon name={providerIcon(n.task.provider)} size={16} label={providerName(n.task.provider)} />
+                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
                       <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />
@@ -714,7 +778,7 @@ export function AgentsView() {
                   {unread.has(n.task.id) && (
                     <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
                   )}
-                  {project?.workspace && (
+                  {project?.workspace && !rootOf && (
                     <span className={styles.taskProject} title={n.task.projectRoot ?? project.root}>
                       {basename(n.task.projectRoot ?? project.root)}
                     </span>

@@ -3,12 +3,13 @@
  * files publishes the text, scroll position, and caret moves per path.
  * Preview Only follows navigation in the hidden editor.
  */
-import { StateEffect, Text, type EditorState } from "@codemirror/state";
+import { Annotation, StateEffect, Text, type EditorState } from "@codemirror/state";
 import { Decoration, Direction, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { SearchCursor, getSearchQuery } from "@codemirror/search";
 import { create } from "zustand";
 import { onEditorEvent, registerEditorContribution, useEditorRegistry } from "@/editor/api";
 import { MAX_COUNT, findExcluded, findOpen, findScope } from "@/editor/core/cm/find";
+import { isNavigation } from "@/editor/core/model/navHistory";
 import { fontZoom, resetConfiguredEditorsFontZoom, stepConfiguredEditorsFontZoom } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
@@ -43,6 +44,10 @@ export interface LiveMarkdown {
   caretLine: number;
   /** Bumped with `caretLine`, so going to the same place again still scrolls. */
   caretSeq: number;
+  /** Bumped on explicit editor navigation (Back/Forward, Go to Line, Structure…) not triggered by a preview click. */
+  navSeq?: number;
+  /** True when the latest `topLine` update came from syncing the editor to a preview click. */
+  scrollFromPreview?: boolean;
   /** Active Find in File query and match state for the preview. */
   find?: LiveMarkdownFind | null;
   /** Single-line text selected in the editor (2..200 chars), for preview occurrence highlighting. */
@@ -52,6 +57,9 @@ export interface LiveMarkdown {
 }
 
 export const useLiveMarkdown = create<Record<string, LiveMarkdown | undefined>>(() => ({}));
+
+/** Marks editor transactions dispatched from a Markdown preview click so the preview does not bounce-scroll. */
+export const previewClickNavigation = Annotation.define<boolean>();
 
 const TEXT_DELAY = 120;
 const setPreviewSelectionEffect = StateEffect.define<string>();
@@ -67,6 +75,7 @@ function publish(path: string, patch: Partial<LiveMarkdown>) {
       fontZoom: 0,
       caretLine: 0,
       caretSeq: 0,
+      navSeq: 0,
       previewTop: 0,
     };
     return { [path]: { ...prev, ...patch } };
@@ -255,22 +264,64 @@ function livePlugin(path: string) {
       private timer: ReturnType<typeof setTimeout> | undefined;
       private pendingEdit: MarkdownEdit | null = null;
       private scrolled = false;
+      private suppressNextScroll = false;
+      private suppressedScroll = false;
+      private suppressFrame1 = 0;
+      private suppressFrame2 = 0;
       private destroyed = false;
       private previewSel = "";
       private unsubscribe: () => void;
+      private clearScrollSuppression() {
+        this.suppressNextScroll = false;
+        this.suppressedScroll = false;
+        cancelAnimationFrame(this.suppressFrame1);
+        cancelAnimationFrame(this.suppressFrame2);
+        this.suppressFrame1 = 0;
+        this.suppressFrame2 = 0;
+      }
+      private armScrollSuppression() {
+        this.clearScrollSuppression();
+        this.suppressNextScroll = true;
+        // CodeMirror applies scrollIntoView during its next measure pass and the browser fires
+        // scroll asynchronously after that; two frames clear the flag when no scroll was needed.
+        this.suppressFrame1 = requestAnimationFrame(() => {
+          this.suppressFrame1 = 0;
+          this.suppressFrame2 = requestAnimationFrame(() => {
+            this.suppressFrame2 = 0;
+            this.suppressNextScroll = false;
+          });
+        });
+      }
+      private readonly onUserInput = () => {
+        this.clearScrollSuppression();
+      };
       private readonly measureSource = {
         read: sourcePositionOf,
         write: (position: ReturnType<typeof sourcePositionOf>) => {
           const scrolled = this.scrolled;
+          const suppressed = this.suppressedScroll;
           this.scrolled = false;
+          this.suppressedScroll = false;
           if (this.destroyed || !position) return;
           const prev = useLiveMarkdown.getState()[path];
           if (scrolled || position.topLine !== prev?.topLine || position.sourceAtEnd !== prev?.sourceAtEnd) {
-            publish(path, { ...position, scrollSeq: (prev?.scrollSeq ?? 0) + Number(scrolled) });
+            publish(path, {
+              ...position,
+              scrollFromPreview: suppressed,
+              scrollSeq: (prev?.scrollSeq ?? 0) + Number(scrolled && !suppressed),
+            });
           }
         },
       };
       private readonly onScroll = () => {
+        if (this.suppressNextScroll) {
+          this.suppressedScroll = true;
+          this.suppressNextScroll = false;
+          cancelAnimationFrame(this.suppressFrame1);
+          cancelAnimationFrame(this.suppressFrame2);
+          this.suppressFrame1 = 0;
+          this.suppressFrame2 = 0;
+        }
         this.scrolled = true;
         this.view.requestMeasure(this.measureSource);
       };
@@ -287,6 +338,9 @@ function livePlugin(path: string) {
           editorSelection: editorSelectionOf(view.state),
         });
         view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
+        view.dom.addEventListener("wheel", this.onUserInput, { passive: true });
+        view.dom.addEventListener("pointerdown", this.onUserInput, { passive: true });
+        view.dom.addEventListener("keydown", this.onUserInput, { passive: true });
         this.unsubscribe = useLiveMarkdown.subscribe((s) => {
           const next = s[path]?.previewSelection ?? "";
           if (next === this.previewSel) return;
@@ -298,9 +352,14 @@ function livePlugin(path: string) {
         });
       }
 
-      private publishCaret() {
+      private publishCaret(isNav: boolean) {
+        const prev = useLiveMarkdown.getState()[path];
         const caretLine = this.view.state.doc.lineAt(this.view.state.selection.main.head).number - 1;
-        publish(path, { caretLine, caretSeq: (useLiveMarkdown.getState()[path]?.caretSeq ?? 0) + 1 });
+        publish(path, {
+          caretLine,
+          caretSeq: (prev?.caretSeq ?? 0) + 1,
+          ...(isNav ? { navSeq: (prev?.navSeq ?? 0) + 1, scrollFromPreview: false } : {}),
+        });
       }
 
       update(u: ViewUpdate) {
@@ -339,8 +398,19 @@ function livePlugin(path: string) {
         }
 
         if (u.geometryChanged) u.view.requestMeasure(this.measureSource);
+        const fromPreview =
+          u.transactions.length > 0 && u.transactions.every((tr) => tr.annotation(previewClickNavigation));
+        if (fromPreview) {
+          if (u.transactions.some((tr) => tr.effects.length > 0)) this.armScrollSuppression();
+        } else if (u.selectionSet || u.docChanged) {
+          this.clearScrollSuppression();
+        }
         if (!u.docChanged) {
-          if (u.selectionSet) this.publishCaret();
+          if (u.selectionSet && !fromPreview) {
+            const isNav = u.transactions.some((tr) => tr.selection && isNavigation(tr));
+            this.publishCaret(isNav);
+            if (isNav) u.view.requestMeasure(this.measureSource);
+          }
           return;
         }
         const pending = this.pendingEdit;
@@ -363,8 +433,12 @@ function livePlugin(path: string) {
       destroy() {
         this.destroyed = true;
         clearTimeout(this.timer);
+        this.clearScrollSuppression();
         this.unsubscribe();
         this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
+        this.view.dom.removeEventListener("wheel", this.onUserInput);
+        this.view.dom.removeEventListener("pointerdown", this.onUserInput);
+        this.view.dom.removeEventListener("keydown", this.onUserInput);
         // Flush the latest edit for a preview that outlives this view.
         this.publishText();
       }

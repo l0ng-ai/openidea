@@ -133,7 +133,7 @@ function renderDiagnostics(view: EditorView, diags: HoverProblem[]): HTMLElement
       box.appendChild(row);
       continue;
     }
-    if (d.source) {
+    if (d.source && editorPrefs().codeEditing.showDiagnosticSourceOnHover) {
       const src = document.createElement("span");
       src.className = "cm-lsp-diag-source";
       src.textContent = d.source;

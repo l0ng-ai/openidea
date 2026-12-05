@@ -9,25 +9,26 @@ OpenIDEA does not include a model or an account of its own: it starts the agent 
 
 ## Supported agents
 
-These agents are built in. Use **Install CLI** in [Agent Setup](#manage-agents) where available, or install the agent's CLI and make it available on `PATH`. Sign in from Agent Setup or a terminal on the project host.
+These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents) where available, or install the agent's CLI and make it available on `PATH`. Sign in from Coding Agents or a terminal on the project host.
 
-| Agent          | Command OpenIDEA starts     | Sign in with          |
-| -------------- | --------------------------- | --------------------- |
-| Claude Code    | `claude`                    | `claude`              |
-| Codex          | `codex app-server`          | `codex login`         |
-| Gemini CLI     | `gemini --experimental-acp` | `gemini`              |
-| GitHub Copilot | `copilot --acp`             | `copilot login`       |
-| Cursor         | `cursor-agent acp`          | `cursor-agent login`  |
-| OpenCode       | `opencode acp`              | `opencode auth login` |
-| Qwen Code      | `qwen --experimental-acp`   | `qwen`                |
-| Qoder          | `qodercli --acp`            | `qodercli login`      |
-| Qoder CN       | `qoderclicn --acp`          | `qoderclicn login`    |
-| Kimi CLI       | `kimi acp`                  | `kimi`                |
-| Goose          | `goose acp`                 | `goose configure`     |
-| Auggie         | `auggie --acp`              | `auggie login`        |
-| Kiro           | `kiro-cli acp`              | `kiro-cli login`      |
-| Mistral Vibe   | `vibe-acp`                  | `vibe`                |
-| Hermes Agent   | `hermes acp`                | `hermes model`        |
+| Agent              | Command OpenIDEA starts     | Sign in with          |
+| ------------------ | --------------------------- | --------------------- |
+| Claude Code        | `claude`                    | `claude`              |
+| Codex              | `codex app-server`          | `codex login`         |
+| Gemini CLI         | `gemini --experimental-acp` | `gemini`              |
+| GitHub Copilot     | `copilot --acp`             | `copilot login`       |
+| Cursor             | `cursor-agent acp`          | `cursor-agent login`  |
+| OpenCode           | `opencode acp`              | `opencode auth login` |
+| Qwen Code          | `qwen --experimental-acp`   | `qwen`                |
+| Qoder              | `qodercli --acp`            | `qodercli login`      |
+| Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
+| Kimi CLI           | `kimi acp`                  | `kimi`                |
+| Goose              | `goose acp`                 | `goose configure`     |
+| Auggie             | `auggie --acp`              | `auggie login`        |
+| Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
+| Mistral Vibe       | `vibe-acp`                  | `vibe`                |
+| Hermes Agent       | `hermes acp`                | `hermes model`        |
+| Google Antigravity | `agy acp`                   | `agy acp --login`     |
 
 **Claude Code** and **Codex** are driven through their own protocols (Claude Code's stream-json mode and `codex app-server`). Their ACP adapters (`claude-acp`, `codex-acp`) are no longer listed; tasks that already use them keep working, and an [agent file](#add-a-custom-agent) for either id lists it again. If an agent needs you to sign in, the task tells you which command to run.
 
@@ -99,7 +100,7 @@ Right-click a link and choose **Copy Link Address** to copy its URL; **Copy** co
 
 When an agent wants to run a command or call a tool that needs approval, the task shows the request and is listed as **Needs Input**. Choose one of the options the agent offers, such as **Allow Once**, **Allow for This Session**, **Always Allow**, **Decline**, **Always Decline** or **Decline and Stop**. Many agents also have a mode picker that approves edits or everything automatically; use it with care.
 
-Once an agent has run a task, new tasks start in its mode that approves everything (Claude Code's bypass permissions, Codex's Full Access), and command permissions don't apply there. To start them in a mode that asks, set **Settings › Agents › Chat › New tasks start** to **Asking for approval**. Only your own settings choose this, never a project's.
+Once an agent has run a task, new tasks start in its mode that approves everything (Claude Code's bypass permissions, Codex's Full Access), and command permissions don't apply there. To start them in a mode that asks, set **Settings › Agents › Permissions › New tasks start** to **Asking for approval**. Only your own settings choose this, never a project's.
 
 ### Review the changes
 
@@ -125,7 +126,7 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 ## Manage agents
 
-**Settings › Agents › Agent Setup** (also **More Agents…** in the agent picker) lists built-in agents and agents from the ACP Registry.
+**Settings › Agents › Coding Agents** (also **More Agents…** in the agent picker) lists built-in agents and agents from the ACP Registry.
 
 - **Built-in**: for each built-in agent, whether its executable was found on `PATH`, a field to point at a **Custom executable**, **Environment variables** for the agent process (written as `NAME=value; OTHER=value`; the values are kept in the OS credential store) and how to sign in. Changes apply to new sessions. When the agent is a global npm install (such as Claude Code, Codex or Gemini CLI), **Check for updates** compares it with npm's latest stable release and **Update to…** updates that installation.
 - **ACP Registry**: agents published in the [ACP Registry](https://agentclientprotocol.com). Search, **Install**, **Update** and **Remove**. Installed agents are kept in OpenIDEA's data directory; downloads are checked against the registry's SHA-256 when it provides one.
@@ -134,13 +135,15 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 For a built-in ACP agent launched directly, such as OMP, **Launch › Additional arguments** appends arguments to its existing launch command. Separate arguments with spaces and quote values that contain spaces. **Apply** saves the arguments for the next process launch; the command preview shows the saved result. **Reset additional arguments** clears just this field, leaving the executable, environment and any hand-written `args` in the agent file alone.
 
+To run a built-in agent a second way, such as Claude Code with another account, select it and click **Duplicate…**. The copy runs the same command as the agent it copies, with its own name, id, **Environment variables**, sign-in, **New Tasks** settings and tasks; it is saved as an agent file whose `base` is the copied agent's id. Give it its own configuration directory with an environment variable, such as `CLAUDE_CONFIG_DIR=/Users/me/.claude-work` for Claude Code or `COPILOT_HOME` for GitHub Copilot, then use **Sign In…** on the copy's page. Paths must be absolute: `~` is not expanded. **Remove** deletes the copy's agent file; its tasks stay.
+
 For **GitHub Copilot**, **Sign In › GitHub account** selects which GitHub account's Copilot subscription is used for AI model requests—either Copilot CLI's own default login (**Sign In…**) or any account signed into GitHub CLI (**Add account…**). When an agent or `gh` prints an OAuth device verification code during in-IDE sign-in (including on remote hosts), the sign-in dialog surfaces the one-time code above the terminal with **Copy** and **Copy Code & Open Browser** so you can authorize in your local browser in one click. **New Tasks** model options load automatically for the selected authenticated account, and **Apply** / **OK** saves the selection for new sessions.
 
-**Settings › Agents › Chat** chooses what the task header shows: **Context window usage**, **Time spent on the task**, **Usage limits** (when the agent reports them, such as Claude Code) and **Session cost**.
+**Settings › Agents › General** chooses what the task header shows: **Context window usage**, **Time spent on the task**, **Usage limits** (when the agent reports them, such as Claude Code) and **Session cost**.
 
 ### External MCP servers
 
-**Settings › Agents › MCP Connections** configures MCP servers across three persistent levels, while the composer's **MCP** picker (or `/mcp`) controls them per session:
+**Settings › Agents › MCP › External Servers** configures MCP servers across three persistent levels, while the composer's **MCP** picker (or `/mcp`) controls them per session:
 
 - **Global (`User`)**: saved in `settings.toml` with environment variable and HTTP header values stored in the OS credential store, shared across projects and agents (or scoped to selected agents).
 - **Project (`Workspace`)**: saved in `.openidea/settings.toml`; entries with the same name override Global servers, and servers added outside OpenIDEA stay off until approved.
@@ -157,15 +160,15 @@ In the composer, `/skills` (or the **Add Context** menu) opens the per-session p
 
 ### Agent memory
 
-**Settings › Agents › Memory** brings together instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `GEMINI.md`), path-scoped rules (`.claude/rules`, `.github/instructions`, `.cursor/rules`) and cross-session auto-memories (Claude Code's `~/.claude/projects/…/memory`, Codex's `~/.codex/memories`, Hermes' `MEMORY.md` and `USER.md`), deduplicating symlinks and `@AGENTS.md` wrapper imports without modifying tracked repository files.
+**Settings › Agents › Rules & Memory** brings together instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `GEMINI.md`), path-scoped rules (`.claude/rules`, `.github/instructions`, `.cursor/rules`) and cross-session auto-memories (Claude Code's `~/.claude/projects/…/memory`, Codex's `~/.codex/memories`, Hermes' `MEMORY.md` and `USER.md`), deduplicating symlinks and `@AGENTS.md` wrapper imports without modifying tracked repository files.
 
-- **Auto-Memory policy (`Inherit`, `Read & Write`, `Read Only`, `Off`)**: set globally or per workspace, or overridden per task in the composer's **Memory** picker (`/memory` or `/memories` in the composer, or **Memory…** in the **+** menu). **Read Only** recalls past notes without saving new ones from exploratory conversations.
-- **Per-file modes (`Auto`, `Always`, `Off`)**: `Off` keeps a file out of new sessions; `Always` also passes another agent's file to every agent (for example a Cursor rule to Claude Code).
+- **Rules & Instructions**: inspect which agent natively loads each file, spot size or unresolved `@import` warnings, create new instruction or rule files, and jump straight to the editor. Each agent loads its own native instruction files directly.
+- **Per-provider Auto-Memory**: configure cross-session auto-memory using the modes each native driver enforces — **Default / On / Off** for Claude Code, **Default / Read & Write / Read Only / Off** for Codex (saved globally, per workspace, or overridden per task in the composer's **Memory** picker via `/memory` or `/memories`), and **On / Off** for Hermes Agent (saved directly in `~/.hermes/config.yaml`). Other agents manage auto-memory in their own settings.
 - **Promote to AGENTS.md**: move a learned auto-memory note into `AGENTS.md`, under a heading of your choice, so every agent reads it.
 
 ### Agent plugins
 
-**Settings › Agents › Plugins** manages composite agent bundles in each harness's own folders, grouped by harness and scope. It discovers Claude Code, Copilot, Codex, and Gemini CLI plugins where those CLIs install them.
+**Settings › Agents › Agent Plugins** manages composite agent bundles in each harness's own folders, grouped by harness and scope. It discovers Claude Code, Copilot, Codex, and Gemini CLI plugins where those CLIs install them.
 
 - **Native enablement**: installs use each harness's own store (`~/.claude/plugins/cache/<marketplace>/<plugin>/<version>`, `~/.copilot/installed-plugins/<marketplace>/<plugin>`, `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`, or `~/.gemini/extensions/<extension>`). The toggle changes only the record that harness's own `enable`/`disable` command changes: Claude `enabledPlugins`; Copilot's `installedPlugins` entry (plus `enabledPlugins["<plugin>@<marketplace>"]` for marketplace plugins); `[plugins."<plugin>@<marketplace>"]` in Codex `config.toml`; or a Gemini `extension-enablement.json` rule (Gemini's user scope is a rule for your home folder, as `gemini extensions disable` writes). Workspace rows edit the owning project's `.claude/settings.json`, `.github/copilot/settings.json`, or `.codex/config.toml`. Unrelated content and comments are kept. OpenIDEA does not stage or translate an uninstalled plugin into another harness.
 - **Marketplaces**: Claude Code and Codex install only from a named marketplace. Codex installs need a marketplace Codex knows: one already added with `codex plugin marketplace add`, or a local marketplace folder, which OpenIDEA registers the same way. Copilot enables a plugin for a single repository only through that repository's settings, so workspace installs need a marketplace too.

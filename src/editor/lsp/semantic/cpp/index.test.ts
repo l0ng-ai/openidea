@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import { semanticRanges } from "../index";
+import { useProject } from "@/platform/project";
 
 const doc = Text.of(["std"]);
 const token = (type: string, modifiers: string[], language = "cpp") =>
@@ -31,6 +32,15 @@ describe("C++ namespace semantic tokens", () => {
 
   it.each(["cpp", "c", "objective-c", "objective-cpp"])("greys out clangd's inactive code (%s)", (language) => {
     expect(token("comment", [], language)).toEqual(["cm-sem-inactive"]);
+  });
+
+  it("leaves inactive code uncoloured when Dim inactive preprocessor code is off", () => {
+    useProject.setState({ settings: { editor: { dimInactiveCode: false } } } as never);
+    try {
+      expect(token("comment", [], "c")).toBeUndefined();
+    } finally {
+      useProject.setState({ settings: undefined } as never);
+    }
   });
 
   it("leaves comment tokens of other languages alone", () => {

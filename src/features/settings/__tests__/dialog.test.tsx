@@ -853,6 +853,17 @@ describe("Settings dialog", () => {
     const nav = within(psDialog).getByRole("navigation", { name: "Project Structure sections" });
     expect(within(nav).getByText("Project Settings")).toBeInTheDocument();
     expect(within(nav).getByText("Platform Settings")).toBeInTheDocument();
+    const navIcons = within(nav)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("svg")!);
+    expect(navIcons).toHaveLength(7);
+    for (const icon of navIcons) {
+      expect(icon).toHaveAttribute("width", "14");
+      expect(icon).toHaveAttribute("height", "14");
+      expect(icon.innerHTML).toContain("currentColor");
+      expect(icon.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    }
+    expect(new Set(navIcons.map((icon) => icon.innerHTML)).size).toBe(navIcons.length);
     expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     await act(async () => {
       fireEvent.click(within(nav).getByRole("button", { name: "Modules" }));

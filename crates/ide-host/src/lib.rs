@@ -25,10 +25,13 @@ mod phpstan;
 pub mod plugins;
 mod project;
 mod proxy;
+mod python_move;
+mod python_signature;
 pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub(crate) mod singleflight;
 pub mod svn;
 mod swiftlint;
 pub mod trust;
@@ -514,7 +517,6 @@ impl Host {
             watch.stop();
         }
         project.documents.clear_workspace_edit_history();
-        project.agents.detach_sinks();
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
@@ -527,8 +529,11 @@ impl Host {
         let shutdown_agents = if !project.light
             && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
         {
+            // Keep internal automation watchers/peer bridges subscribed while dropping UI sinks.
+            project.agents.detach_ui_sinks();
             Vec::new()
         } else {
+            project.agents.detach_sinks();
             vec![project.agents.clone()]
         };
         let handle = self.spawn_project_shutdown(ShutdownWork {

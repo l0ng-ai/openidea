@@ -8,10 +8,11 @@ import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
-import { isTauri, type BuildPolicy, type RunConfig } from "@/platform/ipc";
+import { commands, isTauri, type BuildPolicy, type RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { choosePath, choosePaths as chooseHostPaths } from "@/platform/choosePath";
 import { txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import {
   Button,
@@ -58,9 +59,9 @@ import styles from "./Run.module.css";
 
 /**
  * Debug adapters with a real launch template (`debugger/launch.ts`, `debugger/java.ts`),
- * verified against small programs. Others (dart, …) only got
- * generic launch arguments and are left out until they have one; a configuration that
- * already names one keeps it.
+ * verified against small programs. Other language-configured adapters are appended by
+ * `useLanguageAdapters()` with generic launch arguments; a configuration that names
+ * an unlisted adapter keeps it as "(no launch template)".
  */
 const ADAPTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "netcoredbg", label: "netcoredbg (.NET)" },
@@ -76,6 +77,36 @@ const ADAPTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "rdbg", label: "rdbg (Ruby)" },
   { id: "bun-dap", label: "bun-dap (Bun)" },
 ];
+
+/**
+ * Adapters that other language definitions configure (`[debugger]`, including
+ * languages plugins contribute), offered after `ADAPTERS`. They get generic launch
+ * arguments: the adapter itself must make sense of them.
+ */
+function useLanguageAdapters(): ReadonlyArray<{ id: string; label: string }> {
+  const [adapters, setAdapters] = useState<ReadonlyArray<{ id: string; label: string }>>([]);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve()
+      .then(() => commands.languages())
+      .then((languages) => {
+        const seen = new Set(ADAPTERS.map((a) => a.id));
+        const found: { id: string; label: string }[] = [];
+        for (const l of languages) {
+          const id = l.debugAdapter?.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          found.push({ id, label: `${id} (${l.name})` });
+        }
+        if (live) setAdapters(found);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return adapters;
+}
 
 /** Options "Modify options" adds to the form: value fields (shown once added) and flags (chips). */
 export type OptionId =
@@ -214,15 +245,15 @@ export interface ConfigFormProps {
   modifyRequest: number;
 }
 
-/** Picks files or a directory in the local file dialog, opened at `from`; empty when cancelled. */
+/**
+ * Picks files or a directory on the project host, opened at `from`; empty when cancelled.
+ * A remote window browses the remote host.
+ */
 async function choosePaths(opts: { directory?: boolean; multiple?: boolean; from: string | null }): Promise<string[]> {
-  const { open } = await import("@/platform/dialog");
-  const picked = await open({
-    directory: !!opts.directory,
-    multiple: !!opts.multiple,
-    defaultPath: opts.from ?? undefined,
-  });
-  return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+  const options = { directory: !!opts.directory, defaultPath: opts.from ?? undefined };
+  if (opts.multiple) return chooseHostPaths(options);
+  const picked = await choosePath(options);
+  return picked === null ? [] : [picked];
 }
 
 /** `path` relative to the project root when inside it; the root itself is "". */
@@ -231,7 +262,7 @@ function projectRelative(root: string | null, path: string): string {
   return path === root ? "" : relativePath(root, path);
 }
 
-/** Browse button next to a path field; local windows only (the dialog shows this machine's files). */
+/** Browse button next to a path field; it browses the project host. */
 function BrowseButton({
   directory,
   title,
@@ -243,7 +274,7 @@ function BrowseButton({
   from: string | null;
   onPick: (path: string) => void;
 }) {
-  if (!isTauri() || isRemoteWindow()) return null;
+  if (!isTauri()) return null;
   return (
     <IconButton
       icon="folder-open"
@@ -326,6 +357,7 @@ export function ConfigForm({
 }: ConfigFormProps) {
   const openByDefault = useWorkflowSettings((s) => s.run.showOnStart);
   const runTargets = useRunTargets();
+  const languageAdapters = useLanguageAdapters();
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const root = useProject((s) => s.project?.root ?? null);
@@ -402,6 +434,7 @@ export function ConfigForm({
       .filter(
         (id) =>
           (!compound || id === "beforeLaunch") &&
+          (id !== "beforeLaunch" || !type?.ownsBeforeLaunch) &&
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
           (id !== "buildPolicy" || buildPolicyApplies(config)) &&
           (id !== "watch" || watchApplies),
@@ -417,8 +450,13 @@ export function ConfigForm({
   const adapterOptions: SelectOption[] = [
     { value: "", label: "None" },
     ...ADAPTERS.map((a) => ({ value: a.id, label: tx(a.label) })),
+    ...languageAdapters.map((a) => ({ value: a.id, label: a.label, verbatim: true })),
   ];
-  if (config.debugAdapter && !ADAPTERS.some((a) => a.id === config.debugAdapter))
+  if (
+    config.debugAdapter &&
+    !ADAPTERS.some((a) => a.id === config.debugAdapter) &&
+    !languageAdapters.some((a) => a.id === config.debugAdapter)
+  )
     adapterOptions.push({
       value: config.debugAdapter,
       label: txTemplate(`${config.debugAdapter} (no launch template)`),
@@ -665,7 +703,7 @@ export function ConfigForm({
                       title="Edit Environment Variables"
                       onClick={() => setEnvOpen(true)}
                     />
-                    {isTauri() && !isRemoteWindow() && (
+                    {isTauri() && (
                       <IconButton
                         icon="folder-open"
                         size="small"
@@ -761,7 +799,7 @@ export function ConfigForm({
             </Field>
           )}
 
-          {isShown("beforeLaunch") && (
+          {isShown("beforeLaunch") && !type?.ownsBeforeLaunch && (
             <Field label="Before launch" error={errors.beforeLaunch} top>
               <BeforeLaunchTasks
                 config={config}

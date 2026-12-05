@@ -6,7 +6,7 @@ use crate::{AmendTarget, CommitOptions, HeadChange, HistoryTip, Repo, RewrittenC
 use gix::bstr::ByteSlice;
 use ide_core::error::ErrorData;
 use ide_core::{CancellationToken, IdeError, IdeResult};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
@@ -56,6 +56,34 @@ impl History {
         Ok(Self { head, branch, commits })
     }
 
+    fn load_reword(repo: &Repo, target: &str) -> IdeResult<Self> {
+        if repo.branch_info()?.operation.is_some() {
+            return Err(IdeError::invalid("cannot rewrite history while a Git operation is in progress"));
+        }
+        let objects = repo.gix()?;
+        let head = objects.head().map_err(gx)?;
+        let branch = head.referent_name().map(|name| name.as_bstr().to_string());
+        let head = head.id().ok_or_else(|| IdeError::invalid("there is no commit to edit"))?.detach();
+        let commit = objects.find_object(resolve(&objects, target)?).map_err(gx)?.peel_to_commit().map_err(gx)?;
+        let target = commit.id.to_string();
+        let head_str = head.to_string();
+        if target != head_str
+            && run_raw(repo.root(), &["merge-base", "--is-ancestor", &target, &head_str], None)?.code != Some(0)
+        {
+            return Err(IdeError::invalid("the commit is not in the current branch"));
+        }
+        let range = format!("{target}..{head_str}");
+        let listed = run(repo.root(), &["rev-list", "--reverse", "--topo-order", "--ancestry-path", &range], None)?;
+        let mut commits = vec![target];
+        for line in listed.stdout_str().lines() {
+            let id = line.trim();
+            if !id.is_empty() {
+                commits.push(id.to_owned());
+            }
+        }
+        Ok(Self { head, branch, commits })
+    }
+
     fn ensure_current(&self, repo: &Repo) -> IdeResult<()> {
         let objects = repo.gix()?;
         let head = objects.head().map_err(gx)?;
@@ -71,12 +99,29 @@ impl History {
     fn rewrite_descendants(self, repo: &Repo, mut parent: String, reason: &str) -> IdeResult<HeadChange> {
         for id in &self.commits[1..] {
             let commit = Commit::read(repo, id)?;
-            parent = commit.write(repo, &commit.tree, Some(&parent), None)?;
+            parent = commit.write(repo, &commit.tree, &[parent.as_str()], None)?;
         }
         self.ensure_current(repo)?;
         let before = self.head.to_string();
         self.move_tip(repo, &before, &parent, reason)?;
         Ok(HeadChange { before, after: parent })
+    }
+
+    fn rewrite_reword_descendants(self, repo: &Repo, rewritten: String, reason: &str) -> IdeResult<HeadChange> {
+        let mut mapped = HashMap::with_capacity(self.commits.len());
+        mapped.insert(self.commits[0].clone(), rewritten);
+        for id in &self.commits[1..] {
+            let commit = Commit::read(repo, id)?;
+            let parents: Vec<&str> =
+                commit.parents.iter().map(|p| mapped.get(p).map_or(p.as_str(), String::as_str)).collect();
+            let next = commit.write(repo, &commit.tree, &parents, None)?;
+            mapped.insert(id.clone(), next);
+        }
+        self.ensure_current(repo)?;
+        let before = self.head.to_string();
+        let after = mapped.get(&before).cloned().ok_or_else(|| IdeError::invalid("failed to rewrite branch tip"))?;
+        self.move_tip(repo, &before, &after, reason)?;
+        Ok(HeadChange { before, after })
     }
 
     fn move_tip(&self, repo: &Repo, from: &str, to: &str, reason: &str) -> IdeResult<()> {
@@ -128,7 +173,7 @@ impl History {
 
 struct Commit {
     tree: String,
-    parent: Option<String>,
+    parents: Vec<String>,
     author: String,
     encoding: Option<String>,
     data: Vec<u8>,
@@ -141,22 +186,20 @@ impl Commit {
         let header_end = data.find(b"\n\n").ok_or_else(|| IdeError::invalid("invalid commit data"))?;
         let headers = data[..header_end].to_str_lossy();
         let header = |prefix| headers.lines().find_map(|line| line.strip_prefix(prefix)).map(str::to_owned);
+        let parents = headers.lines().filter_map(|line| line.strip_prefix("parent ").map(str::to_owned)).collect();
         let tree = header("tree ").ok_or_else(|| IdeError::invalid("commit has no tree"))?;
         let author = header("author ").ok_or_else(|| IdeError::invalid("commit has no author"))?;
-        Ok(Self {
-            tree,
-            parent: header("parent "),
-            author,
-            encoding: header("encoding "),
-            data,
-            message_start: header_end + 2,
-        })
+        Ok(Self { tree, parents, author, encoding: header("encoding "), data, message_start: header_end + 2 })
     }
 
-    fn write(&self, repo: &Repo, tree: &str, parent: Option<&str>, new_message: Option<&str>) -> IdeResult<String> {
+    fn first_parent(&self) -> Option<&str> {
+        self.parents.first().map(String::as_str)
+    }
+
+    fn write(&self, repo: &Repo, tree: &str, parents: &[&str], new_message: Option<&str>) -> IdeResult<String> {
         let (message, encoding) =
             new_message.map_or_else(|| (self.message(), self.encoding()), |message| (message.as_bytes(), "UTF-8"));
-        Self::write_commit(repo, tree, parent, message, encoding, self.identity())
+        Self::write_commit(repo, tree, parents, message, encoding, self.identity())
     }
 
     fn identity(&self) -> (&str, &str, &str) {
@@ -168,7 +211,7 @@ impl Commit {
     fn write_commit(
         repo: &Repo,
         tree: &str,
-        parent: Option<&str>,
+        parents: &[&str],
         message: &[u8],
         encoding: &str,
         author: (&str, &str, &str),
@@ -181,7 +224,7 @@ impl Commit {
         ];
         let encoding = format!("i18n.commitEncoding={encoding}");
         let mut args = vec!["-c", &encoding, "commit-tree", tree];
-        if let Some(parent) = parent {
+        for parent in parents {
             args.extend(["-p", parent]);
         }
         Ok(run_env(repo.root(), &args, Some(message), &env)?.stdout_str().trim().to_string())
@@ -206,11 +249,12 @@ fn new_message(message: &str) -> IdeResult<String> {
 
 pub(crate) fn reword(repo: &Repo, id: &str, message: &str) -> IdeResult<HeadChange> {
     let message = new_message(message)?;
-    let history = History::load(repo, id, None)?;
+    let history = History::load_reword(repo, id)?;
     let commit = Commit::read(repo, &history.commits[0])?;
-    let rewritten = commit.write(repo, &commit.tree, commit.parent.as_deref(), Some(&message))?;
+    let parents: Vec<&str> = commit.parents.iter().map(String::as_str).collect();
+    let rewritten = commit.write(repo, &commit.tree, &parents, Some(&message))?;
     let reason = format!("reword: {}", message.lines().next().unwrap_or_default());
-    history.rewrite_descendants(repo, rewritten, &reason)
+    history.rewrite_reword_descendants(repo, rewritten, &reason)
 }
 
 /// Builds the selected commit in a detached Git directory, using the real
@@ -255,7 +299,13 @@ pub(crate) fn amend(
         ("GIT_INDEX_FILE", chosen.path().as_os_str()),
     ];
     crate::write::fill_commit_index(repo, &env, options, encoding)?;
-    let message = if message.trim().is_empty() { commit.message() } else { message.as_bytes() };
+    let encoded;
+    let message = if message.trim().is_empty() {
+        commit.message()
+    } else {
+        encoded = crate::write::commit_message_bytes(repo, message)?;
+        &encoded
+    };
     run_env(repo.root(), commit_args, Some(message), &env)?;
     let selected = fs::read_to_string(scratch.path().join("HEAD"))?;
     let selected = selected.trim();
@@ -281,7 +331,8 @@ pub(crate) fn amend(
         history.ensure_current(repo)?;
         let mut message = format!("amend! {original}\n\n").into_bytes();
         message.extend_from_slice(addition.message());
-        let commit = Commit::write_commit(repo, &addition.tree, Some(&before), &message, addition.encoding(), author)?;
+        let commit =
+            Commit::write_commit(repo, &addition.tree, &[before.as_str()], &message, addition.encoding(), author)?;
         let entries = affected_index_entries(repo, &before, index.as_deref(), &paths)?;
         *repo.amend_recovery.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(PendingAmend { commit: commit.clone(), history, paths, entries });
@@ -311,8 +362,9 @@ fn replay_amend(
     } else {
         commit.tree.clone()
     };
+    let parent_slice: Vec<&str> = commit.first_parent().into_iter().collect();
     let mut rewritten =
-        Commit::write_commit(repo, &tree, commit.parent.as_deref(), addition.message(), addition.encoding(), author)?;
+        Commit::write_commit(repo, &tree, &parent_slice, addition.message(), addition.encoding(), author)?;
     let mut final_tree = tree;
     for pair in history.commits.windows(2) {
         let next = Commit::read(repo, &pair[1])?;
@@ -322,7 +374,7 @@ fn replay_amend(
         } else {
             next.tree.clone()
         };
-        rewritten = next.write(repo, &final_tree, Some(&rewritten), None)?;
+        rewritten = next.write(repo, &final_tree, &[rewritten.as_str()], None)?;
     }
     // The replay must consume exactly the selected changes. The worktree can then
     // stay as it is, including local edits and untracked files on the same paths.
@@ -479,8 +531,9 @@ pub(crate) fn extract(
     let target = &history.commits[0];
     let commit = Commit::read(repo, target)?;
     let remaining = remaining_tree(repo, target, &commit, paths)?;
-    let rewritten = commit.write(repo, &remaining, commit.parent.as_deref(), None)?;
-    let extracted = commit.write(repo, &commit.tree, Some(&rewritten), Some(&message))?;
+    let parent_slice: Vec<&str> = commit.first_parent().into_iter().collect();
+    let rewritten = commit.write(repo, &remaining, &parent_slice, None)?;
+    let extracted = commit.write(repo, &commit.tree, &[rewritten.as_str()], Some(&message))?;
     let head = history.rewrite_descendants(repo, extracted.clone(), "extract selected changes")?;
     Ok(RewrittenCommit { head, commit: extracted })
 }
@@ -500,7 +553,8 @@ pub(crate) fn drop_changes(
     let target = &history.commits[0];
     let commit = Commit::read(repo, target)?;
     let remaining = remaining_tree(repo, target, &commit, paths)?;
-    let replacement = commit.write(repo, &remaining, commit.parent.as_deref(), None)?;
+    let parent_slice: Vec<&str> = commit.first_parent().into_iter().collect();
+    let replacement = commit.write(repo, &remaining, &parent_slice, None)?;
     let mut todo = format!("drop {target}\npick {replacement}\n");
     for descendant in &history.commits[1..] {
         todo.push_str(&format!("pick {descendant}\n"));
@@ -517,7 +571,7 @@ pub(crate) fn drop_changes(
         "--interactive",
         "--no-autosquash",
         "--empty=keep",
-        commit.parent.as_deref().unwrap_or("--root"),
+        commit.first_parent().unwrap_or("--root"),
     ];
     crate::ops::run_rebase_todo(repo, work.path(), &todo, &args, cancel, out)?;
     let after = run(repo.root(), &["rev-parse", "--verify", "HEAD"], None)?.stdout_str().trim().to_string();
@@ -531,7 +585,7 @@ fn remaining_tree(repo: &Repo, id: &str, commit: &Commit, paths: &[PathBuf]) -> 
     if paths.is_empty() || paths.contains("") {
         return Err(IdeError::invalid("select files from the commit"));
     }
-    let source_tree = if let Some(parent) = &commit.parent {
+    let source_tree = if let Some(parent) = commit.first_parent() {
         run(repo.root(), &["rev-parse", &format!("{parent}^{{tree}}")], None)?
     } else {
         run(repo.root(), &["hash-object", "-t", "tree", "-w", "--stdin"], Some(b""))?

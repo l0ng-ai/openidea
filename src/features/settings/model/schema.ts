@@ -312,9 +312,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     mcpRegistryUrl: "",
     skills: {},
     memory: {
-      autoMemory: "inherit",
       providers: {},
-      entries: {},
     },
     plugins: {
       marketplaces: [],
@@ -414,27 +412,12 @@ function agentSkillPolicies(v: unknown): Required<AgentSettings>["skills"] {
 function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
   const m = obj(v);
   const autoModes = ["inherit", "readWrite", "readOnly", "off"] as const;
-  const entryModes = ["auto", "always", "off"] as const;
   const providers: NonNullable<Required<AgentSettings>["memory"]["providers"]> = {};
   for (const [id, raw] of Object.entries(obj(m.providers))) {
     if (!id.trim()) continue;
     providers[id] = { autoMemory: oneOf(obj(raw).autoMemory, autoModes, "inherit") };
   }
-  const entries: NonNullable<Required<AgentSettings>["memory"]["entries"]> = {};
-  for (const [id, raw] of Object.entries(obj(m.entries))) {
-    if (!id.trim()) continue;
-    const r = obj(raw);
-    const agents = stringList(r.agents);
-    entries[id] = {
-      mode: oneOf(r.mode, entryModes, "auto"),
-      ...(agents.length ? { agents } : {}),
-    };
-  }
-  return {
-    autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
-    providers,
-    entries,
-  };
+  return { providers };
 }
 
 function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {

@@ -96,9 +96,27 @@ fn the_sdk_carries_the_hosts_wit() {
     }
 }
 
+/// `MockHost::install()` grants every capability that takes no value, so plugin tests see what
+/// a fully granted plugin sees.
+#[test]
+fn the_sdk_mock_grants_every_capability_without_a_value() {
+    let mock = std::fs::read_to_string(repo().join("sdk/rust/openidea-plugin/src/mock.rs")).unwrap();
+    let list = mock.split_once("const ALL: &[&str] = &[").unwrap().1.split_once("];").unwrap().0;
+    let granted: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    let parser = std::fs::read_to_string(repo().join("crates/ide-extension/src/capability.rs")).unwrap();
+    let fixed = parser.split_once("Ok(match s {").unwrap().1.split_once("_ => return Err").unwrap().0;
+    let names: Vec<&str> =
+        fixed.lines().filter_map(|line| line.trim().strip_prefix('"')?.split_once('"').map(|(n, _)| n)).collect();
+    assert!(names.len() > 10, "{names:?}");
+    for name in names {
+        assert!(granted.contains(&name), "MockHost::install() in the SDK does not grant {name:?}");
+        assert!(name.parse::<ide_extension::Capability>().is_ok());
+    }
+}
+
 #[test]
 fn the_version_check_runs_compatible_components_and_explains_the_rest() {
-    let host = v("1.20.0");
+    let host = v("1.21.0");
     for ok in [
         "1.0.0",
         "1.3.0",
@@ -119,15 +137,16 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.18.0",
         "1.19.0",
         "1.20.0",
+        "1.21.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.21.0"), &host).unwrap_err();
-    assert!(newer.contains("1.21") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.22.0"), &host).unwrap_err();
+    assert!(newer.contains("1.22") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.20 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.21 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());

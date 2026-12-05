@@ -1,7 +1,6 @@
 .widget {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 280px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
@@ -17,10 +16,11 @@
 }
 .icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
-.chevron {
+.widgetChevron {
   flex: none;
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
 }
 .name {
@@ -99,9 +99,13 @@
   align-items: center;
   gap: var(--space-2);
 }
+.disabledAction {
+  color: var(--fg-faint);
+  cursor: default;
+}
 .rowIcon {
   flex: none;
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .currentIcon {
   color: var(--accent);

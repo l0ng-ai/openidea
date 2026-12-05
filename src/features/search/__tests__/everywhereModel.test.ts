@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resetLibrarySourceOrigins, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import type { Action } from "@/platform/actions";
 import type { SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
 import {
@@ -32,6 +33,7 @@ const sym = (
   path,
   relPath: path.replace("/p/", ""),
   range: range(line),
+  definition: true,
   score: 0,
   indices: [0],
 });
@@ -102,6 +104,46 @@ describe("mergeSymbols", () => {
     const lsp = [ws("orderLib", "function", "/usr/lib/x.kt", 1)];
     expect(mergeSymbols([], lsp, "ord", opts).items).toHaveLength(0);
     expect(mergeSymbols([], lsp, "ord", { ...opts, includeNonProject: true }).items[0]!.rel).toBe("/usr/lib/x.kt");
+  });
+
+  it("locates library classes by their archive, not the server's document URI", () => {
+    const jdt =
+      "jdt://contents/opentest4j-1.3.0.jar/org.opentest4j/AssertionFailedError.class?=demo/%5C/m2%5C/opentest4j-1.3.0.jar%3Corg.opentest4j%28AssertionFailedError.class";
+    const jdk = "jdt://contents/java.base/java.util/ArrayList.class?=demo/%5C/jdk%5C/lib%5C/jrt-fs.jar%60java.base";
+    const lsp = [ws("AssertionFailedError", "class", jdt, 20), ws("ArrayList", "class", jdk, 100)];
+    const all = { ...opts, includeNonProject: true };
+    expect(mergeSymbols([], lsp, "AssertionFailedError", all).items.map((i) => [i.path, i.rel])).toEqual([
+      [jdt, "opentest4j-1.3.0.jar"],
+    ]);
+    expect(mergeSymbols([], lsp, "ArrayList", all).items[0]!.rel).toBe("java.base");
+  });
+
+  it("locates java-analyzer cached library classes by their archive or JDK module", () => {
+    const cachedJar = "/Caches/java-analyzer/sources/src/0123456789abcdef/org/demo/Bar.java";
+    const cachedJdk = "/Caches/java-analyzer/sources/src/fedcba9876543210/java/util/ArrayList.java";
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [cachedJar]: {
+          archive: "/m2/demo-1.0-sources.jar",
+          entry: "org/demo/Bar.java",
+          binaryArchive: "/m2/demo-1.0.jar",
+          decompiled: false,
+        },
+        [cachedJdk]: {
+          archive: "/jdk-21/lib/src.zip",
+          entry: "java.base/java/util/ArrayList.java",
+          binaryArchive: "/jdk-21/lib/modules",
+          decompiled: false,
+        },
+      },
+      version: 1,
+    });
+    const all = { ...opts, includeNonProject: true };
+    expect(mergeSymbols([], [ws("Bar", "class", cachedJar, 10)], "Bar", all).items[0]!.rel).toBe("demo-1.0.jar");
+    expect(mergeSymbols([], [ws("ArrayList", "class", cachedJdk, 10)], "ArrayList", all).items[0]!.rel).toBe(
+      "java.base",
+    );
+    resetLibrarySourceOrigins();
   });
 
   it("applies type filters and reports overflow", () => {

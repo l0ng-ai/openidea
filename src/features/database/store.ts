@@ -70,7 +70,7 @@ import type { DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf } from "./sql/dialect";
 import { formatted } from "./sql/format";
-import { lex } from "./sql/lexer";
+import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
 import { isReadOnlyQuery } from "./sql/readOnly";
@@ -234,6 +234,8 @@ interface DatabaseState {
   tables: Record<string, Loaded<DbTableInfo[]>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
+  /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
+  ddl: Record<string, string>;
   /** `${id}\u0000${schema}` → routines and sequences (loaded with the tables). */
   objects: Record<string, DbSchemaObjects>;
   /** Console / SQL file path → data source id. */
@@ -342,6 +344,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   schemas: {},
   tables: {},
   details: {},
+  ddl: {},
   objects: {},
   consoles: readBindings(),
   ddlFiles: {},
@@ -694,6 +697,7 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       details: dropKeys(s.details),
+      ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
     };
   });
@@ -1751,7 +1755,8 @@ export function watchConsoleSessions(): () => void {
         cancelConsole(path);
       }
       const current = databaseRequest(id);
-      const pending = consoleHasPending(useDatabase.getState(), id, path);
+      // A manual transaction of the whole data source outlives this console.
+      const pending = useDatabase.getState().consolePendingTx.has(key);
       const closing = scope.modeRequest
         .then(() => {
           if (current()) return call(commands.dbReleaseConsole(path, id));
@@ -1812,7 +1817,7 @@ function withConsoleConnection<T>(
   const current = databaseRequest(id);
   return withConnection(id, async () => {
     const driver = sourceById(id)?.driver;
-    if (!path || (driver !== "clickhouse" && driver !== "postgres" && driver !== "jdbc")) return op(null, null);
+    if (!path || !driver || driver === "snowflake") return op(null, null);
     const key = consoleScopeKey(id, path);
     // A reopened editor waits for the previous session's release before using the same path.
     const closing = closingConsoles.get(key);
@@ -2001,7 +2006,7 @@ export async function renameDatabase(id: string, database: string, sql: string):
 }
 
 /** Opens the query console of `id` with `text` appended and selected (SQL Scripts › …). */
-export async function openConsoleWith(id: string, text: string): Promise<void> {
+export async function openConsoleWith(id: string, text: string, schema?: string): Promise<void> {
   let path: string;
   try {
     path = await call(commands.dbConsolePath(id));
@@ -2009,7 +2014,7 @@ export async function openConsoleWith(id: string, text: string): Promise<void> {
     notifications().notify({ level: "error", title: "Cannot open the query console", body: message(e) });
     return;
   }
-  await openConsole(id);
+  await openConsole(id, schema);
   // The editor mounts after `openFile` resolves.
   for (let i = 0; i < 40; i++) {
     const view = editorsFor(path)[0]?.view;
@@ -2042,12 +2047,24 @@ async function writeDdl(path: string, text: string): Promise<void> {
 }
 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
+/** Best-effort DDL prefetch so Go to DDL opens from cache; a plain call avoids connection prompts. */
+export function prefetchDdl(id: string, schema: string, table: string, catalog?: string): void {
+  const key = detailsKey(id, schema, table, catalog);
+  if (useDatabase.getState().ddl[key] !== undefined) return;
+  void call(commands.dbDdl(id, schema, table))
+    .then((text) => useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } })))
+    .catch(() => undefined);
+}
+
 export async function openDdl(id: string, schema: string, name: string, catalog?: string): Promise<void> {
   try {
+    const key = detailsKey(id, schema, name, catalog);
+    const cached = useDatabase.getState().ddl[key];
     const [text, console] = await Promise.all([
-      withConnection(id, () => call(commands.dbDdl(id, schema, name))),
+      cached !== undefined ? cached : withConnection(id, () => call(commands.dbDdl(id, schema, name))),
       call(commands.dbConsolePath(id)),
     ]);
+    if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
     await writeDdl(path, readableDdl(text, sourceById(id)?.driver));
@@ -2072,6 +2089,8 @@ export async function reloadDdl(path: string): Promise<void> {
   try {
     const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
     await writeDdl(path, readableDdl(text, sourceById(target.id)?.driver));
+    const key = detailsKey(target.id, target.schema, target.table, target.catalog);
+    useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${target.table}`, body: message(e) });
@@ -2570,22 +2589,59 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
 }
 
 /** `SELECT COUNT(*)` over a query, for queries that can be a subquery. */
-function countQuery(text: string): string | null {
+function countQuery(text: string, driver: DbDriver): string | null {
   if (!/^\s*(\(|select\b|with\b|values\b|table\b)/i.test(text)) return null;
+  const query = text.trim();
+  const { lead, counted, tail } =
+    driver === "sqlServer" ? sqlServerCount(query) : { lead: "", counted: query, tail: "" };
   // `)` on its own line: a trailing line comment (`… from t -- note`) would swallow it.
-  return `select count(*) from (\n${text.trim()}\n) q`;
+  return `${lead}select count(*) from (\n${counted}\n) q${tail}`;
 }
+
+/**
+ * What of SQL Server `query` goes before and after the derived table that counts it, which can hold
+ * neither a leading WITH (CTEs start a statement) nor an OPTION clause (it ends one), nor an ORDER BY
+ * without TOP, OFFSET or FOR XML / JSON (error 1033); such an ORDER BY does not change the count.
+ */
+function sqlServerCount(query: string): { lead: string; counted: string; tail: string } {
+  const outer: Token[] = [];
+  let depth = 0;
+  for (const t of lex(query, "sqlServer").tokens) {
+    if (t.text === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) outer.push(t);
+    if (t.text === "(") depth++;
+  }
+  const is = (t: Token | undefined, word: string) => t?.kind === "word" && t.upper === word;
+  const select = is(outer[0], "WITH") ? outer.findIndex((t) => is(t, "SELECT")) : -1;
+  const main = select > 0 ? outer.slice(select) : outer;
+  const from = select > 0 ? main[0]!.from : 0;
+  const option = main.find((t) => is(t, "OPTION"));
+  const order = main.findIndex((t, i) => is(t, "ORDER") && is(main[i + 1], "BY"));
+  const sorted = order < 0 ? [] : main.slice(order);
+  // Valid with TOP, OFFSET … FETCH or FOR XML / JSON, which take or lay out rows in that order.
+  const keepOrder =
+    main.some((t) => is(t, "TOP")) ||
+    sorted.some((t, i) => is(t, "OFFSET") || (is(t, "FOR") && ["XML", "JSON"].some((w) => is(sorted[i + 1], w))));
+  const end = order >= 0 && !keepOrder ? main[order]!.from : (option?.from ?? query.length);
+  return {
+    lead: query.slice(0, from),
+    counted: query.slice(from, end).trimEnd(),
+    tail: option ? ` ${query.slice(option.from)}` : "",
+  };
+}
+
+const resultDriver = (tab: ResultTab): DbDriver => sourceById(tab.sourceId)?.driver ?? "sqlite";
 
 /** Whether the rows of result tab `tab` can be counted. */
 export function countable(tab: ResultTab): boolean {
-  return pageable(tab) && countQuery(tab.outcome.statement.text) !== null;
+  return pageable(tab) && countQuery(tab.outcome.statement.text, resultDriver(tab)) !== null;
 }
 
 /** Counts the rows of result tab `tabId`'s whole query (the pager's "of 501+"). */
 export async function countResult(tabId: number): Promise<number | null> {
   const tab = findResult(tabId);
   if (!tab || tab.busy || !countable(tab)) return null;
-  const text = countQuery(tab.outcome.statement.text)!;
+  const text = countQuery(tab.outcome.statement.text, resultDriver(tab))!;
   patchResult(tabId, { busy: true });
   try {
     const [outcome] = await run(

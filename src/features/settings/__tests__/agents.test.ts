@@ -32,9 +32,7 @@ describe("agent chat settings", () => {
       mcpRegistryUrl: "",
       skills: {},
       memory: {
-        autoMemory: "inherit",
         providers: {},
-        entries: {},
       },
       plugins: {
         marketplaces: [],

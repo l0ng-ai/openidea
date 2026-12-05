@@ -6,10 +6,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_DOGFOOD_APP_NAME,
+  DOGFOOD_SERVER_TARGETS,
   deferRestartArgs,
   dogfoodBuildEnv,
   dogfoodCliArgs,
   dogfoodPaths,
+  dogfoodServerTargetDir,
   dogfoodTauriConfig,
   generateDogfoodIcons,
   installDogfood,
@@ -19,11 +21,29 @@ import {
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-describe("dogfood local and all", () => {
-  it("parses local and all arguments, including pnpm separator flags", () => {
+describe("dogfood local, servers and all", () => {
+  it("parses local, servers and all arguments with Rust architecture names", () => {
     expect(parseDogfoodArgs(["local"])).toEqual({ action: "local", buildOnly: false });
     expect(parseDogfoodArgs(["local", "--build-only"])).toEqual({ action: "local", buildOnly: true });
     expect(parseDogfoodArgs(["local", "--", "--build-only"])).toEqual({ action: "local", buildOnly: true });
+    expect(parseDogfoodArgs(["servers"])).toEqual({ action: "servers", architectures: ["x86_64", "aarch64"] });
+    expect(parseDogfoodArgs(["servers", "x86_64"])).toEqual({ action: "servers", architectures: ["x86_64"] });
+    expect(parseDogfoodArgs(["all", "--", "aarch64", "--build-only"])).toEqual({
+      action: "all",
+      buildOnly: true,
+      architectures: ["aarch64"],
+    });
+    expect(parseDogfoodArgs(["all"])).toEqual({
+      action: "all",
+      buildOnly: false,
+      architectures: ["x86_64", "aarch64"],
+    });
+    expect(() => parseDogfoodArgs([])).toThrow(/Expected 'local', 'servers' or 'all'/);
+    expect(() => parseDogfoodArgs(["build"])).toThrow(/Expected 'local', 'servers' or 'all'/);
+    expect(() => parseDogfoodArgs(["local", "my-remote"])).toThrow(/Unexpected option/);
+    expect(() => parseDogfoodArgs(["servers", "--build-only"])).toThrow(/Unexpected option/);
+    expect(() => parseDogfoodArgs(["all", "--restart"])).toThrow(/Unexpected option/);
+    // A remote name keeps building the server natively on that SSH host.
     expect(parseDogfoodArgs(["all", "--", "my-remote", "--build-only", "--restart", "--ssh-opt", "Port=2222"])).toEqual(
       {
         action: "all",
@@ -44,11 +64,18 @@ describe("dogfood local and all", () => {
       "Port=2222",
       "--no-restart",
     ]);
-    expect(() => parseDogfoodArgs([])).toThrow(/Expected 'local' or 'all'/);
-    expect(() => parseDogfoodArgs(["build"])).toThrow(/Expected 'local' or 'all'/);
-    expect(() => parseDogfoodArgs(["local", "my-remote"])).toThrow(/Unexpected option/);
-    expect(() => parseDogfoodArgs(["all"])).toThrow(/Usage: dogfood:all <remote_name>/);
     expect(() => parseDogfoodArgs(["all", "my-remote", "--clean"])).toThrow(/dogfood:remote <remote_name> --clean/);
+    expect(() => parseDogfoodArgs(["all", "my-remote", "x86_64"])).toThrow(/Unexpected extra argument/);
+    expect(() => parseDogfoodArgs(["servers", "x86_64", "aarch64"])).toThrow(/Choose one/);
+  });
+
+  it("uses Rust target and cache names for local server builds", () => {
+    expect(DOGFOOD_SERVER_TARGETS).toEqual({
+      x86_64: "x86_64-unknown-linux-musl",
+      aarch64: "aarch64-unknown-linux-musl",
+    });
+    expect(dogfoodServerTargetDir(root, "x86_64")).toBe(join(root, "target", "dogfood-servers", "x86_64"));
+    expect(dogfoodServerTargetDir(root, "aarch64")).toBe(join(root, "target", "dogfood-servers", "aarch64"));
   });
 
   it("runs parallel tasks concurrently, prefixes lines, and terminates siblings on failure", async () => {
@@ -154,12 +181,12 @@ describe("dogfood local and all", () => {
     ] as const) {
       const vanilla = readFileSync(join(sourceDir, vanillaName), "utf8");
       const dogfood = readFileSync(join(sourceDir, dogfoodName), "utf8");
-      expect(dogfood).not.toContain("#D9582C");
       const recolored = vanilla
         .replaceAll('aria-label="OpenIDEA"', 'aria-label="OpenIDEA Dogfood"')
-        .replaceAll("#EAE7E0", "#E6E7E9")
-        .replaceAll("#D9582C", "#787B82")
-        .replaceAll("#1B1A1A", "#1B1C1E");
+        .replace(
+          "<image ",
+          '<defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><image filter="url(#grey)" ',
+        );
       expect(dogfood).toBe(recolored);
     }
   });

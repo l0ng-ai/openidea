@@ -49,6 +49,7 @@ export class ProviderSwatch<C extends ProviderColor> extends GutterMarker {
     const { red, green, blue, alpha } = this.color;
     const el = document.createElement("button");
     el.type = "button";
+    el.dataset.colorSource = this.source;
     el.className = this.view.state.readOnly ? styles.swatch! : `${styles.swatch} ${styles.editable}`;
     el.title = `rgba(${byte(red)}, ${byte(green)}, ${byte(blue)}, ${Number((alpha ?? 1).toFixed(2))})`;
     el.setAttribute("aria-label", el.title);

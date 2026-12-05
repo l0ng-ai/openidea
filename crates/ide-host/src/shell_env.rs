@@ -228,13 +228,18 @@ pub(crate) fn read_login_env(shell: &str, timeout: std::time::Duration) -> Optio
     Some(vars)
 }
 
+/// Windows has no login shell to read: new children follow the registry environment's
+/// changes from here on instead (a program installed while the IDE runs).
 #[cfg(not(unix))]
 pub fn inherit_login_shell_path(_identifier: &str) -> Option<fn()> {
+    ide_core::process::record_startup_registry_env();
     None
 }
 
 #[cfg(not(unix))]
-pub fn inherit_login_shell_env(_identifier: &str) {}
+pub fn inherit_login_shell_env(_identifier: &str) {
+    ide_core::process::record_startup_registry_env();
+}
 
 #[cfg(all(test, unix))]
 mod tests {

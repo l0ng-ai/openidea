@@ -10,7 +10,14 @@ import {
   useToolWindowShown,
   type ToolWindowAnchor,
 } from "@/workbench/contributions";
-import { currentViewLocation, pluginToolWindowId, useViewLocation, viewKey } from "./viewStore";
+import {
+  aggregateViewBadges,
+  currentViewLocation,
+  pluginToolWindowId,
+  useViewBadges,
+  useViewLocation,
+  viewKey,
+} from "./viewStore";
 import styles from "./PluginView.module.css";
 
 export interface WindowView {
@@ -36,12 +43,14 @@ interface WindowState {
 }
 
 interface WindowGroup {
+  pluginId: string;
   members: Map<string, Member>;
   state: UseBoundStore<StoreApi<WindowState>>;
   dispose: () => void;
   unsubscribe: () => void;
   signature: string;
   component: FunctionComponent;
+  useBadge: () => number | string | null;
 }
 
 const groups = new Map<string, WindowGroup>();
@@ -65,8 +74,15 @@ function writeSelectedView(groupId: string, viewId: string, location: string | n
   }
 }
 
+function useGroupBadge(group: WindowGroup): number | string | null {
+  const members = group.state((s) => s.members);
+  const badges = useViewBadges((s) => s.badges);
+  return aggregateViewBadges(members.map((m) => badges[viewKey(group.pluginId, m.decl.id)]));
+}
+
 function GroupView({ group, id }: { group: WindowGroup; id: string }) {
   const { members, selected } = group.state();
+  const badges = useViewBadges((s) => s.badges);
   const location = useViewLocation();
   const saved = readSelectedView(id, location);
   const [fallback, setFallback] = useState<{ location: string | null; id: string | undefined }>();
@@ -95,7 +111,14 @@ function GroupView({ group, id }: { group: WindowGroup; id: string }) {
         <Tabs
           variant="compact"
           panelIdPrefix={id}
-          items={members.map(({ decl }) => ({ id: decl.id, label: decl.title }))}
+          items={members.map(({ decl }) => {
+            const badge = badges[viewKey(group.pluginId, decl.id)];
+            return {
+              id: decl.id,
+              label: decl.title,
+              trailing: badge ? <span className={styles.tabCount}>{badge}</span> : undefined,
+            };
+          })}
           activeId={active.decl.id}
           onSelect={(viewId) => {
             writeSelectedView(id, viewId, location);
@@ -152,6 +175,7 @@ function refresh(id: string, group: WindowGroup) {
           secondary,
           icon: first.icon,
           order: 900,
+          useBadge: group.useBadge,
           component: first.decl.group ? group.component : first.component,
         })
       : () => {};
@@ -169,15 +193,18 @@ export function registerWindowView(
   let group = groups.get(id);
   if (!group) {
     group = {
+      pluginId,
       members: new Map(),
       state: create<WindowState>(() => ({ members: [], selected: null })),
       dispose: () => {},
       unsubscribe: () => {},
       signature: "",
       component: () => null,
+      useBadge: () => null,
     };
     const current = group;
     group.component = () => <GroupView group={current} id={id} />;
+    group.useBadge = () => useGroupBadge(current);
     group.unsubscribe = useContextKeys.subscribe(() => refresh(id, current));
     groups.set(id, group);
   }

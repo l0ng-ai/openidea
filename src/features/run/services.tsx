@@ -346,6 +346,22 @@ function executionDetail(s: ServiceSession | undefined): string | undefined {
 }
 
 /**
+ * Labels of one type's configurations: a name used in several modules carries its module directory.
+ */
+function configLabels(entries: readonly RunConfig[]): Map<string, string> {
+  const count = new Map<string, number>();
+  for (const c of entries) count.set(c.name, (count.get(c.name) ?? 0) + 1);
+  const labels = new Map<string, string>();
+  for (const c of entries) {
+    const relativeCwd =
+      c.cwd && !c.cwd.startsWith("/") && !c.cwd.startsWith("\\") && !/^[A-Za-z]:/.test(c.cwd) ? c.cwd : null;
+    const module = c.module ?? relativeCwd;
+    labels.set(c.id, (count.get(c.name) ?? 0) > 1 && module ? `${c.name} (${module})` : c.name);
+  }
+  return labels;
+}
+
+/**
  * Groups by configuration type, then by the configurations' folders (first, as in
  * Run/Debug Configurations): only the types added in this window list their
  * configurations, and a configuration removed from the window stays out even
@@ -372,11 +388,12 @@ export function runServiceItems(
     const hiddenIds = new Set(hidden[kind] ?? []);
     const visible = entries.filter((c) => !hiddenIds.has(c.id));
     const ordered = orderServices(visible, order[kind]);
+    const labels = configLabels(visible);
     const item = (c: RunConfig): ServiceTreeItem => {
       const s = latest.get(c.id);
       return {
         key: CONFIG_PREFIX + c.id,
-        label: c.name,
+        label: labels.get(c.id) ?? c.name,
         icon: serviceDebugger(s) ? "debug" : s && liveServiceSession(s) ? "run" : configIcon(c),
         detail: executionDetail(s),
         dim: !s || !liveServiceSession(s),

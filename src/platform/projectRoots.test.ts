@@ -13,7 +13,7 @@ import {
   type RootFolder,
 } from "./languageSettings";
 import { useProject } from "./project";
-import { currentRoots, inFileSet, isTestFile, rootOfPath, useProjectRoots } from "./projectRoots";
+import { currentRoots, inFileSet, isTestFile, projectModules, rootOfPath, useProjectRoots } from "./projectRoots";
 
 const pom = (path: string, kind: RootFolder["kind"]): RootFolder => ({ path, kind, detectedFrom: "pom.xml" });
 const DETECTED: RootFolder[] = [
@@ -111,6 +111,23 @@ describe("project roots store", () => {
   it("ignores roots of another project", () => {
     useProjectRoots.setState({ root: "/other", detected: DETECTED });
     expect(currentRoots().map((r) => r.path)).toEqual(["out"]);
+  });
+
+  it("omits standalone excluded roots (linked worktrees, venvs) from projectModules", () => {
+    const modules = projectModules(
+      [
+        { path: "openidea/src", kind: "source", detectedFrom: "openidea/Cargo.toml" },
+        { path: "core/target", kind: "excluded", detectedFrom: "core/pom.xml" },
+        { path: "kubernetes-services-style", kind: "excluded", detectedFrom: "kubernetes-services-style/.git" },
+        { path: ".venv", kind: "excluded", detectedFrom: ".venv/pyvenv.cfg" },
+      ],
+      "openidea_all",
+    );
+    expect(modules).toEqual([
+      { path: "", name: "openidea_all" },
+      { path: "core", name: "core" },
+      { path: "openidea", name: "openidea" },
+    ]);
   });
 });
 

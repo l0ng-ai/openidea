@@ -69,8 +69,12 @@ ide-extension = { path = "../crates/ide-extension" }
 ide-docker = { path = "../crates/ide-docker" }
 ide-android = { path = "../crates/ide-android" }
 
-[dev-dependencies]
+# The RPM update package is written to a private temporary folder before `pkexec rpm` installs it.
 tempfile.workspace = true
+
+[dev-dependencies]
+# The updater's version order (tauri-plugin-updater compares with semver).
+semver = "1"
 
 [[test]]
 name = "background_tab_appkit"

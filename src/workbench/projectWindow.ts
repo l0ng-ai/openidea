@@ -91,13 +91,11 @@ export async function openRemoteProject(
   here: () => Promise<unknown> = () => connectRemote(target, path),
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
-  if ((await call(commands.windowOpenRemote(target, path, false))).kind === "focused") return true;
+  if ((await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
   const mode = override ?? (await chooseProjectWindow(path.replace(/\/+$/, "").split("/").pop() || path, false));
   if (!mode) return false;
   if (mode === "new" || mode === "tab") {
-    const outcome = await call(commands.windowOpenRemote(target, path, true));
-    // As a local project tab: the window holding the project, new or focused, joins this one's group.
-    if (mode === "tab" && outcome.kind !== "current") await call(commands.windowGroupJoin(outcome.label));
+    await call(commands.windowOpenRemote(target, path, true, mode === "tab"));
     return true;
   }
   // The remote host's project doesn't take this window's untitled buffers.

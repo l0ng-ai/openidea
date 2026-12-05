@@ -18,18 +18,25 @@ The program runs in the Run tool window as usual. If the profiler is missing, a 
 | Runtime         | Configurations                                                            | Profiler                                                                                        | Platforms    |
 | --------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------ |
 | Node.js         | `node`, `npx`, `tsx`, `ts-node` programs and npm, pnpm or yarn scripts    | `node --cpu-prof` (set through `NODE_OPTIONS`, so every Node.js process of the run is profiled) | All          |
-| Python          | scripts, modules, pytest                                                  | `py-spy record` (subprocesses included)                                                         | All          |
+| Python          | scripts, modules, pytest                                                  | yappi, else `py-spy record`, else cProfile (see below)                                          | All          |
 | JVM             | configurations that start `java`, such as Application and JAR Application | async-profiler agent (set through `JAVA_TOOL_OPTIONS`)                                          | macOS, Linux |
 | Rust            | `cargo run`                                                               | `perf record -g`                                                                                | Linux        |
 | Native programs | native configurations                                                     | `perf record -g`                                                                                | Linux        |
 
 Setting up the profilers:
 
+- **yappi**: when the run's interpreter can import it, Profile uses it (Settings › Python › Profiler › Automatic). It profiles every thread on the wall clock, so a coroutine's time includes its awaits, and the snapshot has a thread selector: **All threads merged** or one thread (the 64 busiest are listed). On the wall clock a thread that only waits counts as busy and threads overlap, so merged times can exceed the run's duration. Choosing yappi when it is missing offers `python -m pip install yappi`.
 - **py-spy**: the IDE looks next to the project's interpreter first, then on the search path. Without a package manager it offers `python -m pip install py-spy`.
 - **async-profiler**: unpack a release from [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) and put its `bin/asprof` on the `PATH`, or set `ASYNC_PROFILER_HOME` to the unpacked folder. The IDE cannot install it for you.
 - **perf**: install your distribution's `linux-tools` / `linux-perf` package.
 
 Not supported: Bun and Deno programs, JVM programs on Windows, native programs and `cargo run` on macOS and Windows, and Maven or Gradle configurations.
+
+## Profile Python allocations
+
+On macOS and Linux, **Profile '…' Allocations** runs a Python script, module or pytest configuration with [memray](https://github.com/bloomberg/memray) tracking its memory allocations. memray has to be installed in the project's interpreter; when it is missing, the notification offers the command that installs it. memray does not run on Windows.
+
+The snapshot shows what was allocated **at the moment memory use was highest**, by allocation stack, with sizes in bytes. Memory freed before that moment is not listed. Every Python object allocation is tracked, so the program runs slower than usual. Only the profiled process is tracked, not its child processes.
 
 ## Read the results
 

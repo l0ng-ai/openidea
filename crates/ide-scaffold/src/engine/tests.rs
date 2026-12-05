@@ -147,6 +147,29 @@ fn create_vue_runs_without_prompting() {
 }
 
 #[test]
+fn hono_and_elysia_run_without_prompting() {
+    let hono = def("hono").unwrap();
+    let mut values = with_defaults(hono, "api", &Values::new());
+    assert_eq!(
+        argv(&hono.steps[0], &values),
+        ["npx", "--yes", "create-hono@latest", "api", "--template", "nodejs", "--pm", "npm", "--install"]
+    );
+    values.insert("template".into(), "cloudflare-workers".into());
+    values.insert("pm".into(), "pnpm".into());
+    assert_eq!(
+        argv(&hono.steps[0], &values),
+        ["pnpm", "dlx", "create-hono@latest", "api", "--template", "cloudflare-workers", "--pm", "pnpm", "--install"]
+    );
+
+    let elysia = def("elysia").unwrap();
+    let mut values = with_defaults(elysia, "api", &Values::new());
+    assert_eq!(argv(&elysia.steps[0], &values), ["bun", "create", "--no-install", "--no-git", "elysia", "api"]);
+    assert!(elysia.after[0].applies(&values));
+    values.insert("install".into(), "false".into());
+    assert!(!elysia.after[0].applies(&values));
+}
+
+#[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();
     let mut values = with_defaults(def, "app", &Values::new());

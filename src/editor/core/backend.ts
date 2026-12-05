@@ -99,6 +99,8 @@ export interface DocBackend {
   onEncoding?(
     handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
   ): () => void;
+  /** An open file was made read-only or writable outside the IDE. */
+  onReadOnly?(handler: (e: { doc: DocId; readOnly: boolean }) => void): () => void;
 }
 
 export const ipcBackend: DocBackend = {
@@ -135,6 +137,7 @@ export const ipcBackend: DocBackend = {
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
   onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
+  onReadOnly: (h) => onIdeEvent("docReadOnly", (e) => h(e)),
 };
 
 // ---------------------------------------------------------------------------
@@ -612,6 +615,7 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         throw new IpcError({ kind: "invalidInput", message: "only a file document can be copied to a new path" });
       if (byPath.get(path) === doc) return false;
       if (byPath.has(path)) throw new IpcError({ kind: "invalidInput", message: `${path} is already open` });
+      if (store.has(path)) throw new IpcError({ kind: "alreadyExists", message: `${path} already exists` });
       store.set(path, d.text);
       savedBoms.set(path, d.hasBom);
       return true;

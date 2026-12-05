@@ -1,0 +1,48 @@
+id = "custom-editor-toolbar"
+name = "Custom Editor Toolbar Sample"
+version = "0.1.0"
+description = "Sample split custom editor with SVG command buttons in customEditor.toolbar above the text half."
+icon = "icons/plugin.svg"
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+required = ["editor.read"]
+
+[[contributes.commands]]
+id = "run"
+title = "Run Solution"
+icon = "icons/run.svg"
+
+[[contributes.commands]]
+id = "submit"
+title = "Submit Solution"
+icon = "check"
+
+[[contributes.commands]]
+id = "inspect"
+title = "Inspect Document"
+
+[[contributes.customEditors]]
+id = "statement"
+title = "Statement"
+patterns = ["*.problem.py"]
+priority = "default"
+layout = "split"
+web = "web/index.html"
+
+[[contributes.menus]]
+menu = "customEditor.toolbar"
+view = "statement"
+command = "run"
+
+[[contributes.menus]]
+menu = "customEditor.toolbar"
+view = "statement"
+command = "submit"
+
+[[contributes.menus]]
+menu = "customEditor.toolbar"
+view = "statement"
+command = "inspect"
+when = "editorLang == python"

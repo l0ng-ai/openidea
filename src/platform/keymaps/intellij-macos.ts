@@ -147,12 +147,16 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": ["Ctrl+L"],
   "tree.scrollToCenter": [],
   "editor.scrollUp": [],
@@ -346,6 +350,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": ["Meta+Alt+Shift+H"],
 
   // Build
   "build.buildProject": ["Meta+F9"],
@@ -489,6 +494,10 @@ export const intellijMacos: Record<string, string[]> = {
   "db.openValueWindow": [],
   "db.findInValue": ["Meta+F"],
   "db.execute": ["Meta+Enter"],
+  // Notebook (keyWhen: notebookFocus); Alt+Enter stays Show Intentions.
+  "notebook.runCell": ["Meta+Enter", "Ctrl+Enter"],
+  "notebook.runCellSelectBelow": ["Shift+Enter"],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Meta+Shift+]", "Ctrl+Right"],
   "db.previousResultTab": ["Meta+Shift+[", "Ctrl+Left"],
@@ -529,6 +538,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Pull Requests tool window (Create in its title bar, Refresh per tab) and the review's viewed toggle.
   "github.createPullRequest": ["Meta+N"],
   "github.refresh": ["Meta+R"],
+  "github.issue.refresh": ["Meta+R"],
   "github.pullRequest.refresh": ["Meta+R"],
   "github.pullRequest.timeline.refresh": ["Meta+R"],
   // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).

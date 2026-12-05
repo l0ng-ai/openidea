@@ -145,7 +145,7 @@ test("commit options align author fields and keep the date editable in a narrow 
   await expect(compactAuthor).toHaveValue(name);
 });
 
-test("the Commit window gives its message preferred focus", async ({ workbench: page }) => {
+test("the Commit window focuses changes first and Commit action focuses the message", async ({ workbench: page }) => {
   await stubRepository(page);
   const stripe = page.locator('[data-stripe-button="commit"]');
   const panel = page.getByRole("region", { name: "Commit", exact: true });
@@ -154,9 +154,7 @@ test("the Commit window gives its message preferred focus", async ({ workbench: 
   await stripe.click();
 
   const message = panel.getByRole("textbox", { name: "Commit message" });
-  await expect(message).toBeFocused();
   const changes = panel.getByRole("tree", { name: "Changes" });
-  await changes.focus();
   await expect(changes).toBeFocused();
   await page.keyboard.press("Meta+k");
   await expect(message).toBeFocused();
@@ -782,7 +780,7 @@ test("Commit Options applies a named TODO filter independently of the TODO windo
 
 test("commit check text scrolls independently of its status icon and retry action", async ({ workbench: page }) => {
   await stubRepository(page);
-  await page.setViewportSize({ width: 850, height: 650 });
+  await page.setViewportSize({ width: 850, height: 670 });
   await page.evaluate(async () => {
     const registryPath = "/src/features/vcs/commitCheckRegistry.ts";
     const layoutPath = "/src/workbench/toolwindows/store.ts";
@@ -843,7 +841,8 @@ test("commit check text scrolls independently of its status icon and retry actio
   expect((await icon.boundingBox())!.y).toBeCloseTo(statusTop, 0);
   expect((await retry.boundingBox())!.y).toBeCloseTo(retryTop, 0);
   const details = feedback.getByRole("button", { name: "Review final check", exact: true });
-  await expect(details).toBeInViewport({ ratio: 1 });
+  // Scrolled to the end of a list with a fractional height: at most a sub-pixel sliver stays clipped.
+  await expect(details).toBeInViewport({ ratio: 0.99 });
   await expect(icon).toBeInViewport({ ratio: 1 });
   await expect(retry).toBeInViewport({ ratio: 1 });
   await expect(commitAnyway).toBeInViewport({ ratio: 1 });

@@ -51,6 +51,13 @@ const UNKNOWN_PROMPT: Duration = Duration::from_secs(5);
 /// How long a cancelled or timed-out svn gets to release its working-copy lock on `SIGTERM`.
 const KILL_GRACE: Duration = Duration::from_millis(500);
 
+/// Branch/tag layout configured per Subversion working copy root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchConfig {
+    pub trunk_url: String,
+    pub branch_locations: Vec<String>,
+}
+
 /// How svn runs, from Settings › Version Control › Subversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -62,11 +69,19 @@ pub struct Settings {
     pub config_dir: Option<PathBuf>,
     /// Extra environment, such as the app's `SSH_ASKPASS` for `svn+ssh://` URLs.
     pub env: Vec<(String, String)>,
+    /// Per-root configured trunk and branch/tag locations (`vcs.svn.branchConfigurations`).
+    pub branch_configurations: std::collections::BTreeMap<String, BranchConfig>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { executable: None, interactive: true, config_dir: None, env: Vec::new() }
+        Self {
+            executable: None,
+            interactive: true,
+            config_dir: None,
+            env: Vec::new(),
+            branch_configurations: std::collections::BTreeMap::new(),
+        }
     }
 }
 

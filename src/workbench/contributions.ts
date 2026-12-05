@@ -20,6 +20,7 @@ import {
 import type {
   BuildKind,
   CommitSelection,
+  ConsoleLinkRule,
   ConsoleRule,
   FileMatches,
   Location,
@@ -29,6 +30,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
+import { tx } from "@/platform/i18n";
 import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
@@ -79,7 +81,7 @@ export interface ToolWindowContribution {
    * returning the current view's label and the items the title opens instead
    * of `headerMenu`'s.
    */
-  titleMenu?: (id: string) => { label: string; items: MenuItem[] };
+  titleMenu?: (id: string) => { label: string; items: MenuItem[]; verbatim?: boolean };
   /** Badge (e.g. problem count) shown on the stripe button. */
   useBadge?: () => number | string | null;
   /** Only shown when a project is open (default true). */
@@ -828,6 +830,8 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
+  scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
   preview?: boolean;
   /** Open to the side (split right). */
@@ -853,6 +857,8 @@ export interface OpenEditorTab {
   icon: string;
   /** Activation order this session (higher is more recent); 0 if never active. */
   lastActive: number;
+  /** Pinned in some pane. */
+  pinned?: boolean;
 }
 
 /** MIME of a dragged editor tab: the payload is `{ paneId, tabId }` as JSON. */
@@ -902,6 +908,8 @@ export interface EditorService {
   closePath?(path: string): Promise<boolean>;
   /** Closes the tab of the input with this `key` (e.g. a merge editor once applied), like `closePath`. */
   closeInput?(key: string): Promise<boolean>;
+  /** Reloads clean open file buffers from disk (e.g. after a server replaces a stub in place). */
+  reloadFromDisk?(paths: string[]): Promise<void>;
   /** Reformat Code on the whole open document at `path` (quietly); whether anything changed. */
   reformat?(path: string): Promise<boolean>;
   /**
@@ -1106,6 +1114,18 @@ export interface CommitChanges {
   patch: string;
 }
 
+/** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
+export interface DatabaseService {
+  openConsole(sourceId: string, schema?: string): Promise<void>;
+  /** The console with `sql` filled in, not run. */
+  openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
+  openTableData(sourceId: string, schema: string, table: string, catalog?: string): void;
+}
+
+let databaseServiceImpl: DatabaseService | undefined;
+export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
+export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
 export const maybeCommitService = (): CommitService | undefined => commitServiceImpl;
@@ -1188,6 +1208,73 @@ export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]):
   return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
 }
 
+/** The non-secret identity of a data source selected in the Database tool window (API 1.21). */
+export interface DatabaseSourceContext {
+  sourceId: string;
+  name: string;
+  driver: string;
+  readOnly: boolean;
+}
+
+export type DatabaseSourceMenuProvider = (sources: readonly DatabaseSourceContext[]) => MenuItem[];
+const databaseSourceMenuProviders = new Set<DatabaseSourceMenuProvider>();
+
+export function registerDatabaseSourceMenuProvider(provider: DatabaseSourceMenuProvider): () => void {
+  databaseSourceMenuProviders.add(provider);
+  return () => void databaseSourceMenuProviders.delete(provider);
+}
+
+export function databaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  return [...databaseSourceMenuProviders].flatMap((provider) => provider(sources));
+}
+
+/** The non-secret identity of a database or schema node selected in the Database tool window (API 1.21). */
+export interface DatabaseSchemaContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  kind: "database" | "schema";
+  driver: string;
+}
+
+export type DatabaseSchemaMenuProvider = (schemas: readonly DatabaseSchemaContext[]) => MenuItem[];
+const databaseSchemaMenuProviders = new Set<DatabaseSchemaMenuProvider>();
+
+export function registerDatabaseSchemaMenuProvider(provider: DatabaseSchemaMenuProvider): () => void {
+  databaseSchemaMenuProviders.add(provider);
+  return () => void databaseSchemaMenuProviders.delete(provider);
+}
+
+export function databaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  return [...databaseSchemaMenuProviders].flatMap((provider) => provider(schemas));
+}
+
+/** The non-secret identity of a column node selected in the Database tool window (API 1.21). */
+export interface DatabaseColumnContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  column: string;
+  typeName: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  foreignKey: boolean;
+  driver: string;
+}
+
+export type DatabaseColumnMenuProvider = (columns: readonly DatabaseColumnContext[]) => MenuItem[];
+const databaseColumnMenuProviders = new Set<DatabaseColumnMenuProvider>();
+
+export function registerDatabaseColumnMenuProvider(provider: DatabaseColumnMenuProvider): () => void {
+  databaseColumnMenuProviders.add(provider);
+  return () => void databaseColumnMenuProviders.delete(provider);
+}
+
+export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
+}
+
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
   return () => useCommitCheckProviders.setState((s) => ({ providers: s.providers.filter((x) => x !== p) }));
@@ -1265,6 +1352,20 @@ export const useConsoleRules = create<{ providers: ReadonlyMap<string, readonly 
 /** Replaces the rules of one provider (a plugin id); an empty list removes them. */
 export function setConsoleRules(provider: string, rules: readonly ConsoleRule[]) {
   useConsoleRules.setState((s) => {
+    const providers = new Map(s.providers);
+    if (rules.length) providers.set(provider, rules);
+    else if (!providers.delete(provider)) return s;
+    return { providers };
+  });
+}
+
+export const useConsoleLinks = create<{ providers: ReadonlyMap<string, readonly ConsoleLinkRule[]> }>(() => ({
+  providers: new Map(),
+}));
+
+/** Replaces the clickable link rules of one provider (a plugin id); an empty list removes them (API 1.21). */
+export function setConsoleLinks(provider: string, rules: readonly ConsoleLinkRule[]) {
+  useConsoleLinks.setState((s) => {
     const providers = new Map(s.providers);
     if (rules.length) providers.set(provider, rules);
     else if (!providers.delete(provider)) return s;
@@ -1535,19 +1636,21 @@ export interface ProjectViewRootEntry {
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
-  /** Folder whose contents the node lists (outside the project); omitted for a group of `children`. */
+  /** Folder whose contents the node lists (outside the project, or a `beforeProject` project folder); omitted for a group of `children`. */
   path?: string;
-  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */
   file?: boolean;
-  /** Child nodes of a group node (one per SDK, then its library folders). */
+  /** Child nodes of a group node (one per SDK, then its library folders), or leading virtual nodes of a folder entry (a project's Dependencies). */
   children?: readonly ProjectViewRootEntry[];
+  /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
+  excludeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
-  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
@@ -1637,11 +1740,17 @@ export function registerMenuSlotItem(slot: string, item: MenuSlotItem): () => vo
     }));
 }
 
+export interface ProjectViewMenuContext {
+  viewId: string;
+  nodes: { id: string; kind: "file" | "directory" | "virtualFolder"; path?: string }[];
+}
+
 export interface MenuGroupContext {
   /** Files / directories the menu is for (absolute paths; a virtual URI for virtual documents). */
   paths: string[];
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
+  projectView?: ProjectViewMenuContext;
   /** New menu: the detected type of the project owning the target directory. */
   projectType?: ProjectType;
   /** The document text, when the menu is for an open document. */
@@ -1661,6 +1770,8 @@ export interface MenuGroupContribution {
   menus: ContextMenuId[];
   /** Lower first. */
   order?: number;
+  /** Accepts project-view selections containing virtual folders without a filesystem target. */
+  virtualProjectFolders?: boolean;
   /** Items for this menu (empty for none); called synchronously while the menu is built. */
   items(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[];
   /** Optional async preparation before the menu opens (e.g. reading the file), bounded by the caller. */
@@ -1676,16 +1787,17 @@ export function registerMenuGroup(group: MenuGroupContribution): () => void {
   };
 }
 
-function groupsFor(menu: ContextMenuId): MenuGroupContribution[] {
+function groupsFor(menu: ContextMenuId, ctx: MenuGroupContext): MenuGroupContribution[] {
+  const virtualOnly = menu === "projectView" && !ctx.paths.length && !!ctx.projectView?.nodes.length;
   return [...menuGroups.values()]
-    .filter((g) => g.menus.includes(menu))
+    .filter((g) => g.menus.includes(menu) && (!virtualOnly || g.virtualProjectFolders))
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 }
 
 /** Contributed items for `menu`, each non-empty group followed by a separator. */
 export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[] {
   const out: MenuItem[] = [];
-  for (const g of groupsFor(menu)) {
+  for (const g of groupsFor(menu, ctx)) {
     let items: MenuItem[] = [];
     try {
       items = g.items(menu, ctx);
@@ -1739,8 +1851,19 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
   const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
+  const leadPath = paths[0] ?? "";
+  const leadName = leadPath.split(/[\\/]/).filter(Boolean).pop() ?? leadPath;
+  const leadDot = leadName.lastIndexOf(".");
+  const leadExt = leadDot > 0 && leadDot < leadName.length - 1 ? `*${leadName.slice(leadDot)}` : null;
   const ignoreSubmenu = ignore
-    ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
+    ? svn
+      ? leadPath
+        ? nonNull([
+            act("svn.ignoreName", tx`Ignore ${leadName}`),
+            ...(leadExt ? [act("svn.ignoreExtension", tx`Ignore ${leadExt}`)] : []),
+          ])
+        : []
+      : nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
     : [];
   const github = nonNull([
     action("github.pullRequests"),
@@ -1755,7 +1878,14 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
-    ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
+    // Subversion's Update File / Update Directory, named for the selection as in IDEA.
+    act(
+      "svn.updateFiles",
+      single ? (dirs?.[0] ? "Update Directory" : "Update File") : dirs?.[0] ? "Update Directories" : "Update Files",
+    ),
+    ...(ignoreSubmenu.length
+      ? [{ label: svn ? "Ignore in Subversion (svn:ignore)" : "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem]
+      : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
@@ -1785,11 +1915,19 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     ...(svn
       ? [
           action("svn.merge", "Merge From…"),
+          action("svn.updateOptions", "Update Directory…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          action("svn.switchUrl", "Switch to URL…"),
+          action("svn.compareWithBranch", "Compare with Branch…"),
+          action("svn.configureBranches", "Configure Branches…"),
+          { kind: "separator" } as MenuItem,
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
           act("svn.cleanup", "Cleanup"),
           act("svn.relocate", "Relocate…"),
+          act("svn.copyUrl", "Copy URL"),
           { kind: "separator" } as MenuItem,
         ]
       : []),
@@ -1870,7 +2008,7 @@ export function clearProjectViewLead() {
 
 /** Runs the groups' `prepare` hooks, giving up after `timeoutMs` so the menu never waits long. */
 export async function prepareMenuGroups(menu: ContextMenuId, ctx: MenuGroupContext, timeoutMs = 200): Promise<void> {
-  const pending = groupsFor(menu)
+  const pending = groupsFor(menu, ctx)
     .map((g) => g.prepare?.(menu, ctx).catch(() => undefined))
     .filter((p): p is Promise<void> => !!p);
   if (!pending.length) return;
@@ -2026,6 +2164,8 @@ export interface RunConfigTypeContribution {
   ownsWorkingDirectory?: boolean;
   /** The type's fields set environment variables (no separate field). */
   ownsEnvironment?: boolean;
+  /** The type's form replaces the built-in Before launch tasks editor (API 1.21). */
+  ownsBeforeLaunch?: boolean;
   /** Custom form may defer computing `command` until launch (`prepareLaunch`). */
   commandOptional?: boolean;
   /** Matches dynamic `kind: "plugin"` configurations owned by this type. */
@@ -2035,7 +2175,7 @@ export interface RunConfigTypeContribution {
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(
     config: RunConfig,
-    options?: { report?: (text: string, kind?: "system" | "stderr") => void },
+    options?: { mode?: "run" | "debug"; report?: (text: string, kind?: "system" | "stderr") => void },
   ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
@@ -2056,6 +2196,102 @@ export interface RunConfigTypeContribution {
   debugOnly?: boolean;
   /** `RunConfig.debugAdapter` of a new configuration. */
   debugAdapter?: string;
+}
+
+export const PLUGIN_JAVA_DEBUG_PARAM = "__pluginJavaDebug";
+export const PLUGIN_LOG_FILES_PARAM = "__pluginLogFiles";
+export const PLUGIN_DEBUG_PARAM = "__pluginDebug";
+
+export interface PluginJavaDebug {
+  host: string;
+  port?: number;
+  timeoutMs?: number;
+}
+
+export interface PluginLogFile {
+  id: string;
+  title: string;
+  path: string;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
+}
+
+export function parsePluginJavaDebug(config: Pick<RunConfig, "params">): PluginJavaDebug | null {
+  const raw = config.params?.[PLUGIN_JAVA_DEBUG_PARAM];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PluginJavaDebug>;
+    const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : "127.0.0.1";
+    if (!isLoopbackHost(host)) return null;
+    const port =
+      typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port >= 1 && parsed.port <= 65535
+        ? parsed.port
+        : undefined;
+    const timeoutMs =
+      typeof parsed.timeoutMs === "number" &&
+      Number.isInteger(parsed.timeoutMs) &&
+      parsed.timeoutMs >= 1000 &&
+      parsed.timeoutMs <= 60000
+        ? parsed.timeoutMs
+        : undefined;
+    return { host, port, timeoutMs };
+  } catch {
+    return null;
+  }
+}
+
+export function parsePluginLogFiles(config: Pick<RunConfig, "params">): PluginLogFile[] {
+  const raw = config.params?.[PLUGIN_LOG_FILES_PARAM];
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: PluginLogFile[] = [];
+    for (let i = 0; i < Math.min(parsed.length, 8); i++) {
+      const item = parsed[i] as Partial<PluginLogFile> | null;
+      if (!item || typeof item.title !== "string" || typeof item.path !== "string") continue;
+      if (!item.title.trim() || !item.path.trim()) continue;
+      out.push({
+        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `log-${i}`,
+        title: item.title,
+        path: item.path,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function stripTransientPluginParams(config: RunConfig): RunConfig {
+  const p = config.params;
+  if (!p || !(PLUGIN_JAVA_DEBUG_PARAM in p || PLUGIN_LOG_FILES_PARAM in p || PLUGIN_DEBUG_PARAM in p)) {
+    return config;
+  }
+  const rest = { ...p };
+  delete rest[PLUGIN_JAVA_DEBUG_PARAM];
+  delete rest[PLUGIN_LOG_FILES_PARAM];
+  delete rest[PLUGIN_DEBUG_PARAM];
+  return { ...config, params: rest };
+}
+
+export function pluginOwnerFromConfig(config: Pick<RunConfig, "id" | "kind">): string | null {
+  if (config.kind.startsWith("plugin:")) {
+    const rest = config.kind.slice("plugin:".length);
+    const sep = rest.indexOf(":");
+    return sep > 0 ? rest.slice(0, sep) : null;
+  }
+  if (config.kind === "plugin") {
+    const rawId = config.id.startsWith("workspace:") ? config.id.split(":").slice(2).join(":") : config.id;
+    if (!rawId.startsWith("plugin:")) return null;
+    const rest = rawId.slice("plugin:".length);
+    const sep = rest.indexOf(":");
+    return sep > 0 ? rest.slice(0, sep) : null;
+  }
+  return null;
 }
 
 export const useRunConfigTypes = create<{ types: Map<string, RunConfigTypeContribution> }>(() => ({
@@ -2245,6 +2481,8 @@ export interface RunAnythingItem {
   icon?: string;
   /** Text put in the field when the item is completed with Tab (default: label). */
   completion?: string;
+  /** Whether Enter adds the label to command history (default: true; false for actions such as opening a project). */
+  addToHistory?: boolean;
   run(): void | Promise<void>;
 }
 

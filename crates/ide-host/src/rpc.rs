@@ -377,6 +377,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::WorkspaceEditApplied { .. }
         | IdeEvent::DocLanguage { .. }
         | IdeEvent::DocEncoding { .. }
+        | IdeEvent::DocReadOnly { .. }
         | IdeEvent::Diagnostics { .. }
         | IdeEvent::Task { .. }
         | IdeEvent::IndexState { .. }
@@ -396,6 +397,8 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::ProjectRootsChanged { .. }
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. }
+        | IdeEvent::FileApiConfirm { .. }
+        | IdeEvent::FileApiConfirmDone { .. }
         | IdeEvent::NotebookKernel { .. } => true,
     }
 }

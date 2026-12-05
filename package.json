@@ -37,6 +37,7 @@
     "release:prepare": "node scripts/release-prepare.ts",
     "dogfood:local": "node scripts/dogfood.ts local",
     "dogfood:remote": "node scripts/dogfood-remote.ts",
+    "dogfood:servers": "node scripts/dogfood.ts servers",
     "dogfood:all": "node scripts/dogfood.ts all"
   },
   "simple-git-hooks": {

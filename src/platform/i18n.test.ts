@@ -190,6 +190,19 @@ describe("t / locales", () => {
     ).toBe("语言服务器无法重命名此符号（Ruby 语言）；仅重命名插件索引的名称会导致重命名不完整");
   });
 
+  it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
+    await setLocale("zh-TW");
+    const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
+    expect(txTemplate(rearrange)).toBe(rearrange);
+    expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
+    // Also when a `tx` tag has built the same text.
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
+    expect(tx("Amend commit failed")).toBe("Amend commit failed");
+    // Text built at runtime still matches templates.
+    expect(txTemplate("ruff is not installed")).toBe(tx`${"ruff"} is not installed`);
+  });
+
   it("translates text built by the tx tag, again after the locale changes", async () => {
     await setLocale("en");
     const name = "orders";
@@ -297,6 +310,7 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
     "svn:ignore",
@@ -306,6 +320,8 @@ describe("catalogs", () => {
     // Pub / Flutter command names on the pubspec.yaml banner.
     "Pub get",
     "Pub upgrade",
+    // The Settings window title joins the translated title and the project name, no words of its own.
+    "{title} – {project}",
     "Pub outdated",
     "Flutter doctor",
     "4096 MB",
@@ -362,6 +378,7 @@ describe("catalogs", () => {
     // Python profilers (Settings › Python › Profiler).
     "cProfile",
     "py-spy",
+    "yappi",
     // Python unittest: the runner's name and a dotted module placeholder.
     "unittest",
     "tests.test_models",
@@ -404,6 +421,8 @@ describe("catalogs", () => {
     "proj",
     "proj.tasks",
     "add",
+    // Protocol acronym used as the Settings › Agents › MCP page title.
+    "MCP",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

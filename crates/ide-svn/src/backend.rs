@@ -7,7 +7,7 @@
 //! the chosen paths.
 
 use crate::cli::{args, is_absent, target, url_target};
-use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode, normalize, unescape_url};
+use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::changelists::DEFAULT_ID;
@@ -654,7 +654,7 @@ impl WorkingCopy {
         revisions
     }
 
-    fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
+    pub(crate) fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
         let id = entry.revision.to_string();
         let message = entry.message.trim_end().to_owned();
         Commit {
@@ -1316,20 +1316,18 @@ impl Backend for WorkingCopy {
         VcsKind::Subversion
     }
 
-    /// `trunk`, `branches/x` or `tags/x`; outside that layout, the last folder of the URL.
+    /// `trunk`, `branches/x`, `<container>/x` or `tags/x`; outside configured/standard layout, the last folder of the URL.
     fn head_label(&self) -> Option<String> {
         // Read again: the working copy may have been switched in a terminal.
         let repository = self.current_repository();
-        let path = repository.path;
-        match Layout::of(&path) {
-            Some(layout) => Some(layout.line),
-            // Without the standard layout: the folder's name; at the root, the repository's.
-            None => path
-                .rsplit('/')
-                .find(|p| !p.is_empty())
-                .map(str::to_owned)
-                .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned)),
+        if let Some(line) = self.current_line_name(&repository) {
+            return Some(line);
         }
+        let path = repository.path;
+        path.rsplit('/')
+            .find(|p| !p.is_empty())
+            .map(str::to_owned)
+            .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
@@ -1348,11 +1346,16 @@ impl Backend for WorkingCopy {
         })
     }
 
-    /// Update Project: `svn update` of the whole working copy. Conflicts stay for the merge editor.
-    fn update(&self, cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
-        let revision = WorkingCopy::update(self, &[], None, cancel)?;
-        output(format!("Updated to revision {revision}."));
-        Ok(())
+    /// Update Project, Update File / Update Directory: `svn update` of the whole working copy
+    /// or of `paths`, its output (the files it changed, the revision reached) sent to `output`.
+    /// Conflicts stay for the merge editor.
+    fn update(
+        &self,
+        paths: &[PathBuf],
+        cancel: &CancellationToken,
+        output: &dyn Fn(String),
+    ) -> IdeResult<ide_vcs::UpdateSummary> {
+        WorkingCopy::update_reporting(self, paths, None, cancel, output).map(|(_, summary)| summary)
     }
 
     fn branches(&self) -> IdeResult<Vec<Branch>> {
@@ -1998,6 +2001,12 @@ mod tests {
             revision: None,
             lock: None,
             changelist: None,
+            repos_item: None,
+            repos_props: None,
+            repos_revision: None,
+            repos_author: String::new(),
+            repos_time_ms: 0.0,
+            repos_lock: None,
         }
     }
 

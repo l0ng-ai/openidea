@@ -8,6 +8,11 @@ import { dirname, useProject } from "@/platform/project";
 import { isUntitledUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { maybeEditorService, menuGroupItems, toolWindowService } from "@/workbench/contributions";
+import {
+  projectViewPanes,
+  selectInProjectView as selectInNamedProjectView,
+  useProjectViewPanes,
+} from "@/workbench/projectViewPanes";
 import { OPTION_LABELS, SORT_LABELS, flipToggle, isToggled } from "./HeaderActions";
 import { canAddAsLibrary, openAddAsLibraryDialog } from "./addLibrary";
 import { compareTarget, isModuleNode, newMenuItems, revealLabel } from "./contextMenu";
@@ -57,6 +62,7 @@ import {
   revealPath,
   setViewMode,
   setViewOption,
+  showIndividualFolders,
   useProjectTree,
 } from "./store";
 import { tx, txPart } from "@/platform/i18n";
@@ -130,7 +136,7 @@ export function selectInProjectView(path?: string | null, focus = true, expand =
  */
 export function selectInTargets(path: string): MenuItem[] {
   const { unity } = useProjectTree.getState();
-  const views = VIEW_MODES.filter(([mode]) => mode !== "unity" || unity).map(([mode, label]) => ({
+  const views: MenuItem[] = VIEW_MODES.filter(([mode]) => mode !== "unity" || unity).map(([mode, label]) => ({
     label,
     disabled: !modeShows(path, mode),
     run: () => {
@@ -138,6 +144,13 @@ export function selectInTargets(path: string): MenuItem[] {
       selectInProjectView(path);
     },
   }));
+  for (const pane of projectViewPanes())
+    views.push({
+      label: pane.title,
+      verbatim: true,
+      disabled: !modeShows(path, pane.id),
+      run: () => void selectInNamedProjectView(pane.id, path),
+    });
   return [
     { kind: "header", label: "Select In", asTitle: true },
     {
@@ -182,6 +195,32 @@ function showSelectIn(path: string) {
   const coords = view && activeEditor()?.ctx.path === path ? view.coordsAtPos(view.state.selection.main.head) : null;
   const at = coords ? { x: coords.left, y: coords.bottom + 2 } : { x: window.innerWidth / 2 - 100, y: 80 };
   showContextMenu(at, selectInTargets(path), { numbers: true });
+}
+
+export function registerPluginPaneActions(): () => void {
+  let removeActions = () => {};
+  const update = () => {
+    removeActions();
+    removeActions = registerActions(
+      projectViewPanes().map((pane) => ({
+        id: `project.viewMode.${pane.id}`,
+        title: tx`Project View: Show ${pane.title}`,
+        category: "View",
+        when: OPEN,
+        keywords: ["project", "pane", "scope", "view as"],
+        run: () => {
+          setViewMode(pane.id);
+          showProjectView(false);
+        },
+      })),
+    );
+  };
+  update();
+  const unsubscribe = useProjectViewPanes.subscribe(update);
+  return () => {
+    unsubscribe();
+    removeActions();
+  };
 }
 
 export function registerProjectActions(): () => void {
@@ -242,7 +281,8 @@ export function registerProjectActions(): () => void {
           if (opts?.revealOutside && !canRevealInProjectTree(path)) return revealInFinder(nodesFrom(path));
           return void selectInProjectView(path, true, !!opts?.expand);
         }
-        const target = maybeEditorService()?.activePath() ?? leadNode()?.path;
+        const lead = leadNode();
+        const target = maybeEditorService()?.activePath() ?? (lead?.virtualFolder ? null : lead?.path);
         if (target) showSelectIn(target);
       },
     },
@@ -636,6 +676,24 @@ export function registerProjectActions(): () => void {
       keyWhen: FOCUS,
       enabled: () => hasVisibleSelection(),
       run: expandSelected,
+    },
+    {
+      id: "project.showIndividualFolders",
+      title: "Show Individual Folders",
+      category: "Project View",
+      when: OPEN,
+      keyWhen: FOCUS,
+      enabled: ({ arg }) => {
+        const [node, ...others] = nodesFrom(arg);
+        return !!node && !others.length && !node.readOnly && node.chain.length > 1;
+      },
+      run: ({ arg }) => {
+        const [node] = nodesFrom(arg);
+        if (node && node.chain.length > 1) {
+          showIndividualFolders(node);
+          treeHandle.current?.focus();
+        }
+      },
     },
     {
       id: "project.collapseAll",

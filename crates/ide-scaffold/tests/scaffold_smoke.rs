@@ -72,6 +72,9 @@ smoke! {
     astro: "astro", [], ["npm", "run", "build"];
     nestjs: "nestjs", [], ["npm", "run", "build"];
     express: "express", [], ["node", "--check", "index.js"];
+    fastify: "fastify", [], ["npm", "test"];
+    hono: "hono", [], ["npm", "run", "build"];
+    elysia: "elysia", [], ["bun", "build", "src/index.ts", "--target", "bun", "--outdir", "dist"];
     vue: "vue", [("router", "true"), ("pinia", "true"), ("vitest", "true"), ("eslint", "true")], ["npm", "run", "build"];
     expo: "expo", [], ["npx", "tsc", "--noEmit"];
     electron: "electron", [], ["npx", "tsc", "--noEmit"];
@@ -84,10 +87,13 @@ smoke! {
     cpp_static_library: "cpp", [("kind", "library")], ["cmake", "-S", ".", "-B", "build"];
     cpp_c_shared_library: "cpp", [("lang", "c"), ("kind", "library"), ("libtype", "shared")], ["cmake", "-S", ".", "-B", "build"];
     zig: "zig", [], ["zig", "build"];
+    odin: "odin", [], ["odin", "build", ".", "-o:minimal"];
     dotnet: "dotnet", [], ["dotnet", "build"];
     php: "php", [], ["php", "public/index.php"];
     laravel: "laravel", [], ["php", "artisan", "--version"];
     symfony: "symfony", [], ["php", "bin/console", "about"];
+    codeigniter: "codeigniter", [], ["php", "spark", "--version"];
+    cakephp: "cakephp", [], ["bin/cake", "--version"];
     ruby: "ruby", [], ["ruby", "main.rb"];
     rails: "rails", [], ["bin/rails", "about"];
     dart: "dart", [], ["dart", "analyze"];

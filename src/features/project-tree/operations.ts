@@ -77,14 +77,14 @@ function fail(title: string, e: unknown) {
 // ---------------------------------------------------------------------------
 // Selection helpers
 
-/** Selected nodes in tree order (placeholders excluded). */
+/** Selected nodes in tree order for the native selection actions. */
 export function selectedNodes(): ProjectNode[] {
   const { selected } = get();
   const model = currentModel();
   const out: ProjectNode[] = [];
   for (const key of selected) {
     const n = model.byKey.get(key);
-    if (n && !n.placeholder) out.push(n);
+    if (n && !n.placeholder && !n.virtualFolder) out.push(n);
   }
   return out;
 }
@@ -118,6 +118,7 @@ function isUnityAssetFolder(path: string): boolean {
 
 /** Folder that receives new / pasted items: the selected folder or the selected file's parent. */
 export function targetFolder(node: ProjectNode | null = leadNode()): string | null {
+  if (node?.virtualFolder) return null;
   if (!node && get().lead?.startsWith(MEMBER_PREFIX)) return null;
   const { root } = get();
   if (!root) return null;
@@ -731,10 +732,12 @@ async function pasteJavaCode(target: string): Promise<boolean> {
   )
     return true;
   const fs = projectFs(root);
-  try {
-    // The replaced file goes to Local History, like any delete.
-    if (exists) await fs.delete(path);
+  const create = async () => {
     await fs.createFileBytes(path, new TextEncoder().encode(pkg === null ? text : withJavaPackage(text, pkg)));
+    return [];
+  };
+  try {
+    await (exists ? replaceFile(path, create) : create());
   } catch (e) {
     fail(tx`Cannot paste ${name}`, e);
     return true;
@@ -842,6 +845,30 @@ async function copyDialogPaths(
   }
 }
 
+/**
+ * Replaces the file at `path` with what `write` puts there. The old file goes to the Trash and Local
+ * History, like any delete, and comes back when `write` fails or reports what it skipped.
+ */
+async function replaceFile(path: string, write: () => Promise<string[]>): Promise<string[]> {
+  const restore = await projectFs(get().root ?? "/").delete(path);
+  let written = false;
+  try {
+    const skipped = await write();
+    written = !skipped.length;
+    return skipped;
+  } finally {
+    const lost = written ? [] : await restore().catch(() => [path]);
+    if (lost.length) {
+      const names = lost.join("\n");
+      notifications().notify({
+        level: "warning",
+        title: "Some items could not be restored",
+        body: tx`Check the system Trash for these items. ${names}`,
+      });
+    }
+  }
+}
+
 type ConflictChoice = "overwrite" | "skip" | "copy";
 
 /**
@@ -876,7 +903,7 @@ async function askNameConflict(
  * Moves or copies `paths` into `target`. Copies take `name` (a single item) or
  * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite. Files
  * from outside the project (`local`) whose name is taken ask first: overwrite,
- * skip or keep both.
+ * skip or keep both; one that is already in `target` just gets a copy there.
  * Returns whether anything changed (for copies: the first copy's path).
  */
 export async function transfer(
@@ -902,7 +929,16 @@ export async function transfer(
   const newName = name;
   const upload = source === "local" && isRemoteWindow() ? beginLocalImport() : undefined;
   const ask = source === "local" && !(paths.length === 1 && newName);
-  let conflictsLeft = ask ? paths.filter((p) => isTaken(nameOf(p))).length : 0;
+  const conflicts = ask ? paths.filter((p) => isTaken(nameOf(p))) : [];
+  const own = new Set<string>();
+  // A client path that reads like a remote project's names another machine's file.
+  if (!upload)
+    await Promise.all(
+      conflicts.map(async (p) => {
+        if (await fs.sameFile(p, joinPath(target, nameOf(p))).catch(() => false)) own.add(p);
+      }),
+    );
+  let conflictsLeft = conflicts.length - own.size;
   let forAll: ConflictChoice | null = null;
   try {
     for (const src of paths) {
@@ -921,7 +957,7 @@ export async function transfer(
         get().listings.has(src) || currentModel().byKey.get(currentModel().keyOfPath.get(src) ?? src)?.dir === true;
       let finalName = paths.length === 1 && newName ? newName : uniqueName(name, isTaken, srcIsDir);
       let replace = false;
-      if (ask && isTaken(name)) {
+      if (ask && isTaken(name) && !own.has(src)) {
         conflictsLeft--;
         // A dropped folder isn't in the listings: what decides is the entry already there.
         const existing = (get().listings.get(target) ?? []).find((e) =>
@@ -943,13 +979,12 @@ export async function transfer(
       }
       const to = joinPath(target, finalName);
       try {
-        // The replaced file goes to Local History, like any delete.
-        // oxlint-disable-next-line no-await-in-loop -- the file is replaced before its copy is written
-        if (replace) await fs.delete(to);
         if (source === "local") {
+          const write = () => fs.importLocal(src, to, upload);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
-          const skipped = await fs.importLocal(src, to, upload);
+          const skipped = await (replace ? replaceFile(to, write) : write());
           errors.push(...skipped);
+          if (replace && skipped.length) continue;
         } else {
           // oxlint-disable-next-line no-await-in-loop -- copies pick conflict-free names from the shared taken set
           await fs.copy(src, to);

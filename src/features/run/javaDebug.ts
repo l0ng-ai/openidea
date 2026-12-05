@@ -19,14 +19,16 @@ import {
   optsOutOfAttach,
 } from "@/platform/javaLaunch";
 import { applyBuildPolicyToCommand } from "./buildCommand";
-import { startRun, useRun } from "./store";
+import { parsePluginJavaDebug } from "@/workbench/contributions";
+import { startRun, useRun, type RunSession } from "./store";
 import { isJunitRunner } from "./application";
 import { DELEGATED_ATTACH_LISTENER, DELEGATED_DEBUG, DELEGATED_MAIN } from "./gradleRun";
+import { isGradleTestTask } from "./gradleModuleTests";
 import { isWindows } from "./jvmTypes";
 
 const isMavenTestGoal = (a: string) =>
   /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(a);
-const isGradleJvmTask = (a: string) => /(^|:)(test|bootRun|run|integrationTest|check)$/.test(a);
+const isGradleJvmTask = (a: string) => isGradleTestTask(a) || /(^|:)(bootRun|run|integrationTest|check)$/.test(a);
 /** A plugin goal that runs the application in Maven's own JVM (`tomcat7:run`, `jetty:run-war`, `exec:java`). */
 const isMavenInProcessGoal = (a: string) => /^[\w.-]+(:[\w.-]+)*:(run|run-war|run-exploded|java)$/.test(a);
 const JVM_ADAPTERS = ["java-debug", "kotlin-debug-adapter"];
@@ -105,7 +107,7 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
       return missing.length ? { ...config, args: [...args, ...missing] } : config;
     }
     // Gradle Test forks test workers: the init script gives them a dynamic JDWP port.
-    if (config.isTest || args.some((a) => /(^|:)(test|integrationTest)$/.test(a)))
+    if (config.isTest || args.some((a) => isGradleTestTask(a) || /(^|:)integrationTest$/.test(a)))
       return args.includes(DELEGATED_DEBUG) ? config : { ...config, args: [...args, DELEGATED_DEBUG] };
     // BootRun's init script gives the forked application JVM a dynamic port.
     if (args.some((a) => /(^|:)bootRun$/.test(a)))
@@ -213,4 +215,56 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
   sessionId = session.id;
   waiting.splice(0).forEach(attach);
   return true;
+}
+
+/** Starts a plugin configuration and attaches Java JDWP over loopback once listening (API 1.21). */
+export async function debugPluginJava(
+  config: RunConfig,
+  options: {
+    origin?: RunConfig;
+    show?: boolean;
+    prepared?: boolean;
+    typePrepared?: boolean;
+    onExit?: (code: number | null, stopped: boolean) => void;
+  } = {},
+): Promise<RunSession | null> {
+  const target = parsePluginJavaDebug(config);
+  if (!target) return null;
+  if (!(await attachDebuggerReady(config, options.show))) return null;
+  let sessionId: string | null = null;
+  let attachedPort: number | null = null;
+  const waiting: number[] = [];
+  const attach = (port: number) => {
+    if (attachedPort !== null) return;
+    attachedPort = port;
+    const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
+    void executeAction("debug.attach", {
+      name: config.name,
+      module: config.module ?? config.cwd ?? "",
+      hostName: target.host,
+      port,
+      process: runId,
+      runConfig: options.origin ?? config,
+      show: options.show,
+    });
+  };
+  const session = await startRun(config, undefined, undefined, {
+    show: options.show,
+    prepared: options.prepared,
+    typePrepared: options.typePrepared,
+    onExit: options.onExit,
+    onLine: (line) => {
+      const port = jdwpListeningPort(line);
+      if (port === null) return;
+      if (sessionId) attach(port);
+      else waiting.push(port);
+    },
+  });
+  if (!session) return null;
+  sessionId = session.id;
+  const detected = waiting.shift() ?? target.port;
+  if (detected !== undefined) {
+    attach(detected);
+  }
+  return session;
 }

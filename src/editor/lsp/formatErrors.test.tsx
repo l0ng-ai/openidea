@@ -44,9 +44,11 @@ afterEach(() => {
   _resetI18nForTests();
 });
 
-describe.each(["prettier", "oxfmt", "biome", "dprint", "ruff"])("%s formatter errors", (name) => {
+describe.each(["prettier", "oxfmt", "biome", "dprint", "ruff", "csharpier"])("%s formatter errors", (name) => {
   const tool = { type: "tool", tool: name, missing: false } as const;
-  const display = ({ prettier: "Prettier", biome: "Biome", ruff: "Ruff" } as Record<string, string>)[name] ?? name;
+  const display =
+    ({ prettier: "Prettier", biome: "Biome", ruff: "Ruff", csharpier: "CSharpier" } as Record<string, string>)[name] ??
+    name;
   it("uses structured missing-tool information to request the shared install prompt", async () => {
     const prompt = vi.fn();
     const dispose = registerAction({

@@ -30,11 +30,12 @@ import {
   type Text,
   type Transaction,
 } from "@codemirror/state";
-import { GutterMarker, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
 import type { HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
+import { setContext } from "@/platform/context";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -278,6 +279,34 @@ let focusedCell: EditorView | null = null;
 export function focusedCellEditor(): EditorView | null {
   return focusedCell;
 }
+
+/**
+ * The text pane that has focus in a diff or merge editor, or a preview (`embeddedEditorFocus`)
+ * (`editable`: only one that can be edited). Text actions that need nothing but the view run
+ * there, as in a file editor.
+ */
+export function focusedDiffPane(editable: boolean): EditorView | null {
+  const el = typeof document === "undefined" ? null : document.activeElement;
+  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  return view && !(editable && view.state.readOnly) ? view : null;
+}
+
+/**
+ * For a preview of a file outside the editor tabs (TODO, Find in Files): while it has focus it
+ * publishes `embeddedEditorFocus`, so the text actions that need only the view run on it, as in a
+ * diff pane, and the others stay off instead of running on the editor tab behind it.
+ */
+export const embeddedEditorFocus: Extension = ViewPlugin.fromClass(
+  class {
+    constructor(readonly view: EditorView) {}
+    update(update: ViewUpdate) {
+      if (update.focusChanged) setContext("embeddedEditorFocus", update.view.hasFocus);
+    }
+    destroy() {
+      if (this.view.hasFocus) setContext("embeddedEditorFocus", false);
+    }
+  },
+);
 
 /** Published by the custom editor owning the cell editors (a notebook); `null` once none has focus. */
 export function _setFocusedCellEditor(view: EditorView | null) {

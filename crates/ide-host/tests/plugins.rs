@@ -65,7 +65,7 @@ impl TestWorkspace {
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
             .collect();
-        EditorContext { path, language: "text".into(), selections }
+        EditorContext { path, language: "text".into(), selections, visible_lines: None }
     }
 
     fn text(&self, rel: &str) -> String {
@@ -428,6 +428,7 @@ impl Fixture {
             editor: None,
             selected_paths: Vec::new(),
             global_settings: false,
+            git_action: None,
         }
     }
 
@@ -2639,6 +2640,150 @@ fn linked_development_plugins() {
     assert!(again.info_of("language-toy").is_err());
 }
 
+/// Drives the event flush the app runs every 250 ms until `f` holds.
+fn flushing(host: &PluginHost, mut f: impl FnMut() -> bool) -> bool {
+    eventually(|| {
+        host.flush_events();
+        f()
+    })
+}
+
+/// Plugin changes announced since the last call (each reload announces one).
+fn announced_changes(f: &Fixture) -> usize {
+    f.take_events().iter().filter(|(_, e)| matches!(e, PluginEvent::CommandsChanged)).count()
+}
+
+/// Lets the watch of a just-linked folder go quiet: macOS reports the files written right
+/// before the watch started as a first change, which reloads the plugin once.
+fn settle(f: &Fixture) {
+    changes_within(f, Duration::from_millis(600));
+    f.host.event_wake().wait(Duration::ZERO);
+}
+
+/// Runs the flush for `span` and counts the plugin changes announced meanwhile.
+fn changes_within(f: &Fixture, span: Duration) -> usize {
+    let until = Instant::now() + span;
+    while Instant::now() < until {
+        f.host.flush_events();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    announced_changes(f)
+}
+
+fn night_tokens(f: &Fixture) -> Option<String> {
+    let active = f.host.active_theme()?;
+    active.theme.tokens.get("--bg-frame").cloned()
+}
+
+fn night_json(color: &str) -> String {
+    format!(r##"{{"id":"night","name":"Night","kind":"dark","tokens":{{"--bg-frame":"{color}"}}}}"##)
+}
+
+#[test]
+fn linked_plugins_reload_when_their_files_change() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("pair");
+    write_theme_pair(&pkg);
+    f.host.link(&pkg).unwrap();
+    f.host.grant("theme-pair", &Consent::default()).unwrap();
+    f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
+    assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
+    settle(&f);
+
+    // A script regenerates the theme: temp file, rename, then touches it again.
+    let theme = pkg.join("t/night.json");
+    for color in ["#222222", "#333333", "#444444"] {
+        let tmp_file = pkg.join("t/night.json.tmp");
+        std::fs::write(&tmp_file, night_json(color)).unwrap();
+        std::fs::rename(&tmp_file, &theme).unwrap();
+    }
+    let mut reloads = 0;
+    let loaded = flushing(&f.host, || {
+        reloads += announced_changes(&f);
+        night_tokens(&f).as_deref() == Some("#444444")
+    });
+    assert!(loaded, "the final write is loaded");
+    reloads += changes_within(&f, Duration::from_millis(600));
+    assert_eq!(reloads, 1, "the whole burst is one batch and reloads once");
+
+    // A change that doesn't load shows its error; the next valid write recovers.
+    std::fs::write(&theme, "{ not json").unwrap();
+    assert!(flushing(&f.host, || f.status("theme-pair") == PluginStatus::Failed));
+    assert!(f.host.info_of("theme-pair").unwrap().error.is_some());
+    std::fs::write(&theme, night_json("#555555")).unwrap();
+    assert!(flushing(&f.host, || f.status("theme-pair") == PluginStatus::Static));
+    assert_eq!(night_tokens(&f).as_deref(), Some("#555555"), "the selected theme survives the failed reload");
+
+    // Build output and VCS metadata are not part of the package.
+    f.take_events();
+    std::fs::create_dir_all(pkg.join("target/debug")).unwrap();
+    std::fs::create_dir_all(pkg.join(".git")).unwrap();
+    std::fs::write(pkg.join("target/debug/out.bin"), "x").unwrap();
+    std::fs::write(pkg.join(".git/index"), "x").unwrap();
+    std::fs::write(pkg.join("t/night.json~"), "x").unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+}
+
+#[test]
+fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("pair");
+    write_theme_pair(&pkg);
+    f.host.link(&pkg).unwrap();
+    settle(&f);
+    let wake = f.host.event_wake();
+    assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
+
+    std::fs::write(pkg.join("t/night.json"), night_json("#666666")).unwrap();
+    assert!(wake.wait(Duration::from_secs(5)), "the pump is woken without waiting for its period");
+    f.host.flush_events();
+    assert_eq!(announced_changes(&f), 1, "the woken flush reloads the plugin");
+
+    // Files that are not part of the package leave the pump asleep.
+    std::fs::create_dir_all(pkg.join("target")).unwrap();
+    std::fs::write(pkg.join("target/out.bin"), "x").unwrap();
+    std::fs::write(pkg.join("t/night.json~"), "x").unwrap();
+    assert!(!wake.wait(Duration::from_millis(600)));
+}
+
+#[test]
+fn only_linked_plugins_are_watched() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let linked = tmp.path().join("linked");
+    write_theme_pair(&linked);
+    f.host.link(&linked).unwrap();
+    let copied = tmp.path().join("copied");
+    write_theme_pair(&copied);
+    std::fs::write(
+        copied.join("plugin.toml"),
+        std::fs::read_to_string(copied.join("plugin.toml")).unwrap().replace("theme-pair", "theme-copy"),
+    )
+    .unwrap();
+    f.install(&copied);
+    let installed = f.installed("theme-copy");
+    settle(&f);
+
+    // The installed copy is not read in place again: editing it changes nothing.
+    std::fs::write(installed.join("t/night.json"), night_json("#999999")).unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+
+    // Unlinking ends the watch (and the plugin): later edits don't bring it back.
+    std::fs::write(linked.join("t/day.json"), r##"{"id":"day","name":"Day","kind":"light","tokens":{}}"##).unwrap();
+    assert!(flushing(&f.host, || announced_changes(&f) > 0), "a linked plugin is watched");
+    f.host.unlink("theme-pair").unwrap();
+    f.take_events();
+    std::fs::write(
+        linked.join("t/day.json"),
+        r##"{"id":"day","name":"Day","kind":"light","tokens":{"--bg-frame":"#fff"}}"##,
+    )
+    .unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+    assert!(f.host.info_of("theme-pair").is_err());
+}
+
 #[test]
 fn catalog_lists_sample_packages() {
     let f = fixture(Limits::default());
@@ -2695,6 +2840,25 @@ fn official_string_tools() {
     f.run_in(&editor, "openidea.string-tools", "upper-case").unwrap();
     assert_eq!(f.workspace.text("src/notes.txt"), "ONE two three\nfour FIVE\n");
     assert_eq!(f.workspace.document(&editor.path).unwrap().0, before + 1, "both selections in one change");
+}
+
+/// Android Devices: a device provider without code, offered once
+/// `process:sh` is granted, for Gradle install and connected test tasks.
+#[cfg(unix)]
+#[test]
+fn official_android_devices() {
+    let f = fixture(Limits::default());
+    let info = f.install(&official("android-devices"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let providers = f.host.device_providers();
+    assert_eq!(providers.len(), 1, "{providers:?}");
+    let android = &providers[0];
+    assert_eq!((android.plugin_id.as_str(), android.id.as_str()), ("openidea.android-devices", "android"));
+    assert_eq!(android.env.get("ANDROID_SERIAL").map(String::as_str), Some("${device.id}"));
+    let applies = regex_lite::Regex::new(&android.applies_to).unwrap();
+    assert!(applies.is_match("./gradlew :app:installDebug"));
+    assert!(applies.is_match("./gradlew connectedDebugAndroidTest"));
+    assert!(!applies.is_match("./gradlew build"));
 }
 
 /// Key Promoter: action events are batched; an idle plugin is
@@ -3607,6 +3771,26 @@ fn settings_actions_choose_their_layer_without_losing_the_project() {
         assert_eq!(result["profiles"][0]["name"], name);
         assert_eq!(result["hasProject"], true);
     }
+}
+
+/// API 1.21: radio, segmented, slider, colour and checkbox-list settings, `enumOptions` with
+/// icons and `when` conditions reach the page; the option icons are served sanitised.
+#[test]
+fn settings_controls_project_with_their_option_icons() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("settings-controls"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let settings = f.host.ui_items("settings").into_iter().find(|s| s.plugin_id == "settings-controls").unwrap();
+    let props = settings.decl["properties"].as_array().unwrap();
+    let presentations: Vec<_> = props.iter().map(|p| p["presentation"].as_str().unwrap_or("")).collect();
+    assert_eq!(presentations, ["segmented", "slider", "radio", "color", "checkbox-list", "slider", ""]);
+    assert_eq!(props[0]["enumOptions"][0]["label"], "Compact");
+    assert_eq!(props[3]["when"], serde_json::json!({"key": "folders", "in": ["specific", "classic"]}));
+    assert!(settings.decl["iconRevision"].is_string());
+    let icons: Vec<_> =
+        f.host.assets("settings-controls", "settingIcon/").unwrap().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(icons.len(), 4, "{icons:?}");
+    assert!(icons.contains(&"settingIcon/density/0/dark".to_owned()));
 }
 
 /// API 1.19: a plugin opens Settings at its own node, one of its declared pages or its
@@ -7210,6 +7394,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             path: path.clone(),
             language: "text".into(),
             selections: vec![ide_core::Range::default()],
+            visible_lines: Some((10, 52)),
         }),
     );
     f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
@@ -7235,6 +7420,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[4]["editor"][0], path.as_str());
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
 }
 
 #[cfg(unix)]
@@ -8293,4 +8479,158 @@ title = "Prepare"
 
     f.host.set_enabled("jobs", false).unwrap();
     assert!(f.host.web_page("jobs", "jobs").is_err());
+}
+
+/// A clone source is a page the Clone Repository dialog lists: its key carries
+/// the point's name, its page is served like a view's, and it needs a `web`
+/// entry plus API 1.21.
+#[test]
+fn clone_sources_are_web_pages_under_a_namespaced_key() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("gitee-demo");
+    std::fs::create_dir_all(pkg.join("clone")).unwrap();
+    std::fs::write(pkg.join("clone/index.html"), "<!doctype html><html><body>repos</body></html>").unwrap();
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"id = "gitee-demo"
+name = "Gitee Demo"
+version = "1.0.0"
+engines.openidea = "^1.21"
+
+[[contributes.cloneSources]]
+id = "gitee"
+label = "Gitee"
+icon = "branch"
+web = "clone/index.html"
+"#,
+    )
+    .unwrap();
+    let info = f.install(&pkg);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+
+    let item = f.host.ui_items("cloneSources").into_iter().find(|i| i.plugin_id == "gitee-demo").expect("the source");
+    assert_eq!(item.key, "cloneSources/gitee");
+    assert_eq!((item.decl["label"].as_str(), item.decl["icon"].as_str()), (Some("Gitee"), Some("branch")));
+    // A source is not a tool window.
+    assert!(f.host.ui_items("views").iter().all(|i| i.plugin_id != "gitee-demo"));
+
+    let page = f.host.web_page("gitee-demo", "cloneSources/gitee").unwrap();
+    let (rev, entry) = page.path.strip_prefix("gitee-demo/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry, "clone/index.html");
+    assert!(f.host.web_file("gitee-demo", &format!("{rev}/clone/index.html")).is_ok());
+    assert!(f.host.web_page("gitee-demo", "cloneSources/nope").is_err());
+
+    // Refused: no page, a bad id, and an engine older than the point.
+    for (name, body, message) in [
+        ("no-page", "id = \"gitee\"\nlabel = \"Gitee\"\nweb = \"clone/missing.html\"", "no such file"),
+        ("bad-id", "id = \"Gitee\"\nlabel = \"Gitee\"\nweb = \"clone/index.html\"", "invalid clone source id"),
+        ("no-web", "id = \"gitee\"\nlabel = \"Gitee\"", "missing field `web`"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(pkg.join("clone")).unwrap();
+        std::fs::write(pkg.join("clone/index.html"), "<p>repos</p>").unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"gitee-{name}\"\nname = \"Gitee\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.cloneSources]]\n{body}\n"
+            ),
+        )
+        .unwrap();
+        let err = f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
+        assert!(err.message.contains(message), "{name}: {}", err.message);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(old.join("clone")).unwrap();
+    std::fs::write(old.join("clone/index.html"), "<p>repos</p>").unwrap();
+    std::fs::write(
+        old.join("plugin.toml"),
+        "id = \"gitee-old\"\nname = \"Gitee\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.20\"\n\n[[contributes.cloneSources]]\nid = \"gitee\"\nlabel = \"Gitee\"\nweb = \"clone/index.html\"\n",
+    )
+    .unwrap();
+    let err = f.host.install_from_dir(&old, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("new in plugin API 1.21"), "{}", err.message);
+}
+
+#[test]
+fn custom_editor_toolbar_installs_and_validates_manifest() {
+    let f = fixture(Limits::default());
+    let sample = repo().join("crates/ide-plugin/tests/fixtures/custom-editor-toolbar");
+    let info = f.install(&sample);
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let menus: Vec<_> =
+        f.host.ui_items("menus").into_iter().filter(|i| i.plugin_id == "custom-editor-toolbar").collect();
+    let keys: Vec<_> = menus.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "customEditor.toolbar/statement/run",
+            "customEditor.toolbar/statement/submit",
+            "customEditor.toolbar/statement/inspect",
+        ]
+    );
+    assert_eq!(menus[0].decl["view"], "statement");
+    assert_eq!(menus[2].decl["when"], "editorLang == python");
+    assert!(
+        f.host
+            .assets("custom-editor-toolbar", "commandIcon/run")
+            .unwrap()
+            .iter()
+            .any(|(id, svg)| id == "commandIcon/run" && svg.contains("<svg"))
+    );
+
+    // Running a toolbar command receives the active editor context.
+    std::fs::write(f.project.join("two_sum.problem.py"), "def solve():\n    return 42\n").unwrap();
+    let editor = f.workspace.open("two_sum.problem.py", &[(0, 0, 0, 0)]);
+    let out = f.run_in(&editor, "custom-editor-toolbar", "run").unwrap();
+    assert_eq!(out.as_deref(), Some(format!("run:{}:2", to_ipc(&f.project.join("two_sum.problem.py"))).as_str()));
+
+    // Install-time validation rejects tab layout, missing/unknown view, unknown command, and older engines.
+    let invalid = |name: &str, api: &str, layout: &str, menu_block: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(pkg.join("web")).unwrap();
+        std::fs::write(pkg.join("web/index.html"), "<!doctype html><p>ok</p>").unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"toolbar-{name}\"\nname = \"Toolbar\"\nversion = \"1.0.0\"\nengines.openidea = \"{api}\"\n\
+                 [[contributes.commands]]\nid = \"run\"\ntitle = \"Run\"\n\
+                 [[contributes.customEditors]]\nid = \"statement\"\ntitle = \"Statement\"\npatterns = [\"*.p\"]\nlayout = \"{layout}\"\nweb = \"web/index.html\"\n\
+                 [[contributes.menus]]\n{menu_block}\n"
+            ),
+        )
+        .unwrap();
+        f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err().message
+    };
+
+    assert!(
+        invalid("old", "^1.20", "split", "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"run\"")
+            .contains("1.21")
+    );
+    assert!(
+        invalid("tab", "^1.21", "tab", "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"run\"")
+            .contains("layout = \"tab\"")
+    );
+    assert!(
+        invalid("no-view", "^1.21", "split", "menu = \"customEditor.toolbar\"\ncommand = \"run\"")
+            .contains("needs `view`")
+    );
+    assert!(
+        invalid("bad-view", "^1.21", "split", "menu = \"customEditor.toolbar\"\nview = \"nope\"\ncommand = \"run\"")
+            .contains("[[contributes.customEditors]]")
+    );
+    assert!(
+        invalid(
+            "bad-cmd",
+            "^1.21",
+            "split",
+            "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"nope\""
+        )
+        .contains("[[contributes.commands]]")
+    );
 }

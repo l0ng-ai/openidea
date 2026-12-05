@@ -183,6 +183,16 @@ describe("http highlighting", () => {
     expect(t).toContainEqual(["link", "/next"]);
   });
 
+  it("continues the URL on indented lines after a part ending in ? or &", () => {
+    const t = tokens(
+      "GET https://example.com/api/get/html?\n    firstname=John&\n    town=Freetown HTTP/1.1\nAccept: */*\n\n{}",
+    );
+    const url = t.filter(([name]) => name === "link").map(([, text]) => text.trim());
+    expect(url.join("")).toBe("https://example.com/api/get/html?firstname=John&town=Freetown");
+    expect(t).toContainEqual(["meta", " HTTP/1.1"]);
+    expect(t).toContainEqual(["propertyName", "Accept"]);
+  });
+
   it("highlights variables inside JSON strings and unquoted values", () => {
     const t = tokens('POST /items\n\n{"name": "Hello {{name}}!", "count": {{count}}, "escaped": "a\\\"b"}');
     for (const name of ["name", "count"]) expect(t).toContainEqual(["variableName.special", `{{${name}}}`]);

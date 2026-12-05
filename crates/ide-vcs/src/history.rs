@@ -764,7 +764,7 @@ fn log_indexed_rows(
         return Ok(Vec::new());
     }
     let (decorations, _) = r.ref_decorations(&repo)?;
-    let paths: Vec<String> = q
+    let mut paths: Vec<String> = q
         .path
         .iter()
         .chain(&q.paths)
@@ -773,6 +773,12 @@ fn log_indexed_rows(
         .into_iter()
         .filter(|p| !p.is_empty())
         .collect();
+    // A staged rename's history is under the name HEAD has.
+    if let [path] = paths.as_mut_slice()
+        && let Some(committed) = r.committed_path(path)
+    {
+        *path = committed;
+    }
     let range_ids = if let Some(range) = range {
         Some(range_ids(r, range, q.order, q.first_parent, cancel)?)
     } else if !ranges.is_empty() {
@@ -1020,6 +1026,15 @@ fn sort_subset(
     let mut times = Vec::with_capacity(ids.len());
     let mut projected: HashMap<ObjectId, Vec<usize>> = HashMap::new();
     let mut pruned: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    let lookup = |id: ObjectId| -> IdeResult<Option<(Vec<ObjectId>, i64)>> {
+        if let Some((ps, time)) = nodes.get(&id) {
+            return Ok(Some((if shallow.contains(&id) { Vec::new() } else { ps.clone() }, *time)));
+        }
+        let Ok(commit) = repo.find_commit(id) else { return Ok(None) };
+        let parents =
+            if shallow.contains(&id) { Vec::new() } else { commit.parent_ids().map(|p| p.detach()).collect() };
+        Ok(Some((parents, commit.time().map(|t| t.seconds).unwrap_or(0))))
+    };
     for id in &ids {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -1081,32 +1096,27 @@ fn sort_subset(
                                 .collect()
                         };
                         if !expanded {
-                            let ancestors = without_redundant_parents(ancestors, cancel, |id| {
-                                if let Some((ps, time)) = nodes.get(&id) {
-                                    return Ok(Some((
-                                        if shallow.contains(&id) { Vec::new() } else { ps.clone() },
-                                        *time,
-                                    )));
-                                }
-                                let Ok(commit) = repo.find_commit(id) else { return Ok(None) };
-                                let parents = if shallow.contains(&id) {
-                                    Vec::new()
-                                } else {
-                                    commit.parent_ids().map(|p| p.detach()).collect()
-                                };
-                                Ok(Some((parents, commit.time().map(|t| t.seconds).unwrap_or(0))))
-                            })?;
+                            let ancestors = without_redundant_parents(ancestors, cancel, &lookup)?;
                             stack.push((curr, true));
                             stack.extend(ancestors.iter().rev().map(|&p| (p, false)));
                             pruned.insert(curr, ancestors);
                         } else {
+                            let sources = pruned.remove(&curr).unwrap_or(ancestors);
                             let mut combined = Vec::new();
-                            for a in pruned.remove(&curr).unwrap_or(ancestors) {
-                                for &p in projected.get(&a).into_iter().flatten() {
+                            for a in &sources {
+                                for &p in projected.get(a).into_iter().flatten() {
                                     if !combined.contains(&p) {
                                         combined.push(p);
                                     }
                                 }
+                            }
+                            // Projections of several parents overlap: keep the commits not reachable through another.
+                            if sources.len() > 1 && combined.len() > 1 {
+                                let commits = combined.iter().map(|&p| ids[p]).collect();
+                                combined = without_redundant_parents(commits, cancel, &lookup)?
+                                    .iter()
+                                    .map(|id| positions[id])
+                                    .collect();
                             }
                             projected.insert(curr, combined);
                         }
@@ -1418,13 +1428,18 @@ impl Visibility<'_> {
                         stack.extend(ancestors.iter().rev().map(|p| (*p, false)));
                         self.pruned.insert(id, ancestors);
                     } else {
+                        let sources = self.pruned.remove(&id).unwrap_or(ancestors);
                         let mut nearest = Vec::new();
-                        for p in self.pruned.remove(&id).unwrap_or(ancestors) {
-                            for ancestor in self.projected.get(&p).into_iter().flatten() {
+                        for p in &sources {
+                            for ancestor in self.projected.get(p).into_iter().flatten() {
                                 if !nearest.contains(ancestor) {
                                     nearest.push(*ancestor);
                                 }
                             }
+                        }
+                        // Projections of several parents overlap: keep the commits not reachable through another.
+                        if sources.len() > 1 && nearest.len() > 1 {
+                            nearest = self.prune(repo, nearest)?;
                         }
                         self.projected.insert(id, nearest);
                     }

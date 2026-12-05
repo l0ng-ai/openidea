@@ -30,8 +30,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The server command the desktop calls with its packages.
 pub const SYNC_PACKAGES: &str = "plugin_sync_packages";
@@ -159,6 +159,8 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::SubscriptionsChanged
             | PluginEvent::WebsocketReady { .. }
             | PluginEvent::ViewChanged { .. }
+            | PluginEvent::ProjectViewRefresh { .. }
+            | PluginEvent::ProjectViewSelect { .. }
             | PluginEvent::ViewMessage { .. }
             | PluginEvent::OpenTerminal { .. }
             | PluginEvent::OpenLocation { .. }
@@ -169,6 +171,7 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::PromptClosed { .. }
             | PluginEvent::PromptWaiting { .. }
             | PluginEvent::RevealView { .. }
+            | PluginEvent::ViewBadgeChanged { .. }
             | PluginEvent::OpenSettings { .. }
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
@@ -319,7 +322,7 @@ impl RemotePlugins {
         ide_run::set_external_detection(Some(host.run_detection()));
         host.load_all();
         host.startup_finished();
-        spawn_supervision(Arc::downgrade(&host))?;
+        spawn_supervision(&host)?;
         Ok(Arc::new(Self { host, incoming: data_dir.join(INCOMING_DIR), sync: Mutex::new(()) }))
     }
 
@@ -453,13 +456,17 @@ impl RemotePlugins {
     }
 }
 
-fn spawn_supervision(host: Weak<PluginHost>) -> IdeResult<()> {
+fn spawn_supervision(host: &Arc<PluginHost>) -> IdeResult<()> {
+    let wake = host.event_wake();
+    let host = Arc::downgrade(host);
     std::thread::Builder::new().name("remote-plugins".into()).spawn(move || {
-        for n in 1u32.. {
-            std::thread::sleep(EVENT_FLUSH);
+        let mut tick_due = Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
+        loop {
+            wake.wait(EVENT_FLUSH);
             let Some(host) = host.upgrade() else { return };
             host.flush_events();
-            if n % TICKS_PER_SUPERVISION == 0 {
+            if Instant::now() >= tick_due {
+                tick_due = Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
                 host.tick();
             }
         }

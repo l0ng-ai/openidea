@@ -9,6 +9,7 @@ import {
   describeUnselected,
   filterPattern,
   importClosure,
+  matchesPathFilters,
   readWorkflow,
   rustSmokeInputs,
   selectedLanguages,
@@ -128,6 +129,19 @@ describe("GitHub path filters", () => {
     expect(filterPattern("src/*.ts").test("src/a/b.ts")).toBe(false);
     expect(filterPattern("src/**").test("src/a/b.ts")).toBe(true);
     expect(filterPattern("package.json").test("packageXjson")).toBe(false);
+  });
+
+  it("evaluates negated filters in order like GitHub Actions", () => {
+    const globs = [
+      "src/platform/**",
+      "!src/platform/locales/text/**",
+      "!src/platform/locales/*.json",
+      "src/platform/locales/en.json",
+    ];
+    expect(matchesPathFilters(globs, "src/platform/ipc.ts")).toBe(true);
+    expect(matchesPathFilters(globs, "src/platform/locales/text/en.json")).toBe(false);
+    expect(matchesPathFilters(globs, "src/platform/locales/zh.json")).toBe(false);
+    expect(matchesPathFilters(globs, "src/platform/locales/en.json")).toBe(true);
   });
 
   it("refuse syntax the check does not model", () => {

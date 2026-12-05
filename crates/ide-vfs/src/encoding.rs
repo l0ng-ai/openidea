@@ -4,7 +4,7 @@ use crate::{LoadedText, mtime_ms};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use ide_core::{IdeError, IdeResult};
 use std::fs;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -98,7 +98,7 @@ pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<f64> {
     {
         return Ok(mtime_ms(&fs::metadata(path)?));
     }
-    write_atomic(path, encode_properties_ascii(text).as_bytes())
+    save_file(path, encode_properties_ascii(text).as_bytes())
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.
@@ -483,17 +483,7 @@ fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: b
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
         file.write_all(bytes)?;
-        if let Err(e) = file.sync_all() {
-            // virtio-fs (macOS VMs) and similar filesystems have no fsync/F_FULLFSYNC
-            // (ENOTTY, EINVAL): the write itself already went through, so the rename is
-            // still the best durability the filesystem offers — degrade like SQLite
-            // instead of failing the whole atomic write.
-            if sync_error_is_tolerable(&e) {
-                tracing::debug!("fsync unsupported for {}: {e}; continuing", target.display());
-            } else {
-                return Err(e);
-            }
-        }
+        sync(&file, &target)?;
         if let Some(meta) = &existing {
             #[allow(unused_mut)]
             let mut permissions = meta.permissions();
@@ -512,6 +502,116 @@ fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: b
         return Err(e.into());
     }
     Ok(mtime_ms(&fs::metadata(&target)?))
+}
+
+/// `file.sync_all()`, except that virtio-fs (macOS VMs) and similar filesystems have no
+/// fsync/F_FULLFSYNC (ENOTTY, EINVAL): the write itself already went through, so it is the best
+/// durability the filesystem offers. Degrade like SQLite instead of failing the write.
+fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
+    match file.sync_all() {
+        Err(e) if sync_error_is_tolerable(&e) => {
+            tracing::debug!("fsync unsupported for {}: {e}; continuing", path.display());
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Saves a user's file. An existing one is written in place, as IDEA's `SafeFileOutputStream`
+/// does, so it keeps what belongs to the file rather than to its contents: other hard links,
+/// extended attributes, ACLs, owner, group and creation date; a read-only one is refused. A copy
+/// made next to it first is written back if the write fails and removed after it succeeds. A
+/// crash during the write can leave that copy, `.<name>.openidea-tmp-…`, beside a partly written
+/// file. A new file is written atomically. Returns the new mtime in ms.
+pub fn save_file(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
+    save_file_impl(path, bytes, false)
+}
+
+/// [`save_file`] that never writes an existing file without that copy: in a folder that allows
+/// no new file, it fails and leaves the file as it was.
+pub fn save_file_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
+    save_file_impl(path, bytes, true)
+}
+
+fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
+        return write_atomic_impl(path, bytes, !strict, false);
+    };
+    if meta.permissions().readonly() {
+        let message = format!("{} is read-only", target.display());
+        return Err(IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message));
+    }
+    let mut opened = None;
+    retrying(RENAME_ATTEMPTS, RENAME_PAUSE, held_by_another_process, || {
+        opened = Some(fs::OpenOptions::new().write(true).open(&target)?);
+        Ok(())
+    })?;
+    let mut file = opened.expect("opened");
+    let backup = match backup_copy(&target) {
+        Ok(backup) => Some(backup),
+        Err(e) if !strict && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            tracing::debug!("cannot copy {} before saving it: {e}; writing in place", target.display());
+            None
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let written = (|| -> std::io::Result<()> {
+        file.set_len(0)?;
+        file.write_all(bytes)?;
+        sync(&file, &target)
+    })();
+    match (written, backup) {
+        (Ok(()), Some(backup)) => {
+            if let Err(e) = fs::remove_file(&backup) {
+                tracing::warn!("cannot remove {}: {e}", backup.display());
+            }
+        }
+        (Ok(()), None) => {}
+        (Err(e), Some(backup)) => return Err(restore(&mut file, &target, &backup, e)),
+        (Err(e), None) => return Err(e.into()),
+    }
+    drop(file);
+    Ok(mtime_ms(&fs::metadata(&target)?))
+}
+
+/// A copy of `target` next to it, on disk before `target` is written.
+fn backup_copy(target: &Path) -> std::io::Result<PathBuf> {
+    let backup = temp_path_for(target);
+    let copied =
+        fs::copy(target, &backup).and_then(|_| sync(&fs::OpenOptions::new().write(true).open(&backup)?, &backup));
+    match copied {
+        Ok(()) => Ok(backup),
+        Err(e) => {
+            let _ = fs::remove_file(&backup);
+            Err(e)
+        }
+    }
+}
+
+/// Writing `target` failed with `error`: its content goes back from `backup`. When that fails too,
+/// the backup stays and the error names it.
+fn restore(file: &mut fs::File, target: &Path, backup: &Path, error: std::io::Error) -> IdeError {
+    let restored = (|| -> std::io::Result<()> {
+        file.set_len(0)?;
+        file.seek(std::io::SeekFrom::Start(0))?;
+        std::io::copy(&mut fs::File::open(backup)?, file)?;
+        sync(file, target)
+    })();
+    let mut error = IdeError::from(error);
+    match restored {
+        Ok(()) => {
+            let _ = fs::remove_file(backup);
+        }
+        Err(e) => {
+            tracing::warn!("cannot restore {} from {}: {e}", target.display(), backup.display());
+            error.message = format!("{}; its previous content is in {}", error.message, backup.display());
+        }
+    }
+    error
 }
 
 #[cfg(test)]
@@ -638,20 +738,24 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
         // No sharing at all (os error 32), and readers that don't allow deletion (os error 5).
-        for share in [0, FILE_SHARE_READ | FILE_SHARE_WRITE] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("config.json");
-            fs::write(&path, b"old").unwrap();
-            let held = fs::OpenOptions::new().read(true).share_mode(share).open(&path).unwrap();
-            let release = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                drop(held);
-            });
-            let result = write_atomic(&path, b"new");
-            release.join().unwrap();
-            result.unwrap();
-            assert_eq!(fs::read(&path).unwrap(), b"new", "share mode {share}");
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left behind");
+        type Write = fn(&Path, &[u8]) -> IdeResult<f64>;
+        let writers: [Write; 2] = [write_atomic, save_file];
+        for write in writers {
+            for share in [0, FILE_SHARE_READ | FILE_SHARE_WRITE] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("config.json");
+                fs::write(&path, b"old").unwrap();
+                let held = fs::OpenOptions::new().read(true).share_mode(share).open(&path).unwrap();
+                let release = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    drop(held);
+                });
+                let result = write(&path, b"new");
+                release.join().unwrap();
+                result.unwrap();
+                assert_eq!(fs::read(&path).unwrap(), b"new", "share mode {share}");
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left behind");
+            }
         }
     }
 
@@ -678,6 +782,49 @@ mod tests {
 
         assert_eq!(result.unwrap_err().kind, ide_core::error::ErrorKind::PermissionDenied);
         assert_eq!(fs::read(&path).unwrap(), b"original notebook");
+    }
+
+    /// In a folder that allows no new file there is no room for the copy: only the strict save
+    /// refuses to write without it.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_in_a_read_only_folder_needs_no_copy_unless_strict() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notebook.ipynb");
+        fs::write(&path, b"original").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        // Privileged test runners can bypass directory permissions.
+        if fs::File::create(dir.path().join("probe")).is_ok() {
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let strict = save_file_strict(&path, b"strict");
+        let lenient = save_file(&path, b"in place");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(strict.unwrap_err().kind, ide_core::error::ErrorKind::PermissionDenied);
+        lenient.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"in place");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no copy left behind");
+    }
+
+    #[test]
+    fn a_failed_write_puts_the_copy_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, b"partly written").unwrap();
+        let backup = dir.path().join("backup");
+        fs::write(&backup, b"before the save").unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+
+        let error = restore(&mut file, &path, &backup, std::io::Error::from(std::io::ErrorKind::StorageFull));
+        drop(file);
+
+        assert_eq!(fs::read(&path).unwrap(), b"before the save");
+        assert!(!backup.exists());
+        assert_eq!(error.kind, IdeError::from(std::io::Error::from(std::io::ErrorKind::StorageFull)).kind);
     }
 
     #[test]

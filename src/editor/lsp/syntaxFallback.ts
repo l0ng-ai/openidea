@@ -19,6 +19,8 @@ export interface DeclarationTarget extends Location {
   name?: string;
   kind?: SymbolKind;
   container?: string | null;
+  /** Index symbols only: whether the declaration carries its implementation. */
+  definition?: boolean;
 }
 
 export type DeclarationFallback =
@@ -149,21 +151,42 @@ export async function indexDefinitions(path: string, name: string): Promise<Decl
   const matches = await call(commands.navIndexDefinitions(name, path));
   const symbols = filterSymbols(matches, name, "other").filter((s) => compatibleFiles(path, s.path));
   return rankTargets(
-    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
+    symbols.map((s) => ({
+      path: s.path,
+      range: s.range,
+      name: s.name,
+      kind: s.kind,
+      container: s.container,
+      definition: s.definition,
+    })),
     path,
   );
 }
 
-/** Exact-name declarations from the whole project index, filtered by use and language family. */
+/**
+ * Exact-name declarations from the whole project index, filtered by use and language
+ * family. `definitionsOnly` keeps symbols that carry their implementation (C/C++ prototypes
+ * out), for Go to Implementation.
+ */
 export async function projectIndexDefinitions(
   path: string,
   name: string,
   role: UsageRole,
+  definitionsOnly = false,
 ): Promise<DeclarationTarget[]> {
   const matches = await call(commands.findSymbols(name, "all", SYMBOL_LIMIT));
-  const symbols = filterSymbols(matches, name, role).filter((s) => compatibleFiles(path, s.path));
+  const symbols = filterSymbols(matches, name, role).filter(
+    (s) => (!definitionsOnly || s.definition) && compatibleFiles(path, s.path),
+  );
   return rankTargets(
-    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
+    symbols.map((s) => ({
+      path: s.path,
+      range: s.range,
+      name: s.name,
+      kind: s.kind,
+      container: s.container,
+      definition: s.definition,
+    })),
     path,
   );
 }

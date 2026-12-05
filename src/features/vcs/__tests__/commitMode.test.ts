@@ -50,6 +50,15 @@ describe("Git and Commit tool window tabs", () => {
   it("puts Local Changes, Shelf and Stash into the Git window only with the modal commit interface", () => {
     expect(ids(gitTabs({ ...base, modal: false }))).toEqual(["log", "console", "worktrees"]);
     expect(ids(gitTabs({ ...base, modal: true }))).toEqual(["changes", "stashes", "log", "console", "worktrees"]);
+    // IntelliJ's weights: Incoming (30) before Shelf (40) and Log (50).
+    expect(ids(gitTabs({ ...base, modal: false, noGit: true, hasSvn: true }))).toEqual(["incoming", "log", "console"]);
+    expect(ids(gitTabs({ ...base, modal: true, noGit: true, hasSvn: true, shelfCount: 1 }))).toEqual([
+      "changes",
+      "incoming",
+      "shelf",
+      "log",
+      "console",
+    ]);
     expect(ids(gitTabs({ ...base, modal: true, shelfCount: 2 }))).toEqual([
       "changes",
       "shelf",
@@ -414,6 +423,18 @@ describe("Commit… from a Project view directory", () => {
     expect(show).toHaveBeenCalledWith("commit", true);
     expect(useCommit.getState().checks.get("/p/module/sub/b.ts")).toBe("all");
     expect(useCommit.getState().checks.get("/p/module-old/a.ts")).toBe("none");
+  });
+
+  it("gives the Commit tool window's focus to the message only for Commit…", () => {
+    const show = vi.fn();
+    provideToolWindowService({ show } as unknown as ToolWindowService);
+    useProject.setState({ settings: { vcs: { commit: { nonModal: true } } } as Settings });
+    useCommit.setState({ messageFocus: false });
+
+    commitFromContext({});
+
+    expect(show).toHaveBeenCalledWith("commit", true);
+    expect(useCommit.getState().messageFocus).toBe(true);
   });
 });
 

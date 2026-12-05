@@ -70,7 +70,9 @@ export type Completion =
   /** First (or second) argument of a leading `/command …` at `caret`. */
   | { kind: "commandArg"; command: string; subcommand?: string; query: string; from: number; to: number }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
-  | { kind: "shell"; query: string; from: number; to: number; command: boolean };
+  | { kind: "shell"; query: string; from: number; to: number; command: boolean }
+  /** A `#` pull request reference (`#123` or `#auth`). */
+  | { kind: "pr"; query: string; from: number; to: number };
 
 /**
  * The `@file` or `/command` being typed at `caret`, if any; both may follow other text. In a
@@ -92,6 +94,16 @@ export function completionAt(text: string, caret: number): Completion | null {
       kind: word[2] === "/" ? "command" : "file",
       query: word[3]!,
       from,
+      to: caret,
+    };
+  }
+  const pr = /(^|\s)#([^\s#@]*)$/.exec(before);
+  if (pr) {
+    const query = pr[2]!;
+    return {
+      kind: "pr",
+      query,
+      from: caret - query.length - 1,
       to: caret,
     };
   }
@@ -411,6 +423,89 @@ export function fencedBlocks(lines: readonly string[]): Fence[] {
   return out;
 }
 
+/** Whether `pos` sits inside a fenced code block (including an unclosed fence being typed). */
+export function insideFencedBlock(text: string, pos: number): boolean {
+  const lines = text.slice(0, pos).split("\n");
+  let openTicks = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i]!;
+    if (openTicks === 0) {
+      const m = /^(`{3,})[^`]*$/.exec(line);
+      if (m) openTicks = m[1]!.length;
+    } else if (new RegExp(`^\`{${openTicks},}\\s*$`).test(line)) {
+      openTicks = 0;
+    }
+  }
+  return openTicks > 0;
+}
+
+const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
+const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
+
+function lineBoundsAt(text: string, pos: number): { start: number; end: number; line: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
+  const nextNl = text.indexOf("\n", pos);
+  const end = nextNl < 0 ? text.length : nextNl;
+  return { start, end, line: text.slice(start, end) };
+}
+
+/**
+ * Markdown list continuation for a newline at `pos`: continues `- `, `* `, `- [ ] `, `1. ` on the
+ * next line, or exits the list by clearing the marker when the current item is empty.
+ */
+export function listContinuationAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  if (insideFencedBlock(text, pos)) return null;
+  const { start, line } = lineBoundsAt(text, pos);
+  const before = text.slice(start, pos);
+  const unordered = UNORDERED_LIST_LINE.exec(before);
+  if (unordered) {
+    const [, indent = "", bullet = "-", checkbox, body = ""] = unordered;
+    const after = text.slice(pos, lineBoundsAt(text, pos).end);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const prefix = checkbox ? `${indent}${bullet} [ ] ` : `${indent}${bullet} `;
+    const insert = `\n${prefix}`;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  const ordered = ORDERED_LIST_LINE.exec(before);
+  if (ordered) {
+    const [, indent = "", digits = "1", delim = ".", body = ""] = ordered;
+    const after = line.slice(pos - start);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const next = Number(digits) + 1;
+    const insert = `\n${indent}${next}${delim} `;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  return null;
+}
+
+/**
+ * Indents or outdents the line at `pos` when inside a fenced code block or on a Markdown list line.
+ * Returns `null` elsewhere so `Shift+Tab` keeps cycling the agent's mode.
+ */
+export function indentLineChange(
+  text: string,
+  pos: number,
+  outdent: boolean,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, line } = lineBoundsAt(text, pos);
+  const inList = UNORDERED_LIST_LINE.test(line) || ORDERED_LIST_LINE.test(line);
+  if (!inList && !insideFencedBlock(text, pos)) return null;
+  if (!outdent) {
+    return { from: start, to: start, insert: "  ", caret: pos + 2 };
+  }
+  const leading = /^( {2}|\t| )/.exec(line)?.[0];
+  if (!leading) return { from: start, to: start, insert: "", caret: pos };
+  const removed = leading.length;
+  return { from: start, to: start + removed, insert: "", caret: Math.max(start, pos - removed) };
+}
+
 /** `text` as a ``` block on its own lines, fenced longer than any run of backticks in it. */
 export function fenced(text: string, info: string): string {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -588,6 +683,10 @@ export function atEdgeLine(text: string, caret: number, dir: -1 | 1): boolean {
 export const isContextOption = (id: string) => /^(context|context_tier|contextTier)$/.test(id);
 
 export const isFastOption = (id: string) => id === "fast";
+
+/** Whether a raw config option id belongs to the selected model rather than the provider. */
+export const isPerModelOptionId = (id: string) =>
+  /^(effort|reasoning_effort|thinking|reasoning|service_tier)$/.test(id) || isFastOption(id) || isContextOption(id);
 
 /** Whether an option's available values and default belong to the selected model rather than the provider. */
 export const isPerModelOption = (o: AgentConfigOption) =>

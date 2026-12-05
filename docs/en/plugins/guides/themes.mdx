@@ -133,9 +133,12 @@ There is no build step: the package is the folder.
 
 To iterate without reinstalling, link the folder with `openidea-plugin link` (it is read in
 place), or put or symlink it in `<project>/.openidea/plugins/<name>/` of a trusted project.
-Then press **Reload** on the plugin, or run the **Reload Plugins** action, to pick up your
-edits. If a file or value is invalid, **Settings › Plugins** shows the load error with the
-file and line.
+A linked plugin reloads by itself shortly after any file in its folder changes, so a theme
+file rewritten by a script (a wallpaper colour generator, say) restyles the IDE straight away,
+including when it is the theme in use. A project plugin does not: press **Reload** on it, or run
+the **Reload Plugins** action. **Reload** also works for linked plugins. If a file or value is
+invalid, **Settings › Plugins** shows the load error with the file and line; the next valid
+save loads it again.
 
 To share a theme, publish it like any plugin; see [Packaging](/en/plugins/publishing/packaging).
 
@@ -386,9 +389,10 @@ conventionally go in the theme file, groups marked _editor scheme_ in the scheme
 
 ### Charts (UI theme)
 
-| Token            | Islands Dark | Islands Light |
-| ---------------- | ------------ | ------------- |
-| `--chart-series` | `#e07a7c`    | `#d9686a`     |
+| Token                      | Islands Dark | Islands Light |
+| -------------------------- | ------------ | ------------- |
+| `--chart-series`           | `#e07a7c`    | `#d9686a`     |
+| `--chart-series-secondary` | `#d59637`    | `#b55e12`     |
 
 ### Status (UI theme)
 

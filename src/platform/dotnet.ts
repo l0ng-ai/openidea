@@ -56,6 +56,9 @@ export function dotnetConfig(args: string[], cwd: string): RunConfig {
   };
 }
 
+/** How long to wait for the rest of the output after the process has exited. */
+const OUTPUT_GRACE_MS = 2000;
+
 /** Uses the same trusted, remote-aware process host and cancellation as the Run window. */
 export async function dotnet(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
@@ -68,6 +71,11 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   const exited = new Promise<number | null>((resolve) => {
     finish = resolve;
   });
+  // `runExited` can overtake the output channel; the exit message is the last chunk it delivers.
+  let drained!: () => void;
+  const delivered = new Promise<void>((resolve) => {
+    drained = resolve;
+  });
   const off = onIdeEvent("runExited", (event) => {
     if (id === undefined) exits.set(event.run, event.code);
     else if (event.run === id) finish(event.code);
@@ -77,6 +85,7 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   };
   const channel = new Channel<OutputChunk>();
   channel.onmessage = (chunk) => {
+    if (chunk.kind === "system" && /^\s*Process finished/.test(chunk.text)) drained();
     if (output.length + chunk.text.length > 8_000_000) {
       overflow = true;
       stop();
@@ -89,6 +98,11 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
     if (signal?.aborted || overflow) stop();
     if (exits.has(id)) finish(exits.get(id)!);
     const code = await exited;
+    if (!signal?.aborted && !overflow) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([delivered, new Promise((resolve) => (timer = setTimeout(resolve, OUTPUT_GRACE_MS)))]);
+      clearTimeout(timer);
+    }
     signal?.throwIfAborted();
     if (overflow) throw new Error(tx(".NET output exceeded the size limit"));
     if (code !== 0) throw new Error(output.trim() || tx`dotnet exited with code ${code}`);

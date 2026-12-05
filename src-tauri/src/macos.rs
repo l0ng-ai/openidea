@@ -306,6 +306,7 @@ impl<W> PendingTabSwitch<W> {
 
 enum PrewarmOutcome {
     Switched,
+    MissingNative,
     Waiting { generation: u64, rx: std::sync::mpsc::Receiver<()> },
 }
 
@@ -370,9 +371,19 @@ fn cancel_pending_tab_switch() {
     }
 }
 
-fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) {
-    let Some(shown) = native(target) else { return };
-    let Some(anchor_window) = native(anchor) else { return };
+fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) -> bool {
+    let Some(shown) = native(target) else {
+        tracing::debug!(target = target.label(), "cannot sync native tab group without the target window");
+        return false;
+    };
+    let Some(anchor_window) = native(anchor) else {
+        tracing::debug!(
+            anchor = anchor.label(),
+            target = target.label(),
+            "cannot sync native tab group without the anchor window"
+        );
+        return false;
+    };
     without_animation(|| {
         // Joining into a new tab's desktop window would take the existing group out of full screen.
         for member in members.iter().filter(|m| m.label() != anchor.label()) {
@@ -404,6 +415,7 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
             }
         }
     });
+    true
 }
 
 fn complete_pending_tab_switch(
@@ -414,7 +426,7 @@ fn complete_pending_tab_switch(
 ) {
     let pending = PENDING_TAB_SWITCH.with(|slot| PendingTabSwitch::take_matching(&mut slot.borrow_mut(), generation));
     let Some(pending) = pending else { return };
-    switch_tab_group_now(members, anchor, target);
+    let _ = switch_tab_group_now(members, anchor, target);
     // Restore occlusion detection only after `target` is visible on screen so WebKit does not
     // bounce `ActivityState::IsVisible` through `false` -> `true`.
     pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
@@ -436,8 +448,10 @@ pub fn sync_tab_group(
     let target = selected.clone();
     if MainThreadMarker::new().is_some() {
         cancel_pending_tab_switch();
-        switch_tab_group_now(&members, &anchor, &target);
-        return Ok(());
+        if switch_tab_group_now(&members, &anchor, &target) {
+            return Ok(());
+        }
+        return Err(tauri::Error::WindowNotFound);
     }
 
     let members_for_setup = members.clone();
@@ -445,8 +459,21 @@ pub fn sync_tab_group(
     let target_for_setup = target.clone();
     let outcome = on_main(selected, move || {
         cancel_pending_tab_switch();
-        let Some(shown) = native(&target_for_setup) else { return PrewarmOutcome::Switched };
-        let Some(anchor_window) = native(&anchor_for_setup) else { return PrewarmOutcome::Switched };
+        let Some(shown) = native(&target_for_setup) else {
+            tracing::debug!(
+                target = target_for_setup.label(),
+                "cannot sync native tab group without the target window"
+            );
+            return PrewarmOutcome::MissingNative;
+        };
+        let Some(anchor_window) = native(&anchor_for_setup) else {
+            tracing::debug!(
+                anchor = anchor_for_setup.label(),
+                target = target_for_setup.label(),
+                "cannot sync native tab group without the anchor window"
+            );
+            return PrewarmOutcome::MissingNative;
+        };
         let all_grouped = members_for_setup.iter().all(|m| native(m).is_some_and(|w| same_group(anchor_window, w)));
         let occluded = !shown.occlusionState().contains(NSWindowOcclusionState::Visible);
         if anchor_for_setup.label() != target_for_setup.label() && all_grouped && occluded {
@@ -486,10 +513,16 @@ pub fn sync_tab_group(
             }
         }
 
-        switch_tab_group_now(&members_for_setup, &anchor_for_setup, &target_for_setup);
-        PrewarmOutcome::Switched
+        if switch_tab_group_now(&members_for_setup, &anchor_for_setup, &target_for_setup) {
+            PrewarmOutcome::Switched
+        } else {
+            PrewarmOutcome::MissingNative
+        }
     })?;
 
+    if matches!(&outcome, PrewarmOutcome::MissingNative) {
+        return Err(tauri::Error::WindowNotFound);
+    }
     if let PrewarmOutcome::Waiting { generation, rx } = outcome
         && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
     {

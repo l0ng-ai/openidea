@@ -585,6 +585,16 @@ pub struct MethodSignature {
     pub method_name: String,
     pub parameters: Vec<SignatureParameter>,
     pub exceptions: Vec<SignatureException>,
+    /// A constructor has no return type; the dialog hides that field.
+    #[serde(default)]
+    pub is_constructor: bool,
+    /// jdtls can keep the old signature as a delegating overload; java-analyzer cannot.
+    #[serde(default = "default_true")]
+    pub delegate_supported: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A member Extract Interface can declare in the new interface.
@@ -608,6 +618,31 @@ pub struct ExtractInterfaceInfo {
     pub class_name: String,
     pub members: Vec<InterfaceMember>,
     pub packages: Vec<String>,
+}
+
+/// The archive entry a library file in java-analyzer's cache was extracted or generated from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceOrigin {
+    /// The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub.
+    pub archive: String,
+    /// The path inside `archive`, with the module directory in a JDK 9+ `src.zip`.
+    pub entry: String,
+    /// The class jar when `archive` is a sources jar.
+    pub binary_archive: Option<String>,
+    /// Whether the file is a stub generated from bytecode without sources.
+    pub decompiled: bool,
+}
+
+impl LibrarySourceOrigin {
+    /// The binary `.jar` behind this class, when it comes from a jar (not a JDK image or class directory).
+    pub fn binary_jar(&self) -> Option<std::path::PathBuf> {
+        let is_jar = |p: &str| std::path::Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+        if let Some(binary) = self.binary_archive.as_deref() {
+            return is_jar(binary).then(|| std::path::PathBuf::from(binary));
+        }
+        is_jar(&self.archive).then(|| std::path::PathBuf::from(&self.archive))
+    }
 }
 
 /// A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when
@@ -715,4 +750,40 @@ pub enum ArgumentValue {
     Int(i64),
     Double(f64),
     Text(String),
+}
+
+/// A Spring bean navigation marker on a name in a Java document: an injection point
+/// (`ToBean`) or a bean declaration (`ToInjectionPoint`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringBeanMarker {
+    /// The name the marker is on.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringBeanDirection,
+    /// Never empty.
+    pub targets: Vec<SpringBeanTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringBeanDirection {
+    ToBean,
+    ToInjectionPoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringBeanTarget {
+    pub location: Location,
+    pub label: String,
+    pub resolution: SpringBeanResolution,
+}
+
+/// `Candidate`: one of several beans the injection point could receive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringBeanResolution {
+    Resolved,
+    Candidate,
 }

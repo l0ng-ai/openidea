@@ -78,6 +78,7 @@ const TEXT_KEYS: Record<string, readonly string[]> = {
   searchCategories: ["title"],
   menus: ["submenu"],
   views: ["title"],
+  projectViewPanes: ["title"],
   markerIcons: ["tooltip"],
   customEditors: ["title"],
   dialogs: ["title"],
@@ -90,6 +91,7 @@ const TEXT_KEYS: Record<string, readonly string[]> = {
   iconThemes: ["label"],
   themes: ["name"],
   secrets: ["label", "description"],
+  cloneSources: ["label"],
 };
 
 function localizeDecl(decl: unknown, keys: readonly string[], t: PluginTranslate): unknown {
@@ -102,6 +104,8 @@ function localizeDecl(decl: unknown, keys: readonly string[], t: PluginTranslate
   if (Array.isArray(out.pages)) out.pages = out.pages.map((p) => localizeDecl(p, ["title"], t));
   if (Array.isArray(out.actions)) out.actions = out.actions.map((a) => localizeDecl(a, ["title"], t));
   if (out.items) out.items = localizeDecl(out.items, ["title", "description", "group"], t);
+  if (Array.isArray(out.enumOptions))
+    out.enumOptions = out.enumOptions.map((o) => localizeDecl(o, ["label", "description"], t));
   if (Array.isArray(out.variables)) out.variables = out.variables.map((v) => localizeDecl(v, ["prompt"], t));
   return out;
 }

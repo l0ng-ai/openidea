@@ -177,7 +177,7 @@ pub(crate) fn commit_apply_message(
     out: &dyn Fn(String),
 ) -> IdeResult<()> {
     let mut file = tempfile::NamedTempFile::new_in(&r.git_dir)?;
-    file.write_all(message.as_bytes())?;
+    file.write_all(&crate::write::commit_message_bytes(r, message)?)?;
     let path = file.path().to_str().ok_or_else(|| IdeError::invalid("Invalid commit message file path"))?;
     let flags = crate::write::commit_metadata_flags(
         options.sign_off,
@@ -359,7 +359,8 @@ pub(crate) fn reset(
 /// Interactive rebase of `base..HEAD` (`base == None`: the whole history) with the
 /// given todo list, oldest first. Every commit of the range must appear exactly once.
 /// Rewords and squash messages are applied by `exec git commit --amend` lines, so the
-/// rebase runs without an editor; conflicts stop it like any rebase.
+/// rebase runs without an editor, also when it is continued in a terminal; conflicts stop it
+/// like any rebase.
 pub(crate) fn interactive_rebase(
     r: &Repo,
     base: Option<&str>,
@@ -415,8 +416,27 @@ pub(crate) fn interactive_rebase(
     let work = r.git_dir.join("openidea-rebase");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
+    let joins = |e: &RebaseEntry| matches!(e.action, RebaseAction::Squash | RebaseAction::Fixup);
+    let messages: Vec<Option<&str>> = entries
+        .iter()
+        .map(|e| {
+            let wanted = !matches!(e.action, RebaseAction::Edit | RebaseAction::Drop);
+            e.message.as_deref().map(str::trim).filter(|m| wanted && !m.is_empty())
+        })
+        .collect();
+    // The entry whose commit a squashed one goes into.
+    let target = |i: usize| {
+        let picked = |e: &RebaseEntry| !joins(e) && e.action != RebaseAction::Drop;
+        if joins(&entries[i]) { entries[..i].iter().rposition(picked) } else { None }
+    };
+    let recorded: HashSet<usize> =
+        (0..entries.len()).filter(|&i| messages[i].is_some()).flat_map(|i| [Some(i), target(i)]).flatten().collect();
+    let head_before = |i: usize| quote_for_shell(&work.join(format!("head-{i}")));
     let mut todo = String::new();
     for (i, (e, id)) in entries.iter().zip(&ids).enumerate() {
+        if recorded.contains(&i) {
+            todo.push_str(&format!("exec git rev-parse HEAD >{}\n", head_before(i)));
+        }
         let verb = match e.action {
             RebaseAction::Pick | RebaseAction::Reword => "pick",
             RebaseAction::Edit => "edit",
@@ -426,21 +446,23 @@ pub(crate) fn interactive_rebase(
         };
         todo.push_str(&format!("{verb} {id}\n"));
         // A new message applies after the commit (and anything squashed into it).
-        let next_joins =
-            entries.get(i + 1).is_some_and(|n| matches!(n.action, RebaseAction::Squash | RebaseAction::Fixup));
-        let message = e.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
-        let wants_message =
-            matches!(e.action, RebaseAction::Reword | RebaseAction::Squash | RebaseAction::Fixup | RebaseAction::Pick);
-        if let Some(m) = message.filter(|_| wants_message) {
-            if next_joins {
+        if let Some(m) = messages[i] {
+            if entries.get(i + 1).is_some_and(joins) {
                 return Err(IdeError::invalid(
                     "set the message on the last commit of a squash group, not on the commit squashed into",
                 ));
             }
             let file = work.join(format!("msg-{i}"));
-            std::fs::write(&file, m)?;
+            std::fs::write(&file, crate::write::commit_message_bytes(r, m)?)?;
+            // After a step that was skipped or came out empty, HEAD is still the commit below.
+            let mut made = format!("test \"$(git rev-parse HEAD)\" != \"$(cat {})\"", head_before(i));
+            // When its target was skipped, Git melds the squash into the commit below and so
+            // replaces that. The first commit of a history never descends from the HEAD before it.
+            if let Some(target) = target(i).filter(|&t| base.is_some() || Some(t) != first_kept) {
+                made += &format!(" && git merge-base --is-ancestor \"$(cat {})\" HEAD", head_before(target));
+            }
             todo.push_str(&format!(
-                "exec git commit --amend --allow-empty --no-verify --quiet --cleanup=whitespace -F {}\n",
+                "exec if {made}; then git commit --amend --allow-empty --no-verify --quiet --cleanup=whitespace -F {}; fi\n",
                 quote_for_shell(&file)
             ));
         }

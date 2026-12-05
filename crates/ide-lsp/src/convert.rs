@@ -118,6 +118,41 @@ pub fn lsp_text_edit(text: &DocText, enc: Encoding, e: &TextEdit) -> lsp::TextEd
     lsp::TextEdit { range: lsp_range(text, enc, e.range), new_text: e.new_text.clone() }
 }
 
+/// Saturates the `line` and `character` of each position in a server's message to `u32`, the type
+/// they are read into, where one out of range rejects the whole message. bash-language-server
+/// formats a file up to `Number.MAX_VALUE` (a float on the wire); applying an edit clamps a
+/// position past the end of the text.
+pub(crate) fn clamp_positions(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(clamp_positions),
+        Value::Object(fields) => {
+            if fields.contains_key("line") && fields.contains_key("character") {
+                for key in ["line", "character"] {
+                    if let Some(number) = fields.get_mut(key) {
+                        saturate(number);
+                    }
+                }
+            }
+            for (key, value) in fields.iter_mut() {
+                // Opaque payloads must survive resolve/execute round trips unchanged.
+                if !matches!(key.as_str(), "data" | "arguments") {
+                    clamp_positions(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Makes a number that isn't a `u32` one: saturated, without its fraction.
+fn saturate(number: &mut Value) {
+    let Some(n) = number.as_f64() else { return };
+    let saturated = n.clamp(0.0, f64::from(u32::MAX)) as u32;
+    if number.as_u64() != Some(u64::from(saturated)) {
+        *number = saturated.into();
+    }
+}
+
 // ---------------------------------------------------------------- kinds
 
 pub fn symbol_kind(k: lsp::SymbolKind) -> SymbolKind {
@@ -924,6 +959,31 @@ pub fn workspace_symbols(conv: &Conv, r: lsp::WorkspaceSymbolResponse) -> Vec<Wo
     }
 }
 
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The first `(` or `[` right after a name (`Take(`, `Echo<T>(`, `Grid[`), else the label's start.
+fn parameter_list_start(label: &str) -> usize {
+    label
+        .match_indices(['(', '['])
+        .find(|(i, _)| label[..*i].chars().next_back().is_some_and(|c| is_word(c) || c == '>'))
+        .map_or(0, |(i, _)| i)
+}
+
+/// Where the string parameter label `name` is in `label`, at or after `from`: as a whole word
+/// (`a` is not the one in `max`), else anywhere.
+fn find_parameter(label: &str, name: &str, from: usize) -> Option<usize> {
+    let whole = |start: usize| {
+        let glued = |a: Option<char>, b: Option<char>| a.is_some_and(is_word) && b.is_some_and(is_word);
+        !glued(label[..start].chars().next_back(), name.chars().next())
+            && !glued(name.chars().next_back(), label[start + name.len()..].chars().next())
+    };
+    let rest = &label[from..];
+    let mut found = rest.match_indices(name).map(|(i, _)| from + i);
+    found.find(|&start| whole(start)).or_else(|| rest.find(name).map(|i| from + i))
+}
+
 pub fn signature_help(conv_enc: Encoding, h: lsp::SignatureHelp) -> Option<SignatureHelp> {
     if h.signatures.is_empty() {
         return None;
@@ -935,7 +995,9 @@ pub fn signature_help(conv_enc: Encoding, h: lsp::SignatureHelp) -> Option<Signa
         .signatures
         .into_iter()
         .map(|s| {
-            let mut search_from = 0usize; // byte offset in label
+            // Byte offset in the label: string labels are looked up from the parameter list on,
+            // so a name in front of it isn't taken for the parameter.
+            let mut search_from = parameter_list_start(&s.label);
             let parameters = s
                 .parameters
                 .unwrap_or_default()
@@ -944,12 +1006,10 @@ pub fn signature_help(conv_enc: Encoding, h: lsp::SignatureHelp) -> Option<Signa
                     lsp::ParameterLabel::LabelOffsets([a, b]) => {
                         convert_offsets(&s.label, a as usize, b as usize, conv_enc)
                     }
-                    lsp::ParameterLabel::Simple(name) => match s.label[search_from..].find(&name) {
-                        Some(i) => {
-                            let start = search_from + i;
-                            let end = start + name.len();
-                            search_from = end;
-                            convert_offsets(&s.label, start, end, Encoding::Utf8)
+                    lsp::ParameterLabel::Simple(name) => match find_parameter(&s.label, &name, search_from) {
+                        Some(start) => {
+                            search_from = start + name.len();
+                            convert_offsets(&s.label, start, search_from, Encoding::Utf8)
                         }
                         None => (0, 0),
                     },
@@ -1157,6 +1217,26 @@ pub fn ranges_overlap(a: lsp::Range, b: lsp::Range) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn positions_are_saturated_to_u32_and_nothing_else_changes() {
+        let mut value = json!({
+            "range": { "start": { "line": -1, "character": 2.5 }, "end": { "line": f64::MAX, "character": 7 } },
+            "position": { "line": 4_294_967_296_u64, "character": 3 },
+            "foldingRange": { "startLine": 1e10, "endLine": 2 },
+            "data": { "line": -1, "character": 0.5 },
+        });
+        clamp_positions(&mut value);
+        assert_eq!(
+            value,
+            json!({
+                "range": { "start": { "line": 0, "character": 2 }, "end": { "line": u32::MAX, "character": 7 } },
+                "position": { "line": u32::MAX, "character": 3 },
+                "foldingRange": { "startLine": 1e10, "endLine": 2 },
+                "data": { "line": -1, "character": 0.5 },
+            })
+        );
+    }
 
     #[test]
     fn code_action_diagnostics_use_ide_coordinates_and_round_trip_for_resolve() {
@@ -1449,6 +1529,37 @@ mod tests {
         assert_eq!(s.signatures[0].parameters, vec![(5, 11), (13, 18)]);
         assert_eq!(s.signatures[1].parameters, vec![(2, 3)]);
         assert_eq!(s.active_parameter, 1);
+    }
+
+    #[test]
+    fn string_parameter_labels_are_whole_words_in_the_parameter_list() {
+        let bolded = |label: &str, parameters: &[&str]| {
+            let h: lsp::SignatureHelp = serde_json::from_value(json!({ "signatures": [{
+                "label": label,
+                "parameters": parameters.iter().map(|p| json!({ "label": p })).collect::<Vec<_>>(),
+            }] }))
+            .unwrap();
+            let units: Vec<u16> = label.encode_utf16().collect();
+            signature_help(Encoding::Utf16, h).unwrap().signatures[0]
+                .parameters
+                .iter()
+                .map(|&(a, b)| (a, String::from_utf16(&units[a as usize..b as usize]).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let at = |expected: &[(u32, &str)]| expected.iter().map(|&(a, p)| (a, p.to_owned())).collect::<Vec<_>>();
+        // Roslyn labels parameters by name: not the `a` of `Take`, the `t` of `string` or the method `count`.
+        assert_eq!(bolded("void Demo.Take(int a, int n)", &["a", "n"]), at(&[(19, "a"), (26, "n")]));
+        assert_eq!(bolded("void Demo.Log(string t)", &["t"]), at(&[(21, "t")]));
+        assert_eq!(bolded("int Demo.count(int count)", &["count"]), at(&[(19, "count")]));
+        // Generic methods, indexers, a tuple return type, type arguments without a parameter list.
+        assert_eq!(bolded("int Echo<value>(value value)", &["value"]), at(&[(16, "value")]));
+        assert_eq!(bolded("int Grid[int row, int r]", &["row", "r"]), at(&[(13, "row"), (22, "r")]));
+        assert_eq!(bolded("(int a, int b) Demo.Pair(int a)", &["a"]), at(&[(29, "a")]));
+        assert_eq!(bolded("Demo.Echo<T>", &["T"]), at(&[(10, "T")]));
+        // UTF-16 offsets after multi-byte names.
+        assert_eq!(bolded("void 日本😀.f(int 名前)", &["名前"]), at(&[(16, "名前")]));
+        // Not a whole word anywhere: the first occurrence, as before.
+        assert_eq!(bolded("f(xs)", &["x", "gone"]), at(&[(2, "x"), (0, "")]));
     }
 
     #[test]

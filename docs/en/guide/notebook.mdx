@@ -77,14 +77,19 @@ This needs a language server that supports notebooks: **basedpyright** (the defa
 
 ## Keyboard
 
-| Action                     | Keys                                                                        |
-| -------------------------- | --------------------------------------------------------------------------- |
-| Run the selected code cell | `⇧Enter` or `⌃Enter` (macOS), `Shift+Enter` or `Ctrl+Enter` (Windows/Linux) |
-| Save                       | `⌘S` / `Ctrl+S`                                                             |
-| Undo                       | `⌘Z` / `Ctrl+Z`                                                             |
-| Redo                       | `⌘⇧Z` / `Ctrl+Shift+Z` or `Ctrl+Y`                                          |
+| Action                    | Keys                                                          |
+| ------------------------- | ------------------------------------------------------------- |
+| Run Cell                  | `⌘Enter` or `⌃Enter` (macOS), `Ctrl+Enter` (Windows/Linux)    |
+| Run Cell and Select Below | `⇧Enter` / `Shift+Enter`                                      |
+| Run Cell and Insert Below | None by default; `⌥Enter` / `Alt+Enter` in the VS Code keymap |
+| Edit the selected cell    | `Enter`                                                       |
+| Save                      | `⌘S` / `Ctrl+S`                                               |
+| Undo                      | `⌘Z` / `Ctrl+Z`                                               |
+| Redo                      | `⌘⇧Z` / `Ctrl+Shift+Z` or `Ctrl+Y`                            |
 
-These keys are handled by the notebook editor itself and are not part of the keymap settings.
+**Run Cell** keeps the caret where it is. **Run Cell and Select Below** selects the next cell without editing it, so you can press it again to step through the notebook; at the last cell it adds a new code cell and starts editing it. **Run Cell and Insert Below** always adds a code cell. On a Markdown cell the three actions render its text instead of running it. While a cell is running, a code cell can't be run again.
+
+You can change the keys of the run actions in **Settings › Keymap** (search for _Run Cell_), and run them from Find Action. The other keys are handled by the notebook editor itself.
 
 ## Outputs
 

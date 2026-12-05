@@ -2144,7 +2144,7 @@ const NAV_GROUPS: Array<{
       {
         id: "project",
         label: "Project",
-        icon: "folder",
+        icon: "toolwindow-project",
         searchLabels: [
           "Project name",
           "Project SDK",
@@ -2158,7 +2158,7 @@ const NAV_GROUPS: Array<{
       {
         id: "modules",
         label: "Modules",
-        icon: "module",
+        icon: "module-outline",
         searchLabels: [
           ...MODULE_SEARCH_LABELS.sources,
           ...MODULE_SEARCH_LABELS.paths,
@@ -2168,19 +2168,19 @@ const NAV_GROUPS: Array<{
       {
         id: "dependencies",
         label: "Dependencies",
-        icon: "build-dependencies",
+        icon: "hierarchy",
         searchLabels: ["Project Dependencies", "Add Project…"],
       },
       {
         id: "libraries",
         label: "Libraries",
-        icon: "folder-library",
+        icon: "library-outline",
         searchLabels: ["Library Details", "Resolved Build & SDK Libraries", "Classes", "Sources", "Scope", "JAR"],
       },
       {
         id: "facets",
         label: "Facets",
-        icon: "file-config",
+        icon: "layers",
         searchLabels: [
           "Framework Facets",
           "Framework",
@@ -2194,7 +2194,7 @@ const NAV_GROUPS: Array<{
       {
         id: "artifacts",
         label: "Artifacts",
-        icon: "file-archive",
+        icon: "artifact",
         searchLabels: [
           "Packaging Artifacts",
           "JAR",

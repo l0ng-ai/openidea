@@ -45,6 +45,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
+import { DiffFilesPopup } from "./DiffFilesPopup";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { isRemoteWindow } from "@/platform/remote";
@@ -87,7 +88,9 @@ import {
   type IgnorePolicy,
 } from "./diffOptions";
 import {
+  chainEntry,
   chainNeighbour,
+  chainPosition,
   diffTitle,
   detectLineEnding,
   hasGitlink,
@@ -121,7 +124,7 @@ import {
   type DiffViewerHost,
   type DiffViewerPane,
 } from "./diffViewerProviders";
-import { PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
+import { animateScrollTop, PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
 import { groupOf } from "./changes";
 import { commitLineTarget, EXCLUDE_COMMIT_LINES, INCLUDE_COMMIT_LINES, inclusionGutter } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
@@ -417,6 +420,9 @@ export interface DiffEditorProps {
    */
   onFirstChangeShown?: () => void;
 }
+
+/** IntelliJ's files counter: the shown file's place in its chain. */
+const filesCounter = (n: number, count: number) => tx`${n}/${count} files`;
 
 export function DiffEditor(props: DiffEditorProps) {
   const diff = useGitDiffEntries(props.input.data as DiffData);
@@ -851,6 +857,7 @@ function TwoPaneDiff({
         readOnly: !editable,
         findBar: true,
         lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
+        path: att?.path ?? path,
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
@@ -1292,6 +1299,8 @@ function TwoPaneDiff({
   // IDEA: past the last (first) difference F7 (Shift+F7) first hints, then moves along the chain.
   const [navHint, setNavHint] = useState<string | null>(null);
   const pendingFile = useRef<0 | 1 | -1>(0);
+  /** Stops a Next / Previous Difference scroll of a single scroller that is still under way. */
+  const stopJump = useRef(() => {});
   const navigation = useRef<object | null>(null);
   useEffect(
     () => () => {
@@ -1382,7 +1391,11 @@ function TwoPaneDiff({
                 top: Math.max(0, top),
                 behavior: reducedMotion() ? "instant" : "smooth",
               };
+              stopJump.current();
+              stopJump.current = () => {};
               if (views.panes) views.panes.scrollTo(onA ? "a" : "b", options);
+              else if (options.behavior === "smooth")
+                stopJump.current = animateScrollTop(scroller, options.top!, v.defaultLineHeight);
               else scroller.scrollTo(options);
             },
           });
@@ -1662,6 +1675,20 @@ function TwoPaneDiff({
   const file = (dir: 1 | -1) => {
     void openNeighbour(dir);
   };
+  // IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"):
+  // it opens the chain's files to show any of them.
+  const position = chainPosition(input_);
+  const [filesAnchor, setFilesAnchor] = useState<HTMLElement | null>(null);
+  const showChainFile = async (entry: DiffData) => {
+    try {
+      await indexDoc?.save();
+    } catch {
+      return; // A failed save keeps the staged draft in this diff.
+    }
+    const target = chainEntry(input_, entry);
+    if (onNeighbour) onNeighbour(target);
+    else await openDiff(target, { preview: true });
+  };
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   /** The viewer settings menu, under the toolbar's gear (`from`) or its start. */
   const showSettings = (from?: HTMLElement) => {
@@ -1937,6 +1964,26 @@ function TwoPaneDiff({
               disabled={!chainNeighbour(input_, -1)}
               onClick={() => file(-1)}
             />
+            {position && (
+              <button
+                type="button"
+                className={styles.filesCounter}
+                aria-haspopup="dialog"
+                aria-expanded={!!filesAnchor}
+                onClick={(e) => setFilesAnchor(e.currentTarget)}
+              >
+                {position.count === 1 ? tx("1 file") : filesCounter(position.index + 1, position.count)}
+              </button>
+            )}
+            {position && filesAnchor && input_.chain && (
+              <DiffFilesPopup
+                chain={input_.chain}
+                current={position.index}
+                anchor={filesAnchor}
+                onPick={(entry) => void showChainFile(entry)}
+                onClose={() => setFilesAnchor(null)}
+              />
+            )}
             <IconButton
               icon="arrow-right"
               title="Compare Next File"

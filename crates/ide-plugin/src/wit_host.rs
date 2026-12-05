@@ -153,6 +153,86 @@ pub(crate) mod completion_list_bindings {
     });
 }
 
+/// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
+pub(crate) mod completion_resolve_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-completion-resolve",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
+/// The optional `rename-provider` export (API 1.21), bound on its own when present.
+pub(crate) mod rename_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-rename",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
 /// The optional `providers` export.
 pub(crate) mod providers_bindings {
     wasmtime::component::bindgen!({
@@ -733,6 +813,25 @@ impl ui::Host for StoreData {
             })
             .collect();
         Ok(self.host.console_rules(rules).map_err(to_wit))
+    }
+    fn set_console_links(&mut self, rules: Vec<ui::ConsoleLinkRule>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("ui.set-console-links", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let rules = rules
+            .into_iter()
+            .map(|r| crate::ConsoleLinkRule {
+                pattern: r.pattern,
+                ignore_case: r.ignore_case,
+                command: r.command,
+                argument: r.argument,
+                tooltip: r.tooltip,
+                foreground: r.foreground,
+                styles: r.styles,
+                enabled: r.enabled,
+            })
+            .collect();
+        Ok(self.host.console_links(rules).map_err(to_wit))
     }
     fn set_context(&mut self, key: String, value: ui::ContextValue) -> Fallible<()> {
         let valid_key =
@@ -1337,6 +1436,13 @@ impl editor::HostTextEditor for StoreData {
         Ok(Ok(self.table.get(&this)?.ctx.selections.iter().map(range_to_wit).collect()))
     }
 
+    fn visible_lines(&mut self, this: Resource<EditorRes>) -> Fallible<Option<(u32, u32)>> {
+        if let Err(e) = self.require(Capability::EditorRead) {
+            return Ok(Err(e));
+        }
+        Ok(Ok(self.table.get(&this)?.ctx.visible_lines))
+    }
+
     fn apply_edits(&mut self, this: Resource<EditorRes>, version: u64, edits: Vec<wit::TextEdit>) -> Fallible<u64> {
         if let Err(e) = self.require(Capability::EditorWrite) {
             return Ok(Err(e));
@@ -1388,6 +1494,25 @@ impl invocation::HostInvocation for StoreData {
 
     fn selected_paths(&mut self, _this: Resource<InvocationRes>) -> wasmtime::Result<Vec<String>> {
         Ok(self.invocation.selected_paths.iter().take(MAX_FIND as usize).map(|p| to_ipc(p)).collect())
+    }
+
+    fn git_action_context(
+        &mut self,
+        _this: Resource<InvocationRes>,
+    ) -> wasmtime::Result<Option<invocation::GitActionContext>> {
+        if self.require(Capability::VcsRead).is_err()
+            || self.host.require_api("invocation.git-action-context", 21).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(self.invocation.git_action.as_ref().map(|context| invocation::GitActionContext {
+            repositories: context.repositories.clone(),
+            branch: context.branch.as_ref().map(|branch| invocation::GitActionBranch {
+                name: branch.name.clone(),
+                full_ref: branch.full_ref.clone(),
+                remote: branch.remote,
+            }),
+        }))
     }
 
     fn drop(&mut self, rep: Resource<InvocationRes>) -> wasmtime::Result<()> {
@@ -1566,6 +1691,64 @@ impl build::Host for StoreData {
             })
             .map_err(to_wit))
     }
+
+    fn sdks(&mut self, project: Resource<ProjectRes>, kind: Option<String>) -> Fallible<Vec<build::SdkInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_sdks(&root, kind.as_deref())
+            .map(|sdks| {
+                sdks.into_iter()
+                    .map(|s| build::SdkInfo {
+                        kind: s.kind,
+                        name: s.name,
+                        path: s.path,
+                        version: s.version,
+                        source: s.source,
+                        home: s.home,
+                        active: s.active,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn artifacts(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<build::ArtifactInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_artifacts(&root)
+            .map(|artifacts| {
+                artifacts
+                    .into_iter()
+                    .map(|a| build::ArtifactInfo {
+                        id: a.id,
+                        origin: match a.origin {
+                            crate::ArtifactOrigin::BuildModel => build::ArtifactOrigin::BuildModel,
+                            crate::ArtifactOrigin::ProjectStructure => build::ArtifactOrigin::ProjectStructure,
+                        },
+                        tool: a.tool,
+                        name: a.name,
+                        kind: match a.kind {
+                            crate::ArtifactKind::Jar => build::ArtifactKind::Jar,
+                            crate::ArtifactKind::War => build::ArtifactKind::War,
+                            crate::ArtifactKind::WarExploded => build::ArtifactKind::WarExploded,
+                        },
+                        module: a.module,
+                        output_directory: a.output_directory,
+                        main_class: a.main_class,
+                        include_libraries: a.include_libraries,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
 }
 
 impl commit::Host for StoreData {
@@ -1638,6 +1821,11 @@ impl events::Host for StoreData {
                 | EventKind::TerminalExited
                 | EventKind::ContentTabAction
         ) && let Err(e) = self.host.require_api(kind.name(), 4)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput)
+            && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -2277,6 +2465,30 @@ impl process::HostChild for StoreData {
 }
 
 impl StoreData {
+    fn request_revision_comparison(&self, comparison: views::RevisionComparison) -> Fallible<()> {
+        if let Err(e) = self.require_window().and_then(|()| self.require(Capability::VcsRead)) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("views.open-revision-comparison", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self
+            .host
+            .open_revision_comparison(
+                &self.invocation,
+                crate::RevisionComparison {
+                    repository: comparison.repository,
+                    left: comparison.left,
+                    right: comparison.right,
+                    left_label: comparison.left_label,
+                    right_label: comparison.right_label,
+                },
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
     fn open_keyed_terminal(
         &mut self,
         key: String,
@@ -2304,6 +2516,33 @@ impl StoreData {
             )
             .map_err(to_wit))
     }
+}
+
+/// Validates and normalizes a plugin view stripe badge (API 1.21).
+/// Text is limited to 4 characters with no control characters; `None`, `""`,
+/// whitespace-only, or `"0"` clears the badge; numeric strings above 99 render as `"99+"`.
+pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = badge else {
+        return Ok(None);
+    };
+    if raw.chars().count() > 4 {
+        return Err("view badge is limited to 4 characters".into());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("view badge must not contain control characters".into());
+    }
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        let count: u32 = text.parse().unwrap_or(u32::MAX);
+        if count == 0 {
+            return Ok(None);
+        }
+        return Ok(Some(if count > 99 { "99+".to_owned() } else { count.to_string() }));
+    }
+    Ok(Some(text.to_owned()))
 }
 
 impl views::Host for StoreData {
@@ -2367,6 +2606,9 @@ impl views::Host for StoreData {
         }
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
     }
+    fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
+        self.request_revision_comparison(comparison)
+    }
     fn reply_content_tab(&mut self, request_id: String, reply: views::ContentTabReply) -> Fallible<()> {
         if let Err(e) = self.require_window() {
             return Ok(Err(e));
@@ -2388,6 +2630,18 @@ impl views::Host for StoreData {
         }
         let client = self.invocation.client.clone();
         Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64)).map_err(to_wit))
+    }
+
+    fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.set-badge", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let badge = match normalize_view_badge(badge.as_deref()) {
+            Ok(badge) => badge,
+            Err(msg) => return Ok(Err(wit::Error::Invalid(msg))),
+        };
+        let client = self.invocation.client.clone();
+        Ok(self.host.set_view_badge(client.as_deref(), &view, badge).map_err(to_wit))
     }
 
     fn post_message(&mut self, view: String, message: String) -> Fallible<()> {
@@ -2713,6 +2967,43 @@ pub(crate) mod search_bindings {
     });
 }
 
+pub(crate) mod project_view_bindings {
+    wasmtime::component::bindgen!({
+        world: "project-view-exports", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/project-view-types": super::bindings::openidea::plugin::project_view_types,
+        },
+    });
+}
+
+impl bindings::openidea::plugin::project_view_types::Host for StoreData {}
+
+impl bindings::openidea::plugin::project_view::Host for StoreData {
+    fn refresh(&mut self, view_id: String, directory: Option<String>) -> Fallible<()> {
+        if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_interactive()) {
+            return Ok(Err(error));
+        }
+        Ok(self
+            .host
+            .refresh_project_view(self.client(), self.invocation.workspace_root.as_deref(), &view_id, directory)
+            .map_err(to_wit))
+    }
+
+    fn select_in(&mut self, view_id: String, path: String, focus: Option<bool>) -> Fallible<()> {
+        if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_window()) {
+            return Ok(Err(error));
+        }
+        Ok(self
+            .host
+            .select_in_project_view(self.client().expect("checked"), &view_id, path, focus.unwrap_or(true))
+            .map_err(to_wit))
+    }
+}
+
 /// The optional `file-actions` export.
 pub(crate) mod file_actions_bindings {
     wasmtime::component::bindgen!({
@@ -2894,6 +3185,84 @@ impl bindings::openidea::plugin::run::Host for StoreData {
                 &config,
                 args,
                 options,
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
+    fn stop(&mut self, id: String) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if id.trim().is_empty() || id.len() > MAX_TITLE || id.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid run id".into())));
+        }
+        Ok(self
+            .host
+            .stop_run(self.invocation.client.as_deref().unwrap(), &id, &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
+
+    fn upsert_configuration(&mut self, draft: bindings::openidea::plugin::run::RunConfigDraft) -> Fallible<String> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if draft.name.trim().is_empty() || draft.name.len() > MAX_TITLE || draft.name.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid configuration name".into())));
+        }
+        if draft.type_id.trim().is_empty() || draft.type_id.len() > MAX_TITLE || draft.type_id.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid run configuration type id".into())));
+        }
+        if draft.args.len() > MAX_ARGS || draft.args.iter().any(|a| a.len() > MAX_ARG_BYTES || a.contains('\0')) {
+            return Ok(Err(wit::Error::Invalid("invalid run arguments".into())));
+        }
+        if draft.env.len() > 64
+            || draft.env.iter().any(|(k, v)| k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0'))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid environment variable".into())));
+        }
+        if draft.params.len() > 128
+            || draft.params.iter().any(|(k, v)| k.trim().is_empty() || k.contains('\0') || v.contains('\0'))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration parameter".into())));
+        }
+        let draft = crate::RunConfigDraft {
+            id: draft.id,
+            type_id: draft.type_id,
+            name: draft.name,
+            command: draft.command,
+            args: draft.args,
+            cwd: draft.cwd,
+            env: draft.env,
+            params: draft.params,
+            allow_parallel: draft.allow_parallel,
+        };
+        Ok(self
+            .host
+            .upsert_run_configuration(
+                self.invocation.client.as_deref().unwrap(),
+                draft,
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
+    fn open_edit_configurations(&mut self, config_id: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Some(ref id) = config_id
+            && (id.trim().is_empty() || id.len() > MAX_TITLE || id.contains('\0'))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration id".into())));
+        }
+        Ok(self
+            .host
+            .open_edit_configurations(
+                self.invocation.client.as_deref().unwrap(),
+                config_id,
                 &self.cancel.token(),
                 self.remaining(),
             )
@@ -3343,6 +3712,155 @@ impl bindings::openidea::plugin::database::Host for StoreData {
             })
             .map_err(to_wit))
     }
+    fn connected_sources(
+        &mut self,
+        project: Resource<ProjectRes>,
+    ) -> Fallible<Vec<bindings::openidea::plugin::database::ConnectedSource>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_connected_sources(&root, self.client());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|sources| {
+                sources
+                    .into_iter()
+                    .map(|s| db::ConnectedSource {
+                        source_id: s.source_id,
+                        name: s.name,
+                        driver: s.driver,
+                        database: s.database,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn list_schemas(&mut self, project: Resource<ProjectRes>, source_id: String) -> Fallible<Vec<String>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result =
+            self.host.database_list_schemas(&root, self.client(), &source_id, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+    fn list_tables(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        schema: String,
+    ) -> Fallible<Vec<bindings::openidea::plugin::database::TableSummary>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_list_tables(
+            &root,
+            self.client(),
+            &source_id,
+            &schema,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|tables| {
+                tables
+                    .into_iter()
+                    .map(|t| db::TableSummary { name: t.name, kind: t.kind, comment: t.comment })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn execute_query(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        sql: String,
+        max_rows: Option<u32>,
+    ) -> Fallible<bindings::openidea::plugin::database::QueryResult> {
+        if let Err(e) = self.require(Capability::DatabaseQuery) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_execute_query(
+            &root,
+            self.client(),
+            &source_id,
+            &sql,
+            max_rows,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|r| db::QueryResult {
+                columns: r
+                    .columns
+                    .into_iter()
+                    .map(|c| db::QueryColumn { name: c.name, type_name: c.type_name })
+                    .collect(),
+                rows: r.rows,
+                affected: r.affected,
+                has_more: r.has_more,
+                elapsed_ms: r.elapsed_ms,
+            })
+            .map_err(to_wit))
+    }
+    fn open_console(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        sql: Option<String>,
+        schema: Option<String>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let client = self.invocation.client.clone().unwrap_or_default();
+        Ok(self
+            .host
+            .database_open_console(&root, &client, &source_id, sql.as_deref(), schema.as_deref())
+            .map_err(to_wit))
+    }
+    fn open_table_data(
+        &mut self,
+        project: Resource<ProjectRes>,
+        table: bindings::openidea::plugin::database::TableRef,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::DatabaseQuery) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let table = crate::PluginDatabaseTableRef {
+            source_id: table.source_id,
+            catalog: table.catalog,
+            schema: table.schema,
+            table: table.table,
+        };
+        Ok(self.host.database_open_table_data(&root, &client, &table).map_err(to_wit))
+    }
     fn upsert_source(
         &mut self,
         project: Resource<ProjectRes>,
@@ -3461,6 +3979,153 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
         params: Option<String>,
     ) -> Fallible<()> {
         Ok(self.lsp_call(project, server, method, params, true)?.map(|_| ()))
+    }
+    fn definition(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_definition(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn type_definition(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_type_definition(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn implementations(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_implementations(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn references(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+        limit: u32,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_references(
+            &root,
+            &path,
+            at,
+            limit.min(500) as usize,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn hover_info(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Option<String>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_hover_info(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+    fn document_symbols(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+    ) -> Fallible<Vec<workspace::SymbolInfo>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.lsp_document_symbols(&root, &path, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|symbols| {
+                symbols
+                    .into_iter()
+                    .map(|s| workspace::SymbolInfo {
+                        name: s.name,
+                        kind: s.kind,
+                        container: s.container,
+                        location: wit::Location {
+                            path: to_ipc(&s.location.path),
+                            range: range_to_wit(&s.location.range),
+                        },
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
     }
 }
 

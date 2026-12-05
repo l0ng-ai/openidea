@@ -62,6 +62,8 @@ export interface PageSpec {
   ownScopeSwitch?: boolean;
   /** Rendered first; while it is unchecked every section and the footer are disabled. */
   master?: MasterToggleSpec;
+  /** Align label columns and select widths across sections using a shared FormGroup grid. */
+  alignFields?: boolean;
   sections?: SectionSpec[];
   /** Rendered below the sections (previews). */
   footer?: ComponentType;

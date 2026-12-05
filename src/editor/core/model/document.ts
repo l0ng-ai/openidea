@@ -113,7 +113,7 @@ export function docCommentFolds(state: EditorState, info: LanguageInfo | undefin
   );
 }
 
-export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | "library" | null;
+export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | null;
 
 /** A view attached to a document outside the tab system (see `attachment.ts`). */
 export interface DocAttachmentTarget {
@@ -148,17 +148,18 @@ export const useOutline = create<Record<string, OutlineItem[]>>(() => ({}));
 const REFRESH_DELAY = 450;
 /**
  * Languages whose stream mode works from word lists, so the grammar's highlights are drawn
- * over it: Kotlin declaration roles, Shell commands, function names and `local`.
+ * over it: Kotlin declaration roles, Shell commands, function names and `local`, F#
+ * functions, types and members.
  */
-const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "shellscript"]);
+const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "shellscript", "fsharp", "fsharp.signature"]);
 function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
-  if (isLibraryPath(info.path)) return "library";
   if (info.readOnly && !info.text.length) return "binary";
   if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
   if (info.large) return "codeInsightDisabled";
-  return info.readOnly ? "readOnly" : null;
+  // Library sources are read-only without a notice, as in IDEA; the status bar's lock shows it.
+  return info.readOnly && !isLibraryPath(info.path) ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */
@@ -404,6 +405,12 @@ export class DocModel {
     if (event.dirty) {
       if (!this.meta.dirty) this.setMeta({ dirty: true });
     } else this.applyBackendClean();
+  }
+
+  /** The file was made read-only or writable outside the IDE. */
+  onBackendReadOnly(readOnly: boolean) {
+    // Library sources stay read-only, as when they open.
+    this.setReadOnly(readOnly || (!this.virtual && isLibraryPath(this.path)));
   }
 
   private applyBackendClean() {
@@ -658,8 +665,8 @@ export class DocModel {
     this.setMeta({
       readOnly,
       banner: readOnly
-        ? (banner ?? (this.virtual ? null : "readOnly"))
-        : banner === "readOnly" || banner === "library"
+        ? (banner ?? (this.virtual || isLibraryPath(this.path) ? null : "readOnly"))
+        : banner === "readOnly"
           ? null
           : banner,
     });
@@ -922,6 +929,8 @@ export class DocumentManager {
           m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
         ),
       ) ?? (() => {}),
+      this.backend.onReadOnly?.((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendReadOnly(e.readOnly))) ??
+        (() => {}),
       this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),
     );
     let prev = useEditorRegistry.getState().contributions;

@@ -6,6 +6,7 @@ describe("remoteHosting", () => {
     ["git@github.com:o/r.git", "GitHub", "github"],
     ["https://github.example.com/o/r", "GitHub", "github"],
     ["https://gitee.com/o/r.git", "Gitee", "github"],
+    ["https://gitcode.com/o/r.git", "GitCode", "github"],
     ["git@bitbucket.org:o/r.git", "Bitbucket", "bitbucket"],
     ["git@ssh.bitbucket.org:team/repo.git", "Bitbucket", "bitbucket"],
     ["git@ssh.github.com:o/r.git", "GitHub", "github"],
@@ -38,6 +39,15 @@ describe("fileWebUrl", () => {
       "https://gitlab.example.com/group/sub/r/-/blob/abc123/docs/%E4%B8%AD%E6%96%87.md#L1",
     );
     expect(fileWebUrl("git@gitlab.com:g/r.git", "main", "", { dir: true })).toBe("https://gitlab.com/g/r/-/tree/main");
+  });
+
+  it("uses GitCode's GitHub-style routes, without GitLab's /-/", () => {
+    expect(fileWebUrl("https://gitcode.com/o/r.git", "main", "", { dir: true })).toBe(
+      "https://gitcode.com/o/r/tree/main",
+    );
+    expect(fileWebUrl("git@gitcode.com:o/r.git", "main", "src/a.ts", { line: 9, endLine: 19 })).toBe(
+      "https://gitcode.com/o/r/blob/main/src/a.ts#L10-L20",
+    );
   });
 
   it("uses Bitbucket's /src/ routes", () => {

@@ -12,6 +12,7 @@ import {
   guideVars,
   indentGuides,
   rainbowIndentGuides,
+  rainbowIndentGuidesFill,
 } from "./indentGuides";
 import { BracketScanner, rainbowBrackets } from "./rainbowBrackets";
 import { heavyExtension } from "./setup";
@@ -272,6 +273,133 @@ describe("rainbow indent guides", () => {
     expect(render(true, true)).toEqual({ on: true, images: "var(--openidea-guide-1), var(--openidea-guide-2)" });
     expect(render(false, true)).toEqual({ on: false, images: "" });
     expect(render(false, false)).toEqual({ on: false, images: "" });
+  });
+});
+
+describe("fill indent levels", () => {
+  const sizes = (el: HTMLElement) => el.style.getPropertyValue("--openidea-guide-sizes");
+  const fill = (levels: number, step = 4, active = 0, brace = 0, brackets: readonly (number | undefined)[] = []) =>
+    guideVars(levels, step, true, active, brace, brackets, true);
+  const fills = (levels: number[]) => levels.map((n) => `var(--openidea-guide-fill-${n})`).join(", ");
+  const at = (col: number) => `calc(2.5px + ${col} * var(--openidea-space, 1ch)) 0`;
+
+  it("fills every step of the leading whitespace, the first one too (Indent Rainbow)", () => {
+    expect(fill(0)).toBeNull();
+    expect(fill(1)).toEqual({
+      images: "var(--openidea-guide-fill-5)",
+      positions: at(0),
+      sizes: "calc(4 * var(--openidea-space, 1ch)) 100%",
+    });
+    const v3 = fill(3)!;
+    expect(v3.images).toBe(fills([5, 1, 2]));
+    expect(v3.positions).toBe([0, 4, 8].map(at).join(", "));
+    expect(v3.sizes).toBe("calc(4 * var(--openidea-space, 1ch)) 100%");
+    const deep = fill(8, 2)!;
+    expect(deep.images).toBe(fills([5, 1, 2, 3, 4, 5, 1, 2]));
+    expect(deep.positions).toBe([0, 2, 4, 6, 8, 10, 12, 14].map((col) => at(col)).join(", "));
+  });
+
+  it("keeps the bracket, caret and matched-brace colours of the guides", () => {
+    expect(fill(3, 4, 0, 0, [undefined, 1, undefined])!.images).toBe(
+      [fills([5]), "var(--openidea-guide-fill-bracket-2)", fills([2])].join(", "),
+    );
+    expect(fill(3, 4, 1, 2, [undefined, 0, 1])!.images).toBe(
+      [fills([5]), "var(--openidea-guide-fill-active)", "var(--openidea-guide-fill-brace)"].join(", "),
+    );
+  });
+
+  it("leaves guides without the option exactly as they are", () => {
+    const line = (col: number) => `calc(0.5px + ${col} * var(--openidea-space, 1ch)) 0`;
+    expect(guideVars(3, 4)).toEqual({
+      images: "var(--openidea-guide), var(--openidea-guide)",
+      positions: `${line(4)}, ${line(8)}`,
+    });
+    expect(guideVars(3, 4, true)).toEqual({
+      images: "var(--openidea-guide-1), var(--openidea-guide-2)",
+      positions: `${line(4)}, ${line(8)}`,
+    });
+    expect(guideVars(3, 4, true, 0, 0, [undefined, 1])).toEqual({
+      images: "var(--openidea-guide-bracket-2), var(--openidea-guide-2)",
+      positions: `${line(4)}, ${line(8)}`,
+    });
+  });
+
+  it("fills the editor through blank lines, without the option leaves the 1px guides", () => {
+    const v = mount(SOURCE, [], rainbowIndentGuidesFill);
+    // The unindented line has no step to fill; the one-unit line fills its first step only.
+    expect(line(v, 0).classList.contains("cm-openidea-guides")).toBe(false);
+    expect(images(line(v, 1))).toBe(fills([5]));
+    expect(images(line(v, 3))).toBe(fills([5, 1, 2]));
+    expect(sizes(line(v, 3))).toBe("calc(4 * var(--openidea-space, 1ch)) 100%");
+    expect(images(line(v, 4))).toBe(images(line(v, 3)));
+    expect(sizes(line(v, 4))).toBe(sizes(line(v, 3)));
+    v.destroy();
+    const plain = mount(SOURCE, [], rainbowIndentGuides);
+    expect(images(line(plain, 3))).toBe("var(--openidea-guide-1), var(--openidea-guide-2)");
+    expect(sizes(line(plain, 3))).toBe("");
+  });
+
+  it("tints the caret's and the matched brace's fill in the editor", () => {
+    const v = mount(SOURCE, [], rainbowIndentGuidesFill);
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 8 } });
+    expect(images(line(v, 3))).toBe([fills([5, 1]), "var(--openidea-guide-fill-active)"].join(", "));
+    v.dispatch({ selection: { anchor: SOURCE.indexOf("{", SOURCE.indexOf("for")) + 1 } });
+    expect(images(line(v, 3))).toBe([fills([5]), "var(--openidea-guide-fill-brace)", fills([2])].join(", "));
+  });
+
+  it("continues the fill through a code lens row", () => {
+    const doc = "mod a {\n    impl B {\n        mod c {\n            fn d() {}\n        }\n    }\n}";
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          indentUnit.of("    "),
+          rainbowIndentGuidesFill,
+          codeLensExtension,
+          codeLenses.of([{ pos: doc.indexOf("fn d"), title: "1 usage" }]),
+        ],
+      }),
+      parent: document.body,
+    });
+    flush(view);
+    const lens = view.contentDOM.querySelector<HTMLElement>(".cm-openidea-lens")!;
+    expect(images(lens)).toBe(images(line(view, 3)));
+    expect(sizes(lens)).toBe("calc(4 * var(--openidea-space, 1ch)) 100%");
+  });
+
+  it("switches between stripes and 1px guides in place", () => {
+    const guides = new Compartment();
+    view = new EditorView({
+      state: EditorState.create({
+        doc: SOURCE,
+        extensions: [indentUnit.of("    "), guides.of(rainbowIndentGuidesFill)],
+      }),
+      parent: document.body,
+    });
+    expect(images(line(view, 3))).toBe(fills([5, 1, 2]));
+    // The class that puts the stripes under the selection layer (theme.ts).
+    expect(view.contentDOM.classList.contains("cm-openidea-guidesFill")).toBe(true);
+    view.dispatch({ effects: guides.reconfigure(rainbowIndentGuides) });
+    expect(images(line(view, 3))).toBe("var(--openidea-guide-1), var(--openidea-guide-2)");
+    expect(sizes(line(view, 3))).toBe("");
+    expect(view.contentDOM.classList.contains("cm-openidea-guidesFill")).toBe(false);
+    view.dispatch({ effects: guides.reconfigure([]) });
+    expect(view.contentDOM.querySelector(".cm-openidea-guides")).toBeNull();
+  });
+
+  it("is installed by the setting, only while rainbow indent guides are on", () => {
+    const render = (fillSetting: boolean) => {
+      const settings = {
+        appearance: { indentGuides: true, rainbowIndentGuides: true, rainbowIndentGuidesFill: fillSetting },
+      } as unknown as EditorSettings;
+      const v = mount(SOURCE, [heavyExtension(SOURCE.length, settings)], []);
+      const out = { on: v.contentDOM.classList.contains("cm-openidea-guidesOn"), stripes: images(line(v, 3)) };
+      v.destroy();
+      view = undefined;
+      return out;
+    };
+    expect(render(true)).toEqual({ on: true, stripes: fills([5, 1, 2]) });
+    expect(render(false)).toEqual({ on: true, stripes: "var(--openidea-guide-1), var(--openidea-guide-2)" });
   });
 });
 

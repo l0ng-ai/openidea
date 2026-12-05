@@ -304,6 +304,11 @@ export interface WebViewProps {
   pluginDialog?: FrameDialog | null;
   /** A custom run-configuration form (`[[contributes.runConfigTypes]]`). */
   runConfig?: FrameRunConfig | null;
+  /**
+   * Text the page posted. Returning true means it was handled here and does not
+   * reach the plugin's code (the Clone dialog's sources use it for `clone-url`).
+   */
+  onText?: (text: string) => boolean;
 }
 
 export function WebView({
@@ -318,6 +323,7 @@ export function WebView({
   overlay = null,
   pluginDialog = null,
   runConfig = null,
+  onText,
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const page = usePageUrl(pluginId, view, plugin);
@@ -337,6 +343,10 @@ export function WebView({
     anyActionRef.current = anyAction;
   }, [anyAction]);
   const frame = useRef<HTMLIFrameElement>(null);
+  const onTextRef = useRef(onText);
+  useEffect(() => {
+    onTextRef.current = onText;
+  }, [onText]);
 
   const post = useCallback((message: object, transfer: Transferable[] = []) => {
     frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, ...message }, "*", transfer);
@@ -607,6 +617,7 @@ export function WebView({
           (err: unknown) => post({ reply: id, error: errorText(err) }),
         );
       } else if (typeof m.text === "string") {
+        if (onTextRef.current?.(m.text)) return;
         if (handleLogTabMessage(m.text)) return;
         if (handleContentTabMessage(m.text)) return;
         if (handleDiffMessage(m.text)) return;
@@ -631,6 +642,16 @@ export function WebView({
       currentFrame?.removeEventListener("load", onLoad);
     };
   }, [pluginId, view, document, doc, eventEditor, editor, overlay, pluginDialog, runConfig, hasCode, post, page]);
+
+  // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
+  // the page loaded, so typing reaches the page (and the field it focuses) without a click.
+  const framed = page !== null && "url" in page;
+  useEffect(() => {
+    const f = frame.current;
+    if (!pluginDialog || !framed || !f) return;
+    const body = f.closest<HTMLElement>("[data-dialog-body]");
+    if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
+  }, [pluginDialog, framed]);
 
   // An overlay floats over the workbench: no spinner or error card in its place.
   if (overlay && (!page || "error" in page)) return null;
@@ -665,6 +686,8 @@ export function WebView({
       sandbox="allow-scripts"
       allow={clipboard ? "clipboard-read; clipboard-write" : undefined}
       tabIndex={overlay ? -1 : undefined}
+      // A tool window or dialog page is that surface's content: activating it focuses the page.
+      data-autofocus={pluginDialog || !(document || editor || overlay || runConfig || binaryPath) ? "" : undefined}
       src={frameQuery ? `${page.url}${page.url.includes("?") ? "&" : "?"}${frameQuery}` : page.url}
       onLoad={() => {
         postTheme();

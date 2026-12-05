@@ -1,3 +1,4 @@
+use crate::console_session::{ConsoleSession, MAX_SESSIONS};
 use crate::{ConsoleId, Held, Pool, QueryResult};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use parking_lot::Mutex;
@@ -144,14 +145,23 @@ impl ManualSession {
 
 pub(super) struct ConsoleTransactions {
     sessions: Mutex<HashMap<ConsoleKey, Session>>,
+    /// Consoles in auto-commit mode.
+    auto: Mutex<HashMap<ConsoleKey, Arc<ConsoleSession>>>,
     closed: CancellationToken,
     /// The four-slot pool also serves ordinary work and one retained result cursor.
     pub(super) capacity: Arc<Semaphore>,
+    auto_capacity: Arc<Semaphore>,
 }
 
 impl Default for ConsoleTransactions {
     fn default() -> Self {
-        Self { sessions: Mutex::default(), closed: CancellationToken::new(), capacity: Arc::new(Semaphore::new(2)) }
+        Self {
+            sessions: Mutex::default(),
+            auto: Mutex::default(),
+            closed: CancellationToken::new(),
+            capacity: Arc::new(Semaphore::new(2)),
+            auto_capacity: Arc::new(Semaphore::new(MAX_SESSIONS as usize)),
+        }
     }
 }
 
@@ -178,7 +188,44 @@ impl ConsoleTransactions {
         }
     }
 
+    /// Runs `statement` in the console's session; `None` when it has none and needs none.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn execute_auto(
+        &self,
+        console: ConsoleId<'_>,
+        pool: &Pool,
+        statement: &str,
+        skip: usize,
+        max_rows: usize,
+        cancel: &CancellationToken,
+        schema: Option<&str>,
+    ) -> IdeResult<Option<QueryResult>> {
+        let session = {
+            let mut auto = self.auto.lock();
+            if self.closed.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            auto.entry(key(console)).or_default().clone()
+        };
+        // Boxed: the connect inside would double the size of every statement's future.
+        Box::pin(session.execute(pool, &self.auto_capacity, statement, skip, max_rows, cancel, schema, console.script))
+            .await
+    }
+
+    pub(super) async fn release_auto(&self, console: ConsoleId<'_>) {
+        let session = self.auto.lock().remove(&key(console));
+        if let Some(session) = session {
+            session.retire().await;
+        }
+    }
+
+    pub(super) async fn release_all_auto(&self) {
+        let sessions = std::mem::take(&mut *self.auto.lock());
+        futures::future::join_all(sessions.values().map(|session| session.retire())).await;
+    }
+
     pub(super) async fn release(&self, console: ConsoleId<'_>) -> IdeResult<()> {
+        self.release_auto(console).await;
         let session = self.sessions.lock().remove(&key(console));
         if let Some(session) = session {
             session.retire().await?;
@@ -198,5 +245,6 @@ impl ConsoleTransactions {
         for session in sessions.into_values() {
             let _ = session.rollback_and_release().await;
         }
+        self.release_all_auto().await;
     }
 }

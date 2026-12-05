@@ -14,12 +14,13 @@ import { dirKeys, type FileTreeNode } from "@/features/vcs/fileTree";
 import { filesUnder } from "@/features/vcs/logChanges";
 import { dirName, fileCount, KIND_COLOR, renameFrom } from "@/features/vcs/model";
 import { useTx } from "@/platform/i18n";
+import { basename } from "@/platform/project";
 import { Icon, Tree, fileIconName, showContextMenu, T, type MenuItem, type TreeHandle } from "@/ui";
 import { editorService } from "@/workbench/contributions";
 import type { GHCommitFile, GHPullRequestFileViewedState, GHPullRequestReviewThread } from "../api/types";
 import { openPullRequestFileDiff } from "../data/local";
 import { setViewed } from "../data/operations";
-import { reviewRoot } from "../data/repository";
+import { reviewRoot, useGhRepository } from "../data/repository";
 import { provideGithubHandler } from "../toolwindow/handlers";
 import { openCommitFileDiff } from "./flow";
 import {
@@ -30,6 +31,7 @@ import {
   selectedFiles,
   unresolvedThreadsByPath,
   viewedToggleText,
+  withTreeRoot,
   type ProgressState,
 } from "./model";
 import { setGroupByDirectory, useChangesGrouping } from "./state";
@@ -55,7 +57,13 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   const grouped = useChangesGrouping((s) => s.byDirectory);
   const hasViewedState = commitSha === null;
   const tree = useRef<TreeHandle>(null);
-  const roots = useMemo(() => changesTree(files, grouped), [files, grouped]);
+  const inner = useMemo(() => changesTree(files, grouped), [files, grouped]);
+  const repository = useGhRepository((s) => s.connection?.coordinates.name);
+  const rootName = basename(reviewRoot() ?? "") || repository || "";
+  const roots = useMemo(() => {
+    const root = withTreeRoot(inner, rootName);
+    return root ? [root] : [];
+  }, [inner, rootName]);
   const allDirs = useMemo(() => dirKeys(roots), [roots]);
   // Everything starts expanded; collapsing is remembered while the list stays the same.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NONE);
@@ -75,8 +83,12 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   // Until the threads and the viewed state load, no state is shown (`isLoading`).
   const loading = threads === undefined || (hasViewedState && viewedState === undefined);
 
+  // F7 / Shift+F7 walk the diff chain; it follows the tree's order, not the API's.
+  const order = useMemo(() => filesUnder(roots).map((f) => f.filename), [roots]);
   const openDiff = (f: GHCommitFile) =>
-    void (commitSha ? openCommitFileDiff(number, commitSha, f) : openPullRequestFileDiff(number, f.filename));
+    void (commitSha
+      ? openCommitFileDiff(number, commitSha, f)
+      : openPullRequestFileDiff(number, f.filename, { order }));
   const jumpToSource = (f: GHCommitFile) => {
     const root = reviewRoot();
     if (root) void editorService().openFile(`${root.replace(/[\\/]+$/, "")}/${f.filename}`, { focus: true });

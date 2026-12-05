@@ -33,9 +33,11 @@ import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
 import { commitTestSelection } from "./commitTests";
 import { commitTodoRules } from "./commitTodo";
+import { confirmLeftOutOfMerge, leftOutOfMerge } from "./mergeCommitLeftOut";
 import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
 import { reloadLog } from "./logStore";
+import { closeCommittedDiffs } from "./committedDiffs";
 import { currentRepo, loadStashes, refreshNow, repoName, repoOf, rootOfKind, useVcs, vcsKindOf } from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
@@ -284,12 +286,17 @@ async function prepareAndCommit(
     }
   }
   // Concluding a merge needs no further changes (e.g. every conflict resolved as "yours").
-  const merging = useVcs.getState().branch?.operation === "merge";
-  if (!plan.repositories.length || (!plan.included.length && !amend && !merging)) {
+  if (!plan.repositories.length || (!plan.included.length && !amend && !plan.concludesMerge)) {
     notifications().notify({ group: "vcs", level: "warning", title: "No changes selected for commit" });
     return undefined;
   }
-  const unresolved = plan.included.filter((f) => effectiveKind(f) === "conflicted");
+  // Git refuses to commit with any unresolved conflict in the repository, checked or not.
+  const gitRepos = onlyChecks ? [] : plan.repositories.filter((repo) => vcsKindOf(repo) === "git");
+  const unresolved = useVcs
+    .getState()
+    .status.filter(
+      (f) => effectiveKind(f) === "conflicted" && (plan.included.includes(f) || gitRepos.includes(repoOf(f.path))),
+    );
   if (unresolved.length) {
     notifications().notify({
       group: "vcs",
@@ -298,6 +305,12 @@ async function prepareAndCommit(
       body: unresolved.map((f) => baseName(f.path)).join(", "),
     });
     return undefined;
+  }
+  // Before the checks, which may already modify files.
+  if (!onlyChecks) {
+    const leftOut = await leftOutOfMerge(plan);
+    if (leftOut.length && !(await confirmLeftOutOfMerge(leftOut))) return undefined;
+    if (!current()) return;
   }
   // IDEA: failed checks show in the commit panel; the next Commit ("Commit Anyway") skips them.
   const previous = useCommit.getState().checkResult;
@@ -450,7 +463,10 @@ async function prepareAndCommit(
     },
   );
   if (testSelection?.enabled && testTargets.length && projectIsOpen()) startPostCommitTests(testTargets, testSelection);
-  if (committed !== undefined) finishCommitDraft(messageDraft, plan.included, clearMessage);
+  if (committed !== undefined) {
+    finishCommitDraft(messageDraft, plan.included, clearMessage);
+    void closeCommittedDiffs(plan.included.map((file) => file.path));
+  }
   // A Git commit moves HEAD, which reloads the Log; another system's working copy has no HEAD to watch.
   if (committed?.some(({ repo }) => vcsKindOf(repo ?? useVcs.getState().root) !== "git"))
     void reloadLog({ preserve: true });

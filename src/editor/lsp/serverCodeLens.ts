@@ -11,6 +11,7 @@ import {
 } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
 import { onNavigationProvidersChanged } from "@/editor/navigationProviders";
+import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { posToOffset } from "./positions";
 import { onLspRefresh, onServerSettled, anyServerBusy } from "./availability";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -44,8 +45,7 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
     ViewPlugin.define(
       (view) =>
         new (class {
-          timer: ReturnType<typeof setTimeout> | undefined;
-          generation = 0;
+          refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 400);
           skipped = false;
           enabled = editorPrefs().inlay.codeVision;
           off: () => void;
@@ -64,28 +64,27 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
             this.schedule();
           }
           schedule() {
-            this.generation++;
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => void this.run(), 400);
+            this.refresh.schedule();
           }
           update(u: ViewUpdate) {
             if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
           }
-          async run() {
-            const gen = this.generation;
+          async run(ticket: number) {
             const text = view.state.doc;
             this.enabled = editorPrefs().inlay.codeVision;
             // Resolving a server's lenses counts references / implementations over the whole project.
             if (!this.enabled || isLibrarySource(ctx)) {
+              this.refresh.show(ticket);
               if (view.state.field(field).length) view.dispatch({ effects: set.of([]) });
               return;
             }
             try {
               await whenSynced(view);
               const result = await call(commands.lspCodeLens(ctx.doc));
-              if (gen !== this.generation || text !== view.state.doc) return;
+              if (!this.refresh.current(ticket) || text !== view.state.doc) return;
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;
+              this.refresh.show(ticket);
               const fresh = result.flatMap((l) =>
                 l.command && !REFERENCE_COUNT.test(l.command.title)
                   ? [
@@ -107,13 +106,14 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
             } catch {
               // A failed request while a server is starting or busy: keep the lenses until it
               // settles. Otherwise the server is gone and so are its lenses.
-              if (gen === this.generation && view.dom.isConnected && !anyServerBusy())
+              if (this.refresh.current(ticket) && view.dom.isConnected && !anyServerBusy()) {
+                this.refresh.show(ticket);
                 view.dispatch({ effects: set.of([]) });
+              }
             }
           }
           destroy() {
-            this.generation++;
-            clearTimeout(this.timer);
+            this.refresh.close();
             this.off();
           }
         })(),

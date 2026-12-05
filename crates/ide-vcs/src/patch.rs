@@ -2,6 +2,7 @@
 //! and applying them (falling back to a 3-way merge that leaves conflicts for the
 //! merge UI), as Create Patch / Apply Patch / Shelve do in IDEA.
 
+use crate::case_rename::{self, CaseRename};
 use crate::cli::{self, TempIndex, run, run_env};
 use crate::repo::gx;
 use crate::{ApplyOutcome, ChangeKind, ChangedFile, PatchFile, Repo, Repos, StagingPatchEntry, StagingPatchSide};
@@ -18,6 +19,15 @@ pub use mapping::{
 };
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// `git diff` options for text that is parsed as a patch. The user's `diff.*` config must not move
+/// a path (`git apply` strips one component), drop the context or replace a submodule's section.
+/// A prefix passed after these wins.
+pub(crate) const DIFF_FORMAT: [&str; 7] =
+    ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short"];
+
+/// `git apply` writing exactly what the patch says, whatever the user's `apply.*` config is.
+pub(crate) const APPLY: [&str; 4] = ["apply", "--binary", "--whitespace=nowarn", "--no-ignore-whitespace"];
 
 /// Binary-safe patch of the working-tree changes (staged or not, untracked files
 /// included) of `rel_paths` against HEAD, plus the files it touches (renames split
@@ -48,17 +58,16 @@ pub(crate) fn working_patch_with_prefix(
     } else {
         run_env(r.root(), &["read-tree", "--empty"], None, &env)?;
     }
-    cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "--"], rel_paths, None, &env)?;
-    let mut diff = vec![
-        "diff",
-        "--cached",
-        "--binary",
-        "--full-index",
-        if detect_renames { "-M" } else { "--no-renames" },
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-    ];
+    // `git add` updates the entry of the old name when only the case of a name differs.
+    let renames = case_rename::staged(r, rel_paths)?;
+    case_rename::rename_in_index(r, &renames, &env)?;
+    let mut paths: Vec<_> =
+        rel_paths.iter().filter(|rel| !renames.iter().any(|rename| rename.old == **rel)).cloned().collect();
+    paths.extend(renames.into_iter().map(|rename| rename.new));
+    cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "--"], &paths, None, &env)?;
+    let mut diff = vec!["diff", "--cached", "--binary", "--full-index"];
+    diff.push(if detect_renames { "-M" } else { "--no-renames" });
+    diff.extend(DIFF_FORMAT);
     if reverse {
         diff.push("-R");
     }
@@ -129,19 +138,9 @@ pub(crate) fn staging_patch(r: &Repo, entries: &[StagingPatchEntry], reverse: bo
     let (a, b) = if reverse { ("b", "a") } else { ("a", "b") };
     let src = format!("--src-prefix={a}/{prefix}");
     let dst = format!("--dst-prefix={b}/{prefix}");
-    let mut options = vec![
-        "--literal-pathspecs",
-        "diff",
-        "--binary",
-        "--full-index",
-        "-M",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ita-invisible-in-index",
-        &src,
-        &dst,
-    ];
+    let mut options = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M", "--ita-invisible-in-index"];
+    options.extend(DIFF_FORMAT);
+    options.extend([src.as_str(), dst.as_str()]);
     if reverse {
         options.push("-R");
     }
@@ -186,7 +185,8 @@ pub(crate) fn commits_patch(r: &Repo, commits: &[String], reverse: bool) -> IdeR
             let parent = commit.parent_ids().next().map(|p| p.detach().to_string());
             (parent.unwrap_or_else(|| EMPTY_TREE.to_string()), id.to_string())
         };
-        let mut args = vec!["diff", "--binary", "--full-index", "-M", "--no-color", "--no-ext-diff", "--no-textconv"];
+        let mut args = vec!["diff", "--binary", "--full-index", "-M"];
+        args.extend(DIFF_FORMAT);
         if reverse {
             args.push("-R");
         }
@@ -198,24 +198,11 @@ pub(crate) fn commits_patch(r: &Repo, commits: &[String], reverse: bool) -> IdeR
 
 /// An automatic Shelf snapshot follows the same per-path layout as a manually created shelf.
 pub(crate) fn shelf_tree_patch_with_prefix(r: &Repo, base: &str, tree: &str, prefix: &str) -> IdeResult<String> {
-    lossless_diff(
-        r,
-        &[
-            "diff",
-            "--binary",
-            "--full-index",
-            "--no-renames",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            &format!("--src-prefix=a/{prefix}"),
-            &format!("--dst-prefix=b/{prefix}"),
-            base,
-            tree,
-            "--",
-        ],
-        &[],
-    )
+    let (src, dst) = (format!("--src-prefix=a/{prefix}"), format!("--dst-prefix=b/{prefix}"));
+    let mut args = vec!["diff", "--binary", "--full-index", "--no-renames"];
+    args.extend(DIFF_FORMAT);
+    args.extend([src.as_str(), dst.as_str(), base, tree, "--"]);
+    lossless_diff(r, &args, &[])
 }
 
 pub(crate) fn revisions_patch(r: &Repo, before: &str, after: &str, paths: &[PathBuf]) -> IdeResult<String> {
@@ -233,21 +220,9 @@ pub(crate) fn revisions_patch(r: &Repo, before: &str, after: &str, paths: &[Path
     };
     let before = if before == EMPTY_TREE { empty_tree.as_str() } else { before };
     let after = if after == EMPTY_TREE { empty_tree.as_str() } else { after };
-    let args = vec![
-        "--literal-pathspecs",
-        "diff",
-        "--binary",
-        "--full-index",
-        "-M",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        before,
-        after,
-        "--",
-    ];
+    let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M"];
+    args.extend(DIFF_FORMAT);
+    args.extend([before, after, "--"]);
     selected_diff(r, args, &paths, "", &[])
 }
 
@@ -401,9 +376,9 @@ fn preview_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<Pat
         return Err(IdeError::invalid("no file changes found in the patch"));
     }
     let strip = strip_option(prefix);
-    let mut args = vec!["apply", "--check", "--binary"];
+    let mut args = APPLY.to_vec();
     args.extend(strip.as_deref());
-    args.push("-");
+    args.extend(["--check", "-"]);
     let out = cli::run_raw(r.root(), &args, Some(patch.as_bytes()))?;
     if out.code != Some(0) {
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -415,6 +390,12 @@ fn preview_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<Pat
         // An error we could not attribute to a file: nothing applies cleanly.
         if files.iter().all(|f| f.applies) {
             files.iter_mut().for_each(|f| f.applies = false);
+        } else {
+            // The new name of such a rename is taken by the file it renames.
+            for rename in case_rename::among(r, files.iter().map(|file| (file.path.as_str(), file.kind)))? {
+                let applies = files.iter().any(|f| f.path == rename.old && f.applies);
+                files.iter_mut().filter(|f| f.path == rename.new).for_each(|f| f.applies = applies);
+            }
         }
     }
     for file in &mut files {
@@ -622,8 +603,14 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
                 .ok_or_else(|| IdeError::invalid("The patch contains a path outside its repository"))
         })
         .collect::<IdeResult<Vec<_>>>()?;
+    let renames = case_rename::among(r, files.iter().map(|file| (file.path.as_str(), file.kind)))?;
+    if !renames.is_empty()
+        && let Some(outcome) = apply_case_renames(r, &patch, renames, prefix, identify_conflicts)?
+    {
+        return Ok(outcome);
+    }
     let strip = strip_option(prefix);
-    let mut args = vec!["apply", "--binary"];
+    let mut args = APPLY.to_vec();
     args.extend(strip.as_deref());
     let check = cli::run_raw(r.root(), &[args.as_slice(), &["--check", "-"]].concat(), Some(patch.as_bytes()))?;
     if check.code == Some(0) {
@@ -657,6 +644,50 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
         cli::run_paths(r.root(), &["--literal-pathspecs", "reset", "-q", "--"], &clean)?;
     }
     Ok(ApplyOutcome { applied: clean, conflicts })
+}
+
+/// Git does not add a file under a name the disk still has for the one being deleted, so the
+/// deletions go first, and come back if the rest fails. The index takes the new names, which a
+/// worktree that ignores case cannot show. `None` when the old files do not have their old content.
+fn apply_case_renames(
+    r: &Repo,
+    patch: &str,
+    mut renames: Vec<CaseRename>,
+    prefix: &str,
+    identify_conflicts: bool,
+) -> IdeResult<Option<ApplyOutcome>> {
+    let mut deletions = String::new();
+    let mut rest = String::new();
+    for (section, file) in sections(patch) {
+        let renamed = renames.iter().any(|rename| rename.old == file.path);
+        if renamed { &mut deletions } else { &mut rest }.push_str(section);
+    }
+    // Several commits can rename a file there and back; such a patch is Git's to apply in order.
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    let strip = strip_option(prefix);
+    let mut args = APPLY.to_vec();
+    args.extend(strip.as_deref());
+    let deletions = deletions.as_bytes();
+    let check = cli::run_raw(r.root(), &[args.as_slice(), &["--check", "-"]].concat(), Some(deletions))?;
+    if check.code != Some(0) {
+        return Ok(None);
+    }
+    run(r.root(), &[args.as_slice(), &["-"]].concat(), Some(deletions))?;
+    let mut outcome = match apply_patch(r, &rest, prefix, identify_conflicts) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            run(r.root(), &[args.as_slice(), &["-R", "-"]].concat(), Some(deletions))?;
+            return Err(error);
+        }
+    };
+    for name in renames.iter_mut().flat_map(|rename| [&mut rename.old, &mut rename.new]) {
+        *name = name.strip_prefix(prefix).unwrap_or(name).to_owned();
+    }
+    case_rename::rename_in_index(r, &renames, &[])?;
+    outcome.applied.extend(renames.into_iter().map(|rename| rename.old));
+    Ok(Some(outcome))
 }
 
 fn unmerged(r: &Repo) -> IdeResult<Vec<String>> {
@@ -908,7 +939,7 @@ pub(crate) fn stage_converted_patch(
     }
     run_env(
         r.root(),
-        &["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "--recount", "-"],
+        &[&APPLY[..], &["--cached", "--unidiff-zero", "--recount", "-"]].concat(),
         Some(patch.as_bytes()),
         &env,
     )?;

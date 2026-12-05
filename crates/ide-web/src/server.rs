@@ -1,3 +1,7 @@
+use crate::file_api::{
+    ANONYMOUS_EXTERNAL_SOURCE, FileApiHandler, PORT_FALLBACK_RANGE, is_file_api_target, normalize_port,
+    parse_api_file_target, resolve_file_in_projects, untrusted_origin,
+};
 use ide_core::{IdeError, IdeResult};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use std::collections::{HashMap, HashSet};
@@ -6,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{RwLock, watch};
 
 const MAX_HEAD: usize = 16 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,10 +66,35 @@ enum Serves {
     File(PathBuf),
 }
 
-/// The built-in web server; a root starts being served on the first [`WebServer::url_for`] in it.
+struct FileApiState {
+    handler: RwLock<Arc<dyn FileApiHandler>>,
+    trusted_origins: tokio::sync::Mutex<HashSet<String>>,
+    confirm_lock: tokio::sync::Mutex<()>,
+}
+
+/// The listener bound on the configured port (falling back to consecutive ports) serving
+/// `/api/file/...`. Browser previews keep their own ports: a fixed one would hand the browser
+/// storage of whichever root took it on one run to whichever takes it on the next.
+struct PrimaryServer {
+    requested_port: u16,
+    port: u16,
+    file_api: Arc<FileApiState>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl Drop for PrimaryServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+    }
+}
+
+/// The built-in web server: `/api/file` on the configured port, and a root starts being
+/// served on its own port on the first [`WebServer::url_for`] in it.
 pub struct WebServer {
     /// URL key → what is served under it.
     roots: tokio::sync::Mutex<HashMap<String, Arc<Root>>>,
+    /// The configured-port listener serving `/api/file`.
+    primary: tokio::sync::Mutex<Option<PrimaryServer>>,
     /// The home folder, resolved.
     home: Option<PathBuf>,
 }
@@ -81,7 +111,49 @@ impl WebServer {
         if home.is_none() {
             tracing::warn!("built-in web server: no home folder, so files outside a project are served alone");
         }
-        Self { roots: Default::default(), home }
+        Self { roots: Default::default(), primary: Default::default(), home }
+    }
+
+    /// Starts or reconfigures the built-in server on `127.0.0.1` starting at `preferred_port`
+    /// (falling back across [`PORT_FALLBACK_RANGE`] consecutive ports) and enables `/api/file`.
+    /// Returns the port actually bound.
+    pub async fn start_file_api(&self, preferred_port: u16, handler: Arc<dyn FileApiHandler>) -> IdeResult<u16> {
+        let requested_port = normalize_port(preferred_port);
+        let mut primary = self.primary.lock().await;
+        if let Some(existing) = primary.as_ref()
+            && existing.requested_port == requested_port
+        {
+            *existing.file_api.handler.write().await = handler;
+            return Ok(existing.port);
+        }
+
+        let listener = bind_loopback(requested_port).await?;
+        let unavailable =
+            |e: std::io::Error| IdeError::unavailable(format!("cannot start the built-in web server: {e}"));
+        let port = listener.local_addr().map_err(unavailable)?.port();
+
+        drop(primary.take());
+
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let file_api = Arc::new(FileApiState {
+            handler: RwLock::new(handler),
+            trusted_origins: tokio::sync::Mutex::new(HashSet::new()),
+            confirm_lock: tokio::sync::Mutex::new(()),
+        });
+        tokio::spawn(accept_primary(listener, file_api.clone(), shutdown_rx));
+        tracing::info!(port, "built-in web server listening on 127.0.0.1");
+        *primary = Some(PrimaryServer { requested_port, port, file_api, shutdown });
+        Ok(port)
+    }
+
+    /// Stops the primary `/api/file` listener if running.
+    pub async fn stop_file_api(&self) {
+        drop(self.primary.lock().await.take());
+    }
+
+    /// The port currently bound by the primary built-in server, if started.
+    pub async fn port(&self) -> Option<u16> {
+        self.primary.lock().await.as_ref().map(|p| p.port)
     }
 
     /// The URL serving `file`: under `root` (the project) when it contains the
@@ -156,6 +228,7 @@ impl WebServer {
             .map(|i| if i == 1 { name.clone() } else { format!("{name}-{i}") })
             .find(|k| !roots.contains_key(k))
             .expect("unbounded");
+
         // No fixed port: it would hand the browser storage of whichever root took it on one
         // run to whichever takes it on the next.
         let unavailable =
@@ -170,20 +243,68 @@ impl WebServer {
             serves,
             pages: Mutex::default(),
         });
-        tokio::spawn(accept(listener, root.clone()));
+        tokio::spawn(accept_root(listener, root.clone()));
         tracing::info!("built-in web server on 127.0.0.1:{} for {}", root.port, dir.display());
         roots.insert(key, root.clone());
         Ok(root)
     }
 }
 
-async fn accept(listener: TcpListener, root: Arc<Root>) {
+async fn bind_loopback(start_port: u16) -> IdeResult<TcpListener> {
+    let mut last_err = None;
+    for offset in 0..PORT_FALLBACK_RANGE {
+        let Some(port) = start_port.checked_add(offset) else { break };
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let detail = last_err.map_or_else(|| "no port available".to_owned(), |e| e.to_string());
+    Err(IdeError::unavailable(format!("built-in server failed to bind near port {start_port}: {detail}")))
+}
+
+async fn accept_primary(listener: TcpListener, file_api: Arc<FileApiState>, mut shutdown_rx: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            biased;
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((sock, peer)) => {
+                        if !peer.ip().is_loopback() {
+                            continue;
+                        }
+                        let file_api = file_api.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = serve(sock, None, Some(&file_api)).await {
+                                tracing::debug!("web server: {e}");
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        tracing::warn!("web server accept: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn accept_root(listener: TcpListener, root: Arc<Root>) {
     loop {
         match listener.accept().await {
-            Ok((sock, _)) => {
+            Ok((sock, peer)) => {
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
                 let root = root.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = serve(sock, &root).await {
+                    if let Err(e) = serve(sock, Some(root), None).await {
                         tracing::debug!("web server: {e}");
                     }
                 });
@@ -204,6 +325,9 @@ struct Request {
     method: String,
     target: String,
     host: Option<String>,
+    origin: Option<String>,
+    referer: Option<String>,
+    sec_fetch_site: Option<String>,
 }
 
 async fn read_head(sock: &mut TcpStream) -> std::io::Result<Option<Request>> {
@@ -216,6 +340,9 @@ async fn read_head(sock: &mut TcpStream) -> std::io::Result<Option<Request>> {
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else { return Ok(None) };
     let (method, target) = (method.to_string(), target.to_string());
     let mut host = None;
+    let mut origin = None;
+    let mut referer = None;
+    let mut sec_fetch_site = None;
     loop {
         line.clear();
         if reader.read_line(&mut line).await? == 0 {
@@ -225,13 +352,21 @@ async fn read_head(sock: &mut TcpStream) -> std::io::Result<Option<Request>> {
         if l.is_empty() {
             break;
         }
-        if let Some((name, value)) = l.split_once(':')
-            && name.eq_ignore_ascii_case("host")
-        {
-            host = Some(value.trim().to_ascii_lowercase());
+        if let Some((name, value)) = l.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("host") {
+                host = Some(value.to_ascii_lowercase());
+            } else if name.eq_ignore_ascii_case("origin") {
+                origin = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("referer") {
+                referer = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+                sec_fetch_site = Some(value.to_owned());
+            }
         }
     }
-    Ok(Some(Request { method, target, host }))
+    Ok(Some(Request { method, target, host, origin, referer, sec_fetch_site }))
 }
 
 enum Response {
@@ -242,20 +377,29 @@ enum Response {
         mime: &'static str,
     },
     Redirect(String),
-    Error(u16, &'static str),
+    Text(u16, &'static str, &'static str),
+    NoContent,
 }
 
-async fn serve(mut sock: TcpStream, root: &Root) -> std::io::Result<()> {
+async fn serve(mut sock: TcpStream, root: Option<Arc<Root>>, file_api: Option<&FileApiState>) -> std::io::Result<()> {
     let Ok(head) = tokio::time::timeout(READ_TIMEOUT, read_head(&mut sock)).await else { return Ok(()) };
     let Some(req) = head? else { return Ok(()) };
     let head_only = req.method == "HEAD";
-    let response = if !matches!(req.method.as_str(), "GET" | "HEAD") {
-        Response::Error(405, "Method Not Allowed")
-    } else if !host_allowed(req.host.as_deref()) {
-        Response::Error(403, "Forbidden")
-    } else {
+
+    let response = if !host_allowed(req.host.as_deref()) {
+        Response::Text(403, "Forbidden", "Forbidden")
+    } else if let Some(api) = file_api
+        && is_file_api_target(&req.target)
+    {
+        handle_file_api(&req, api).await
+    } else if !matches!(req.method.as_str(), "GET" | "HEAD") {
+        Response::Text(405, "Method Not Allowed", "Method Not Allowed")
+    } else if let Some(root) = root.as_deref() {
         resolve(root, &req.target).await
+    } else {
+        Response::Text(404, "Not Found", "Not Found")
     };
+
     let mut out = String::new();
     match &response {
         Response::File { len, mime, .. } => {
@@ -265,10 +409,13 @@ async fn serve(mut sock: TcpStream, root: &Root) -> std::io::Result<()> {
         Response::Redirect(to) => {
             out.push_str(&format!("HTTP/1.1 301 Moved Permanently\r\nLocation: {to}\r\nContent-Length: 0\r\n"));
         }
-        Response::Error(code, reason) => {
+        Response::NoContent => {
+            out.push_str("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n");
+        }
+        Response::Text(code, reason, body) => {
             out.push_str(&format!(
                 "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n",
-                reason.len()
+                body.len()
             ));
         }
     }
@@ -283,22 +430,87 @@ async fn serve(mut sock: TcpStream, root: &Root) -> std::io::Result<()> {
                 let mut file = tokio::fs::File::open(&path).await?;
                 tokio::io::copy(&mut file, &mut sock).await?;
             }
-            Response::Error(_, reason) => sock.write_all(reason.as_bytes()).await?,
-            Response::Redirect(_) => {}
+            Response::Text(_, _, body) => sock.write_all(body.as_bytes()).await?,
+            Response::Redirect(_) | Response::NoContent => {}
         }
     }
     sock.shutdown().await
 }
 
+async fn handle_file_api(req: &Request, state: &FileApiState) -> Response {
+    if req.method.eq_ignore_ascii_case("OPTIONS") {
+        return Response::NoContent;
+    }
+    if !req.method.eq_ignore_ascii_case("GET") && !req.method.eq_ignore_ascii_case("POST") {
+        return Response::Text(405, "Method Not Allowed", "Method Not Allowed");
+    }
+
+    let api_req = match parse_api_file_target(&req.target) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Response::Text(404, "Not Found", "Not Found"),
+        Err(msg) => return Response::Text(400, "Bad Request", msg),
+    };
+
+    let handler = state.handler.read().await.clone();
+    let projects = handler.open_projects();
+    if projects.is_empty() {
+        return Response::Text(404, "Not Found", "No open project");
+    }
+
+    let query_path = api_req.path.clone();
+    let resolver = handler.clone();
+    let resolved = tokio::task::spawn_blocking(move || {
+        resolve_file_in_projects(&projects, &query_path, |root, name| resolver.files_named(root, name))
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some((project_root, file_path)) = resolved else {
+        return Response::Text(404, "Not Found", "File not found in open projects");
+    };
+
+    if let Some(source) = untrusted_origin(req.origin.as_deref(), req.referer.as_deref(), req.sec_fetch_site.as_deref())
+    {
+        let already_trusted = state.trusted_origins.lock().await.contains(&source);
+        if !already_trusted {
+            let _guard = state.confirm_lock.lock().await;
+            let recheck = state.trusted_origins.lock().await.contains(&source);
+            if !recheck {
+                let allowed = handler
+                    .confirm_untrusted(project_root.clone(), source.clone(), file_path.clone(), api_req.line)
+                    .await;
+                if !allowed {
+                    return Response::Text(403, "Forbidden", "Request denied by user");
+                }
+                if source != ANONYMOUS_EXTERNAL_SOURCE {
+                    state.trusted_origins.lock().await.insert(source);
+                }
+            }
+        }
+    }
+
+    match handler.open_file(project_root, file_path, api_req.line, api_req.column) {
+        Ok(()) => Response::Text(200, "OK", "OK"),
+        Err(err) => {
+            tracing::warn!(%err, "built-in file API failed to open file");
+            Response::Text(500, "Internal Server Error", "Failed to open file")
+        }
+    }
+}
+
 /// Loopback names only (DNS rebinding). Any port: a remote host's server is reached through
 /// a forwarded port of the client, and a browser names the port it connected to anyway.
 fn host_allowed(host: Option<&str>) -> bool {
-    host.and_then(|h| h.rsplit_once(':'))
-        .is_some_and(|(name, port)| matches!(name, "127.0.0.1" | "localhost") && port.parse::<u16>().is_ok())
+    let Some(h) = host else { return false };
+    if matches!(h, "127.0.0.1" | "localhost" | "[::1]") {
+        return true;
+    }
+    h.rsplit_once(':')
+        .is_some_and(|(name, port)| matches!(name, "127.0.0.1" | "localhost" | "[::1]") && port.parse::<u16>().is_ok())
 }
 
 async fn resolve(root: &Root, target: &str) -> Response {
-    const NOT_FOUND: Response = Response::Error(404, "Not Found");
+    const NOT_FOUND: Response = Response::Text(404, "Not Found", "Not Found");
     let path = target.split(['?', '#']).next().unwrap_or("");
     let Some(rest) = path.strip_prefix('/') else { return NOT_FOUND };
     let mut segments = rest.split('/');
@@ -398,6 +610,9 @@ fn content_type(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// A server whose home folder is nowhere near what a test serves.
     fn server() -> WebServer {
@@ -410,6 +625,14 @@ mod tests {
         let mut sock = TcpStream::connect(authority).await.unwrap();
         let host = host.unwrap_or(authority);
         sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        sock.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    async fn send_raw(port: u16, req: &str) -> String {
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        sock.write_all(req.as_bytes()).await.unwrap();
         let mut out = String::new();
         sock.read_to_string(&mut out).await.unwrap();
         out
@@ -794,5 +1017,133 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let server = WebServer { home: Some(std::fs::canonicalize(&home).unwrap()), ..WebServer::new() };
         assert!(server.url_for(None, &home.join("missing.html")).await.is_err());
+    }
+
+    type OpenedEntry = (PathBuf, PathBuf, Option<u32>, Option<u32>);
+
+    struct TestHandler {
+        projects: Vec<PathBuf>,
+        indexed: Vec<PathBuf>,
+        allow_untrusted: AtomicBool,
+        confirm_calls: AtomicUsize,
+        opened: Mutex<Vec<OpenedEntry>>,
+    }
+
+    impl FileApiHandler for TestHandler {
+        fn open_projects(&self) -> Vec<PathBuf> {
+            self.projects.clone()
+        }
+
+        fn files_named(&self, _project_root: &Path, name: &str) -> Vec<PathBuf> {
+            self.indexed.iter().filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(name)).cloned().collect()
+        }
+
+        fn confirm_untrusted(
+            &self,
+            _project_root: PathBuf,
+            _source: String,
+            _file: PathBuf,
+            _line: Option<u32>,
+        ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+            self.confirm_calls.fetch_add(1, Ordering::SeqCst);
+            let ok = self.allow_untrusted.load(Ordering::SeqCst);
+            Box::pin(async move { ok })
+        }
+
+        fn open_file(
+            &self,
+            project_root: PathBuf,
+            file: PathBuf,
+            line: Option<u32>,
+            column: Option<u32>,
+        ) -> IdeResult<()> {
+            self.opened.lock().unwrap().push((project_root, file, line, column));
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_api_listens_on_the_configured_port_and_previews_keep_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("demo");
+        let file = proj.join("module-a/src/main/java/com/example/UserService.java");
+        let html = proj.join("index.html");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "class UserService {}").unwrap();
+        std::fs::write(&html, "<h1>preview</h1>").unwrap();
+
+        let handler = Arc::new(TestHandler {
+            projects: vec![proj.clone()],
+            indexed: vec![file.clone()],
+            allow_untrusted: AtomicBool::new(false),
+            confirm_calls: AtomicUsize::new(0),
+            opened: Mutex::new(Vec::new()),
+        });
+        let server = server();
+        let port = server.start_file_api(59342, handler.clone()).await.unwrap();
+
+        // A preview keeps an origin of its own, and its listener has no `/api/file`.
+        let preview_url = server.url_for(Some(&proj), &html).await.unwrap();
+        assert!(!preview_url.starts_with(&format!("http://127.0.0.1:{port}/")), "{preview_url}");
+        assert!(get(&preview_url, None).await.ends_with("<h1>preview</h1>"));
+        let preview_port: u16 = preview_url[17..].split('/').next().unwrap().parse().unwrap();
+        let r0 = send_raw(
+            preview_port,
+            &format!("GET /api/file/com/example/UserService.java:1 HTTP/1.1\r\nHost: localhost:{preview_port}\r\n\r\n"),
+        )
+        .await;
+        assert!(r0.starts_with("HTTP/1.1 404"), "{r0}");
+
+        // Direct loopback `/api/file` request opens immediately using the filename index.
+        let r1 = send_raw(
+            port,
+            &format!("GET /api/file/com/example/UserService.java:123 HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+        )
+        .await;
+        assert!(r1.starts_with("HTTP/1.1 200 OK"), "{r1}");
+        assert_eq!(handler.confirm_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(handler.opened.lock().unwrap().len(), 1);
+        assert_eq!(handler.opened.lock().unwrap()[0].2, Some(123));
+
+        // Untrusted Origin denied by user -> 403.
+        let r2 = send_raw(
+            port,
+            &format!(
+                "GET /api/file/com/example/UserService.java:10 HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://logs.example\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r2.starts_with("HTTP/1.1 403 Forbidden"), "{r2}");
+        assert_eq!(handler.confirm_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(handler.opened.lock().unwrap().len(), 1);
+
+        // User allows Origin -> 200 and remembered for subsequent clicks from the same Origin.
+        handler.allow_untrusted.store(true, Ordering::SeqCst);
+        let r3 = send_raw(
+            port,
+            &format!(
+                "GET /api/file/com/example/UserService.java:20 HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://logs.example\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r3.starts_with("HTTP/1.1 200 OK"), "{r3}");
+        assert_eq!(handler.confirm_calls.load(Ordering::SeqCst), 2);
+
+        let r4 = send_raw(
+            port,
+            &format!(
+                "GET /api/file/com/example/UserService.java:30 HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://logs.example\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r4.starts_with("HTTP/1.1 200 OK"), "{r4}");
+        assert_eq!(handler.confirm_calls.load(Ordering::SeqCst), 2);
+
+        // DNS rebinding Host -> 403.
+        let r5 =
+            send_raw(port, "GET /api/file/com/example/UserService.java:1 HTTP/1.1\r\nHost: evil.example\r\n\r\n").await;
+        assert!(r5.starts_with("HTTP/1.1 403 Forbidden"), "{r5}");
+
+        server.stop_file_api().await;
     }
 }

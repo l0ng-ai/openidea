@@ -42,6 +42,14 @@
   height: var(--h-floating-toolbar-button);
 }
 
+.previewStack {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .previewPane {
   position: relative;
   display: flex;
@@ -386,13 +394,37 @@
 ::highlight(markdown-selection-match) {
   background-color: var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent));
 }
-::highlight(markdown-find) {
+::highlight(markdown-find),
+::highlight(markdown-preview-find) {
   background-color: var(--bg-search-match, color-mix(in srgb, var(--warning) 30%, transparent));
   color: var(--fg-search-match, inherit);
 }
-::highlight(markdown-find-current) {
+::highlight(markdown-find-current),
+::highlight(markdown-preview-find-current) {
   background-color: var(--bg-search-match-current, color-mix(in srgb, var(--warning) 48%, transparent));
   color: var(--fg-search-match, inherit);
+}
+
+@keyframes navPulse {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 18%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+.navPulse {
+  border-radius: var(--radius-small);
+  animation: navPulse 900ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navPulse {
+    animation: none;
+  }
 }
 
 /* Static MDX documentation tags rendered safely through DOMPurify */

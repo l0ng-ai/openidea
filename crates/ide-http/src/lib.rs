@@ -5,6 +5,8 @@
 //! timed) and [`history`] keeps the responses. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
+mod body;
+mod charset;
 pub mod client;
 pub mod curl;
 pub mod env;
@@ -17,6 +19,7 @@ pub use pac::system_pac_route;
 pub mod parse;
 pub mod tunnel;
 
+pub use body::RequestBody;
 pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};

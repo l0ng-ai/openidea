@@ -36,9 +36,11 @@ mod phoxite;
 mod plugin_requests;
 mod pull;
 mod razor;
+mod roslyn;
 mod scope;
 mod server;
 mod source_actions;
+mod spring_beans;
 mod switch_source_header;
 mod tcp;
 mod text;
@@ -337,6 +339,33 @@ pub type WatchRootsFn = dyn Fn(Vec<PathBuf>) + Send + Sync;
 
 pub type JdtlsSharedFn = dyn Fn() -> bool + Send + Sync;
 
+/// Returns the active UI locale setting (`appearance.locale`, e.g. `"zh"` or `"en"`).
+pub type LocaleFn = dyn Fn() -> String + Send + Sync;
+
+/// Maps OpenIDEA's `appearance.locale` setting to an IETF BCP 47 tag for LSP `initialize.locale`.
+/// Matches `LOCALES` in `src/platform/i18n.ts`; explicit BCP 47 tags pass through normalized,
+/// while empty / `system` / `auto` fall back to `"en"`.
+pub fn lsp_locale(setting: &str) -> String {
+    let trimmed = setting.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") || trimmed.eq_ignore_ascii_case("auto") {
+        return "en".into();
+    }
+    let normalized = trimmed.replace('_', "-");
+    match normalized.to_ascii_lowercase().as_str() {
+        "en" => "en".into(),
+        "zh" => "zh-CN".into(),
+        "zh-tw" => "zh-TW".into(),
+        "ko" => "ko".into(),
+        "fr" => "fr".into(),
+        "pl" => "pl".into(),
+        "pt" => "pt-BR".into(),
+        "es" => "es-MX".into(),
+        "tr" => "tr-TR".into(),
+        "ru" => "ru".into(),
+        _ => normalized,
+    }
+}
+
 #[derive(Default)]
 struct JdtlsWorkspace {
     initialized: bool,
@@ -382,6 +411,7 @@ pub struct LspManager {
     excludes_hook: RwLock<Option<Arc<external_project::ExcludesFn>>>,
     watch_roots_hook: RwLock<Option<Arc<WatchRootsFn>>>,
     jdtls_shared_hook: RwLock<Option<Arc<JdtlsSharedFn>>>,
+    locale_hook: RwLock<Option<Arc<LocaleFn>>>,
     jdtls_workspace: Mutex<JdtlsWorkspace>,
     reconfigure_lock: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
@@ -390,6 +420,9 @@ pub struct LspManager {
     /// java-debug DAP port → the module path whose jdtls serves it.
     debug_servers: Mutex<HashMap<u16, PathBuf>>,
     configuration_cache: Arc<Mutex<jdtls::configuration::ConfigurationCache>>,
+    /// Generated Java sources last reported per Maven root; see
+    /// [`LspManager::notify_generated_sources`].
+    generated_sources: Mutex<HashMap<PathBuf, HashMap<PathBuf, std::time::SystemTime>>>,
     /// `window/showMessage` texts already surfaced; servers repeat them on every restart/reconfigure.
     shown_messages: Mutex<HashSet<(String, String)>>,
     /// go.mod files whose upgrades gopls has been asked to check this session.
@@ -407,6 +440,10 @@ pub struct LspManager {
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
     /// The HTML of open Razor documents, for Roslyn's HTML requests.
     razor: razor::State,
+    /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
+    attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
+    /// Called on a blocking worker when replayed Java source attachments rewrote stubs on disk.
+    java_sources_replayed_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Fetched virtual documents kept before the cache is reset.
@@ -708,6 +745,7 @@ impl LspManager {
             excludes_hook: RwLock::new(None),
             watch_roots_hook: RwLock::new(None),
             jdtls_shared_hook: RwLock::new(None),
+            locale_hook: RwLock::new(None),
             jdtls_workspace: Mutex::new(Default::default()),
             reconfigure_lock: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
@@ -715,6 +753,7 @@ impl LspManager {
             java_usages_warned: AtomicBool::new(false),
             debug_servers: Mutex::new(HashMap::new()),
             configuration_cache: Arc::new(Mutex::new(Default::default())),
+            generated_sources: Mutex::new(HashMap::new()),
             shown_messages: Mutex::new(HashSet::new()),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
@@ -724,6 +763,8 @@ impl LspManager {
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
+            attached_java_sources: Mutex::new(HashMap::new()),
+            java_sources_replayed_hook: RwLock::new(None),
         })
     }
 
@@ -769,6 +810,16 @@ impl LspManager {
     /// Shares JDT LS within this manager; callers reconfigure after the hook's value changes.
     pub fn set_jdtls_shared_hook(&self, hook: Box<JdtlsSharedFn>) {
         *self.jdtls_shared_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Provides the UI locale (`appearance.locale`) sent in LSP `initialize.locale`.
+    /// Callers invoke [`Self::reconfigure`] when the locale changes so running servers restart.
+    pub fn set_locale_hook(&self, hook: Box<LocaleFn>) {
+        *self.locale_hook.write() = Some(Arc::from(hook));
+    }
+
+    fn current_locale(&self) -> String {
+        self.locale_hook.read().as_ref().map(|hook| lsp_locale(&hook())).unwrap_or_else(|| "en".into())
     }
 
     fn desired_jdtls_workspace(&self) -> (bool, Vec<PathBuf>) {
@@ -1092,6 +1143,7 @@ impl LspManager {
         // permanently "Crashed" entry behind (e.g. the root vanishing during
         // the crash-restart backoff, or an open-file request arriving later).
         let Some(generation) = server.begin_start() else { return };
+        server.set_effective_locale(generation, self.current_locale());
         let Some(me) = self.me.upgrade() else { return };
         if !server.root.is_dir() {
             tracing::info!("{}: workspace root {} is gone, dropping", server.name, server.root.display());
@@ -1298,6 +1350,7 @@ impl LspManager {
         }
 
         self.refresh_external_project(&server, &run).await;
+        self.replay_java_source_attachments(&server, &run).await;
 
         // Publish readiness and (re)open attached documents atomically w.r.t. did_change.
         let mut reopened = Vec::new();
@@ -1409,10 +1462,11 @@ impl LspManager {
                 init_options["triggerFiles"] = json!(triggers);
             }
         }
+        let locale = server.effective_locale().unwrap_or_else(|| self.current_locale());
         let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": { "name": "OpenIDEA", "version": env!("CARGO_PKG_VERSION") },
-            "locale": "en",
+            "locale": locale,
             "rootPath": server.root.to_string_lossy(),
             "rootUri": root_uri,
             "workspaceFolders": self.workspace_folders(server),
@@ -1920,6 +1974,7 @@ impl LspManager {
         let fut = async {
             let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
+            convert::clamp_positions(&mut value);
             serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
         };
         let result = match tokio::time::timeout(timeout, fut).await {
@@ -3821,11 +3876,28 @@ impl LspManager {
         removed: &[PathBuf],
         excluded_dirs: &[PathBuf],
     ) {
+        self.watched_files_changed_for(None, created, modified, removed, excluded_dirs);
+    }
+
+    /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
+    pub(crate) fn watched_files_changed_for(
+        &self,
+        only: Option<&HashSet<ide_core::ServerId>>,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+    ) {
         use file_watch::Change;
         if !created.is_empty() || !removed.is_empty() || !excluded_dirs.is_empty() {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        let reload = if servers.iter().any(|s| s.name == roslyn::NAME) {
+            roslyn::projects_under_new_editorconfigs(created)
+        } else {
+            Vec::new()
+        };
         let open: HashMap<(ide_core::ServerId, u64), HashSet<PathBuf>> = {
             let docs = self.docs.lock();
             let mut open: HashMap<_, HashSet<_>> = HashMap::new();
@@ -3843,6 +3915,9 @@ impl LspManager {
         let canonical: HashMap<_, _> =
             created.iter().chain(modified).filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c))).collect();
         for s in servers {
+            if only.is_some_and(|only| !only.contains(&s.id)) {
+                continue;
+            }
             let Some(run) = s.running() else { continue };
             let open = open.get(&(s.id, run.generation)).filter(|_| run.caps.read().sync != SyncKind::None);
             // jdtls owns its annotation-processor output; javac's copy of those files is not an edit.
@@ -3860,7 +3935,7 @@ impl LspManager {
                 .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
-            let changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
+            let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
                     continue;
@@ -3878,21 +3953,41 @@ impl LspManager {
                     .collect()
             };
             drop(watchers);
+            if s.name == roslyn::NAME {
+                changes.extend(reload.iter().map(|p| (p, Change::Changed)));
+            }
             if changes.is_empty() {
                 continue;
             }
-            // jdtls rebuilds a source file that changed on disk but keeps the diagnostics of the
-            // open files it checked before: a reference to a class another tool adds after
-            // rewriting the open file stays "cannot be resolved" until the file is reopened.
-            // Sending the open files again makes it check them against the new sources.
-            let recheck_open = jdtls && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
+            // A Java server (jdtls, java-analyzer) rebuilds a source file that changed on disk but
+            // keeps the diagnostics of the open files it checked before: a reference to a class
+            // another tool adds (a code generator's output) stays "cannot be resolved" until the
+            // file is edited or reopened. Sending the open files again makes it check them
+            // against the new sources.
+            let recheck_open = (jdtls || s.languages().iter().any(|l| l.as_str() == "java"))
+                && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
             if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
                 tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
             } else if recheck_open {
-                self.resync_documents(&s, run.generation);
+                self.recheck_documents(&s, run.generation);
             }
+        }
+    }
+
+    /// [`Self::resync_documents`], then pulls their diagnostics from `server` again.
+    fn recheck_documents(&self, server: &Server, generation: u64) {
+        self.resync_documents(server, generation);
+        let docs: Vec<DocId> = self
+            .docs
+            .lock()
+            .iter()
+            .filter(|(_, d)| d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)))
+            .map(|(id, _)| *id)
+            .collect();
+        for doc in docs {
+            self.schedule_pull(doc, Some(server), pull::AFTER_EDIT);
         }
     }
 
@@ -4887,6 +4982,7 @@ impl LspManager {
         self.reconfigure_jdtls_workspace().await;
         self.stop_unlisted().await;
         let Some(me) = self.me.upgrade() else { return };
+        let next_locale = self.current_locale();
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
         for s in servers {
             // Created in this pass (the jdtls of a new workspace layout): it starts with the
@@ -4908,11 +5004,13 @@ impl LspManager {
                 }
             };
             let current = s.effective_config();
-            if next == current {
+            let locale_changed = s.effective_locale().is_some_and(|l| l != next_locale);
+            if next == current && !locale_changed {
                 continue;
             }
             let without_settings = |c: &LanguageServerConfig| LanguageServerConfig { settings: None, ..c.clone() };
-            if let Some(run) = s.running()
+            if !locale_changed
+                && let Some(run) = s.running()
                 && without_settings(&next) == without_settings(&current)
                 && !jdtls::source_paths_removed(&current, &next)
             {
@@ -4927,7 +5025,11 @@ impl LspManager {
                 ide_core::event::ServerStatus::Ready
                 | ide_core::event::ServerStatus::Busy
                 | ide_core::event::ServerStatus::Starting => {
-                    tracing::info!("{}: configuration changed, restarting", s.name);
+                    tracing::info!(
+                        "{}: {} changed, restarting",
+                        s.name,
+                        if locale_changed && next == current { "locale" } else { "configuration" }
+                    );
                     self.stop_instance(&s, false).await;
                     s.reset_for_restart();
                     self.ensure_started(&s);
@@ -4935,11 +5037,13 @@ impl LspManager {
                 // Missing / crashed / misconfigured servers retry with the new configuration (e.g. a new PATH).
                 ide_core::event::ServerStatus::Missing
                 | ide_core::event::ServerStatus::Crashed
-                | ide_core::event::ServerStatus::Misconfigured => {
+                | ide_core::event::ServerStatus::Misconfigured
+                    if next != current =>
+                {
                     s.reset_for_restart();
                     self.ensure_started(&s);
                 }
-                ide_core::event::ServerStatus::Stopped => {}
+                _ => {}
             }
         }
         self.attach_fallbacks();
@@ -5089,6 +5193,12 @@ impl LspManager {
 
     pub fn set_apply_edit_hook(&self, hook: Box<dyn Fn(WorkspaceEdit) -> bool + Send + Sync>) {
         *self.apply_edit_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Called on a blocking worker after remembered `java-analyzer/attachSources` bindings are
+    /// replayed on server startup, so open buffers reload any stubs rewritten on disk.
+    pub fn set_java_sources_replayed_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.java_sources_replayed_hook.write() = Some(Arc::from(hook));
     }
 
     /// Emits every server's current diagnostics again: a UI that (re)loaded
@@ -5464,5 +5574,58 @@ mod external_go_routing_tests {
         assert_ne!(restored.id, consumer.id);
         assert_eq!(route(&manager, &dependency).id, restored.id);
         assert_eq!(manager.servers.lock().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod fsharp_signature_routing_tests {
+    use super::*;
+
+    // `.fsi` files are their own language (own grammar) but belong to the same F# server.
+    #[tokio::test]
+    async fn signature_files_share_the_source_server_and_are_opened_as_fsharp() {
+        let workspace = tempfile::tempdir().unwrap();
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(workspace.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let route = |id: &str, file: &str| {
+            let language = LanguageId::new(id);
+            let config = manager.languages.get(&language).unwrap();
+            manager.server_for(&config.language_servers[0], &language, &workspace.path().join(file))
+        };
+
+        let source = route("fsharp", "Library.fs");
+        let signature = route("fsharp.signature", "Library.fsi");
+
+        assert_eq!(source.id, signature.id);
+        assert_eq!(manager.languages.server_language_id(&LanguageId::new("fsharp.signature"), &source.name), "fsharp");
+    }
+}
+
+#[cfg(test)]
+mod lsp_locale_tests {
+    use super::lsp_locale;
+
+    #[test]
+    fn maps_ui_locales_to_bcp47_tags() {
+        for (setting, expected) in [
+            ("en", "en"),
+            ("zh", "zh-CN"),
+            ("zh-TW", "zh-TW"),
+            ("zh_tw", "zh-TW"),
+            ("ko", "ko"),
+            ("fr", "fr"),
+            ("pl", "pl"),
+            ("pt", "pt-BR"),
+            ("es", "es-MX"),
+            ("tr", "tr-TR"),
+            ("ru", "ru"),
+            ("zh-CN", "zh-CN"),
+            ("ja_JP", "ja-JP"),
+            ("", "en"),
+            ("system", "en"),
+            ("auto", "en"),
+        ] {
+            assert_eq!(lsp_locale(setting), expected, "setting={setting:?}");
+        }
     }
 }
