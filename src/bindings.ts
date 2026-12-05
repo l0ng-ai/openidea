@@ -2613,7 +2613,7 @@ export const commands = {
 	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
 	 */
 	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
-	/**  Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows). */
+	/**  Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows). */
 	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
 	/**
 	 *  Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
@@ -18501,15 +18501,17 @@ export type ToolUpdate = {
 
 /**
  *  Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
- *  detected: from the MinGW directory, else from `PATH`.
+ *  detected from the toolchain installation when it has them, else from `PATH`.
  */
 export type Toolchain = {
 	name?: string,
 	kind?: ToolchainKind,
-	/**  The MinGW directory (the one holding `bin`). */
+	/**  The MinGW directory (the one holding `bin`), or the Visual Studio installation directory. */
 	path?: string,
+	/**  `vcvarsall.bat`'s architecture argument (`x64`, `x86`, `x64_arm64` …); empty is the host's. */
+	arch?: string,
 	cmake?: string,
-	/**  `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja. */
+	/**  `CMAKE_MAKE_PROGRAM`: make, mingw32-make, nmake or ninja. */
 	buildTool?: string,
 	cCompiler?: string,
 	cxxCompiler?: string,
@@ -18523,7 +18525,12 @@ export type ToolchainKind =
  *  A MinGW / MSYS2 directory: its `bin` goes first on `PATH`, with gcc, g++,
  *  mingw32-make and gdb from there.
  */
-"mingw";
+"mingw" | 
+/**
+ *  A Visual Studio installation: configure, build and run get the environment its
+ *  `vcvarsall.bat` sets up (Windows only).
+ */
+"visualStudio";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 
