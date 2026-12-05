@@ -56,6 +56,7 @@ it("renders the turn's diff counts under a finished turn", () => {
     <Entry {...base} entry={user({ sentMs: 1000, doneMs: 5000, turnSummary: { files: 3, added: 12, removed: 4 } })} />,
   );
   const row = screen.getByRole("button", { name: "Open the changes of the last turn" });
+  expect(row).toBeEnabled();
   expect(row).toHaveTextContent("3 files changed");
   expect(row).toHaveTextContent("+12");
   expect(row).toHaveTextContent("−4");
@@ -81,4 +82,20 @@ it("clicking the row opens the Changes tab on the last turn's scope", () => {
     { kind: "agent-changes", key: changesKey("t1"), data: { task: "t1" } },
     { focus: true },
   );
+});
+
+it("an earlier turn's row shows its counts but is not actionable", () => {
+  render(
+    <Entry
+      {...base}
+      turn={0}
+      turnCount={2}
+      entry={user({ sentMs: 1000, doneMs: 5000, turnSummary: { files: 2, added: 5, removed: 1 } })}
+    />,
+  );
+  const row = screen.getByText("2 files changed").closest("button");
+  expect(row).toBeDisabled();
+  fireEvent.click(row!);
+  expect(openInput).not.toHaveBeenCalled();
+  expect(useChangesOptions.getState().scope).toBe("task");
 });

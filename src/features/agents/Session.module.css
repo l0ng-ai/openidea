@@ -1715,6 +1715,13 @@
   outline-offset: 2px;
   border-radius: var(--radius-small);
 }
+.turnDiff:disabled {
+  cursor: default;
+}
+.turnDiff:disabled:hover {
+  color: var(--fg-muted);
+  text-decoration: none;
+}
 
 /* Subagents: a card per subagent in its parent's conversation, and the way into its own. */
 .subagent {

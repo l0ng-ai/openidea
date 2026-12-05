@@ -503,7 +503,9 @@ function UserMessage({
           )}
         </div>
       )}
-      {entry.doneMs != null && entry.turnSummary != null && <TurnDiff task={task} summary={entry.turnSummary} />}
+      {entry.doneMs != null && entry.turnSummary != null && (
+        <TurnDiff task={task} summary={entry.turnSummary} turn={turn} turnCount={turnCount} />
+      )}
     </div>
   );
 }
@@ -523,17 +525,29 @@ function mentionFilesOf(text: string, cwd: string): FileRef[] {
 }
 
 /**
- * What the finished turn changed, as a quiet line under the message: click opens the task's
- * Changes tab on the last turn. Only the task's last turn has a live scope, so the line stays
- * for it alone; the counts stay readable on older turns.
+ * What the finished turn changed, as a quiet line under the message: clicking it opens the
+ * task's Changes tab on the last turn's scope. Only that turn exists there, so the button is
+ * disabled on earlier turns: their counts stay, the wrong-diff action does not.
  */
-function TurnDiff({ task, summary }: { task: RowTask; summary: AgentTurnSummary }) {
+function TurnDiff({
+  task,
+  summary,
+  turn,
+  turnCount,
+}: {
+  task: RowTask;
+  summary: AgentTurnSummary;
+  turn: number | null;
+  turnCount: number;
+}) {
   const tx = useTx();
+  const last = turn != null && turn === turnCount - 1;
   return (
     <button
       type="button"
       className={styles.turnDiff}
-      aria-label={tx("Open the changes of the last turn")}
+      disabled={!last}
+      aria-label={last ? tx("Open the changes of the last turn") : undefined}
       onClick={() => {
         setChangesOptions({ scope: "turn" });
         openTaskChanges(task.id);
