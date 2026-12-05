@@ -1350,6 +1350,12 @@ export const commands = {
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
 	/**
+	 *  The document's Spring AOP markers (advised methods with their advices, advice methods with
+	 *  the methods they advise); `None` when no server attached to it provides them. Cancel with
+	 *  `cancel_request(request)`.
+	 */
+	lspSpringAopMarkers: (request: RequestId, doc: DocId) => typedError<SpringAopMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_aop_markers", { request, doc })),
+	/**
 	 *  The document's Spring bean markers (injection points and bean declarations with their
 	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
 	 */
@@ -13023,7 +13029,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
-"springBeanMarkers";
+"springBeanMarkers" | 
+/**  Spring AOP markers of open documents may have changed. */
+"springAopMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -17564,6 +17572,36 @@ export type SpellingSettings = {
 	 *  project when one is open, application otherwise.
 	 */
 	defaultDictionary?: string | null,
+};
+
+export type SpringAopAdviceKind = "before" | "after" | "afterReturning" | "afterThrowing" | "around";
+
+export type SpringAopDirection = 
+/**  On an advised method: its targets are the advices applied to it. */
+"toAdvice" | 
+/**  On an advice method: its targets are the methods it advises. */
+"toAdvised";
+
+/**
+ *  A Spring AOP marker on a Java method: an advised method (`ToAdvice`) or an advice
+ *  method (`ToAdvised`), whichever server found it.
+ */
+export type SpringAopMarker = {
+	/**  The method's name. */
+	range: Range,
+	name: string,
+	direction: SpringAopDirection,
+	/**  Never empty. */
+	targets: SpringAopTarget[],
+};
+
+export type SpringAopTarget = {
+	location: Location,
+	label: string,
+	/**  Set on an advice target; `None` on an advised method. */
+	adviceKind: SpringAopAdviceKind | null,
+	/**  The advice's Spring `order`; `None` when it has none. */
+	order: number | null,
 };
 
 export type SpringBeanDirection = "toBean" | "toInjectionPoint";

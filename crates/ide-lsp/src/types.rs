@@ -840,3 +840,46 @@ pub enum SpringBeanResolution {
     Resolved,
     Candidate,
 }
+
+/// A Spring AOP marker on a Java method: an advised method (`ToAdvice`) or an advice
+/// method (`ToAdvised`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringAopMarker {
+    /// The method's name.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringAopDirection,
+    /// Never empty.
+    pub targets: Vec<SpringAopTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringAopDirection {
+    /// On an advised method: its targets are the advices applied to it.
+    ToAdvice,
+    /// On an advice method: its targets are the methods it advises.
+    ToAdvised,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringAopTarget {
+    pub location: Location,
+    pub label: String,
+    /// Set on an advice target; `None` on an advised method.
+    pub advice_kind: Option<SpringAopAdviceKind>,
+    /// The advice's Spring `order`; `None` when it has none.
+    pub order: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringAopAdviceKind {
+    Before,
+    After,
+    AfterReturning,
+    AfterThrowing,
+    Around,
+}
