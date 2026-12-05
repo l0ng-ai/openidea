@@ -526,3 +526,40 @@
 .fit .host :global(.cm-mergeViewEditors) {
   min-height: 0;
 }
+
+/* IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"). */
+.filesCounter {
+  border: 0;
+  padding: 0 var(--space-1);
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--fs-small);
+  border-radius: var(--radius-small);
+  cursor: pointer;
+}
+.filesCounter:hover,
+.filesCounter[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.filesCounter:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.filesPopup {
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  height: 320px;
+}
+.filesPopupToolbar {
+  display: flex;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+.filesPopupTree {
+  flex: 1 1 auto;
+  min-height: 0;
+}
