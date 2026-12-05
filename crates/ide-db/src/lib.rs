@@ -1994,7 +1994,8 @@ impl DbManager {
 
     /// Runs `statement` in a driver-enforced read-only session (see [`Pool::execute_read_only`]).
     /// Not recorded in the query history: it runs outside the console, only after the caller
-    /// confirmed the exact statement.
+    /// confirmed the exact statement. `id` is one data source id; callers that expose this to
+    /// agents must also require one unqualified id and a source that is not plugin-owned.
     pub async fn execute_read_only_query(
         &self,
         id: &str,
@@ -2002,6 +2003,11 @@ impl DbManager {
         max_rows: usize,
         cancel: &CancellationToken,
     ) -> IdeResult<QueryResult> {
+        // Refuse a driver without a read-only session before opening (and connecting) its pool.
+        let source = self.source(id)?;
+        if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
+            return Err(conn::read_only_unsupported(source.driver));
+        }
         self.pool(id).await?.execute_read_only(statement, max_rows, cancel).await
     }
 

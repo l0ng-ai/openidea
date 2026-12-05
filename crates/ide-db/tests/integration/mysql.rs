@@ -435,3 +435,48 @@ async fn table_grants_list_table_privileges() -> IdeResult<()> {
     }
     Ok(())
 }
+
+/// The MySQL/MariaDB read-only session: a query runs; writes, executable comments and
+/// `INTO OUTFILE` are refused. Skipped without `OPENIDEA_TEST_MYSQL`.
+#[tokio::test]
+async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
+        format!("INSERT INTO {table} VALUES (1)"),
+    ] {
+        db.execute("m", &stmt, 1, &c).await?;
+    }
+
+    let rows = db.execute_read_only_query("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into())]]);
+
+    let write = db
+        .execute_read_only_query("m", &format!("INSERT INTO {table} VALUES (2)"), 1, &c)
+        .await
+        .expect_err("the read-only transaction refuses a write");
+    assert!(
+        write.message.to_ascii_lowercase().contains("read only") || write.message.contains("1792"),
+        "{}",
+        write.message
+    );
+    let comment = db
+        .execute_read_only_query("m", "SELECT 1 /*! , 2 */", 1, &c)
+        .await
+        .expect_err("an executable comment is refused before the server runs it");
+    assert!(comment.message.contains("executable comment"), "{}", comment.message);
+    let outfile = db
+        .execute_read_only_query("m", &format!("SELECT * FROM {table} INTO OUTFILE '/tmp/openidea-ro'"), 1, &c)
+        .await
+        .expect_err("INTO OUTFILE is refused");
+    assert!(outfile.message.contains("INTO OUTFILE"), "{}", outfile.message);
+
+    let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
+    assert_eq!(rows.rows, vec![vec![Some("1".into())]], "nothing else was written");
+    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    Ok(())
+}
