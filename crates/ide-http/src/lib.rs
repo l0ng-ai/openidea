@@ -6,6 +6,7 @@
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
 mod body;
+mod charset;
 pub mod client;
 pub mod curl;
 pub mod env;

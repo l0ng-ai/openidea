@@ -32,6 +32,7 @@ import { lineRangeSelection } from "./gutterDrag";
 import { matchBraceTarget } from "./caretCommands";
 import { overwriteField, toggleOverwrite } from "./overwrite";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { commentTokens } from "./languages";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -73,6 +74,7 @@ const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
 const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
 const goLang = await languages.find((l) => l.name === "Go")!.load();
+const json = await languages.find((l) => l.name === "JSON")!.load();
 
 describe("Move Statement", () => {
   it("moves a multi-line statement as a whole, never one of its lines", () => {
@@ -154,6 +156,70 @@ describe("Move Statement", () => {
     const v = make("if (xs.some((x) => x)) {\n  a();\n}\n|b();", javascript);
     moveStatementUp(v);
     expect(show(v)).toBe("if (xs.some((x) => x)) {\n  a();\n  |b();\n}");
+  });
+});
+
+describe("Move Statement in JSON", () => {
+  /** `|` marks the caret; brackets are the document's own here. */
+  const at = (text: string, ext: Extension = json) => {
+    const v = make("", ext);
+    v.dispatch({ changes: { from: 0, insert: text.replace("|", "") }, selection: { anchor: text.indexOf("|") } });
+    return v;
+  };
+
+  it("keeps a comma after every member but the last", () => {
+    const v = at('{\n  "a": 1,\n  |"b": 2\n}');
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  |"b": 2,\n  "a": 1\n}');
+    moveStatementDown(v);
+    expect(show(v)).toBe('{\n  "a": 1,\n  |"b": 2\n}');
+  });
+
+  it("keeps the commas of array elements and of a member spanning several lines", () => {
+    const v = at("[\n  1,\n  |2\n]");
+    moveStatementUp(v);
+    expect(show(v)).toBe("[\n  |2,\n  1\n]");
+    const w = at('{\n  "a": 1,\n  |"b": {\n    "x": [1, 2]\n  }\n}');
+    moveStatementUp(w);
+    expect(show(w)).toBe('{\n  |"b": {\n    "x": [1, 2]\n  },\n  "a": 1\n}');
+  });
+
+  it("moves into a nested object and out of it again, with the commas of both", () => {
+    const v = at('{\n  "a": {\n    "x": 1\n  },\n  |"b": 2\n}');
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  "a": {\n    "x": 1,\n    |"b": 2\n  }\n}');
+    moveStatementDown(v);
+    expect(show(v)).toBe('{\n  "a": {\n    "x": 1\n  },\n  |"b": 2\n}');
+  });
+
+  it("never moves anything out of the top-level value", () => {
+    for (const [text, up] of [
+      ['{\n  |"a": 1,\n  "b": 2\n}', true],
+      ['{\n  "a": 1,\n  |"b": 2\n}', false],
+      ['|{\n  "a": 1\n}', false],
+    ] as const) {
+      const v = at(text);
+      (up ? moveStatementUp : moveStatementDown)(v);
+      expect(show(v)).toBe(text);
+    }
+  });
+
+  it("puts the comma before a trailing comment", () => {
+    const jsonc = [
+      json,
+      commentTokens({
+        id: "jsonc",
+        name: "JSON with Comments",
+        extensions: ["jsonc"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      }),
+    ];
+    const v = at('{\n  "a": 1, // one\n  |"b": 2 // two\n}', jsonc);
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  |"b": 2, // two\n  "a": 1 // one\n}');
   });
 });
 

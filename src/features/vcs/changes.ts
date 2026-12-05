@@ -561,9 +561,11 @@ export function commitRepos(
 /** Absolute path of the source of a staged rename (`renamedFrom` is repository-relative). */
 export function renamedFromPath(fs: FileStatus): string | null {
   if (!fs.renamedFrom) return null;
-  const path = stripSlash(fs.path);
-  const root = path.endsWith(fs.relPath) ? path.slice(0, path.length - fs.relPath.length) : null;
-  return root === null ? null : `${root}${fs.renamedFrom}`;
+  // `path` spells names like the disk, which can differ from Git's `relPath` in letter case or
+  // Unicode composition, so the root is found by segment count.
+  const segments = stripSlash(fs.path).split("/");
+  const depth = stripSlash(fs.relPath).split("/").length;
+  return segments.length > depth ? `${segments.slice(0, -depth).join("/")}/${fs.renamedFrom}` : null;
 }
 
 /** The path HEAD has the file at `path` under: the source of its staged rename, else `path`. */

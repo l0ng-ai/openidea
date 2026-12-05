@@ -3553,6 +3553,51 @@ fn a_case_only_directory_rename_keeps_status_and_head_content() {
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "src/financial/table/index.vue");
 }
 
+/// Finder and the other macOS file APIs write names decomposed (NFD), while Git there stores them
+/// precomposed (`core.precomposeUnicode`, which `git init` turns on). The tree and editors name a
+/// file as the disk does, and that name must reach the file's Git state.
+#[test]
+fn decomposed_file_names_keep_status_history_and_rollback() {
+    let fx = Fixture::new();
+    let (committed, edited) = ("one\ntwo\nthree\n", "one\nTWO\nthree\n");
+    let names = [
+        "cafe\u{301}.txt",
+        "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.md",
+        "\u{304b}\u{3099}\u{3063}\u{3053}\u{3046}.md",
+        "Re\u{301}sume\u{301}/notes.txt",
+    ];
+    for name in names {
+        fx.write(name, committed);
+    }
+    let commit = fx.commit_all("base");
+    for name in names {
+        fx.write(name, edited);
+    }
+    fx.write("ne\u{301}w.txt", "new\n");
+    let repo = fx.repo();
+    let utf8 = encoding_rs::UTF_8;
+
+    let status = repo.status().unwrap();
+    for name in names {
+        let path = fx.path(name);
+        let entry = status.iter().find(|f| f.path.0 == path);
+        assert_eq!(entry.and_then(|f| f.unstaged), Some(ChangeKind::Modified), "{name}: {status:#?}");
+        let hunks = repo.line_hunks(&path, edited, false, utf8).unwrap();
+        let hunks: Vec<_> = hunks.iter().map(|h| (h.kind, h.start, h.lines)).collect();
+        assert_eq!(hunks, [(HunkKind::Modified, 1, 1)], "{name}");
+        assert_eq!(repo.file_at(&path, None, utf8).unwrap().as_deref(), Some(committed), "{name}");
+        assert!(repo.diff_entry_at(&path, "HEAD").unwrap().is_some(), "{name}");
+        let blamed: Vec<_> = repo.blame(&path, None, None, utf8).unwrap().into_iter().map(|l| l.commit).collect();
+        assert_eq!(blamed, [commit.clone(), "0".repeat(40), commit.clone()], "{name}");
+    }
+    let untracked = fx.path("ne\u{301}w.txt");
+    assert!(status.iter().any(|f| f.path.0 == untracked && f.unstaged == Some(ChangeKind::Untracked)), "{status:#?}");
+
+    // Not taken for an untracked file and deleted: Rollback restores the committed text.
+    repo.discard(&[fx.path(names[0])]).unwrap();
+    assert_eq!(fx.read(names[0]), committed);
+}
+
 #[test]
 fn status_paths_reads_only_the_named_paths() {
     // The dirty-scope refresh: a watcher batch names a few paths, and git's pathspec

@@ -3,6 +3,7 @@
 use crate::Repo;
 use gix::bstr::{BStr, ByteSlice};
 use ide_core::{IdeError, IdeResult};
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -360,7 +361,7 @@ impl Repo {
         }))
     }
 
-    /// `path` relative to the worktree, spelled as given.
+    /// `path` relative to the worktree, spelled as given but for Unicode composition ([`Self::git_spelling`]).
     pub(crate) fn given_rel_path(&self, path: &Path) -> IdeResult<String> {
         let rel = if path.is_absolute() {
             self.strip_root(path)
@@ -381,7 +382,21 @@ impl Repo {
                 _ => return Err(IdeError::invalid(format!("invalid path {}", path.display()))),
             }
         }
-        Ok(parts.join("/"))
+        let rel = parts.join("/");
+        Ok(match self.git_spelling(Path::new(&rel)) {
+            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
+            Cow::Borrowed(_) => rel,
+        })
+    }
+
+    /// `rel` with its names precomposed (NFC) where Git precomposes them ([`precomposes_unicode`]):
+    /// Finder and the other macOS file APIs write names decomposed, and Git stores and matches the
+    /// composed form.
+    pub(crate) fn git_spelling<'a>(&self, rel: &'a Path) -> Cow<'a, Path> {
+        match gix::utils::str::precompose_path(rel.into()) {
+            Cow::Owned(composed) if self.gix().is_ok_and(|repo| precomposes_unicode(&repo)) => Cow::Owned(composed),
+            _ => Cow::Borrowed(rel),
+        }
     }
 
     /// `rel` as the index spells it. On a case-insensitive worktree (`core.ignoreCase`) the
@@ -441,6 +456,12 @@ impl Repo {
 /// Whether the worktree's file system ignores case, as `git init`/`clone` recorded it.
 pub(crate) fn ignores_case(repo: &gix::Repository) -> bool {
     repo.config_snapshot().boolean("core.ignoreCase").unwrap_or(false)
+}
+
+/// Whether Git precomposes the names it reads from the disk and is given (`core.precomposeUnicode`,
+/// which `git init`/`clone` turn on for macOS file systems; other platforms' Git ignores it).
+pub(crate) fn precomposes_unicode(repo: &gix::Repository) -> bool {
+    cfg!(target_os = "macos") && repo.config_snapshot().boolean("core.precomposeUnicode").unwrap_or(false)
 }
 
 /// The index's spelling of the file or directory `rel` when it differs only in ASCII case

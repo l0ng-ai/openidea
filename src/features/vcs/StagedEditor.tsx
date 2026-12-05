@@ -85,7 +85,7 @@ function mountStagedView(doc: StagedDocument, parent: HTMLElement, caret?: Pos) 
     doc: doc.status.getState().text,
     extensions: [
       doc.extension(),
-      viewerBase({ readOnly: false }),
+      viewerBase({ readOnly: false, path: doc.path }),
       language.of([]),
       embeddedEditorExtensions(doc.path),
       EditorView.contentAttributes.of({ "aria-label": tx("Staged version editor") }),

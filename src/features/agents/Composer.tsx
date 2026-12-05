@@ -55,6 +55,7 @@ import {
   type AgentContextSource,
 } from "@/workbench/contributions";
 import {
+  CHANGES_DRAG,
   FILES_DRAG,
   Icon,
   IconButton,
@@ -1465,13 +1466,14 @@ export function Composer(props: ComposerProps) {
     };
   }, [addPaths, rememberImageCaret]);
 
-  // Files and folders dragged from the Project view, and file tabs dragged from the editor:
-  // the same `@` references.
+  // Files and folders dragged from the Project view, changed files dragged from the Commit tool
+  // window, and file tabs dragged from the editor: the same `@` references.
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
     return registerDropTarget(el, {
-      accepts: (type, data) => type === FILES_DRAG || (type === EDITOR_TAB_MIME && !!tabFilePath(data.payload)),
+      accepts: (type, data) =>
+        type === FILES_DRAG || type === CHANGES_DRAG || (type === EDITOR_TAB_MIME && !!tabFilePath(data.payload)),
       over: () => setFileOver(true),
       leave: () => setFileOver(false),
       drop: (data) => {

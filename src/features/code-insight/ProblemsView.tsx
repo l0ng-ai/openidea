@@ -7,6 +7,7 @@ import clsx from "clsx";
 import type { Diagnostic, Severity } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { useEditorRegistry } from "@/editor/api";
+import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hasPrimaryModifier, hostBinding, shortcutLabel } from "@/platform/keymap";
@@ -422,6 +423,7 @@ export function ProblemsView() {
     );
 
   const selected = target(lead);
+  const previewTabSize = useFileTabSize(selected?.path ?? null);
   const treeView = (
     <Tree<Node>
       aria-label="Problems"
@@ -526,6 +528,7 @@ export function ProblemsView() {
                 highlights={selected ? [diagHighlight(selected.d)] : []}
                 load={previewText}
                 colorize={previewColors}
+                tabSize={previewTabSize}
               />
             </SplitPanel>
           </SplitGroup>
