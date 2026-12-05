@@ -1992,6 +1992,19 @@ impl DbManager {
         self.execute_from(id, statement, 0, max_rows, cancel, None).await
     }
 
+    /// Runs `statement` in a driver-enforced read-only session (see [`Pool::execute_read_only`]).
+    /// Not recorded in the query history: it runs outside the console, only after the caller
+    /// confirmed the exact statement.
+    pub async fn execute_read_only_query(
+        &self,
+        id: &str,
+        statement: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        self.pool(id).await?.execute_read_only(statement, max_rows, cancel).await
+    }
+
     /// Refuses transaction control anywhere in a guarded console script before running its first statement.
     pub async fn validate_script(&self, id: &str, statements: &[split::SqlStatement]) -> IdeResult<()> {
         self.validate_console_script(id, statements, None).await
