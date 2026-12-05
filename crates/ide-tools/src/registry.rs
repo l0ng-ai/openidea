@@ -862,6 +862,29 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/artempyanykh/marksman",
         needs: &[],
     },
+    // Rust Markdown server for PKM features (wiki links, backlinks, daily notes);
+    // no arguments: LSP over stdio. Wants didChangeWatchedFiles dynamic registration.
+    ToolSpec {
+        name: "markdown-oxide",
+        display: "Markdown Oxide",
+        kind: LanguageServer,
+        commands: &["markdown-oxide"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "Feel-ix-343/markdown-oxide" },
+            assets: &[
+                rule(Mac, Arm64, "markdown-oxide-v*-aarch64-apple-darwin"),
+                rule(Mac, X64, "markdown-oxide-v*-x86_64-apple-darwin"),
+                rule(Linux, Arm64, "markdown-oxide-v*-aarch64-unknown-linux-gnu"),
+                rule(Linux, X64, "markdown-oxide-v*-x86_64-unknown-linux-gnu"),
+                rule(Windows, X64, "markdown-oxide-v*-x86_64-pc-windows-gnu.exe"),
+            ],
+            locate: &["markdown-oxide"],
+        },
+        fallback: None,
+        version: ver("markdown-oxide"),
+        homepage: "https://github.com/Feel-ix-343/markdown-oxide",
+        needs: &[],
+    },
     ToolSpec {
         name: "taplo",
         display: "Taplo (TOML)",
