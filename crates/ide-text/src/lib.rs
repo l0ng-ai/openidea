@@ -564,7 +564,7 @@ impl Document {
     fn pos_to_char(&self, pos: Pos) -> usize {
         let line = pos.line as usize;
         let breaks = self.lf_breaks();
-        if line >= breaks + 1 {
+        if line > breaks {
             return self.rope.len_chars();
         }
         let start = self.rope.byte_to_char(self.lf_row_start_byte(line));

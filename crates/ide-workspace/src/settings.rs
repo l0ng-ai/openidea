@@ -1213,7 +1213,10 @@ mod tests {
         let table: toml::Table = toml::from_str(&text).unwrap();
         assert_eq!(
             table,
-            toml::from_str::<toml::Table>("[languageServers.ruff]\ncommand = \"ruff\"\nargs = [\"server\"]\nlanguages = [\"python\"]\n").unwrap()
+            toml::from_str::<toml::Table>(
+                "[languageServers.ruff]\ncommand = \"ruff\"\nargs = [\"server\"]\nlanguages = [\"python\"]\n"
+            )
+            .unwrap()
         );
 
         let s =

@@ -43,11 +43,15 @@ pub struct DiffViewerSettings {
     /// (DiffMode, diffOptions.ts:9). The reference's default is split
     /// (DEFAULT_DIFF_OPTIONS, diffOptions.ts:41).
     pub viewer_mode: String,
+    /// `none` | `trim` | `whitespace` | `whitespaceAndLines`: the ignore
+    /// policy (IgnorePolicy, diffOptions.ts:14); the reference's default is
+    /// none (diffOptions.ts:43).
+    pub ignore_whitespace: String,
 }
 
 impl Default for DiffViewerSettings {
     fn default() -> Self {
-        Self { viewer_mode: "split".into() }
+        Self { viewer_mode: "split".into(), ignore_whitespace: "none".into() }
     }
 }
 

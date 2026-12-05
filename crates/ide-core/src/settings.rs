@@ -2766,8 +2766,10 @@ mod tests {
         // that default too (serde default).
         let old: Settings = serde_json::from_str(r#"{"vcs":{"limitHistory":true}}"#).unwrap();
         assert_eq!(old.vcs.diff.viewer_mode, "split");
+        assert_eq!(old.vcs.diff.ignore_whitespace, "none", "the ignore default is none (diffOptions.ts:43)");
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
+        assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], "none");
         for mode in ["split", "unified"] {
             let mut settings = Settings::default();
             settings.vcs.diff.viewer_mode = mode.into();
@@ -2775,6 +2777,16 @@ mod tests {
             assert_eq!(json["vcs"]["diff"]["viewerMode"], mode);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.vcs.diff.viewer_mode, mode);
+        }
+        // The ignore policy round-trips its four spellings (IGNORE_OPTIONS,
+        // diffOptions.ts:33-38).
+        for ignore in ["none", "trim", "whitespace", "whitespaceAndLines"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.ignore_whitespace = ignore.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], ignore);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.ignore_whitespace, ignore);
         }
     }
 
