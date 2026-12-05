@@ -100,7 +100,16 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         plugins_dir: data_dir.join("plugins"),
         sink: Arc::new(sink),
         workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))),
-        secret_store: if cfg!(target_os = "macos") { Some(Arc::new(KeychainSecrets)) } else { None },
+        secret_store: {
+            #[cfg(target_os = "macos")]
+            {
+                Some(Arc::new(KeychainSecrets))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                None
+            }
+        },
         // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
         use_credential_store: !cfg!(target_os = "macos"),
         // The official plugins (published with each release) are listed until the user picks another index.
