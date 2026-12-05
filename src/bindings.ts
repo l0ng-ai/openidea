@@ -1255,6 +1255,8 @@ export const commands = {
 	entry: string,
 	/**  The class jar when `archive` is a sources jar. */
 	binaryArchive: string | null,
+	/**  Whether the file is a stub generated from bytecode without sources. */
+	decompiled: boolean,
 } | null, IdeError>(__TAURI_INVOKE("lsp_library_source_origin", { path })),
 	lspLibrarySources: (request: RequestId, uri: string, pos: Pos, sources: string | null) => typedError<{
 	/**
@@ -12692,6 +12694,8 @@ export type LibrarySourceOrigin = {
 	entry: string,
 	/**  The class jar when `archive` is a sources jar. */
 	binaryArchive: string | null,
+	/**  Whether the file is a stub generated from bytecode without sources. */
+	decompiled: boolean,
 };
 
 /**  Coverage of one source line. */

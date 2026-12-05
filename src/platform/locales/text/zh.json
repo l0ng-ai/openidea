@@ -6678,6 +6678,7 @@
   "Values": "值",
   "Vim rc file": "Vim rc 文件",
   "Breakpoints are not supported in output classes without source code.": "输出目录中无源码的类不支持断点。",
+  "Breakpoints are not supported in decompiled stubs without source code.": "不支持在没有源代码的反编译桩文件中设置断点。",
   "Decompiled .class file: sources are not available.": "已反编译的 .class 文件：没有可用的源代码。",
   "Decompiled assembly (read-only).": "已反编译的程序集（只读）。",
   "No column of the file matches the table": "文件中没有与该表匹配的列",

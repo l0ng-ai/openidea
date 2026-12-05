@@ -10388,6 +10388,7 @@ async fn library_source_origin_asks_running_java_analyzer_only() {
             archive: sources.to_string_lossy().into_owned(),
             entry: "org/demo/Foo.java".into(),
             binary_archive: Some(jar.to_string_lossy().into_owned()),
+            decompiled: false,
         })
     );
     assert_eq!(server.requested(METHOD), [json!({"uri":uri_of(&cached)})]);
@@ -10396,9 +10397,96 @@ async fn library_source_origin_asks_running_java_analyzer_only() {
     // A generated stub has no sources jar; files outside the cache have no origin.
     server.respond(METHOD, json!({"archive":uri_of(&jar), "entry":"org/demo/Foo.class", "decompiled":true}));
     let stub = h.mgr.java_source_origin(&cached).await.unwrap().unwrap();
-    assert_eq!((stub.entry.as_str(), stub.binary_archive), ("org/demo/Foo.class", None));
+    assert_eq!((stub.entry.as_str(), stub.binary_archive, stub.decompiled), ("org/demo/Foo.class", None, true));
     server.respond(METHOD, Value::Null);
     assert_eq!(h.mgr.java_source_origin(&h.root.join("Main.java")).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_attach_sources_replaces_stub_and_replays_after_restart() {
+    const ORIGIN: &str = "java-analyzer/sourceOrigin";
+    const ATTACH: &str = "java-analyzer/attachSources";
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental": {ORIGIN: true, ATTACH: true}}))],
+        |_| {},
+    );
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache_dir = h.root.join("cache/sources/stubs/0123456789abcdef/org/demo");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let cached = cache_dir.join("Foo.java");
+    std::fs::write(&cached, "package org.demo;\npublic class Foo {\n    public void greet() {}\n}\n").unwrap();
+    let m2 = h.root.join("m2");
+    std::fs::create_dir_all(&m2).unwrap();
+    let jar = m2.join("foo-1.0.jar");
+    let sources = m2.join("foo-1.0-sources.jar");
+    std::fs::write(&jar, b"").unwrap();
+    std::fs::write(&sources, b"").unwrap();
+
+    let server = h.launcher.state("java-analyzer");
+    let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (jar_c, sources_c, cached_c, attached_c) = (jar.clone(), sources.clone(), cached.clone(), attached.clone());
+    *server.responder.lock() = Some(Arc::new(move |_s, method, _params| match method {
+        ORIGIN => {
+            if attached_c.load(std::sync::atomic::Ordering::Acquire) {
+                Some(json!({
+                    "archive": uri_of(&sources_c),
+                    "entry": "org/demo/Foo.java",
+                    "binaryArchive": uri_of(&jar_c),
+                    "decompiled": false,
+                }))
+            } else {
+                Some(json!({
+                    "archive": uri_of(&jar_c),
+                    "entry": "org/demo/Foo.class",
+                    "decompiled": true,
+                }))
+            }
+        }
+        ATTACH => {
+            attached_c.store(true, std::sync::atomic::Ordering::Release);
+            std::fs::write(
+                &cached_c,
+                "package org.demo;\n/** Real docs */\npublic class Foo {\n    // comment\n    public void greet() {\n        System.out.println();\n    }\n}\n",
+            )
+            .unwrap();
+            Some(json!({ "attached": true, "sources": uri_of(&sources_c) }))
+        }
+        _ => None,
+    }));
+
+    let (loc, attached_jar, attached_src) = h
+        .mgr
+        .java_attach_library_sources(&cached, Some(sources.clone()), Pos::new(2, 18), &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(PathBuf::from(loc.path.as_os_str()), cached);
+    assert_eq!(loc.range.start.line, 4);
+    assert_eq!(attached_jar, jar);
+    assert_eq!(attached_src, sources);
+    assert_eq!(server.requested(ATTACH).len(), 1);
+    assert_eq!(h.mgr.java_source_attachments().get(&jar), Some(&sources));
+
+    // Restarting java-analyzer replays remembered attachments before announcing Ready.
+    let replayed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let replayed_c = replayed.clone();
+    h.mgr.set_java_sources_replayed_hook(Box::new(move || {
+        replayed_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    attached.store(false, std::sync::atomic::Ordering::Release);
+    let sid = h.mgr.servers()[0].id;
+    h.mgr.restart(sid).await.unwrap();
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    assert_eq!(server.requested(ATTACH).len(), 2);
+    assert_eq!(server.requested(ATTACH)[1], json!({ "archive": uri_of(&jar), "sources": uri_of(&sources) }));
+    assert_eq!(replayed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let after = h.mgr.java_source_origin(&cached).await.unwrap().unwrap();
+    assert!(!after.decompiled);
+    h.mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

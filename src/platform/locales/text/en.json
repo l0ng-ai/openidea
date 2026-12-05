@@ -2047,6 +2047,7 @@
   "Sources not found": "Sources not found",
   "Cannot load library sources": "Cannot load library sources",
   "Decompiled .class file: sources are not available.": "Decompiled .class file: sources are not available.",
+  "Breakpoints are not supported in decompiled stubs without source code.": "Breakpoints are not supported in decompiled stubs without source code.",
   "Set DEFAULT": "Set DEFAULT",
   "Toggle Boolean Cell": "Toggle Boolean Cell",
   "Local Filter": "Local Filter",

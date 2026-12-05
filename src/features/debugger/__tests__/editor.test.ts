@@ -4,6 +4,8 @@ import { languages } from "@codemirror/language-data";
 import { EditorView, GutterMarker, gutter, lineNumbers } from "@codemirror/view";
 import { breakpointGutter, lookOf } from "../editor/breakpointGutter";
 import { executionPoint } from "../editor/execution";
+import { runToCursorInlay } from "../editor/runToCursor";
+import { resetLibrarySourceOrigins, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import {
   breakpointsOf,
   loadBreakpoints,
@@ -619,5 +621,70 @@ describe("session events", () => {
     handleDebugEvent(92, { kind: "terminated" });
     handleDebugEvent(90, { kind: "terminated" });
     expect(getContext().debugSessionActive).toBe(false);
+  });
+});
+
+describe("runToCursorInlay", () => {
+  afterEach(() => {
+    resetLibrarySourceOrigins();
+    useDebug.setState({ sessions: {}, active: null });
+  });
+
+  it("statically skips .class and non-jdt virtual docs, but checks materialized stubs dynamically", () => {
+    expect(runToCursorInlay({ ...ctx, path: "/proj/out/Foo.class", language: "java" })).toEqual([]);
+    expect(runToCursorInlay({ ...ctx, path: "diff://a", language: "java", virtual: true })).toEqual([]);
+    expect(
+      runToCursorInlay({ ...ctx, path: "jdt://contents/foo.jar/Foo.class", language: "java", virtual: true }),
+    ).not.toEqual([]);
+
+    const stubPath = "/Users/u/Library/Caches/java-analyzer/sources/stubs/0123456789abcdef/org/demo/Foo.java";
+    const ext = runToCursorInlay({ ...ctx, path: stubPath, language: "java", readOnly: true });
+    expect(ext).not.toEqual([]);
+
+    const view = new EditorView({
+      state: EditorState.create({ doc: "class Foo {\n  void run() {}\n}\n", extensions: [lineNumbers(), ext] }),
+      parent: document.body,
+    });
+    views.push(view);
+    useDebug.setState({ sessions: { 1: { id: 1, status: "paused" } as DebugSession }, active: 1 });
+    vi.spyOn(view, "posAtCoords").mockReturnValue(0);
+    vi.spyOn(view, "lineBlockAtHeight").mockReturnValue({ from: 0, to: 11, top: 0, height: 20 } as ReturnType<
+      EditorView["lineBlockAtHeight"]
+    >);
+    vi.spyOn(view, "lineBlockAt").mockReturnValue({ from: 0, to: 11, top: 0, height: 20 } as ReturnType<
+      EditorView["lineBlockAt"]
+    >);
+    vi.spyOn(view, "coordsAtPos").mockReturnValue({ left: 40, right: 48, top: 0, bottom: 20 });
+
+    const hover = () =>
+      view.scrollDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 44, clientY: 10 }));
+
+    // Blocked while decompiled stub has no sources attached.
+    hover();
+    expect(view.dom.querySelector(`.${styles.runToCursor}`)).toBeNull();
+
+    // Unlocks in place once attachSources replaces the stub.
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [stubPath]: {
+          archive: "/m2/demo-1.0-sources.jar",
+          entry: "org/demo/Foo.java",
+          binaryArchive: "/m2/demo-1.0.jar",
+          decompiled: false,
+        },
+      },
+      version: 1,
+    });
+    hover();
+    expect(view.dom.querySelector(`.${styles.runToCursor}`)).not.toBeNull();
+
+    // Hides immediately if origin later becomes decompiled again.
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [stubPath]: { archive: "/m2/demo-1.0.jar", entry: "org/demo/Foo.class", binaryArchive: null, decompiled: true },
+      },
+      version: 2,
+    });
+    expect(view.dom.querySelector(`.${styles.runToCursor}`)).toBeNull();
   });
 });

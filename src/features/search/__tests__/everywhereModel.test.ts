@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resetLibrarySourceOrigins, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import type { Action } from "@/platform/actions";
 import type { SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
 import {
@@ -115,6 +116,34 @@ describe("mergeSymbols", () => {
       [jdt, "opentest4j-1.3.0.jar"],
     ]);
     expect(mergeSymbols([], lsp, "ArrayList", all).items[0]!.rel).toBe("java.base");
+  });
+
+  it("locates java-analyzer cached library classes by their archive or JDK module", () => {
+    const cachedJar = "/Caches/java-analyzer/sources/src/0123456789abcdef/org/demo/Bar.java";
+    const cachedJdk = "/Caches/java-analyzer/sources/src/fedcba9876543210/java/util/ArrayList.java";
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [cachedJar]: {
+          archive: "/m2/demo-1.0-sources.jar",
+          entry: "org/demo/Bar.java",
+          binaryArchive: "/m2/demo-1.0.jar",
+          decompiled: false,
+        },
+        [cachedJdk]: {
+          archive: "/jdk-21/lib/src.zip",
+          entry: "java.base/java/util/ArrayList.java",
+          binaryArchive: "/jdk-21/lib/modules",
+          decompiled: false,
+        },
+      },
+      version: 1,
+    });
+    const all = { ...opts, includeNonProject: true };
+    expect(mergeSymbols([], [ws("Bar", "class", cachedJar, 10)], "Bar", all).items[0]!.rel).toBe("demo-1.0.jar");
+    expect(mergeSymbols([], [ws("ArrayList", "class", cachedJdk, 10)], "ArrayList", all).items[0]!.rel).toBe(
+      "java.base",
+    );
+    resetLibrarySourceOrigins();
   });
 
   it("applies type filters and reports overflow", () => {
