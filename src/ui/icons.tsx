@@ -400,6 +400,7 @@ const ICONS = {
   eye: "general/show",
   "show-read-access": "actions/showReadAccess",
   "show-write-access": "actions/showWriteAccess",
+  "show-import-statements": "actions/showImportStatements",
   lock: "general/locked",
   unlock: "openidea/general/unlocked",
   scratches: "fileTypes/scratches",

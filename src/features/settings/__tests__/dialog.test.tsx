@@ -312,7 +312,7 @@ describe("Settings dialog", () => {
     // The Ruff page names Black as the winner and the way out.
     const ruff = await openDialog("python.ruff");
     expect(within(ruff).getByRole("note")).toHaveTextContent(
-      /Black is selected on its page too\. When both are selected, Black formats Python; switch/,
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic/,
     );
     // The Black page states the same outcome without the switch instruction.
     cleanup();

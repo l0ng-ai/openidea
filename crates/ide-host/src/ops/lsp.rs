@@ -697,16 +697,12 @@ fn without_generated_helpers(locations: Vec<Location>) -> Vec<Location> {
 
 /// Gutter markers of plugin `line-markers` providers for an open document.
 #[command(trust = trusted)]
-pub async fn plugin_line_markers(
-    host: &Host,
-    window: &str,
-    doc: DocId,
-) -> IdeResult<Vec<crate::plugins::LineMarkerInfo>> {
+pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeResult<crate::plugins::LineMarkers> {
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::LineMarkers) else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
-    let markers = plugin_call(move || plugins.provide_line_markers(&d)).await.unwrap_or_default();
-    Ok(markers
+    let (markers, late) = plugin_call(move || plugins.provide_line_markers(&d)).await.unwrap_or_default();
+    let markers = markers
         .into_iter()
         .map(|(plugin_id, m)| crate::plugins::LineMarkerInfo {
             plugin_id,
@@ -715,7 +711,25 @@ pub async fn plugin_line_markers(
             tooltip: m.tooltip,
             target: m.target.map(|l| Location { path: l.path.into(), range: l.range, uri: None }),
         })
-        .collect())
+        .collect();
+    Ok(crate::plugins::LineMarkers { markers, late })
+}
+
+/// The languages whose plugin line markers a save of `path` can change: those a plugin declares for
+/// `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
+/// code. By path, not document: closing a tab saves it and then closes its document.
+#[command(trust = trusted)]
+pub async fn plugin_line_marker_languages(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Vec<String>> {
+    let Some(plugins) = editor_providers(ProviderKind::LineMarkers) else {
+        return Ok(Vec::new());
+    };
+    let project = host.project(window)?;
+    let language = blocking(move || Ok(project.documents.language_of(&path, None).language.0)).await?;
+    Ok(plugins.line_marker_languages_with(&language))
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
@@ -3835,6 +3849,7 @@ ide_command::domain!(
     plugin_color_presentations,
     plugin_formatters,
     plugin_language_visuals,
+    plugin_line_marker_languages,
     plugin_line_markers,
     prepare_workspace_edit,
     redo_workspace_edit,

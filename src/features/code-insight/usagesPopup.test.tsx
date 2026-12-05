@@ -67,7 +67,7 @@ const { useUsageAccessOptions } = await import("./UsageAccessFilter");
 afterEach(() =>
   act(() => {
     dismissUsagesPopup();
-    useUsageAccessOptions.setState({ read: true, write: true });
+    useUsageAccessOptions.setState({ read: true, write: true, imports: true });
     localStorage.removeItem("openidea.usages.accessFilter.v1");
     localStorage.removeItem("openidea.usages.popupSize.v1");
   }),
@@ -96,7 +96,7 @@ describe("Show Usages popup", () => {
 
   it("Open in Find Window moves the found usages instead of searching again", () => {
     open();
-    fireEvent.click(screen.getByText(/Open in Find Window/));
+    fireEvent.click(screen.getByRole("button", { name: "Open in Find Tool Window" }));
     expect(useUsagesPopup.getState().open).toBe(false);
     expect(showUsageResults).toHaveBeenCalledWith({
       symbol: "foo",
@@ -213,7 +213,7 @@ describe("semantic usage categories", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show read accesses" }));
     expect(screen.getByRole("button", { name: "Show write accesses" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("3 of 4 found")).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Open in Find Window/));
+    fireEvent.click(screen.getByRole("button", { name: "Open in Find Tool Window" }));
     expect(showUsageResults).toHaveBeenLastCalledWith(
       expect.objectContaining({
         classified: expect.arrayContaining([
@@ -240,6 +240,31 @@ it("keeps unknown results visible after classified results are replaced", () => 
   act(() => useUsagesPopup.setState({ groups }));
   expect(screen.queryByRole("toolbar", { name: "Usage access filters" })).toBeNull();
   expect(screen.getAllByRole("option")).toHaveLength(3);
+});
+
+it("filters import statements of a target without read/write classification", () => {
+  open();
+  act(() =>
+    useUsagesPopup.setState({
+      groups: [
+        {
+          path: "/p/Service.java",
+          usages: [
+            usage("/p/Service.java", 0, "import com.baomidou.mybatisplus.core.mapper.BaseMapper;"),
+            usage("/p/Service.java", 5, "public interface Service extends BaseMapper<Entity> {}"),
+          ],
+        },
+      ],
+    }),
+  );
+  expect(screen.queryByRole("button", { name: "Show read accesses" })).toBeNull();
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Show import statements" }));
+  expect(screen.getByRole("button", { name: "Show import statements" })).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("1 of 2 found")).toBeInTheDocument();
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Show import statements" }));
+  expect(screen.getAllByRole("option")).toHaveLength(2);
 });
 
 it("preserves an exact multiline semantic range when transferring to Find", () => {
