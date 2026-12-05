@@ -1,16 +1,19 @@
 /**
  * Gutter icons from plugins' `line-markers` providers. Asked once per document version
- * (debounced); markers follow their lines in between; a click opens the
+ * (debounced) and after a save of a file one of its plugins covers; markers follow their
+ * lines in between; a click opens the
  * marker's target. They sit in the shared icon area, which takes no width
  * while no source has icons.
  */
 import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import { iconAreaSource, mapLineStart, shownAgain, type EditorDocContext } from "@/editor/api";
+import { iconAreaSource, mapLineStart, onEditorEvent, shownAgain, type EditorDocContext } from "@/editor/api";
 import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { navigationButton } from "./navigationButton";
 import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
+import { isSameOrInside } from "@/platform/paths";
+import { projectFolder, useProject } from "@/platform/project";
 import { commands, type LineMarkerInfo } from "@/platform/ipc";
 import { gutterIconMarkup, isIconName } from "@/ui/icons";
 import { onMarkerIconsChanged, resolveMarkerIcon } from "./markerIcons";
@@ -129,6 +132,42 @@ class PluginMarker extends GutterMarker {
   }
 }
 
+const live = new Set<MarkersPlugin>();
+let unwatch: (() => void) | null = null;
+
+/** The folder of the project `path` is in, if any. */
+function rootOf(path: string): string | null {
+  const folder = projectFolder(useProject.getState().project, path);
+  return folder && isSameOrInside(path, folder.root) ? folder.root : null;
+}
+
+/**
+ * Providers read other files too (a MyBatis statement's Java method, #8145): a saved file asks again
+ * in the editors of its project root whose language a plugin declares along with the saved one's.
+ */
+function watchSaves(plugin: MarkersPlugin): () => void {
+  live.add(plugin);
+  unwatch ??= onEditorEvent((e) => {
+    if (e.type !== "docSaved") return;
+    const root = rootOf(e.path);
+    if (root === null) return;
+    // Asked of the host running the plugins, at the save: no list to keep current.
+    void commands
+      .pluginLineMarkerLanguages(e.path)
+      .then((languages) => {
+        if (languages.status !== "ok" || !languages.data.length) return;
+        for (const each of live) each.saved(root, languages.data);
+      })
+      .catch((err) => console.debug("[plugin line markers]", err));
+  });
+  return () => {
+    live.delete(plugin);
+    if (live.size || !unwatch) return;
+    unwatch();
+    unwatch = null;
+  };
+}
+
 class MarkersPlugin {
   private refresh = new CoalescedRefresh((ticket) => void this.run(ticket), DEBOUNCE_MS);
   private skipped = false;
@@ -136,7 +175,7 @@ class MarkersPlugin {
 
   constructor(
     private view: EditorView,
-    private doc: number,
+    private ctx: EditorDocContext,
   ) {
     const offBackend = pluginsBackend().onEvent((event) => {
       if (event.type !== "documentIndexesChanged") return;
@@ -145,11 +184,21 @@ class MarkersPlugin {
       this.refresh.schedule();
     });
     const offIcons = onMarkerIconsChanged(() => this.refresh.schedule());
+    const offSaves = watchSaves(this);
     this.off = () => {
       offBackend();
       offIcons();
+      offSaves();
     };
     this.refresh.schedule();
+  }
+
+  saved(root: string, languages: readonly string[]) {
+    if (rootOf(this.ctx.path) !== root) return;
+    if (!languages.includes("*") && !languages.includes(this.ctx.language)) return;
+    // A hidden tab asks once shown again.
+    if (this.view.dom.isConnected) this.refresh.schedule();
+    else this.skipped = true;
   }
 
   update(u: ViewUpdate) {
@@ -158,8 +207,13 @@ class MarkersPlugin {
 
   private async run(ticket: number) {
     const text = this.view.state.doc;
+    // Hidden since it was scheduled: ask once shown again.
+    if (!this.view.dom.isConnected) {
+      this.skipped = true;
+      return;
+    }
     try {
-      const answer = await commands.pluginLineMarkers(this.doc);
+      const answer = await commands.pluginLineMarkers(this.ctx.doc);
       if (!this.refresh.current(ticket) || this.view.state.doc !== text) return;
       // Hidden meanwhile: ask again once shown (`shownAgain`), not when the next edit comes.
       if (!this.view.dom.isConnected) {
@@ -207,6 +261,5 @@ const markerSource = iconAreaSource.of({
 
 export function pluginLineMarkerGutter(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0) return [];
-  const doc = ctx.doc;
-  return [markersField, markerSource, ViewPlugin.define((view) => new MarkersPlugin(view, doc))];
+  return [markersField, markerSource, ViewPlugin.define((view) => new MarkersPlugin(view, ctx))];
 }

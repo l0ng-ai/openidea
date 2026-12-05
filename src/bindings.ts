@@ -1653,6 +1653,12 @@ export const commands = {
 	/**  Theme plugins installed in the JetBrains IDEs of this user, the ones in use first. */
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
+	/**
+	 *  The languages whose plugin line markers a save of `path` can change: those a plugin declares for
+	 *  `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
+	 *  code. By path, not document: closing a tab saves it and then closes its document.
+	 */
+	pluginLineMarkerLanguages: (path: string) => typedError<string[], IdeError>(__TAURI_INVOKE("plugin_line_marker_languages", { path })),
 	/**  Gutter markers of plugin `line-markers` providers for an open document. */
 	pluginLineMarkers: (doc: DocId) => typedError<LineMarkers, IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
 	/**  Links a development plugin folder (`openidea-plugin link` does the same from a terminal). */

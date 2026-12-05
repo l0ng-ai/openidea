@@ -3465,7 +3465,13 @@ fn official_license_header_reports_fixes_and_scans() {
 #[test]
 fn official_mybatis_navigates_between_interface_and_xml() {
     let f = fixture(Limits::default());
+    assert!(f.host.line_marker_languages_with("java").is_empty());
     f.install(&official("mybatis"));
+    // One plugin's two declarations: a saved Kotlin file can change the XML's markers too.
+    let mut languages = f.host.line_marker_languages_with("kotlin");
+    languages.sort();
+    assert_eq!(languages, ["java", "kotlin", "xml"]);
+    assert!(f.host.line_marker_languages_with("markdown").is_empty());
     let java_path = f.project.join("src/main/java/com/acme/UserMapper.java");
     let xml_path = f.project.join("src/main/resources/mapper/UserMapper.xml");
     std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
@@ -8902,4 +8908,47 @@ fn line_markers_too_late_from_one_provider_keep_the_others() {
         assert_eq!(markers.len(), 4);
         assert!(markers.iter().all(|(id, _)| id == "on-time"));
     });
+}
+
+/// A disabled plugin's languages don't make a save ask for line markers again.
+#[test]
+fn line_marker_languages_leave_out_disabled_plugins() {
+    let f = fixture(Limits::default());
+    f.install(&official("mybatis"));
+    assert_eq!(f.host.line_marker_languages_with("xml").len(), 3);
+    f.host.set_enabled("openidea.mybatis", false).unwrap();
+    assert!(f.host.line_marker_languages_with("xml").is_empty());
+}
+
+/// Another plugin's languages don't count: only one plugin declaring both links two files.
+#[test]
+fn line_marker_languages_come_from_the_plugins_covering_the_saved_language() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let install = |id: &str, languages: &str| {
+        let pkg = tmp.path().join(id);
+        copy_dir(&misbehave_pkg(), &pkg);
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+                 wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:text\"]\n\
+                 [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = {languages}\n"
+            ),
+        )
+        .unwrap();
+        f.install(&pkg);
+    };
+    install("text-markers", r#"["text"]"#);
+    install("md-markers", r#"["markdown"]"#);
+    // Another plugin's languages don't come along.
+    assert_eq!(f.host.line_marker_languages_with("text"), ["text"]);
+    assert_eq!(f.host.line_marker_languages_with("markdown"), ["markdown"]);
+    assert!(f.host.line_marker_languages_with("java").is_empty());
+    install("any-markers", r#"["*"]"#);
+    // `any-markers` covers every language, so every save reaches its editors.
+    let mut languages = f.host.line_marker_languages_with("text");
+    languages.sort();
+    assert_eq!(languages, ["*", "text"]);
+    assert_eq!(f.host.line_marker_languages_with("java"), ["*"]);
 }
