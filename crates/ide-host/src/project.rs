@@ -518,7 +518,7 @@ impl Host {
             let documents = Arc::downgrade(&documents);
             let replayed_documents = documents.clone();
             lsp.set_apply_edit_hook(Box::new(move |edit| {
-                documents.upgrade().is_some_and(|documents| documents.apply_workspace_edit(&edit).is_ok())
+                documents.upgrade().is_some_and(|documents| documents.apply_server_edit(edit).is_ok())
             }));
             lsp.set_java_sources_replayed_hook(Box::new(move || {
                 if let Some(documents) = replayed_documents.upgrade() {

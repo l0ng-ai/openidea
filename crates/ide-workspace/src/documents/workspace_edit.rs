@@ -437,6 +437,15 @@ impl Documents {
         self.apply_workspace_edit_as(edit, true, true, &mut |_| Ok(()))
     }
 
+    /// [`Self::apply_workspace_edit`] for an edit a language server sends (`workspace/applyEdit`).
+    /// It comes without a preview, so it is checked against what its files hold when it arrives:
+    /// a server versions files the editor never opened too (gopls with `0`). An open document
+    /// must still be at the version the server names.
+    pub fn apply_server_edit(&self, mut edit: WorkspaceEdit) -> IdeResult<()> {
+        self.prepare_workspace_edit(&mut edit)?;
+        self.apply_workspace_edit(&edit)
+    }
+
     /// File moves already own a combined move/reference undo record.
     pub fn apply_file_move_edits(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
         self.apply_workspace_edit_inner(edit, false, &mut |_| Ok(()))
@@ -492,7 +501,7 @@ impl Documents {
                 if !state.dirty
                     && roots.iter().any(|root| text_path(&state.path).is_ok_and(|path| path.starts_with(root)))
                 {
-                    let loaded = ide_vfs::load_text_as(&state.path, &state.encoding)?;
+                    let loaded = Self::load_as(&state.path, &state.encoding, state.native_to_ascii)?;
                     if ide_text::normalize_line_endings(&loaded.text) != state.doc.text() {
                         return Err(stale(&state.path));
                     }
