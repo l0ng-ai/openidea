@@ -301,7 +301,8 @@ fn run(
     ide_core::process::own_group(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| failed(&e))?;
     let (tx, rx) = mpsc::channel::<(bool, Option<Vec<u8>>)>();
-    let pipes: [(bool, u64, Option<Box<dyn Read + Send>>); 2] = [
+    type Pipe = Option<Box<dyn Read + Send>>;
+    let pipes: [(bool, u64, Pipe); 2] = [
         (true, MAX_OUTPUT, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
         (false, 64 << 10, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
     ];
