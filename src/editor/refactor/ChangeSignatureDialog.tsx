@@ -267,7 +267,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
             </table>
           </div>
         </div>
-        {!python && info.delegateSupported && (
+        {!python && info.delegateSupported !== false && (
           <Checkbox checked={delegate} onChange={setDelegate} label={<T>Delegate via overloading method</T>} />
         )}
         <div className={styles.field}>

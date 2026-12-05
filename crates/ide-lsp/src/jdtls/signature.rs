@@ -49,7 +49,7 @@ struct JavaParameter {
     ty: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JavaResult {
     edit: Option<lsp_types::WorkspaceEdit>,
@@ -274,10 +274,12 @@ impl LspManager {
                         .collect::<Vec<_>>(),
                     "exceptions": exceptions.iter().map(|e| e.type_name.clone()).collect::<Vec<_>>(),
                 });
-                let answer: JavaResult = self.call(&t, JAVA_EDIT, params, Some(&cancel), COMMAND_TIMEOUT).await?;
+                let answer: Option<JavaResult> =
+                    self.call(&t, JAVA_EDIT, params, Some(&cancel), COMMAND_TIMEOUT).await?;
                 if cancel.is_cancelled() {
                     return Err(IdeError::cancelled());
                 }
+                let answer = answer.unwrap_or_default();
                 let conv = self.conv(t.enc());
                 Ok(java_result_of(answer, |e| convert::workspace_edit(&conv, e)))
             }

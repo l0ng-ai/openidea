@@ -274,7 +274,9 @@ export async function changeSignature(
         lspRequest(() => commands.lspChangeSignature(id, request.doc, request.pos, signature, delegate, token), wanted),
       );
       if (signal?.aborted) return { status: "stay" };
-      const fatal = changed.problems.find((p) => p.severity === "fatal" || p.severity === "error");
+      const fatal = changed.problems.find(
+        (p) => p.severity === "fatal" || (p.severity === "error" && !changed.confirmation),
+      );
       if (fatal || (!changed.edit && !changed.confirmation))
         return { status: "stay", error: fatal?.message ?? "Nothing to change" };
       if (changed.confirmation) {

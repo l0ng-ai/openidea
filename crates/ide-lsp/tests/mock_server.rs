@@ -10357,3 +10357,32 @@ async fn change_signature_without_the_dialog_on_java_analyzer_names_the_in_place
     assert!(err.message.contains("Update usages"), "{}", err.message);
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_falls_back_to_jdtls_without_both_capabilities() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["experimental"] = json!({ "java-analyzer/changeSignatureInfo": true });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package app;\nclass Shape {\n    void scale(String label) {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    jdtls.respond(
+        "java/getChangeSignatureInfo",
+        json!({
+            "methodIdentifier": "=p/src<app{Shape.java[Shape~scale~QString;",
+            "modifier": "",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [{ "type": "String", "name": "label", "defaultValue": "null", "originalIndex": 0 }],
+            "exceptions": [],
+        }),
+    );
+    let info = h.mgr.change_signature_info(doc, Pos::new(2, 10), Default::default()).await.unwrap();
+    assert_eq!(info.method_name, "scale");
+    assert!(info.delegate_supported);
+    assert!(ja.requested("java-analyzer/changeSignatureInfo").is_empty());
+    assert_eq!(jdtls.requested("java/getChangeSignatureInfo").len(), 1);
+    h.mgr.shutdown_all().await;
+}
