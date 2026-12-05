@@ -774,17 +774,13 @@ fn has_java_sources(root: &Path, project: &Path, s: &Settings, cancel: &Cancella
         return false;
     }
     let root_canon = canonical_or_owned(root);
-    let project_canon = canonical_or_owned(project);
-    let mut scan_dirs: Vec<PathBuf> = if root_canon == project_canon {
-        s.project_structure
-            .source_roots
-            .iter()
-            .filter_map(|r| crate::apply::setting_path(project, r))
-            .map(|p| canonical_or_owned(&p))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut scan_dirs: Vec<PathBuf> = s
+        .project_structure
+        .source_roots
+        .iter()
+        .filter_map(|r| crate::apply::setting_path(project, r))
+        .map(|p| canonical_or_owned(&p))
+        .collect();
     scan_dirs.push(root_canon.clone());
     scan_dirs.retain(|dir| dir.is_dir());
     if scan_dirs.is_empty() {
@@ -2030,6 +2026,19 @@ mod go_cache_tests {
         cancelled.cancel();
         assert!(!has_java_sources(java_dir.path(), java_dir.path(), &settings, &cancelled));
         assert!(has_java_sources(java_dir.path(), java_dir.path(), &settings, &CancellationToken::new()));
+    }
+
+    #[test]
+    fn has_java_sources_checks_project_source_roots_for_every_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        std::fs::create_dir_all(project.join("java-src")).unwrap();
+        std::fs::write(project.join("java-src/App.java"), "class App {}").unwrap();
+        std::fs::create_dir_all(project.join("module")).unwrap();
+        let mut settings = Settings::default();
+        settings.project_structure.source_roots = vec!["java-src".into()];
+        let module = project.join("module");
+        assert!(has_java_sources(&module, project, &settings, &CancellationToken::new()));
     }
 
     #[test]
