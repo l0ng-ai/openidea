@@ -13,7 +13,7 @@ use ide_host::rpc::{self, Dispatcher};
 use ide_host::web_server::{self, WebServerConfig};
 use ide_host::{Host, HostConfig};
 use ide_language::LanguageRegistry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 enum Mode {
@@ -57,7 +57,7 @@ fn env_truthy(name: &str) -> bool {
     std::env::var(name).ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
+fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs, String> {
     let mut host = std::env::var("OPENIDEA_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let mut port: u16 = match std::env::var("OPENIDEA_PORT") {
         Ok(raw) if !raw.trim().is_empty() => {
@@ -138,10 +138,7 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         auth_token = Some(web_server::generate_token());
     }
 
-    let config_dir = std::env::var_os("OPENIDEA_SERVER_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".openidea"))
-        .join("config");
+    let config_dir = home_override.as_deref().unwrap_or(default_home).join("config");
     let web_settings = ide_workspace::SettingsStore::load(&config_dir, project.as_deref()).effective().web_server;
     let ide_core::settings::WebServerSettings { username, password, token } = web_settings;
     if auth_token.is_none() && !no_auth && !token.is_empty() {
@@ -216,7 +213,7 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--web") {
-        let parsed = match parse_web_args(&args) {
+        let parsed = match parse_web_args(&args, &base) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: {e}");
