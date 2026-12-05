@@ -479,7 +479,8 @@ export function shortRefName(full: string, refs: { has(name: string): boolean })
     const [prefix, suffix] = REF_RULES[i]!;
     if (!full.startsWith(prefix) || !full.endsWith(suffix) || full.length <= prefix.length + suffix.length) continue;
     const short = full.slice(prefix.length, full.length - suffix.length);
-    if (REF_RULES.every(([p, s], j) => j === i || !refs.has(p + short + s))) return short;
+    // A short name that is itself a full ref (a tag `refs/heads/x`) resolves to that ref first.
+    if (!refs.has(short) && REF_RULES.every(([p, s], j) => j === i || !refs.has(p + short + s))) return short;
   }
   return full;
 }

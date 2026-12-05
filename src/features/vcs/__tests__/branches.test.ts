@@ -497,7 +497,7 @@ describe("git's short ref names", () => {
   });
 
   it("resolves every short name back to its own ref", () => {
-    const names = ["x", "heads/x", "tags/x", "remotes/x", "heads/heads/x", "tags/heads/x", "o/x"];
+    const names = ["x", "heads/x", "tags/x", "remotes/x", "heads/heads/x", "tags/heads/x", "o/x", "refs/heads/x"];
     const kinds = ["refs/heads/", "refs/tags/", "refs/remotes/"];
     const all = names.flatMap((n) => kinds.map((k) => k + n));
     // Every subset of up to four of these refs.

@@ -230,6 +230,29 @@ describe("Git Log branches pane", () => {
       expect(local).toHaveAttribute("aria-selected", "false");
     });
 
+    it("spells out a tag named like a full branch ref, refs/heads/<name>", async () => {
+      repoData.tags = { "/p": ["refs/heads/release"] };
+      render(<BranchesPanel />);
+      await waitFor(() => fireEvent.mouseDown(screen.getByText("Tags")));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Branches" }), { key: "ArrowRight" });
+      const tag = (await screen.findByText("refs/heads/release")).closest("[data-row]")!;
+      fireEvent.mouseDown(tag);
+      fireEvent.doubleClick(tag);
+      expect(useGitLog.getState().filters.branches).toEqual(["tags/refs/heads/release"]);
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByText("release").closest("[data-row]")).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("lists the tags once the branches are read", async () => {
+      useVcs.setState({ branchesLoaded: false });
+      render(<BranchesPanel />);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(screen.queryByText("Tags")).toBeNull();
+      act(() => useVcs.setState({ branchesLoaded: true }));
+      expect(await screen.findByText("Tags")).toBeInTheDocument();
+    });
+
     it("filters an unambiguous branch by its plain name", async () => {
       render(<BranchesPanel />);
       await rows();
@@ -659,6 +682,17 @@ describe("Git Log branches pane with several repositories", () => {
       act(() => setLogBranches(["heads/release"]));
       expect(inA).toHaveAttribute("aria-selected", "true");
       expect(inB).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("highlights, grouped, only the repositories the log queries for a name from the filter bar", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": bBranches };
+      repoData.tags = { "/p/b": ["release"] };
+      render(<BranchesPanel />);
+      fireEvent.click(await screen.findByRole("button", { name: "Group by Repository" }));
+      const [branchInA, tagInB] = await releaseRows(2);
+      act(() => setLogBranches(["release"]));
+      expect(branchInA).toHaveAttribute("aria-selected", "true");
+      expect(tagInB).toHaveAttribute("aria-selected", "false");
     });
 
     it("selects only the picked repository's tag when grouped by repository", async () => {

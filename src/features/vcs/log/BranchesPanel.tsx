@@ -199,7 +199,11 @@ export function BranchesPanel() {
   const allRoots = useMemo(() => {
     if (allUnavailable || (!repositories.length && availableRepositories.length)) return [];
     // Tags wait for their repository's branches, so a name shared by both is never picked half-known.
-    const shownTags = listedRepo && !allBranches[listedRepo] ? [] : scopedRepo ? (allTags[scopedRepo] ?? []) : tags;
+    const shownTags = (listedRepo ? !allBranches[listedRepo] : !branchesLoaded)
+      ? []
+      : scopedRepo
+        ? (allTags[scopedRepo] ?? [])
+        : tags;
     if (repositories.length < 2)
       return lines
         ? buildLineTree(branches, favoritesOf(listedRepo))
@@ -232,6 +236,7 @@ export function BranchesPanel() {
     currentRepository,
     scopedRepo,
     lines,
+    branchesLoaded,
   ]);
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
   // A new search shows every match expanded; within that search the user can still collapse and
@@ -330,14 +335,16 @@ export function BranchesPanel() {
       const full = resolveRefName(b, rows);
       return rows.get(full === `refs/tags/${b}` && rows.has(`refs/heads/${b}`) ? `refs/heads/${b}` : (full ?? ""));
     };
-    // The repositories the log queries for `b` (logStore's own rule): its targets, else those
-    // with a branch of that name, else all.
+    // Without targets the log queries `b` only in the repositories with a branch of that name,
+    // when there is one (logStore's own rule).
+    const withBranch = (b: string) => [
+      ...new Set(refs.filter((r) => r.kind === "branch" && r.ref === b).map((r) => r.repo ?? "")),
+    ];
     const queried = (b: string) => {
       const targets = branchTargets?.filter((target) => target.ref === b);
       if (targets?.length && targets.every((target) => target.repo)) return targets.map((target) => target.repo!);
-      const all = [...refRows.keys()];
-      const named = all.filter((repo) => ["heads", "remotes"].some((k) => refRows.get(repo)!.has(`refs/${k}/${b}`)));
-      return named.length ? named : all;
+      const named = withBranch(b);
+      return named.length ? named : [...refRows.keys()];
     };
     return filterBranches.flatMap((b) => {
       if (b === "HEAD") return ["head"];
@@ -345,15 +352,16 @@ export function BranchesPanel() {
         const keys = [...new Set(queried(b).flatMap((repo) => keyIn(repo, b) ?? []))];
         return keys.length ? keys : [`b:${b}`];
       }
+      const named = withBranch(b);
       return repositories
-        .filter(
-          (repo) =>
-            !branchTargets ||
-            branchTargets.some((target) => target.ref === b && (!target.repo || target.repo === repo)),
+        .filter((repo) =>
+          branchTargets
+            ? branchTargets.some((target) => target.ref === b && (!target.repo || target.repo === repo))
+            : !named.length || named.includes(repo),
         )
         .map((repo) => keyIn(repo, b) ?? `${repo}:b:${b}`);
     });
-  }, [filterBranches, branchTargets, repositories, merged, refRows]);
+  }, [filterBranches, branchTargets, repositories, merged, refRows, refs]);
   const filterKey = filterKeys.join("\n");
   const [shownKey, setShownKey] = useState(filterKey);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(filterKeys));
