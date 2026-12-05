@@ -528,6 +528,25 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`java.${id}`, name, ["Java"], token, { inherit: "type" }),
     language: "Java",
   })),
+  // Rider's C# kinds of type: unset, they keep the class name's colour.
+  ...(
+    [
+      ["interface", "Classes › Interface name", "csharp-interface"],
+      ["enum", "Classes › Enum name", "csharp-enum"],
+      ["struct", "Classes › Struct name", "csharp-struct"],
+      ["typeParameter", "Classes › Type parameter", "csharp-type-parameter"],
+    ] as const
+  ).map(([id, name, token]) => ({
+    ...syn(`csharp.${id}`, name, ["C#"], token, { inherit: "type" }),
+    language: "C#",
+  })),
+  // Rider colours the predefined types (`int`, `string`, `bool`, …) as keywords.
+  {
+    ...syn("csharp.predefinedKeyword", "Classes › Predefined type", ["C#"], "csharp-predefined-type", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
   ...(
     [

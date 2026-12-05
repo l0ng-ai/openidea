@@ -345,12 +345,19 @@ pub async fn run_start(
         Some(mcp) => mcp.wrap_output(on_output),
         None => on_output,
     };
+    let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
+        Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
+        None => (on_output, None),
+    };
     let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
     if let Some(mcp) = &mcp {
         mcp.started(&result);
+    }
+    if let Some(plugin_output) = &plugin_output {
+        plugin_output.started(&result);
     }
     if let Some(id) = request {
         host.end_request(id);

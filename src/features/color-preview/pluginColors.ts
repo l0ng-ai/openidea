@@ -3,6 +3,7 @@ import { RangeSet, StateEffect, StateField, type Extension } from "@codemirror/s
 import { ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
 import { onNavigationProvidersChanged, shownAgain, type EditorDocContext } from "@/editor/api";
 import { pluginVisuals } from "@/editor/lsp/pluginVisuals";
+import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { call, commands, type ColorInfo } from "@/platform/ipc";
 import { ProviderSwatch, mapColors, replaceRange } from "./providerSwatch";
 import styles from "./ColorPreview.module.css";
@@ -39,37 +40,33 @@ export function pluginColorPreview(ctx: EditorDocContext): Extension {
     ViewPlugin.define(
       (view) =>
         new (class {
-          timer: ReturnType<typeof setTimeout> | undefined;
-          generation = 0;
           skipped = false;
           off: () => void;
+          refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 300);
           constructor() {
-            this.off = onNavigationProvidersChanged(() => this.schedule());
-            this.schedule();
-          }
-          schedule() {
-            this.generation++;
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => void this.run(), 300);
+            this.off = onNavigationProvidersChanged(() => this.refresh.schedule());
+            this.refresh.schedule();
           }
           update(u: ViewUpdate) {
-            if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
+            if (u.docChanged || (this.skipped && shownAgain(u))) this.refresh.schedule();
           }
-          async run() {
-            const gen = this.generation;
+          async run(ticket: number) {
             const text = view.state.doc;
             try {
               const r = await pluginVisuals(view, ctx);
-              if (gen !== this.generation || view.state.doc !== text) return;
+              if (!this.refresh.current(ticket) || view.state.doc !== text) return;
               this.skipped = !view.dom.isConnected;
-              if (!this.skipped) view.dispatch({ effects: setColors.of(r.colors) });
+              if (this.skipped) return;
+              this.refresh.show(ticket);
+              view.dispatch({ effects: setColors.of(r.colors) });
             } catch {
-              if (gen === this.generation && view.dom.isConnected) view.dispatch({ effects: setColors.of([]) });
+              if (!this.refresh.current(ticket) || !view.dom.isConnected) return;
+              this.refresh.show(ticket);
+              view.dispatch({ effects: setColors.of([]) });
             }
           }
           destroy() {
-            this.generation++;
-            clearTimeout(this.timer);
+            this.refresh.close();
             this.off();
           }
         })(),

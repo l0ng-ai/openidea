@@ -179,6 +179,8 @@ describe("menu state from the frontend", () => {
     expect([...ids].sort()).toEqual(["not.registered", "test.menu.always", "test.menu.whenEditor"]);
     // Unregistered ids stay enabled: the action may register later (lazy features).
     expect(disabledMenuActions(ids)).toEqual(["test.menu.whenEditor"]);
+    // An auxiliary window (a diff window) greys them out: chosen there, they would do nothing.
+    expect(disabledMenuActions(ids, true)).toEqual(["not.registered", "test.menu.whenEditor"]);
     setContext("testMenuEditor", true);
     expect(disabledMenuActions(ids)).toEqual([]);
     setContext("testMenuEditor", false);

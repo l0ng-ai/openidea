@@ -1142,7 +1142,6 @@
   "CPU": "CPU",
   "Memory": "Bellek",
   "Network I/O": "Ağ G/Ç",
-  "Block I/O": "Blok G/Ç",
   "PIDs": "PID'ler",
   "Metrics unavailable": "Ölçümler kullanılamıyor",
   "Port Bindings": "Bağlantı Noktası Eşlemeleri",

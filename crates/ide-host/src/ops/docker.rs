@@ -6,9 +6,9 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
-    ComposeOp, ContainerOp, DockerContainer, DockerContainerStats, DockerEndpoint, DockerEvent, DockerImageLayer,
-    DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings, DockerSnapshot, PruneTarget,
-    RegistryAuth,
+    ComposeOp, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample, DockerEndpoint,
+    DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings,
+    DockerSnapshot, PruneTarget, RegistryAuth,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -184,6 +184,24 @@ pub async fn docker_container_stats(
 ) -> IdeResult<DockerContainerStats> {
     let endpoint = resolve(host, endpoint).await?;
     host.blocking(move || ide_docker::container_stats(&endpoint, &id)).await
+}
+
+/// Streams live resource samples of a running container until it stops or the request is cancelled.
+#[command(trust = trusted)]
+pub async fn docker_container_stats_stream(
+    host: &Host,
+    request: RequestId,
+    endpoint: DockerEndpoint,
+    id: String,
+    on_sample: Channel<DockerContainerStatsSample>,
+) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    cancellable(host, request, move |cancel| {
+        ide_docker::stream_container_stats(&endpoint, &id, cancel, &|sample| {
+            let _ = on_sample.send(sample);
+        })
+    })
+    .await
 }
 
 /// Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state.
@@ -367,6 +385,7 @@ ide_command::domain!(
     docker_compose_op,
     docker_container_op,
     docker_container_stats,
+    docker_container_stats_stream,
     docker_container_top,
     docker_devcontainer_status,
     docker_disconnect,

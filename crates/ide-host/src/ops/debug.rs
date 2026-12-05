@@ -79,7 +79,13 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         )?;
     }
     let label = window;
-    let (sink, flush_output) = output::coalescing_sink(host.window_sink(label));
+    let mut window_sink = host.window_sink(label);
+    if let (Ok(project), Some(plugins)) = (host.project(label), host.plugin_host())
+        && project.require_trust().is_ok()
+    {
+        window_sink = plugins.wrap_debug_output_sink(label, None, window_sink);
+    }
+    let (sink, flush_output) = output::coalescing_sink(window_sink);
     let owner = SessionOwner::new(host.owner_window(label), sink);
     let settings = match host.project(label) {
         Ok(project) => project.settings.effective(),
