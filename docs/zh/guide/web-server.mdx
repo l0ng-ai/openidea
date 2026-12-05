@@ -23,26 +23,26 @@ cargo build --release -p ide-host --bin openidea-server
 ./scripts/start-web.sh
 ```
 
-它默认监听 `127.0.0.1:8080`（在容器中设置 `OPENIDEA_HOST=0.0.0.0`，端口用 `OPENIDEA_PORT` 修改），自动找到 `openidea-server`、构建好的 `dist/` 和工作区目录，并把设置和缓存放在 `~/.openidea`（放在工作区之外，索引和下载的工具不会被当作项目文件监视）。
+它默认监听 `127.0.0.1:8787`（在容器中设置 `OPENIDEA_HOST=0.0.0.0`，端口用 `OPENIDEA_PORT` 修改），自动找到 `openidea-server`、构建好的 `dist/` 和工作区目录，并把设置和缓存放在 `~/.openidea`（放在工作区之外，索引和下载的工具不会被当作项目文件监视）。
 
-也可以直接运行 `openidea-server --web`（默认 `127.0.0.1:8080`）：
+也可以直接运行 `openidea-server --web`（默认 `127.0.0.1:8787`）：
 
 ```bash
 ./target/release/openidea-server --web \
   --host 0.0.0.0 \
-  --port 8080 \
+  --port 8787 \
   --web-dir ./dist \
   --project /path/to/workspace
 ```
 
-然后在浏览器中打开 `http://localhost:8080/`。
+然后在浏览器中打开 `http://localhost:8787/`。
 
 ## 命令行选项和环境变量
 
 | 选项                     | 环境变量                 | 默认值                     | 说明                                            |
 | ------------------------ | ------------------------ | -------------------------- | ----------------------------------------------- |
 | `--host <addr>`          | `OPENIDEA_HOST`          | `127.0.0.1`                | 监听地址（容器中用 `0.0.0.0`）                  |
-| `--port <port>`          | `OPENIDEA_PORT`          | `8080`                     | HTTP 和 WebSocket 共用的端口                    |
+| `--port <port>`          | `OPENIDEA_PORT`          | `8787`                     | HTTP 和 WebSocket 共用的端口                    |
 | `--base-path <prefix>`   | `OPENIDEA_BASE_PATH`     | _（自动）_                 | 反向代理的 URL 前缀                             |
 | `--web-dir <dir>`        | `OPENIDEA_WEB_DIR`       | 自动查找 `dist/`           | 构建好的前端目录                                |
 | `--project <path>`       | `OPENIDEA_WORKSPACE_DIR` | _（无）_                   | 启动时自动打开的工作区                          |

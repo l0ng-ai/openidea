@@ -37,7 +37,7 @@ usage:
 
 web mode options:
   --host <addr>           Bind address (default: $OPENIDEA_HOST or 127.0.0.1)
-  --port <port>           Listen port (default: $OPENIDEA_PORT or 8080)
+  --port <port>           Listen port (default: $OPENIDEA_PORT or 8787)
   --base-path <prefix>    Optional reverse-proxy URL prefix (default: $OPENIDEA_BASE_PATH)
   --web-dir <dir>         Built frontend directory (default: $OPENIDEA_WEB_DIR or auto-detected dist/)
   --project <path>        Workspace directory to open on startup (default: $OPENIDEA_WORKSPACE_DIR)
@@ -508,7 +508,7 @@ mod tests {
         // No CLI, no env, no settings: built-in defaults.
         std::fs::create_dir_all(default_home.join("config")).unwrap();
         let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
-        assert_eq!(parsed.config.port, 8080);
+        assert_eq!(parsed.config.port, 8787);
         assert_eq!(parsed.config.host, "127.0.0.1");
 
         // Settings apply when CLI and env are absent.
