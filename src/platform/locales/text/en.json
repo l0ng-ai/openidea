@@ -1235,6 +1235,8 @@
   "PTY input limit exceeded": "PTY input limit exceeded",
   "Cannot start PTY: process:{program} capability not granted.": "Cannot start PTY: process:{program} capability not granted.",
   "Marker Icons": "Marker Icons",
+  "Project Views": "Project Views",
+  "Could not open comparison": "Could not open comparison",
   "Editor Panels": "Editor Panels",
   "Overlays": "Overlays",
   "Dialogs": "Dialogs",

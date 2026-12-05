@@ -118,6 +118,7 @@ struct State {
     dirs: BTreeSet<String>,
     editor: Option<Editor>,
     selected_paths: Vec<String>,
+    git_action_context: Option<GitActionContext>,
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
@@ -193,6 +194,8 @@ struct State {
     children: BTreeMap<u64, ChildState>,
     next_child: u64,
     refreshed: Vec<String>,
+    project_view_refreshes: Vec<(String, Option<String>)>,
+    project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
     terminals: Vec<MockTerminal>,
     terminal_sessions: BTreeMap<String, (String, crate::host::Command, String)>,
@@ -202,6 +205,7 @@ struct State {
     content_tabs: BTreeMap<String, crate::ContentTab>,
     content_replies: Vec<(String, crate::ContentTabReply)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
+    revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
     database_credentials: BTreeSet<(String, String)>,
     database_connections: Vec<(String, String)>,
@@ -555,6 +559,17 @@ impl MockHost {
         Invocation::__new(MockInvocation(PhantomData))
     }
 
+    /// Populates the branch-menu snapshot returned by the mock invocation.
+    pub fn with_git_action_context(self, context: GitActionContext) -> Self {
+        self.state.borrow_mut().git_action_context = Some(context);
+        self
+    }
+
+    /// Revision comparisons requested through the mock host, in order.
+    pub fn revision_comparisons(&self) -> Vec<RevisionComparison> {
+        self.state.borrow().revision_comparisons.clone()
+    }
+
     pub fn notifications(&self) -> Vec<Notification> {
         self.state.borrow().notifications.clone()
     }
@@ -706,6 +721,14 @@ impl MockHost {
     /// Views brought forward with [`crate::host::reveal_view`], in order.
     pub fn revealed_views(&self) -> Vec<String> {
         self.state.borrow().revealed_views.clone()
+    }
+
+    pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().project_view_refreshes.clone()
+    }
+
+    pub fn project_view_selections(&self) -> Vec<(String, String, bool)> {
+        self.state.borrow().project_view_selections.clone()
     }
 
     /// Settings pages opened with [`crate::host::open_settings`], in order.
@@ -1863,6 +1886,10 @@ pub mod current {
         with(|s| s.selected_paths.clone())
     }
 
+    pub fn invocation_git_action_context(_: InvocationRef<'_>) -> Option<GitActionContext> {
+        with(|s| require(s, "vcs.read").ok().and_then(|()| s.git_action_context.clone()))
+    }
+
     pub fn editor_path(_: &EditorRes) -> String {
         editor(|_, e| e.path.clone())
     }
@@ -2846,6 +2873,22 @@ pub mod current {
         with(|s| s.refreshed.push(view.into()))
     }
 
+    pub fn refresh_project_view(view_id: &str, directory: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            s.project_view_refreshes.push((view_id.into(), directory.map(str::to_owned)));
+            Ok(())
+        })
+    }
+
+    pub fn select_in_project_view(view_id: &str, path: &str, focus: Option<bool>) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            s.project_view_selections.push((view_id.into(), path.into(), focus.unwrap_or(true)));
+            Ok(())
+        })
+    }
+
     pub fn post_view_message(view: &str, message: &str) -> Result<(), Error> {
         with(|s| s.view_messages.push((view.into(), message.into())));
         Ok(())
@@ -3432,6 +3475,23 @@ pub mod current {
         }
         with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
         Ok(())
+    }
+    fn validate_revision_comparison(s: &State, comparison: &RevisionComparison) -> Result<(), Error> {
+        require(s, "vcs.read")?;
+        if [&comparison.left, &comparison.right]
+            .into_iter()
+            .any(|id| !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(Error::Invalid("expected full Git commit object IDs".into()));
+        }
+        Ok(())
+    }
+    pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
+        with(|s| {
+            validate_revision_comparison(s, comparison)?;
+            s.revision_comparisons.push(comparison.clone());
+            Ok(())
+        })
     }
     pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
         with(|s| {

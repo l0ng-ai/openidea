@@ -50,6 +50,7 @@ pub mod indexing;
 pub mod inlay_hints;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mock;
+pub mod project_view;
 pub mod providers;
 pub mod search;
 pub mod semantic_tokens;
@@ -337,6 +338,23 @@ pub mod search_bindings {
     });
 }
 
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod project_view_bindings {
+    wit_bindgen::generate!({
+        world: "project-view-exports", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_project_view_world",
+        default_bindings_module: "openidea_plugin::project_view_bindings",
+        with: {
+            "openidea:plugin/project-view-types@1.21.0": crate::bindings::openidea::plugin::project_view_types,
+            "openidea:plugin/types@1.21.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.21.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.21.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.21.0": crate::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+
 /// The plugin API version this SDK targets.
 pub const API_VERSION: &str = "1.21";
 
@@ -422,6 +440,7 @@ macro_rules! __optional_exports {
         $crate::__rename_exports!($plugin, $component);
     };
     (search, $plugin:ty, $component:ident) => { $crate::__search_exports!($plugin, $component); };
+    (project_view, $plugin:ty, $component:ident) => { $crate::__project_view_exports!($plugin, $component); };
     (endpoints, $plugin:ty, $component:ident) => {
         $crate::__endpoints_exports!($plugin, $component);
     };
@@ -764,6 +783,25 @@ macro_rules! __search_exports {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __project_view_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::project_view_bindings::exports::openidea::plugin::project_view_provider::Guest for $component {
+            fn modify_children(
+                view_id: String,
+                parent: $crate::bindings::openidea::plugin::project_view_types::NativeNode,
+                children: Vec<$crate::bindings::openidea::plugin::project_view_types::NativeNode>,
+                settings: String,
+                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+            ) -> Option<Vec<$crate::bindings::openidea::plugin::project_view_types::ProjectionNode>> {
+                $crate::__rt::modify_project_view_children::<$plugin>(view_id, parent, children, settings, ctx)
+            }
+        }
+        $crate::project_view_bindings::__export_project_view_world!($component with_types_in $crate::project_view_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __endpoints_exports {
     ($plugin:ty, $component:ident) => {
         impl $crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Guest for $component {
@@ -1062,7 +1100,7 @@ pub mod __rt {
         pos: b::types::Position,
         trigger: Option<String>,
     ) -> crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
-    {
+{
         use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         let list = with::<T, _>(|x| x.completion(&d, at(pos), trigger.as_deref()));
@@ -1720,6 +1758,45 @@ pub mod __rt {
                 E::Other { kind, data } => w::TestEvent::Other(b::types::Extension { kind, data }),
             })
             .collect()
+    }
+
+    pub fn modify_project_view_children<T: Plugin + crate::project_view::ProjectViewProvider + Default>(
+        view_id: String,
+        parent: b::project_view_types::NativeNode,
+        children: Vec<b::project_view_types::NativeNode>,
+        settings: String,
+        ctx: &b::invocation::Invocation,
+    ) -> Option<Vec<b::project_view_types::ProjectionNode>> {
+        use crate::project_view::{NativeNode, NodeKind, ProjectionKind};
+        use b::project_view_types as w;
+
+        let native = |node: w::NativeNode| NativeNode {
+            id: node.id,
+            path: node.path,
+            label: node.label,
+            kind: match node.kind {
+                w::NodeKind::File => NodeKind::File,
+                w::NodeKind::Directory => NodeKind::Directory,
+            },
+        };
+        let children: Vec<_> = children.into_iter().map(native).collect();
+        let ctx = Invocation::__new(ctx);
+        let result = with::<T, _>(|p| p.modify_children(&view_id, &native(parent), &children, &settings, &ctx))?;
+        Some(
+            result
+                .into_iter()
+                .map(|node| w::ProjectionNode {
+                    id: node.id,
+                    parent: node.parent,
+                    kind: match node.kind {
+                        ProjectionKind::ExistingNode => w::ProjectionKind::ExistingNode,
+                        ProjectionKind::VirtualFolder { label, icon } => {
+                            w::ProjectionKind::VirtualFolder(w::FolderDetails { label, icon })
+                        }
+                    },
+                })
+                .collect(),
+        )
     }
 
     pub fn search<T: Plugin + crate::search::SearchProvider + Default>(
