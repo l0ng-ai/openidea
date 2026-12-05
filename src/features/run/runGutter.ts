@@ -158,6 +158,7 @@ const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?|zig)$/.test(path
 const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   path: target.path,
   file: fileRootedResults(path) ? path : undefined,
+  jvm: targetLanguage(path) === "jvm",
 });
 
 export function gutterTestState(target: RunTarget, path: string): TestState | null {

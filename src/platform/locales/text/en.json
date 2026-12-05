@@ -5857,5 +5857,6 @@
   "1 image": "1 image",
   "{imageCount} images": "{imageCount} images",
   "{title} actions": "{title} actions",
-  "{n}/{count} files": "{n}/{count} files"
+  "{n}/{count} files": "{n}/{count} files",
+  "… {count} lines not shown …": "… {count} lines not shown …"
 }

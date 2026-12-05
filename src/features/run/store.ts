@@ -1561,12 +1561,15 @@ export function applyTestReports(tests: TestResults, reports: readonly TestCaseR
   tests.apply(testReportEvents(additional));
   for (const { report, path } of reported) {
     const printed = printedLines(report);
-    const shown = new Set(tests.node(path).output);
+    const node = tests.node(path);
+    // Printed output long enough to be cut is there already; the report would repeat it.
+    if (node.omittedLines) continue;
+    const shown = new Set(node.output);
     if (printed.length && !printed.every((l) => shown.has(l))) tests.prependOutput(path, printed);
   }
 }
 
-const printedLines = (r: TestCaseReport) => (r.stdout ? r.stdout.split("\n").slice(0, 200) : []);
+const printedLines = (r: TestCaseReport) => (r.stdout ? r.stdout.split("\n") : []);
 
 /** JUnit XML report cases → test tree events (`[class, method]`, printed and failure output, source line). */
 export function testReportEvents(reports: readonly TestCaseReport[]): TestEvent[] {
@@ -1578,7 +1581,7 @@ export function testReportEvents(reports: readonly TestCaseReport[]): TestEvent[
     for (const line of printedLines(r)) events.push({ type: "output", path, line });
     if (r.status !== "failed") continue;
     const text = [r.message, r.output].filter(Boolean).join("\n");
-    for (const line of text.split("\n").slice(0, 200)) events.push({ type: "output", path, line });
+    for (const line of text.split("\n")) events.push({ type: "output", path, line, failure: true });
     const outer = r.className.split("$")[0]!;
     const frame = new RegExp(
       `at (?:\\S*/)?(${outer.replace(/[.$]/g, "\\$&")}(?:\\$[\\w$]+)?)\\.[^()\\n]+\\(([\\w$-]+\\.(?:java|kt|groovy|scala)):(\\d+)\\)`,
