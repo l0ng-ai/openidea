@@ -12661,5 +12661,20 @@
   "Installation": "安装位置",
   "Host architecture": "主机架构",
   "Detect toolchains": "检测工具链",
-  "For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "对于 MinGW，留空的字段会从工具集检测，否则从 PATH 检测。Visual Studio 通过 vcvarsall 提供编译器、头文件和库。显式设置的编译器和构建工具会作为 CMAKE_C_COMPILER、CMAKE_CXX_COMPILER 和 CMAKE_MAKE_PROGRAM 传给 CMake。"
+  "For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "对于 MinGW，留空的字段会从工具集检测，否则从 PATH 检测。Visual Studio 通过 vcvarsall 提供编译器、头文件和库。显式设置的编译器和构建工具会作为 CMAKE_C_COMPILER、CMAKE_CXX_COMPILER 和 CMAKE_MAKE_PROGRAM 传给 CMake。",
+  "Defined in": "定义于",
+  "Endpoint details": "端点详情",
+  "Endpoints unavailable": "端点不可用",
+  "Group by File": "按文件分组",
+  "HTTP request": "HTTP 请求",
+  "No endpoints found": "未找到端点",
+  "No endpoints match the filters": "没有符合过滤条件的端点",
+  "Reading endpoints…": "正在读取端点…",
+  "Refresh Endpoints": "刷新端点",
+  "Search endpoints": "搜索端点",
+  "Select an endpoint": "选择一个端点",
+  "Show Details": "显示详情",
+  "Submit Request": "提交请求",
+  "{n} endpoint": "{n} 个端点",
+  "{n} endpoints": "{n} 个端点"
 }
