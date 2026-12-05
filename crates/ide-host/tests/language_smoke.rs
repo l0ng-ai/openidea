@@ -795,7 +795,7 @@ impl Smoke {
     async fn library_definition(&self, from: At) {
         let (doc, pos) = self.locate(from).await;
         self.retry("go to a library's definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if !locs.is_empty() && locs.iter().all(|l| !l.path.starts_with(&self.root)) => Ok(()),
                 _ => Err(found.map(|l| l.into_iter().map(|l| l.path).collect::<Vec<_>>())),
