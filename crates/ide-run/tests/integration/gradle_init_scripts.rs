@@ -163,7 +163,8 @@ fn run_debug_and_test_scripts_configure_each_project() {
                 "app/build.gradle.kts",
                 "plugins { application }\napplication { mainClass.set(\"a.Main\") }\n\
                  tasks.named<JavaExec>(\"run\") { args(\"run\"); defaultCharacterEncoding = \"ISO-8859-1\"; jvmArgs(\"-Dopenidea.vm=build\") }\n\
-                 tasks.register<JavaExec>(\"bootRun\") { mainClass.set(\"a.Main\"); classpath = sourceSets[\"main\"].runtimeClasspath; args(\"boot\") }\n",
+                 tasks.register<JavaExec>(\"bootRun\") { mainClass.set(\"a.Main\"); classpath = sourceSets[\"main\"].runtimeClasspath; args(\"boot\") }\n\
+                 afterEvaluate { tasks.named<JavaExec>(\"bootRun\") { setJvmArgs(listOf(\"-Dopenidea.late=1\")) } }\n",
             ),
             ("app/src/main/java/a/Main.java", MAIN),
             (
@@ -171,7 +172,8 @@ fn run_debug_and_test_scripts_configure_each_project() {
                 &format!(
                     "plugins {{ java }}\nrepositories {{ mavenCentral() }}\n\
                      dependencies {{ testImplementation(\"{JUNIT}\"); testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\") }}\n\
-                     tasks.test {{ useJUnitPlatform() }}\n"
+                     tasks.test {{ useJUnitPlatform() }}\n\
+                     afterEvaluate {{ tasks.named<Test>(\"test\") {{ systemProperty(\"openidea.late\", \"1\") }} }}\n"
                 ),
             ),
             ("lib/src/test/java/l/LTest.java", TEST),
@@ -188,7 +190,8 @@ fn run_debug_and_test_scripts_configure_each_project() {
         // The build's own charset and VM option win over the scripts' values.
         let run = app_line(&out, "run");
         assert!(run.starts_with("APP run enc=ISO-8859-1 vm=build "), "{run}");
-        assert_eq!(app_line(&out, "boot"), "APP boot enc=UTF-8 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+        // The token comes after the build's own `afterEvaluate`, which replaced the JVM arguments.
+        assert_eq!(app_line(&out, "boot"), "APP boot enc=UTF-8 vm=null -Dopenidea.late=1 -Dopenidea.run.token=t1");
         assert_eq!(app_line(&out, "openidea"), "APP openidea enc=UTF-8 vm=1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
         // Test tasks always run, also on a cache hit.
         assert_test_events(&out);
