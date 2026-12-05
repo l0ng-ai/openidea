@@ -693,6 +693,13 @@ pub trait HostApi: Send + Sync {
         Err(HostError::Failed("watching paths is unavailable here".into()))
     }
     fn unsubscribe(&self, kind: &str);
+    /// Wakes this plugin with a `timer` event `id` after `after`, in window `client`
+    /// (API 1.21); replaces a pending timer with the same id. `id` and `after` are checked.
+    fn schedule(&self, _client: Option<&str>, _id: &str, _after: std::time::Duration) -> Result<(), HostError> {
+        Err(HostError::Failed("timers are unavailable here".into()))
+    }
+    /// Cancels this plugin's pending timer `id`, if any (API 1.21).
+    fn cancel_schedule(&self, _id: &str) {}
     /// Starts `cmd` and returns the handle to it without waiting.
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError>;
     /// Starts `cmd` with streaming options (API 1.15).
@@ -1275,6 +1282,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             data: serde_json::to_string(&p).expect("path serializes"),
         }),
         WorkbenchEvent::Scheduled => wit_events::Event::Scheduled,
+        WorkbenchEvent::Timer(id) => wit_events::Event::Other(wit_types::Extension {
+            kind: "timer".into(),
+            data: serde_json::to_string(&id).expect("id serializes"),
+        }),
         WorkbenchEvent::ActionPerformed(a) => wit_events::Event::ActionPerformed(wit_events::ActionPerformed {
             action: a.action,
             title: a.title,
