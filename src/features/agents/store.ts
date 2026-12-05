@@ -17,6 +17,7 @@ import type {
   AgentModelCatalog,
   AgentPrompt,
   AgentProvider,
+  AgentQueued,
   AgentSkillMode,
   AgentTask,
   ExternalSession,
@@ -100,6 +101,8 @@ export interface Draft {
   isolationChosen?: boolean;
   /** `null`: the current branch. */
   base: string | null;
+  /** Existing managed worktree path to reuse instead of creating a new one (`isolation === "worktree"`). */
+  worktreePath?: string | null;
   /** Per-session MCP server enable/disable overrides (`server_name` -> `enabled`) for the next task. */
   mcpOverrides?: Record<string, boolean>;
   /** Per-session skill modes (`skill name` -> mode) for the next task. */
@@ -112,6 +115,18 @@ export interface Draft {
 export const HOME = "home";
 
 export type SessionLocation = "editor" | "toolWindow";
+
+export interface QueuedEditState {
+  original: AgentQueued;
+  stashed: ComposerDraft | null;
+}
+
+export interface StashedPrompt {
+  id: string;
+  text: string;
+  files: FileRef[];
+  savedAtMs: number;
+}
 
 interface AgentsState {
   loaded: boolean;
@@ -141,6 +156,10 @@ interface AgentsState {
   limits: Map<string, AgentLimit[]>;
   draft: Draft;
   composers: Map<string, ComposerDraft>;
+  /** Active non-destructive edits of queued messages, preserving any in-progress draft. */
+  queuedEdits: Map<string, QueuedEditState>;
+  /** Saved prompt stashes shared across composers, newest first. */
+  stashes: StashedPrompt[];
   /** The composer typed in last: where "Send to Agent" adds references. */
   lastComposer: string;
   /** First messages of past tasks, newest first (New Task page ↑). */
@@ -170,6 +189,11 @@ interface AgentsState {
 }
 
 const DRAFT_KEY = "openidea.agents.draft.v2";
+const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
+const STASHES_KEY = "openidea.agents.stashes.v1";
+const MAX_SAVED_DRAFTS = 50;
+const MAX_SAVED_DRAFT_CHARS = 120_000;
+const MAX_STASHES = 50;
 const HISTORY_KEY = "openidea.agents.history.v1";
 const HISTORY_SIZE = 50;
 const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
@@ -191,6 +215,72 @@ function save(key: string, value: unknown) {
   } catch {
     /* storage unavailable */
   }
+}
+
+interface SavedComposerDraft {
+  text: string;
+  files: FileRef[];
+}
+
+/** Loads persisted text/file drafts from localStorage (images are omitted to respect storage quota). */
+export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
+  const saved = load<Record<string, SavedComposerDraft>>(COMPOSER_DRAFTS_KEY, {});
+  const out = new Map<string, ComposerDraft>();
+  if (!saved || typeof saved !== "object") return out;
+  for (const [key, entry] of Object.entries(saved)) {
+    if (!entry || typeof entry.text !== "string") continue;
+    const files = Array.isArray(entry.files)
+      ? entry.files.filter(
+          (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
+        )
+      : [];
+    const draft: ComposerDraft = { text: entry.text, files, images: [] };
+    if (canSend(draft) && draft.text.length <= MAX_SAVED_DRAFT_CHARS) out.set(key, draft);
+    if (out.size >= MAX_SAVED_DRAFTS) break;
+  }
+  return out;
+}
+
+function saveComposerDrafts(composers: Map<string, ComposerDraft>) {
+  const entries: [string, SavedComposerDraft][] = [];
+  for (const [key, draft] of composers) {
+    if (
+      key.startsWith("edit:") ||
+      (!draft.text.trim() && !draft.files.some((f) => f.attached)) ||
+      draft.text.length > MAX_SAVED_DRAFT_CHARS
+    ) {
+      continue;
+    }
+    entries.push([key, { text: draft.text, files: draft.files }]);
+  }
+  const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
+  save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
+}
+
+export function loadSavedStashes(): StashedPrompt[] {
+  const saved = load<StashedPrompt[]>(STASHES_KEY, []);
+  if (!Array.isArray(saved)) return [];
+  return saved
+    .filter(
+      (s): s is StashedPrompt =>
+        !!s &&
+        typeof s === "object" &&
+        typeof s.id === "string" &&
+        typeof s.text === "string" &&
+        typeof s.savedAtMs === "number",
+    )
+    .map((s) => ({
+      id: s.id,
+      text: s.text,
+      files: Array.isArray(s.files)
+        ? s.files.filter(
+            (f): f is FileRef =>
+              !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
+          )
+        : [],
+      savedAtMs: s.savedAtMs,
+    }))
+    .slice(0, MAX_STASHES);
 }
 
 const fallbackDraft: Draft = {
@@ -226,7 +316,9 @@ export const useAgents = create<AgentsState>(() => ({
   modelRequests: new Set(),
   modelRequestTargets: new Map(),
   draft: savedDraft(load<Partial<Draft>>(DRAFT_KEY, {})),
-  composers: new Map(),
+  composers: loadSavedComposerDrafts(),
+  queuedEdits: new Map(),
+  stashes: loadSavedStashes(),
   lastComposer: HOME,
   history: load<string[]>(HISTORY_KEY, []),
   organize: EMPTY_ORGANIZE,
@@ -373,22 +465,108 @@ export function updateComposer(key: string, patch: Partial<ComposerDraft>) {
     useAgents.setState({ lastComposer: key });
     return;
   }
-  useAgents.setState((s) => ({
-    composers: new Map(s.composers).set(key, {
+  useAgents.setState((s) => {
+    const composers = new Map(s.composers);
+    const next: ComposerDraft = {
       ...(s.composers.get(key) ?? emptyDraft()),
       ...patch,
-    }),
-    lastComposer: key,
-  }));
+    };
+    composers.set(key, next);
+    if (!key.startsWith("edit:")) saveComposerDrafts(composers);
+    return {
+      composers,
+      ...(key.startsWith("edit:") ? {} : { lastComposer: key }),
+    };
+  });
+}
+
+/** Drops an ephemeral composer draft (such as an inline message edit) without touching storage. */
+export function removeComposerDraft(key: string) {
+  useAgents.setState((s) => {
+    if (!s.composers.has(key)) return s;
+    const composers = new Map(s.composers);
+    composers.delete(key);
+    return { composers };
+  });
+}
+
+/** Stashes the current draft from composer `key` and clears the composer. */
+export function stashComposerDraft(key: string): StashedPrompt | null {
+  const draft = composerDraft(key);
+  if (!draft.text.trim() && !draft.files.some((f) => f.attached)) return null;
+  const id =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const entry: StashedPrompt = {
+    id,
+    text: draft.text,
+    files: draft.files,
+    savedAtMs: Date.now(),
+  };
+  useAgents.setState((s) => {
+    const stashes = [entry, ...s.stashes].slice(0, MAX_STASHES);
+    save(STASHES_KEY, stashes);
+    return { stashes };
+  });
+  updateComposer(key, emptyDraft());
+  focusComposer(key);
+  return entry;
+}
+
+/** Restores a stashed prompt into composer `key`, stashing any existing unsent draft first. */
+export function restoreStashedPrompt(key: string, stashId: string): boolean {
+  const target = useAgents.getState().stashes.find((s) => s.id === stashId);
+  if (!target) return false;
+  const current = composerDraft(key);
+  const swap: StashedPrompt | null =
+    current.text.trim() || current.files.some((f) => f.attached)
+      ? {
+          id:
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          text: current.text,
+          files: current.files,
+          savedAtMs: Date.now(),
+        }
+      : null;
+  useAgents.setState((s) => {
+    const remaining = s.stashes.filter((entry) => entry.id !== stashId);
+    const stashes = (swap ? [swap, ...remaining] : remaining).slice(0, MAX_STASHES);
+    save(STASHES_KEY, stashes);
+    return { stashes };
+  });
+  updateComposer(key, { text: target.text, files: target.files, images: [] });
+  focusComposer(key);
+  return true;
+}
+
+/** Deletes a saved prompt stash by id. */
+export function deleteStashedPrompt(stashId: string) {
+  useAgents.setState((s) => {
+    const stashes = s.stashes.filter((entry) => entry.id !== stashId);
+    if (stashes.length === s.stashes.length) return s;
+    save(STASHES_KEY, stashes);
+    return { stashes };
+  });
 }
 
 /** An acknowledgement consumes only the submitted revision, in the same project connection. */
 function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number) {
-  useAgents.setState((s) =>
-    generation === started && s.composers.get(key) === submitted
-      ? { composers: new Map(s.composers).set(key, emptyDraft()) }
-      : s,
-  );
+  useAgents.setState((s) => {
+    if (generation !== started) return s;
+    const queuedEdit = s.queuedEdits.get(key);
+    const queuedEdits = queuedEdit ? new Map(s.queuedEdits) : s.queuedEdits;
+    if (queuedEdit) queuedEdits.delete(key);
+    if (s.composers.get(key) !== submitted) {
+      return queuedEdit ? { queuedEdits } : s;
+    }
+    const composers = new Map(s.composers);
+    composers.set(key, queuedEdit?.stashed ?? emptyDraft());
+    saveComposerDrafts(composers);
+    return { composers, queuedEdits };
+  });
 }
 
 /** Session tabs on screen; a task can be shown in more than one split. */
@@ -823,6 +1001,7 @@ export function disconnect() {
     modelCatalogs: new Map(),
     modelRequests: new Set(),
     modelRequestTargets: new Map(),
+    queuedEdits: new Map(),
     organize: EMPTY_ORGANIZE,
     organizeRoot: null,
     docked: null,
@@ -881,6 +1060,9 @@ function onEvent(e: AgentEvent) {
       tasks.delete(e.id);
       const composers = new Map(s.composers);
       composers.delete(e.id);
+      saveComposerDrafts(composers);
+      const queuedEdits = new Map(s.queuedEdits);
+      queuedEdits.delete(e.id);
       const unread = new Set(s.unread);
       unread.delete(e.id);
       // A deleted task leaves its group and the pinned area.
@@ -890,6 +1072,7 @@ function onEvent(e: AgentEvent) {
       useAgents.setState({
         tasks,
         composers,
+        queuedEdits,
         unread,
         ...withoutTaskCache(s, e.id),
         organize,
@@ -1372,6 +1555,7 @@ export async function startTask(
         : o.current;
     return value !== null && o.values.some((v) => v.value === value) ? [{ id: o.id, value }] : [];
   });
+  const reusedWorktree = isolation === "worktree" ? (draft.worktreePath ?? null) : null;
   try {
     const task = await call(
       commands.agentCreate({
@@ -1380,7 +1564,8 @@ export async function startTask(
         provider: draft.provider,
         config,
         isolation,
-        base: isolation === "worktree" ? draft.base : null,
+        base: isolation === "worktree" && !reusedWorktree ? draft.base : null,
+        worktreePath: reusedWorktree,
         mcpOverrides: draft.mcpOverrides ?? {},
         skillOverrides: draft.skillOverrides ?? {},
         memoryOverrides: draft.memoryOverrides ?? null,
@@ -1837,6 +2022,7 @@ export async function rerunFrom(
   text: string,
   images: AgentImage[] = [],
   confirmRewind?: { title: string; later?: boolean },
+  files: string[] = [],
 ): Promise<boolean> {
   if (turn === 0) {
     if (
@@ -1865,7 +2051,7 @@ export async function rerunFrom(
   try {
     await stopForEdit(task);
     await call(commands.agentRollback(task, turn, true));
-    await call(commands.agentPrompt(task, { text, files: [], images }, false));
+    await call(commands.agentPrompt(task, { text, files, images }, false));
   } catch (e) {
     restoreComposer(task, text, images);
     throw e;
@@ -1908,7 +2094,7 @@ function settled(task: string, timeoutMs = 15_000): Promise<void> {
 export const resendMessage = (task: string, text: string) =>
   call(commands.agentPrompt(task, { text, files: [], images: [] }, false));
 
-/** Takes a queued message back into the composer to edit it. */
+/** Takes a queued message into the composer to edit it without losing any current draft. */
 export async function editQueued(task: string, queued: string): Promise<void> {
   const item = await call(commands.agentUnqueue(task, queued));
   const current = composerDraft(task);
@@ -1917,10 +2103,31 @@ export async function editQueued(task: string, queued: string): Promise<void> {
     const rel = path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path;
     return isMentioned(item.prompt.text, rel) ? { path, rel } : { path, rel: basename(path), attached: true };
   });
+  const prior = useAgents.getState().queuedEdits.get(task);
+  const stashed = prior ? prior.stashed : canSend(current) ? current : null;
+  useAgents.setState((s) => ({
+    queuedEdits: new Map(s.queuedEdits).set(task, { original: item, stashed }),
+  }));
   updateComposer(task, {
-    ...prependImagePrompt(current, item.prompt),
-    files: [...files, ...current.files],
+    text: item.prompt.text,
+    files,
+    images: item.prompt.images,
   });
+  focusComposer(task);
+}
+
+/** Cancels an in-progress queued message edit, re-queueing the original and restoring any stashed draft. */
+export async function cancelQueuedEdit(task: string): Promise<void> {
+  const edit = useAgents.getState().queuedEdits.get(task);
+  if (!edit) return;
+  await call(commands.agentPrompt(task, edit.original.prompt, false));
+  useAgents.setState((s) => {
+    const queuedEdits = new Map(s.queuedEdits);
+    queuedEdits.delete(task);
+    return { queuedEdits };
+  });
+  updateComposer(task, edit.stashed ?? emptyDraft());
+  focusComposer(task);
 }
 
 export const removeQueued = (task: string, queued: string) => call(commands.agentUnqueue(task, queued));

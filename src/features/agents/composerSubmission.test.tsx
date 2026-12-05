@@ -399,7 +399,45 @@ describe("queued message actions", () => {
     );
     backend.unqueue.mockResolvedValue(ok(item("first")));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[0]!);
-    await waitFor(() => expect(composerDraft("A").text).toBe("first\nunsent draft"));
+    await waitFor(() => expect(composerDraft("A").text).toBe("first"));
+    expect(screen.getByText("Editing queued message")).toBeInTheDocument();
+    expect(screen.getByText(/Draft preserved/)).toBeInTheDocument();
+
+    backend.prompt.mockResolvedValue(ok(null));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(composerDraft("A").text).toBe("unsent draft"));
+    expect(backend.prompt).toHaveBeenCalledWith("A", item("first").prompt, false);
+  });
+
+  it("restores a preserved draft after sending an edited queued message and supports Alt+Up", async () => {
+    const withFiles = {
+      id: "second",
+      prompt: { text: "second queued", files: ["/project-a/a.ts"], images: [] },
+    };
+    useAgents.setState({
+      tasks: new Map([["A", { ...task("A"), queue: [item("first"), withFiles] }]]),
+    });
+    updateComposer("A", { text: "in progress draft" });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+
+    expect(screen.getByLabelText("1 attachment")).toBeInTheDocument();
+    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
+    backend.prompt.mockResolvedValueOnce(ok(null));
+    const queue = within(screen.getByLabelText("Queued messages"));
+    fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[1]!);
+    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(composerDraft("A").text).toBe("in progress draft"));
+
+    // Alt+Up at the start of an empty composer edits the most recently queued item.
+    act(() => updateComposer("A", emptyDraft()));
+    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
+    const box = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.keyDown(box, { key: "ArrowUp", altKey: true });
+    await waitFor(() => expect(backend.unqueue).toHaveBeenCalledTimes(2));
+    expect(backend.unqueue).toHaveBeenLastCalledWith("A", "second");
+    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
   });
 });
 

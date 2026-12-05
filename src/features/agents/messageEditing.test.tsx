@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AgentEntry, AgentTask } from "@/bindings";
+import { useProject } from "@/platform/project";
 
 const ipc = vi.hoisted(() => ({
   rollback: vi.fn(),
@@ -356,7 +357,7 @@ describe("editing a sent agent message", () => {
     fireEvent.keyDown(box, { key: "Enter", metaKey: true, isComposing: true });
     fireEvent.keyDown(box, { key: "Enter", metaKey: true, keyCode: 229 });
     expect(ipc.rollback).not.toHaveBeenCalled();
-    expect(textOf(box)).toBe("Edited message");
+    expect(textOf(box)).toBe("Edited message\n\n");
   });
 
   it("keeps the draft and shows a rollback failure beside it", async () => {
@@ -474,7 +475,7 @@ describe("editing a sent agent message", () => {
     const editButton = await screen.findByRole("button", { name: "Edit" });
     const bubble = container.querySelector<HTMLElement>(`.${styles.user}`)!;
     vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 50, 272, 32));
-    const focusSpy = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+    const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
     try {
       await user.click(editButton);
       const message = container.querySelector(`.${styles.userMessage}`)!;
@@ -484,10 +485,9 @@ describe("editing a sent agent message", () => {
       const card = message.querySelector<HTMLElement>(`.${styles.editCard}`)!;
       expect(card).toBeInTheDocument();
       expect(card.style.getPropertyValue("--edit-width")).toBe("272px");
-      const box = screen.getAllByRole("textbox", { name: "Message" })[0] as HTMLTextAreaElement;
+      const box = screen.getAllByRole("textbox", { name: "Message" })[0]!;
       expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
-      expect(box.selectionStart).toBe("Original message".length);
-      expect(box.selectionEnd).toBe("Original message".length);
+      expect(textOf(box)).toBe("Original message");
     } finally {
       focusSpy.mockRestore();
     }
@@ -522,7 +522,7 @@ describe("session composer submission", () => {
     expect(textOf(box)).toBe("");
   });
 
-  it("replaces disabled Send with Stop while working and switches the same button to Queue for a draft", async () => {
+  it("keeps Stop dedicated beside Queue while working and guards repeat clicks with Stopping…", async () => {
     useAgents.setState({
       tasks: new Map([[task.id, { ...task, status: "running" }]]),
     });
@@ -537,19 +537,56 @@ describe("session composer submission", () => {
     expect(stop).toHaveAttribute("data-tooltip", "Stop");
     expect(stop).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
-    fireEvent.click(stop);
-    await waitFor(() => expect(ipc.cancel).toHaveBeenCalledWith(task.id, null));
 
+    // Typing a draft shows Queue next to Stop without hiding Stop inside another menu.
     const box = screen.getByRole("textbox", { name: "Message" });
     typeIn(box, "Follow up");
-    expect(screen.getByRole("button", { name: "Queue" })).toBe(stop);
-    expect(stop).toHaveAttribute("data-tooltip", "Queue");
-    expect(stop).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Message Actions" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
-    await waitFor(() => expect(ipc.cancel).toHaveBeenCalledTimes(2));
+    const queue = screen.getByRole("button", { name: "Queue" });
+    expect(queue).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBe(stop);
+
+    // Holding Cmd/Ctrl flips Queue to Send now live, and clicking sends immediately.
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true, ctrlKey: true });
+    const sendNow = screen.getByRole("button", { name: "Send now" });
+    expect(sendNow).toBeEnabled();
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false, ctrlKey: false });
+    expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+
+    // Clicking Stop transitions to disabled Stopping… and invokes cancel once.
+    fireEvent.click(stop);
+    await waitFor(() => expect(ipc.cancel).toHaveBeenCalledWith(task.id, null));
+    expect(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
     expect(textOf(box)).toBe("Follow up");
     await screen.findByText("Original message");
+  });
+
+  it("steers when clicking the submit button if whileRunning is steer and the agent supports it", async () => {
+    useProject.setState({ settings: { agents: { whileRunning: "steer" } } as never });
+    try {
+      useAgents.setState({
+        tasks: new Map([
+          [
+            task.id,
+            {
+              ...task,
+              status: "running",
+              capabilities: { steer: true, images: true, backgroundTasks: false },
+            },
+          ],
+        ]),
+      });
+      ipc.prompt.mockResolvedValue({ status: "ok", data: null });
+      render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+      const box = screen.getByRole("textbox", { name: "Message" });
+      typeIn(box, "Steer now");
+      const steerBtn = screen.getByRole("button", { name: "Steer" });
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+      fireEvent.click(steerBtn);
+      await waitFor(() =>
+        expect(ipc.prompt).toHaveBeenCalledExactlyOnceWith(task.id, { text: "Steer now", files: [], images: [] }, true),
+      );
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 });

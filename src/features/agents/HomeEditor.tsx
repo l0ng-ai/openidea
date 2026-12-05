@@ -1,14 +1,15 @@
 /** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
-import type { AgentProbe, Branch } from "@/bindings";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentProbe, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { Icon, IconButton, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
+import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
 import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { AgentBranchPicker } from "./AgentBranchPicker";
 import { Composer } from "./Composer";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
@@ -41,6 +42,8 @@ import { useAgentSettings } from "./agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
 
+const NO_WORKTREES: Worktree[] = [];
+
 export function HomeEditor({ docked = false, input }: { docked?: boolean; input?: EditorInput }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -63,11 +66,15 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const [repoState, setRepoState] = useState<{
     root: string;
     branches: Branch[];
+    worktrees: Worktree[];
     current: string | null;
     isGit: boolean;
   } | null>(null);
+  const [repoRefreshTick, setRepoRefreshTick] = useState(0);
   const branches = repoState?.root === root ? repoState.branches : [];
+  const worktrees = repoState?.root === root ? repoState.worktrees : NO_WORKTREES;
   const current = repoState?.root === root ? repoState.current : null;
+  const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
@@ -88,18 +95,22 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!shown) return;
     let live = true;
     const repo = project?.workspace ? root : null;
-    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo))])
-      .then(([info, list]) => {
+    const loadWorktrees =
+      typeof commands.vcsWorktrees === "function"
+        ? call(commands.vcsWorktrees(repo)).catch(() => [])
+        : Promise.resolve([]);
+    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo)), loadWorktrees])
+      .then(([info, list, wtList]) => {
         if (!live) return;
-        setRepoState({ root, branches: list.filter((b) => !b.remote), current: info.head, isGit: true });
+        setRepoState({ root, branches: list, worktrees: wtList, current: info.head, isGit: true });
       })
       .catch(() => {
-        if (live) setRepoState({ root, branches: [], current: null, isGit: false });
+        if (live) setRepoState({ root, branches: [], worktrees: [], current: null, isGit: false });
       });
     return () => {
       live = false;
     };
-  }, [root, project?.workspace, shown]);
+  }, [root, project?.workspace, shown, repoRefreshTick]);
 
   const provider = providers.find((p) => p.id === draft.provider) ?? providers[0];
   const probe = useProbe(provider?.installed ? provider.id : null, provider?.command, shown);
@@ -163,6 +174,40 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
   const isolation = isGit ? draft.isolation : "local";
   const base = draft.base ?? current;
+  const reusableWorktrees = useMemo(() => {
+    if (!isGit) return [];
+    const norm = (p: string) => p.replace(/[\\/]+$/, "");
+    const liveByPath = new Map(worktrees.filter((w) => !w.main && !w.prunable).map((w) => [norm(w.path), w]));
+    const seen = new Set<string>();
+    const out: { cwd: string; branch: string | null; title: string; updatedMs: number }[] = [];
+    const candidates = [...tasks.values()]
+      .filter((t) => {
+        if (t.isolation !== "worktree") return false;
+        const taskRoot = t.projectRoot ?? project?.root ?? "";
+        if (root && taskRoot && norm(taskRoot) !== norm(root)) return false;
+        return liveByPath.size > 0 ? liveByPath.has(norm(t.cwd)) : t.status !== "archived";
+      })
+      .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
+    for (const t of candidates) {
+      const key = norm(t.cwd);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const live = liveByPath.get(key);
+      out.push({
+        cwd: t.cwd,
+        branch: live?.branch ?? t.branch ?? null,
+        title: t.title,
+        updatedMs: t.updatedMs ?? t.createdMs ?? 0,
+      });
+      if (out.length >= 8) break;
+    }
+    return out;
+  }, [isGit, tasks, worktrees, root, project?.root]);
+  const selectedWorktree =
+    isolation === "worktree" && draft.worktreePath
+      ? (reusableWorktrees.find((w) => w.cwd === draft.worktreePath) ?? null)
+      : null;
+  const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
   const canStart =
     canSend(composer) &&
     !!provider?.installed &&
@@ -221,15 +266,37 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           onOpenSkills={openSkills}
           onOpenMemory={openMemory}
           disabled={!canStart}
-          addMenu={
-            provider
+          addMenu={[
+            ...(provider
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
                   { id: "memory", label: "Memory…", icon: "history", run: openMemory },
                 ]
-              : undefined
-          }
+              : []),
+            { kind: "separator" },
+            {
+              id: "automation",
+              label: "New Agent Automation…",
+              icon: "clock",
+              run: () =>
+                openAutomationDialog({
+                  prefillPrompt: composer.text.trim(),
+                  prefillSettings: {
+                    projectRoot: root || null,
+                    isolation,
+                    base: isolation === "worktree" ? draft.base : null,
+                    provider: provider?.id ?? draft.provider,
+                    config: config.filter(
+                      (o) => o.category !== "permissions" && o.category !== "approval" && o.category !== "mode",
+                    ),
+                    mcpOverrides: draft.mcpOverrides,
+                    skillOverrides: draft.skillOverrides,
+                    memoryOverrides: draft.memoryOverrides,
+                  },
+                }),
+            },
+          ]}
           toolbar={
             <>
               <span className={styles.agentPicker} {...tooltipAttrs(agentTitle, undefined, true)}>
@@ -298,36 +365,12 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             </>
           }
           actions={
-            <>
-              <IconButton
-                icon="clock"
-                size="small"
-                title="New Agent Automation…"
-                onClick={() =>
-                  openAutomationDialog({
-                    prefillPrompt: composer.text.trim(),
-                    prefillSettings: {
-                      projectRoot: root || null,
-                      isolation,
-                      base: isolation === "worktree" ? draft.base : null,
-                      provider: provider?.id ?? draft.provider,
-                      config: config.filter(
-                        (o) => o.category !== "permissions" && o.category !== "approval" && o.category !== "mode",
-                      ),
-                      mcpOverrides: draft.mcpOverrides,
-                      skillOverrides: draft.skillOverrides,
-                      memoryOverrides: draft.memoryOverrides,
-                    },
-                  })
-                }
-              />
-              <SubmitButton
-                label={starting ? "Starting…" : "Start"}
-                pending={starting}
-                disabled={!canStart}
-                onClick={start}
-              />
-            </>
+            <SubmitButton
+              label={starting ? "Starting…" : "Start"}
+              pending={starting}
+              disabled={!canStart}
+              onClick={start}
+            />
           }
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
@@ -347,7 +390,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               }))}
               onChange={(path) => {
                 setSelected(path);
-                updateDraft({ base: null });
+                updateDraft({ base: null, worktreePath: null });
               }}
             />
           ) : projectLabel ? (
@@ -361,7 +404,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               variant="ghost"
               aria-label="Isolation"
               alignDetails
-              value={isolation}
+              value={isolationValue}
               options={[
                 {
                   value: "local",
@@ -375,27 +418,62 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   icon: "branch",
                   detail: tx("away from your changes"),
                 },
+                ...(reusableWorktrees.length > 0
+                  ? [
+                      { value: "__existing_worktrees__", label: "Existing worktrees", section: true },
+                      ...reusableWorktrees.map((wt) => ({
+                        value: `wt:${wt.cwd}`,
+                        label: wt.branch || basename(wt.cwd),
+                        verbatim: true,
+                        icon: "branch" as const,
+                        detail: wt.title,
+                        verbatimDetail: true,
+                      })),
+                    ]
+                  : []),
               ]}
-              renderValue={(o) => (o?.value === "worktree" ? tx("Worktree") : tx("Local"))}
-              onChange={(isolation) => updateDraft({ isolation, isolationChosen: true })}
+              renderValue={(o) => {
+                if (o?.value.startsWith("wt:")) {
+                  return `${tx("Worktree")} · ${basename(o.value.slice(3))}`;
+                }
+                return o?.value === "worktree" ? tx("Worktree") : tx("Local");
+              }}
+              onChange={(next) => {
+                if (next.startsWith("wt:")) {
+                  updateDraft({ isolation: "worktree", isolationChosen: true, worktreePath: next.slice(3) });
+                } else {
+                  updateDraft({
+                    isolation: next as "local" | "worktree",
+                    isolationChosen: true,
+                    worktreePath: null,
+                  });
+                }
+              }}
             />
           )}
           {/* A folder that isn't a repository has no branch: the one Git found below it isn't where the agent runs. */}
           {isolation === "local" && isGit && current && (
-            <span className={styles.project} title={current}>
-              <Icon name="branch" size={14} />
-              <span className={styles.label}>{current}</span>
-            </span>
-          )}
-          {isolation === "worktree" && branches.length > 0 && (
-            <Select
-              variant="ghost"
-              aria-label="Base branch"
-              searchable
-              value={base}
-              options={branches.map((b) => ({ value: b.name, label: b.name, verbatim: true, icon: "branch" }))}
-              onChange={(b) => updateDraft({ base: b === current ? null : b })}
+            <AgentBranchPicker
+              mode="checkout"
+              repo={project?.workspace ? root : null}
+              branches={branches}
+              value={current}
+              onCheckedOut={() => setRepoRefreshTick((n) => n + 1)}
             />
+          )}
+          {isolation === "worktree" && !selectedWorktree && branches.length > 0 && (
+            <AgentBranchPicker
+              mode="base"
+              branches={branches}
+              value={base}
+              onSelectBase={(b) => updateDraft({ base: b === current ? null : b })}
+            />
+          )}
+          {isolation === "worktree" && selectedWorktree && (
+            <span className={styles.project} title={selectedWorktree.cwd}>
+              <Icon name="branch" size={13} />
+              <span className={styles.label}>{selectedWorktree.branch ?? basename(selectedWorktree.cwd)}</span>
+            </span>
           )}
         </div>
         {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}

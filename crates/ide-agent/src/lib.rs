@@ -187,8 +187,14 @@ const STDERR_LINES: usize = 20;
 /// (`session/load`): the next message starts it again where it left off.
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 /// Updates of a session's state rather than its conversation.
-const SESSION_STATE: [&str; 5] =
-    ["session_info_update", "config_option_update", "current_mode_update", "available_commands_update", "usage_update"];
+const SESSION_STATE: [&str; 6] = [
+    "session_info_update",
+    "config_option_update",
+    "current_mode_update",
+    "available_commands_update",
+    "usage_update",
+    "prompt_suggestions_update",
+];
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -1694,6 +1700,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            prompt_suggestions: Box::default(),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1791,6 +1798,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            prompt_suggestions: Box::default(),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1879,10 +1887,21 @@ impl AgentManager {
                     )));
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
-                let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
-                let c = vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
+                    let (c, before) = vcs(&self.shared, move || {
+                        let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
+                        let before = worktree::snapshot(&c.cwd).unwrap_or_default();
+                        Ok((c, before))
+                    })
                     .await?;
-                (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before)
+                } else {
+                    let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
+                    let c =
+                        vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                            .await?;
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                }
             }
             Isolation::Local => {
                 let r = root.clone();
@@ -1977,6 +1996,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
+            prompt_suggestions: Box::default(),
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2081,6 +2101,7 @@ impl AgentManager {
             } else {
                 let epoch = self.shared.shutdown_epoch();
                 s.busy = true;
+                s.task.prompt_suggestions.clear();
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = scheduled.clone();
                 // A run watcher reads the status before the spawned turn shows its prompt, and
@@ -2450,6 +2471,7 @@ impl AgentManager {
                 interrupted: None,
                 unread: false,
                 automation: None,
+                prompt_suggestions: Box::default(),
                 ..s.task.clone()
             };
             let (session, cut) = match session {
@@ -3327,6 +3349,38 @@ impl AgentManager {
         Ok(true)
     }
 
+    /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
+    /// For worktree tasks, updates `task.branch` and persists/emits the updated task when HEAD moves.
+    pub async fn checkout_branch(&self, id: &str, branch: &str, create: bool) -> IdeResult<ide_vcs::CheckoutOutcome> {
+        if !git_enabled(&self.shared) {
+            return Err(IdeError::invalid("Git is disabled for this project"));
+        }
+        let task = self.task(id)?;
+        let (isolation, cwd) = {
+            let s = task.state.lock();
+            if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+            {
+                return Err(IdeError::invalid("stop the current turn before switching branches"));
+            }
+            (s.task.isolation, s.task.cwd.0.clone())
+        };
+        let cwd = if isolation == Isolation::Worktree { task.verify_worktree_cwd_confined()? } else { cwd };
+        let branch = branch.to_owned();
+        let (current, outcome) = vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
+        let switched = matches!(
+            outcome,
+            ide_vcs::CheckoutOutcome::Done
+                | ide_vcs::CheckoutOutcome::Conflicts { .. }
+                | ide_vcs::CheckoutOutcome::RestoreFailed { .. }
+        );
+        if switched && isolation == Isolation::Worktree {
+            task.state.lock().task.branch = Some(current);
+            task.persist();
+            task.emit_task();
+        }
+        Ok(outcome)
+    }
+
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
     pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
         let task = self.task(id)?;
@@ -3912,6 +3966,7 @@ impl Task {
     /// The task from the parts of `file` other than its history, which `history` holds.
     fn assemble(file: TaskFile, history: StoredHistory, adopt: bool, shared: Arc<Shared>) -> Arc<Self> {
         let mut task = file.task;
+        task.prompt_suggestions.clear();
         config::add_client_options(&shared.base_id(&task.provider), &mut task.config);
         let mut wanted = file.wanted;
         let mut pending_model = file.pending_switch.or_else(|| {
@@ -6363,10 +6418,24 @@ impl Task {
                         .or(s.task.usage.take());
                     true
                 }
+                "prompt_suggestions_update" => {
+                    if self.replaying.load(Ordering::Acquire) {
+                        false
+                    } else {
+                        let next = prompt_suggestions_of(update);
+                        let changed = *s.task.prompt_suggestions != next;
+                        *s.task.prompt_suggestions = next;
+                        changed
+                    }
+                }
                 _ => false,
             }
         };
         if task_changed {
+            if kind == "prompt_suggestions_update" {
+                self.emit_task();
+                return;
+            }
             let (config, commands, model) = {
                 let s = self.state.lock();
                 (
@@ -7755,5 +7824,79 @@ fn sync_usage_context_size(task: &mut AgentTask) {
         .filter(|&n| n > 0)
     {
         usage.size = tokens;
+    }
+}
+
+const MAX_PROMPT_SUGGESTIONS: usize = 5;
+
+/// Extracts plain-text prompt suggestions from an ACP `prompt_suggestions_update` payload.
+fn prompt_suggestions_of(update: &Value) -> Vec<String> {
+    let Some(items) = update.get("suggestions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(blocks) = item.get("prompt").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut text = String::new();
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(s) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(s);
+                    }
+                }
+                Some("resource_link") => {
+                    let label = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| block.get("uri").and_then(Value::as_str).and_then(|u| u.rsplit('/').next()));
+                    if let Some(label) = label {
+                        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                            text.push(' ');
+                        }
+                        text.push('@');
+                        text.push_str(label.trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+            if out.len() >= MAX_PROMPT_SUGGESTIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod prompt_suggestion_tests {
+    use super::prompt_suggestions_of;
+    use serde_json::json;
+
+    #[test]
+    fn parses_text_and_resource_link_prompt_suggestions() {
+        let update = json!({
+            "sessionUpdate": "prompt_suggestions_update",
+            "suggestions": [
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] },
+                {
+                    "prompt": [
+                        { "type": "text", "text": "Explain " },
+                        { "type": "resource_link", "uri": "file:///repo/src/lib.rs", "name": "src/lib.rs" }
+                    ]
+                },
+                { "prompt": [{ "type": "text", "text": "   " }] },
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] }
+            ]
+        });
+        assert_eq!(prompt_suggestions_of(&update), vec!["Run the unit tests", "Explain @src/lib.rs"]);
+        assert!(prompt_suggestions_of(&json!({ "suggestions": [] })).is_empty());
     }
 }
