@@ -66,6 +66,9 @@ pub struct UpdatedItem {
     pub action: String,
     /// Its path in the repository (`/trunk/src/a.txt`), when known: a deleted file is read there.
     pub repo_path: Option<String>,
+    /// The revision it was at before the update, when that is not the working copy's: an
+    /// update of a file whose BASE differs from its folder's (a mixed-revision working copy).
+    pub from_revision: Option<String>,
 }
 
 /// Finds the working copies of one non-Git version control system. Registered

@@ -126,7 +126,7 @@ export function installSvnToolWindow(): () => void {
     }
     void Promise.all(
       svnRoots.map((root) =>
-        call(commands.svnWorkingCopyInfo(root)).then(
+        call(commands.svnWorkingCopyInfo(nextRequestId(), root)).then(
           () => true,
           () => false,
         ),
@@ -175,7 +175,9 @@ export function SvnWorkingCopiesPanel() {
   useEffect(() => {
     if (!fetchKey) return;
     let alive = true;
-    void call(commands.svnWorkingCopyInfo(null))
+    // Leaving the tab stops the scan for switched folders.
+    const request = nextRequestId();
+    void call(commands.svnWorkingCopyInfo(request, null))
       .then((res) => {
         if (!alive) return;
         setState({ key: fetchKey, infos: res, error: null });
@@ -184,8 +186,12 @@ export function SvnWorkingCopiesPanel() {
       })
       .catch((e) => {
         if (alive) setState({ key: fetchKey, infos: [], error: errorMessage(e) });
+      })
+      .finally(() => {
+        alive = false;
       });
     return () => {
+      if (alive) void commands.cancelRequest(request).catch(() => undefined);
       alive = false;
     };
   }, [fetchKey]);

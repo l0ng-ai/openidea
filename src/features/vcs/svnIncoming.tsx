@@ -90,21 +90,49 @@ export const oneLine = (message: string) => message.trim().replace(/\r?\n/g, " /
 // A file's diff: the change its revision made
 
 /**
- * The diff of `path` as revision `r` changed it: before (r - 1) and at r, both read from the
- * repository (the working copy has neither a file added after its BASE nor one outside it).
+ * The files of revision `r` as IntelliJ's `SvnChangeList` lists them, each with the repository
+ * path its "before" side is read at (`null`: it had none). A file added as a copy of one the same
+ * revision deleted is a move: its before side is the old path, and the deletion is not a row of
+ * its own. A plain copy is an addition. A file changed under a copied folder is compared with its
+ * place in the folder copied.
  */
-export function incomingDiff(r: SvnIncomingRevision, path: SvnIncomingPath): DiffData {
-  const before = String(r.revision - 1);
+export function revisionChanges(r: SvnIncomingRevision): { path: SvnIncomingPath; before: string | null }[] {
+  const deleted = new Set(r.paths.filter((p) => p.action === "D").map((p) => p.path));
+  const copies = r.paths.filter((p) => p.copyFrom && (p.action === "A" || p.action === "R"));
+  const moved = new Set(copies.flatMap((c) => (deleted.has(c.copyFrom!) ? [c.copyFrom!] : [])));
+  return r.paths
+    .filter((p) => !(p.action === "D" && moved.has(p.path)))
+    .map((p) => {
+      if (p.copyFrom) return { path: p, before: moved.has(p.copyFrom) ? p.copyFrom : null };
+      const folder = copies.find((c) => p.path.startsWith(`${c.path}/`));
+      if (folder && p.action !== "A") return { path: p, before: folder.copyFrom + p.path.slice(folder.path.length) };
+      return { path: p, before: p.action === "A" ? null : p.path };
+    });
+}
+
+/**
+ * The diff of `path` as revision `r` changed it: `before` at r - 1 (the path it had then) and the
+ * path at r, both read from the repository (the working copy has neither a file added after its
+ * BASE nor one outside it).
+ */
+export function incomingDiff(
+  r: SvnIncomingRevision,
+  path: SvnIncomingPath,
+  before: string | null = path.action === "A" ? null : path.path,
+): DiffData {
+  const previous = String(r.revision - 1);
   const at = String(r.revision);
-  const svn = { repo: r.root, path: path.path };
   const absent = (label: string) => ({ type: "text" as const, text: "", label, absent: true });
   return {
     path: path.local ?? path.path,
     left:
-      path.action === "A" || r.revision <= 1
-        ? absent(`r${before}`)
-        : { type: "rev", rev: before, label: `r${before}`, svn },
-    right: path.action === "D" ? absent(`r${at}`) : { type: "rev", rev: at, label: `r${at}`, svn },
+      before === null || r.revision <= 1
+        ? absent(`r${previous}`)
+        : { type: "rev", rev: previous, label: `r${previous}`, svn: { repo: r.root, path: before } },
+    right:
+      path.action === "D"
+        ? absent(`r${at}`)
+        : { type: "rev", rev: at, label: `r${at}`, svn: { repo: r.root, path: path.path } },
   };
 }
 
@@ -113,7 +141,7 @@ function showIncomingDiff(rows: readonly ChangeRow[], index: number) {
   if (!rows[index]) return;
   void openVcsDiff(
     withChain(
-      rows.map((row) => incomingDiff(row.revision, row.path)),
+      rows.map((row) => incomingDiff(row.revision, row.path, row.before)),
       index,
     ),
     { preview: true },
@@ -124,6 +152,8 @@ interface ChangeRow {
   key: string;
   revision: SvnIncomingRevision;
   path: SvnIncomingPath;
+  /** The repository path its before side is read at (a move's old path). */
+  before: string | null;
 }
 
 const ACTION_CLASS: Record<string, string | undefined> = {
@@ -243,7 +273,12 @@ export function SvnIncomingPanel() {
   const changes = useMemo<ChangeRow[]>(
     () =>
       chosen.flatMap((revision) =>
-        revision.paths.map((path) => ({ key: `${revisionKey(revision)}:${path.path}`, revision, path })),
+        revisionChanges(revision).map(({ path, before }) => ({
+          key: `${revisionKey(revision)}:${path.path}`,
+          revision,
+          path,
+          before,
+        })),
       ),
     [chosen],
   );
@@ -442,7 +477,10 @@ export function SvnIncomingPanel() {
                 ]);
               }}
               renderItem={(c) => (
-                <span className={styles.changeRow} title={c.path.path}>
+                <span
+                  className={styles.changeRow}
+                  title={c.before && c.before !== c.path.path ? `${c.path.path} ← ${c.before}` : c.path.path}
+                >
                   <span className={ACTION_CLASS[c.path.action] ?? styles.modified}>{c.path.action}</span>
                   <span className={styles.changePath}>{c.path.path}</span>
                 </span>

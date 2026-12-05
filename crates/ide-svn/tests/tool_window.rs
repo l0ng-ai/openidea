@@ -176,3 +176,93 @@ fn an_update_reports_an_external_apart() {
     );
     assert_eq!(summary.changed, 2);
 }
+
+/// #8220 (3): a move keeps where it came from, so Incoming compares the file with its old path.
+#[test]
+fn incoming_keeps_where_a_moved_file_came_from() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    add_and_commit(&wc, "a.txt", "one\n", "add a");
+    let other = repo.checkout("other");
+    repo.svn(other.root(), &["mv", "-q", "a.txt", "b.txt"]);
+    repo.svn(other.root(), &["commit", "-q", "-m", "rename"]);
+    let found = wc.incoming_revisions(&cancel).unwrap();
+    assert_eq!(revisions(&found), [3]);
+    let mut paths: Vec<_> =
+        found[0].paths.iter().map(|p| (p.action.as_str(), p.path.as_str(), p.copy_from.clone())).collect();
+    paths.sort();
+    assert_eq!(paths, [("A", "/trunk/b.txt", Some(("/trunk/a.txt".to_owned(), 2))), ("D", "/trunk/a.txt", None)]);
+}
+
+/// #8220 (4): a folder switched to a branch has the branch's new revisions incoming, read from
+/// the branch's log; a trunk commit to the folder's trunk path is not the folder's.
+#[test]
+fn a_switched_folder_has_its_branchs_revisions_incoming() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    add_and_commit(&wc, "sub/x.txt", "x\n", "add sub");
+    let branch = format!("{}/branches/b", repo.url);
+    repo.svn(&repo.base, &["copy", "-q", "-m", "branch", &format!("{}/trunk", repo.url), &branch]);
+    repo.svn(wc.root(), &["update", "-q"]);
+    repo.svn(wc.root(), &["switch", "-q", &format!("{branch}/sub"), "sub"]);
+
+    let on_branch = repo.base.join("on-branch");
+    repo.svn(&repo.base, &["checkout", "-q", &branch, on_branch.to_str().unwrap()]);
+    std::fs::write(on_branch.join("sub/x.txt"), "branch\n").unwrap();
+    repo.svn(&on_branch, &["commit", "-q", "-m", "on the branch"]);
+    let trunk = repo.checkout("trunk");
+    std::fs::write(trunk.root().join("sub/x.txt"), "trunk\n").unwrap();
+    repo.svn(trunk.root(), &["commit", "-q", "-m", "on the trunk"]);
+
+    let found = wc.incoming_revisions(&cancel).unwrap();
+    assert_eq!(found.iter().map(|r| (r.revision, r.message.as_str())).collect::<Vec<_>>(), [(4, "on the branch")]);
+    assert_eq!(found[0].paths[0].local.as_deref(), Some(wc.root().join("sub/x.txt").as_path()));
+}
+
+/// #8220 (5): the switched folders come from the Changes view's last status while the working
+/// copy is unchanged (no scan, so a cancelled request still lists them); else the scan runs, and
+/// a cancelled one stops.
+#[test]
+fn switched_folders_from_the_last_status_else_a_scan_that_stops() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    add_and_commit(&wc, "sub/x.txt", "x\n", "add sub");
+    let branch = format!("{}/branches/b", repo.url);
+    repo.svn(&repo.base, &["copy", "-q", "-m", "branch", &format!("{}/trunk", repo.url), &branch]);
+    repo.svn(wc.root(), &["update", "-q"]);
+    repo.svn(wc.root(), &["switch", "-q", &format!("{branch}/sub"), "sub"]);
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+
+    let cold = WorkingCopy::discover(wc.root(), ctx()).unwrap().unwrap();
+    let err = cold.working_copy_infos(&cancelled).unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "{err:?}");
+
+    cold.status().unwrap();
+    let infos = cold.working_copy_infos(&cancelled).unwrap();
+    assert_eq!(
+        infos.iter().map(|i| (i.root.clone(), i.is_switched)).collect::<Vec<_>>(),
+        [(wc.root().display().to_string(), false), (wc.root().join("sub").display().to_string(), true)]
+    );
+}
+
+/// #8220 (6): Update File of a file at another revision than its folder (after a commit) reports
+/// the file's own revision as the one it was at.
+#[test]
+fn update_file_reports_the_files_own_base() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    add_and_commit(&wc, "a.txt", "one\n", "add a");
+    assert_eq!(wc.current_repository().revision, Some(1), "the folder stays at r1, a.txt is at r2");
+    let other = repo.checkout("other");
+    std::fs::write(other.root().join("a.txt"), "two\n").unwrap();
+    repo.svn(other.root(), &["commit", "-q", "-m", "change a"]);
+
+    let (_, summary) = wc.update_reporting(&[wc.root().join("a.txt")], None, &cancel, &|_| {}).unwrap();
+    assert_eq!(summary.from_revision.as_deref(), Some("1"));
+    let [item] = summary.items.as_slice() else { panic!("{:?}", summary.items) };
+    assert_eq!((item.action.as_str(), item.from_revision.as_deref()), ("U   ", Some("2")));
+}

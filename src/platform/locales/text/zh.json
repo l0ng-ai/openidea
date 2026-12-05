@@ -12791,5 +12791,6 @@
   "Version control console": "版本控制控制台",
   "Subversion commands run by the IDE appear here.": "IDE 运行的 Subversion 命令会显示在这里。",
   "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
-  "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。"
+  "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
+  "Other files ({count})": "其他文件 ({count})"
 }

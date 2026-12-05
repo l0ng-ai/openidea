@@ -159,6 +159,9 @@ pub struct WorkingCopy {
     /// The last `svn status` of the whole working copy and the time `.svn/wc.db` had then:
     /// the Changes view asks for the status and then for the changelists ([`recent_entries`](Self::recent_entries)).
     last_status: parking_lot::Mutex<Option<LastStatus>>,
+    /// The switched folders and files, with `.svn/wc.db`'s time then: only an svn that writes the
+    /// database switches one ([`switched_paths`](Self::switched_paths)).
+    switched: parking_lot::Mutex<Option<(Option<std::time::SystemTime>, Vec<PathBuf>)>>,
 }
 
 impl WorkingCopy {
@@ -194,6 +197,7 @@ impl WorkingCopy {
                 repository_db: Default::default(),
                 lines_cache: Default::default(),
                 last_status: Default::default(),
+                switched: Default::default(),
             }));
         }
         Ok(None)
@@ -382,6 +386,9 @@ impl WorkingCopy {
         entries.dedup_by(|a, b| a.path == b.path);
         if paths.is_empty() && flags.is_empty() {
             *self.last_status.lock() = Some((std::time::Instant::now(), db, entries.clone()));
+            // The Changes view's status lists the switched ones too: Working Copies needs no scan.
+            *self.switched.lock() =
+                Some((db, entries.iter().filter(|e| e.switched).map(|e| PathBuf::from(&e.path)).collect()));
         }
         Ok(entries)
     }
@@ -398,6 +405,26 @@ impl WorkingCopy {
             return Ok(entries);
         }
         self.entries(&[])
+    }
+
+    /// The switched folders and files of the working copy (Working Copies Information): from the
+    /// last whole status (the Changes view's) while `.svn/wc.db` is unchanged since, else from
+    /// `svn status -q` (no unversioned files, no externals), which `cancel` stops.
+    pub(crate) fn switched_paths(&self, cancel: &CancellationToken) -> IdeResult<Vec<PathBuf>> {
+        let now = self.db_time();
+        if let Some((at, paths)) = self.switched.lock().as_ref()
+            && now.is_some()
+            && *at == now
+        {
+            return Ok(paths.clone());
+        }
+        let db = settled(self.db_time());
+        let argv = [args(["status", "--xml", "-q", "--ignore-externals", "--"]), vec![target(&self.root)]].concat();
+        let out = self.svn.run(&argv, LOCAL, Some(cancel))?;
+        let paths: Vec<PathBuf> =
+            xml::status(&out)?.into_iter().filter(|e| e.switched).map(|e| normalize(&self.abs(&e.path))).collect();
+        *self.switched.lock() = Some((db, paths.clone()));
+        Ok(paths)
     }
 
     fn db_time(&self) -> Option<std::time::SystemTime> {

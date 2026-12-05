@@ -246,7 +246,7 @@ pub(crate) fn parse_update(output: &str, root: &Path) -> UpdateOutput {
         let item = |path: &str, action: &str| ide_vcs::UpdatedItem {
             path: path_of(path),
             action: action.to_owned(),
-            repo_path: None,
+            ..Default::default()
         };
         if let Some(rest) = line.strip_prefix("Restored ") {
             return quoted_path(rest).map(|p| item(p, "restored"));
@@ -513,8 +513,17 @@ impl WorkingCopy {
         on_line: &dyn Fn(String),
     ) -> IdeResult<(u64, ide_vcs::UpdateSummary)> {
         let from = self.current_repository().revision;
+        let targets_of = self.paths_or_root(paths)?;
+        // Update File / Update Directory: each target's own BASE (`svn info`, no server), which in
+        // a mixed-revision working copy is not the root's. Update Info's "Before update" side.
+        let bases: Vec<(PathBuf, u64)> = if paths.is_empty() {
+            Vec::new()
+        } else {
+            let out = self.run(&[args(["info", "--xml", "--"]), targets(&targets_of)].concat())?;
+            xml::info(&out)?.into_iter().filter_map(|i| Some((self.abs(&i.path), i.revision?))).collect()
+        };
         let mut argv = args(["update", "--accept", "postpone", "-r", revision.unwrap_or("HEAD"), "--"]);
-        argv.extend(targets(&self.paths_or_root(paths)?));
+        argv.extend(targets(&targets_of));
         let out = String::from_utf8_lossy(&self.remote_streaming(&argv, Some(cancel), on_line)?).into_owned();
         let _ = self.refresh();
         let reached = reached_revision(&out)
@@ -536,6 +545,11 @@ impl WorkingCopy {
             .collect();
         let mut items = parsed.items;
         with_repo_paths(&mut items, self.root(), &self.repository().path);
+        for item in &mut items {
+            // The innermost target holding it.
+            let base = bases.iter().filter(|(t, _)| item.path.starts_with(t)).max_by_key(|(t, _)| t.as_os_str().len());
+            item.from_revision = base.map(|(_, r)| *r).filter(|r| Some(*r) != from).map(|r| r.to_string());
+        }
         let summary = ide_vcs::UpdateSummary {
             changed: shown_items(&items) + externals.iter().map(|e| shown_items(&e.items)).sum::<usize>(),
             items,
@@ -1513,36 +1527,73 @@ impl WorkingCopy {
         let head = head.ok_or_else(|| IdeError::internal("unexpected `svn status -u` output: no HEAD revision"))?;
         let root = self.root();
         let root_base = self.current_repository().revision.unwrap_or(0);
+        let abs = |p: &str| {
+            let path = PathBuf::from(p);
+            if path.is_absolute() { path } else { root.join(path) }
+        };
+        // Folders switched to another URL: IntelliJ's mapping lists each as a location of its own
+        // (`NestedCopyType.switched`), and so does Incoming, from that URL's log.
+        let mut switched: Vec<PathBuf> =
+            entries.iter().filter(|e| e.switched).map(|e| abs(&e.path)).filter(|p| p != root).collect();
+        switched.sort();
+        switched.dedup();
+        // The location a path belongs to: its innermost switched folder, or the root (`None`).
+        let owner = |path: &Path| switched.iter().filter(|s| path.starts_with(s)).max_by_key(|s| s.as_os_str().len());
         // (path, its BASE, a remote add / delete / replace that takes what is below it along)
         let stale: Vec<(PathBuf, u64, bool)> = entries
-            .into_iter()
+            .iter()
             .filter_map(|e| {
                 let item = e.repos_item.as_deref().filter(|s| *s != "none" && *s != "normal");
                 let props = e.repos_props.as_deref().is_some_and(|s| s != "none" && s != "normal");
                 if item.is_none() && !props {
                     return None;
                 }
-                let path = PathBuf::from(&e.path);
-                let path = if path.is_absolute() { path } else { root.join(path) };
-                // svn marks the root `modified` whenever anything below it is newer: only a
-                // property change of its own is the root's.
-                if path == root && !props {
+                let path = abs(&e.path);
+                // svn marks a location's folder `modified` whenever anything below it is newer:
+                // only a property change of its own is the folder's.
+                if (path == root || switched.contains(&path)) && !props {
                     return None;
                 }
                 let whole = matches!(item, Some("added" | "deleted" | "replaced"));
                 Some((path, e.revision.unwrap_or(root_base), whole))
             })
             .collect();
-        let Some(from) = stale.iter().map(|(_, base, _)| *base).min() else { return Ok(Vec::new()) };
-        let mut found = self.revisions_between(from + 1, head, cancel)?;
-        found.retain(|r| {
-            r.paths.iter().filter_map(|p| p.local.as_ref()).any(|local| {
-                stale.iter().any(|(path, base, whole)| {
-                    *base < r.revision && (local == path || (*whole && local.starts_with(path)))
-                })
-            })
-        });
-        Ok(found)
+        let mut out: Vec<IncomingRevision> = Vec::new();
+        for location in std::iter::once(None).chain(switched.iter().map(Some)) {
+            let mine: Vec<&(PathBuf, u64, bool)> = stale.iter().filter(|(p, ..)| owner(p) == location).collect();
+            let Some(from) = mine.iter().map(|(_, base, _)| *base).min() else { continue };
+            let found = match location {
+                None => self.newest_revisions(from + 1, head, REVISIONS_LIMIT, cancel)?,
+                Some(folder) => {
+                    let out = self.run(&[args(["info", "--xml", "--"]), vec![target(folder)]].concat())?;
+                    let Some(info) = xml::info(&out)?.into_iter().next() else { continue };
+                    let repo = crate::workspace::repository(&info);
+                    self.log_of(&repo.url, &repo.path, folder, from + 1, head, REVISIONS_LIMIT, cancel)?
+                }
+            };
+            for mut r in found {
+                // A path of this location's log that is in another location is that one's.
+                let counts = r.paths.iter().filter_map(|p| p.local.as_deref()).any(|local| {
+                    owner(local) == location
+                        && mine.iter().any(|(path, base, whole)| {
+                            *base < r.revision && (local == path || (*whole && local.starts_with(path)))
+                        })
+                });
+                if !counts {
+                    continue;
+                }
+                match out.iter_mut().find(|o| o.revision == r.revision) {
+                    // One revision committed to the trunk and a branch: one row, both its files.
+                    Some(same) => {
+                        r.paths.retain(|p| !same.paths.contains(p));
+                        same.paths.append(&mut r.paths);
+                    }
+                    None => out.push(r),
+                }
+            }
+        }
+        out.sort_by_key(|a| std::cmp::Reverse(a.revision));
+        Ok(out)
     }
 
     /// The revisions `from` to `to` committed to the working copy's URL, newest first, with their
@@ -1568,18 +1619,34 @@ impl WorkingCopy {
         limit: u64,
         cancel: &CancellationToken,
     ) -> IdeResult<Vec<IncomingRevision>> {
+        let repo = self.current_repository();
+        self.log_of(&repo.url, &repo.path, self.root(), from, to, limit, cancel)
+    }
+
+    /// The newest `limit` revisions `from` to `to` of `url` (at `repo_path` in the repository),
+    /// with their files; a file under `repo_path` is also given as its place under `local_root`.
+    #[allow(clippy::too_many_arguments)]
+    fn log_of(
+        &self,
+        url: &str,
+        repo_path: &str,
+        local_root: &Path,
+        from: u64,
+        to: u64,
+        limit: u64,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<IncomingRevision>> {
         if from > to || limit == 0 {
             return Ok(Vec::new());
         }
-        let repo = self.current_repository();
         // Newest first, so the limit keeps the newest.
         let range = format!("{to}:{from}");
         let limit = limit.to_string();
         let argv =
-            [args(["log", "--xml", "-v", "-r", &range, "--limit", &limit, "--"]), vec![url_target(&repo.url)]].concat();
+            [args(["log", "--xml", "-v", "-r", &range, "--limit", &limit, "--"]), vec![url_target(url)]].concat();
         let entries = xml::log(&self.remote(&argv, Some(cancel))?)?;
-        // The working copy root's repository path: `/trunk`, percent-decoded as log paths are.
-        let prefix = repo.path.trim_end_matches('/').to_owned();
+        // The location's repository path: `/trunk`, percent-decoded as log paths are.
+        let prefix = repo_path.trim_end_matches('/').to_owned();
         let local = |path: &str| -> Option<PathBuf> {
             let rest = if prefix.is_empty() { Some(path) } else { path.strip_prefix(&prefix) }?;
             if !(rest.is_empty() || rest.starts_with('/')) {
@@ -1587,7 +1654,7 @@ impl WorkingCopy {
             }
             // Segment by segment: the platform's separators (`C:\wc\src\a.txt` on Windows, as
             // `svn update` prints it), and never a `..` out of the working copy.
-            rest.split('/').filter(|s| !s.is_empty()).try_fold(self.root().to_path_buf(), |dir, segment| {
+            rest.split('/').filter(|s| !s.is_empty()).try_fold(local_root.to_path_buf(), |dir, segment| {
                 (segment != "." && segment != "..").then(|| dir.join(segment))
             })
         };
@@ -1601,7 +1668,13 @@ impl WorkingCopy {
                 paths: e
                     .paths
                     .into_iter()
-                    .map(|p| IncomingPath { local: local(&p.path), action: p.action, path: p.path, kind: p.kind })
+                    .map(|p| IncomingPath {
+                        local: local(&p.path),
+                        action: p.action,
+                        path: p.path,
+                        kind: p.kind,
+                        copy_from: p.copy_from,
+                    })
                     .collect(),
             })
             .collect();
@@ -1664,19 +1737,17 @@ impl WorkingCopy {
     }
 
     /// Reads metadata for this working copy root plus any switched descendant subtrees within it.
-    pub fn working_copy_infos(&self) -> IdeResult<Vec<WorkingCopyInfo>> {
+    /// The working copy and its switched folders (Working Copies Information). The switched ones
+    /// come from the Changes view's last status when the working copy is unchanged since, else
+    /// from a scan `cancel` stops.
+    pub fn working_copy_infos(&self, cancel: &CancellationToken) -> IdeResult<Vec<WorkingCopyInfo>> {
         let root_info = self.working_copy_info()?;
         let shared_format = root_info.format.clone();
         let mut out = vec![root_info];
-        let raw = self.run(&[args(["status", "--xml", "--"]), vec![target(self.root())]].concat())?;
-        let mut switched_paths: Vec<PathBuf> = xml::status(&raw)?
+        let mut switched_paths: Vec<PathBuf> = self
+            .switched_paths(cancel)?
             .into_iter()
-            .filter(|e| e.switched)
-            .map(|e| {
-                let raw_path = PathBuf::from(&e.path);
-                let abs = if raw_path.is_absolute() { raw_path } else { self.root().join(raw_path) };
-                dunce::canonicalize(&abs).unwrap_or(abs)
-            })
+            .map(|p| dunce::canonicalize(&p).unwrap_or(p))
             .filter(|p| p != self.root() && p.starts_with(self.root()))
             .collect();
         switched_paths.sort();
@@ -1916,6 +1987,8 @@ pub struct IncomingPath {
     pub local: Option<PathBuf>,
     /// `file`, `dir`, or empty from old servers.
     pub kind: String,
+    /// The path and revision it was copied from (`svn copy`, or the new half of a move).
+    pub copy_from: Option<(String, u64)>,
 }
 
 /// Working copy metadata returned by [`WorkingCopy::working_copy_info`].

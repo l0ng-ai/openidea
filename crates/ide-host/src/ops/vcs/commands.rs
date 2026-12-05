@@ -391,11 +391,14 @@ pub struct UpdatedItemReport {
     /// Its path in the repository (`/trunk/src/a.txt`), when known.
     #[serde(default)]
     pub repo_path: Option<String>,
+    /// Its own revision before the update, when not the working copy's (`from_revision`).
+    #[serde(default)]
+    pub from_revision: Option<String>,
 }
 
 impl From<ide_vcs::UpdatedItem> for UpdatedItemReport {
     fn from(i: ide_vcs::UpdatedItem) -> Self {
-        Self { path: i.path, action: i.action, repo_path: i.repo_path }
+        Self { path: i.path, action: i.action, repo_path: i.repo_path, from_revision: i.from_revision }
     }
 }
 

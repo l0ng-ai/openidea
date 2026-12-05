@@ -2571,8 +2571,11 @@ export const commands = {
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
 	 */
 	svnVersion: (executable: string) => typedError<SvnVersion, IdeError>(__TAURI_INVOKE("svn_version", { executable })),
-	/**  Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project. */
-	svnWorkingCopyInfo: (repo: string | null) => typedError<SvnWorkingCopyInfo[], IdeError>(__TAURI_INVOKE("svn_working_copy_info", { repo })),
+	/**
+	 *  Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project,
+	 *  with their switched folders; `request` stops the scan for those.
+	 */
+	svnWorkingCopyInfo: (request: RequestId, repo: string | null) => typedError<SvnWorkingCopyInfo[], IdeError>(__TAURI_INVOKE("svn_working_copy_info", { request, repo })),
 	/**  `ERROR` / `MISSING` nodes (e.g. a missing `;`) in document order. */
 	syntaxErrors: (doc: DocId, request: number | null) => typedError<SyntaxErrors, IdeError>(__TAURI_INVOKE("syntax_errors", { doc, request })),
 	/**
@@ -17941,6 +17944,9 @@ export type SvnIncomingPath = {
 	/**  The file in the working copy, for a path under the working copy's URL. */
 	local: string | null,
 	kind: string,
+	/**  The repository path it was copied from (`svn copy`, or the new half of a move). */
+	copyFrom?: string | null,
+	copyFromRevision?: number | null,
 };
 
 /**  A revision committed after a working copy's BASE: a row of the Incoming tab. */
@@ -18928,6 +18934,8 @@ export type UpdatedItemReport = {
 	action: string,
 	/**  Its path in the repository (`/trunk/src/a.txt`), when known. */
 	repoPath?: string | null,
+	/**  Its own revision before the update, when not the working copy's (`from_revision`). */
+	fromRevision?: string | null,
 };
 
 export type UpstreamTracking = {

@@ -838,7 +838,7 @@ async function openUpdateInfo(updated: readonly UpdatedRange[]) {
 /** What an update of a working copy of another system (`svn update`) changed. */
 export interface WorkingCopyUpdate {
   root: string;
-  files: { path: string; action: string; repoPath?: string | null }[];
+  files: { path: string; action: string; repoPath?: string | null; fromRevision?: string | null }[];
   from: string | null;
   to: string | null;
 }
@@ -923,11 +923,14 @@ export async function notifyUpdated(
     await notifyWorkingCopiesUpdated(key, files, workingCopyUpdates, project);
     return;
   }
-  // Working copies of another system updated as well: their files get an Update Info tab too.
-  if (workingCopyUpdates.length)
-    void import("./svnUpdateInfo").then((m) => {
-      if (useProject.getState().project === project) m.addSvnUpdate(workingCopyUpdates);
-    });
+  // Working copies of another system updated as well: their files get an Update Info tab, which
+  // the balloon's View opens (IntelliJ's View of a multi-VCS update); View Commits stays Git's.
+  const tab = workingCopyUpdates.length
+    ? await import("./svnUpdateInfo").then((m) =>
+        useProject.getState().project === project ? m.addSvnUpdate(workingCopyUpdates) : null,
+      )
+    : null;
+  if (useProject.getState().project !== project) return;
   notify({
     level: "info",
     key,
@@ -939,6 +942,18 @@ export async function notifyUpdated(
           if (useProject.getState().project === project) void openUpdateInfo(updated);
         },
       },
+      ...(tab
+        ? [
+            {
+              label: t("vcs.svn.updateInfo.view"),
+              run: () => {
+                if (useProject.getState().project !== project) return;
+                selectGitTabLazily(tab);
+                toolWindowService().show("git", true);
+              },
+            },
+          ]
+        : []),
     ],
   });
 }

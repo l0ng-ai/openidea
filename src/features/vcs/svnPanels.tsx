@@ -189,7 +189,7 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
 
   useEffect(() => {
     let alive = true;
-    void call(commands.svnWorkingCopyInfo(repo))
+    void call(commands.svnWorkingCopyInfo(nextRequestId(), repo))
       .then((list) => {
         if (alive) setInfoState({ key: repo, info: list[0] ?? null });
       })

@@ -123,7 +123,14 @@ import { gitTabs } from "../gitTabs";
 import { useGitLog } from "../logStore";
 import { notifyUpdated } from "../ops";
 import { notifySvnProjectUpdated, useSvnPanelRefresh, useVcs } from "../store";
-import { dateGroup, forgetIncoming, incomingDiff, incomingTree, SvnIncomingPanel } from "../svnIncoming";
+import {
+  dateGroup,
+  forgetIncoming,
+  incomingDiff,
+  incomingTree,
+  revisionChanges,
+  SvnIncomingPanel,
+} from "../svnIncoming";
 import {
   addSvnUpdate,
   changelistTree,
@@ -231,7 +238,7 @@ describe("the tool window and its tabs", () => {
   });
 
   it("H11, M7: another project starts without the last one's Update Info tabs, Incoming or balloon", async () => {
-    mocks.svnWorkingCopyInfo.mockImplementation(async (root: string) =>
+    mocks.svnWorkingCopyInfo.mockImplementation(async (_request: number, root: string) =>
       root === B ? { status: "error", error: { kind: "internal", message: "E155036" } } : { status: "ok", data: [] },
     );
     useProject.setState({ project: { root: "/w", name: "w" } as never });
@@ -898,5 +905,113 @@ describe("Incoming", () => {
     } finally {
       await act(async () => void (await setLocale("en")));
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #8220: the follow-ups of #8212
+
+describe("#8220", () => {
+  it("1: Group by Changelist lists the files no revision has, and the packages toggle waits", async () => {
+    const files = [
+      { path: `${A}/a.txt`, action: "U   ", root: A },
+      { path: `${A}/kept.txt`, action: "restored", root: A },
+    ];
+    const tree = changelistTree(files, [
+      {
+        root: A,
+        revision: 6,
+        author: "bob",
+        timeMs: 0,
+        message: "Tune",
+        paths: [
+          {
+            action: "M",
+            path: "/trunk/a.txt",
+            local: `${A}/a.txt`,
+            kind: "file",
+            copyFrom: null,
+            copyFromRevision: null,
+          },
+        ],
+      },
+    ]);
+    expect(labels(tree)).toEqual([
+      "Update Project (2 items)",
+      "#6 Tune",
+      `${A}/a.txt`,
+      "Other files (1 item)",
+      `${A}/kept.txt`,
+    ]);
+
+    mocks.svnRevisionsBetween.mockResolvedValue({ status: "ok", data: [] });
+    const id = addSvnUpdate([{ root: A, files, from: "4", to: "6" }])!;
+    render(<SvnUpdateInfo id={id} />);
+    expect(screen.getByRole("button", { name: "Group by Packages" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Group by Changelist" }));
+    // IntelliJ's UpdateInfoTree: the changelists are their own grouping.
+    expect(screen.getByRole("button", { name: "Group by Packages" })).toBeDisabled();
+    expect(await screen.findByText("Other files (2 items)")).toBeInTheDocument();
+  });
+
+  it("2: the balloon of an update of Git and Subversion together opens the Update Info too", async () => {
+    useProject.setState({ project: { root: "/w", name: "w" } as never });
+    await notifyUpdated([{ repo: "/w/git", from: "aaa", to: "bbb" }], "vcs.remote", 1, [
+      { root: A, files: [{ path: `${A}/a.txt`, action: "U   " }], from: "4", to: "6" },
+    ]);
+    const balloon = mocks.notify.mock.calls.at(-1)![0] as { actions: { label: string; run: () => void }[] };
+    expect(balloon.actions.map((a) => a.label)).toEqual(["View Commits", "View"]);
+    const [update] = useSvnUpdates.getState().updates;
+    act(() => balloon.actions[1]!.run());
+    await waitFor(() => expect(useGitLog.getState().tab).toBe(update!.id));
+    expect(mocks.showToolWindow).toHaveBeenCalledWith("git", true);
+  });
+
+  it("3: a moved file is compared with its old path, the deletion of which is no row of its own", () => {
+    const path = (action: string, p: string, copyFrom: string | null = null) => ({
+      action,
+      path: p,
+      local: null,
+      kind: "file",
+      copyFrom,
+      copyFromRevision: copyFrom ? 2 : null,
+    });
+    const r: SvnIncomingRevision = {
+      ...revision(A, 3, NOW),
+      paths: [
+        path("D", "/trunk/a.txt"),
+        path("A", "/trunk/b.txt", "/trunk/a.txt"),
+        path("A", "/trunk/c.txt", "/trunk/keep.txt"),
+        path("A", "/trunk/copy", "/trunk/dir"),
+        path("M", "/trunk/copy/x.txt"),
+      ],
+    };
+    expect(revisionChanges(r).map((c) => [c.path.path, c.before])).toEqual([
+      ["/trunk/b.txt", "/trunk/a.txt"],
+      ["/trunk/c.txt", null],
+      ["/trunk/copy", null],
+      ["/trunk/copy/x.txt", "/trunk/dir/x.txt"],
+    ]);
+    const [moved] = revisionChanges(r);
+    expect(incomingDiff(r, moved!.path, moved!.before)).toMatchObject({
+      left: { type: "rev", rev: "2", svn: { repo: A, path: "/trunk/a.txt" } },
+      right: { type: "rev", rev: "3", svn: { repo: A, path: "/trunk/b.txt" } },
+    });
+  });
+
+  it("5: leaving Working Copies Information stops the scan for switched folders", async () => {
+    mocks.svnWorkingCopyInfo.mockReturnValue(new Promise(() => {}));
+    const { unmount } = render(<SvnWorkingCopiesPanel />);
+    expect(mocks.svnWorkingCopyInfo).toHaveBeenCalledWith(7300, null);
+    unmount();
+    expect(mocks.cancelRequest).toHaveBeenCalledWith(7300);
+  });
+
+  it("6: Before update is the file's own revision when it was not the working copy's", () => {
+    const file = { path: `${A}/a.txt`, action: "U   ", root: A, repoPath: "/trunk/a.txt", fromRevision: "2" };
+    expect(updatedFileDiff(file, "updated", { from: "1", to: "3" })).toMatchObject({
+      left: { rev: "2", label: "Before update" },
+      right: { rev: "3", label: "After update" },
+    });
   });
 });

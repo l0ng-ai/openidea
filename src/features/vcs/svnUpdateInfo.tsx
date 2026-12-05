@@ -94,6 +94,8 @@ export interface UpdatedFile {
   root: string;
   /** Its path in the repository (`/trunk/a.txt`): its diff reads there. */
   repoPath?: string | null;
+  /** Its own revision before the update, when not the working copy's (a mixed-revision copy). */
+  fromRevision?: string | null;
 }
 
 const rootLabel = (count: string) => tx`Update Project (${count})`;
@@ -208,28 +210,38 @@ export function shownCount(files: readonly { path: string; action: string }[]): 
 const samePath = (path: string) => path.replace(/\\/g, "/");
 
 /**
- * Group by Changelist: each revision of the update with the files it changed, newest first, by
- * folder too when Group by Packages is on.
+ * Group by Changelist: each revision of the update with the files it changed, newest first. The
+ * files no revision has (restored, skipped, or of a revision that could not be read) are listed
+ * after them, so the tree still holds every file its root counts.
  */
-export function changelistTree(
-  files: readonly UpdatedFile[],
-  revisions: readonly SvnIncomingRevision[],
-  byFolder = false,
-): UpdateNode {
+export function changelistTree(files: readonly UpdatedFile[], revisions: readonly SvnIncomingRevision[]): UpdateNode {
   const byLocal = new Map(files.map((f) => [samePath(f.path), f]));
+  const matched = new Set<string>();
   const children = revisions
     .map((r): UpdateNode => {
       const own = r.paths.flatMap((p) => {
         const f = p.local ? byLocal.get(samePath(p.local)) : undefined;
+        if (f) matched.add(f.path);
         return f ? [f] : [];
       });
       const message = r.message.trim().split(/\r?\n/)[0] ?? "";
       const scope = `rev:${r.root}:${r.revision}`;
-      return { key: scope, label: `#${r.revision} ${message}`, revision: r, children: fileNodes(own, byFolder, scope) };
+      return { key: scope, label: `#${r.revision} ${message}`, revision: r, children: fileNodes(own, false, scope) };
     })
     .filter((n) => n.children!.length);
+  const others = files.filter((f) => !matched.has(f.path) && updateGroupsOf(f.action).length);
+  if (others.length) {
+    const count = itemCount(new Set(others.map((f) => f.path)).size);
+    children.push({
+      key: "group:otherFiles",
+      label: otherFilesLabel(count),
+      children: fileNodes(others, false, "other"),
+    });
+  }
   return { key: "root", label: rootLabel(itemCount(shownCount(files))), children };
 }
+
+const otherFilesLabel = (count: string) => tx`Other files (${count})`;
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -250,7 +262,7 @@ let updateSeq = 0;
 export function addSvnUpdate(
   reports: readonly {
     root: string;
-    files: { path: string; action: string; repoPath?: string | null }[];
+    files: { path: string; action: string; repoPath?: string | null; fromRevision?: string | null }[];
     from: string | null;
     to: string | null;
   }[],
@@ -288,13 +300,14 @@ export function updatedFileDiff(
   group: UpdateGroupId | undefined,
   range: { from: string | null; to: string | null },
 ): DiffData | null {
-  if (!range.from || !range.to || !group || group === "skipped" || group === "restored") return null;
+  const from = file.fromRevision ?? range.from;
+  if (!from || !range.to || !group || group === "skipped" || group === "restored") return null;
   const absent = (label: string) => ({ type: "text" as const, text: "", label, absent: true });
   const svn = file.repoPath ? { svn: { repo: file.root, path: file.repoPath } } : {};
   const side = (rev: string, label: string) => ({ type: "rev" as const, rev, label, ...svn });
   return {
     path: file.path,
-    left: group === "created" ? absent(tx("Before update")) : side(range.from, tx("Before update")),
+    left: group === "created" ? absent(tx("Before update")) : side(from, tx("Before update")),
     right: group === "deleted" ? absent(tx("After update")) : side(range.to, tx("After update")),
   };
 }
@@ -338,9 +351,7 @@ export function SvnUpdateInfo({ id }: { id: string }) {
 
   const root = useMemo(() => {
     if (!update) return null;
-    return byChangelist && revisions
-      ? changelistTree(update.files, revisions, byFolder)
-      : updateTree(update.files, byFolder);
+    return byChangelist && revisions ? changelistTree(update.files, revisions) : updateTree(update.files, byFolder);
   }, [update, byChangelist, revisions, byFolder]);
   const { allKeys, nodeByKey, leaves } = useMemo(() => {
     const allKeys: string[] = [];
@@ -416,6 +427,8 @@ export function SvnUpdateInfo({ id }: { id: string }) {
           title="Group by Packages"
           size="small"
           pressed={byFolder}
+          // IntelliJ's UpdateInfoTree: the changelists are their own grouping.
+          disabled={byChangelist}
           onClick={() => setByFolder((v) => !v)}
         />
         <IconButton

@@ -845,6 +845,11 @@ pub struct SvnIncomingPath {
     /// The file in the working copy, for a path under the working copy's URL.
     pub local: Option<String>,
     pub kind: String,
+    /// The repository path it was copied from (`svn copy`, or the new half of a move).
+    #[serde(default)]
+    pub copy_from: Option<String>,
+    #[serde(default)]
+    pub copy_from_revision: Option<u32>,
 }
 
 /// The Incoming tab's revisions of every Subversion working copy, and the working copies that
@@ -878,6 +883,8 @@ fn incoming_revision(root: &str, r: ide_svn::IncomingRevision) -> SvnIncomingRev
                 path: p.path,
                 local: p.local.map(|l| l.display().to_string()),
                 kind: p.kind,
+                copy_from_revision: p.copy_from.as_ref().map(|(_, r)| u32::try_from(*r).unwrap_or(u32::MAX)),
+                copy_from: p.copy_from.map(|(path, _)| path),
             })
             .collect(),
     }
@@ -958,16 +965,19 @@ pub async fn svn_incoming_revisions(
     result
 }
 
-/// Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project.
+/// Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project,
+/// with their switched folders; `request` stops the scan for those.
 #[command(trust = trusted)]
 pub async fn svn_working_copy_info(
     host: &Host,
     window: &str,
+    request: ide_core::RequestId,
     repo: Option<PathBuf>,
 ) -> IdeResult<Vec<SvnWorkingCopyInfo>> {
     let project = host.project(window)?;
     project.require_trust()?;
-    blocking(move || {
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
         if let Some(path) = repo.as_deref() {
             return with_working_copy(&project, Some(path), |wc| {
                 Ok(vec![SvnWorkingCopyInfo {
@@ -980,7 +990,8 @@ pub async fn svn_working_copy_info(
         for backend in project.backends() {
             if let Some(wc) = as_svn(backend.as_ref()) {
                 // One working copy that cannot be read shows its error; the others still show.
-                match wc.working_copy_infos() {
+                match wc.working_copy_infos(&cancel) {
+                    Err(e) if cancel.is_cancelled() => return Err(e),
                     Ok(found) => {
                         let formats = wc.supported_formats();
                         infos.extend(
@@ -1000,7 +1011,9 @@ pub async fn svn_working_copy_info(
         mark_externals(&mut infos);
         Ok(infos)
     })
-    .await
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// A working copy root inside another listed working copy is an external of it: svn checks

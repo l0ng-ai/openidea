@@ -173,7 +173,7 @@ fn per_root_branch_config_and_switched_descendants() {
     let alpha_url = format!("{}/mod-a/feature-lines/alpha", repo.url);
     wc_a.switch_path_with_options(Some(&sub_dir), &alpha_url, None, None, true, &cancel).unwrap();
 
-    let infos = wc_a.working_copy_infos().unwrap();
+    let infos = wc_a.working_copy_infos(&cancel).unwrap();
     assert_eq!(infos.len(), 2, "expected root and switched descendant: {infos:?}");
     assert_eq!(infos[0].url, mod_a_trunk);
     assert!(!infos[0].is_switched);

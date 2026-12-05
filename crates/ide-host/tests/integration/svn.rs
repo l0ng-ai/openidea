@@ -1306,7 +1306,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     assert!(incoming[0].time_ms > 0.0);
 
     // 2. svn_working_copy_info returns info for all SVN roots in the project.
-    let infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    let infos = svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert_eq!(infos.len(), 1);
     assert_eq!(infos[0].url, trunk_url);
     assert_eq!(infos[0].repository_root, fx.url);
@@ -1347,7 +1347,10 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     .await
     .unwrap();
     assert!(reached.is_some());
-    assert_eq!(svn::svn_working_copy_info(&host, "main", None).await.unwrap()[0].url, feat_url);
+    assert_eq!(
+        svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), None).await.unwrap()[0].url,
+        feat_url
+    );
 
     std::fs::write(wc1.join("branch.txt"), "branch\n").unwrap();
     fx.svn(&wc1, &["add", "-q", "branch.txt"]);
@@ -1390,7 +1393,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     )
     .await
     .unwrap();
-    let all_infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    let all_infos = svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert!(
         all_infos.iter().any(|i| i.root == sub_dir.display().to_string() && i.is_switched),
         "expected switched descendant in wc info: {all_infos:?}"
@@ -1402,7 +1405,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     untrusted_host.open_project("restricted", &untrusted_wc).unwrap();
     for err in [
         svn::svn_incoming(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
-        svn::svn_working_copy_info(&untrusted_host, "restricted", None).await.unwrap_err(),
+        svn::svn_working_copy_info(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
         svn::svn_branch_layout(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
         svn::svn_compare_with_url(&untrusted_host, "restricted", ide_core::RequestId::next(), None, trunk_url, None)
             .await
@@ -1786,7 +1789,8 @@ async fn a_project_inside_a_checkout_cannot_change_its_format() {
     fx.svn(&outer, &["commit", "-q", "-m", "add a folder"]);
     let sub = outer.join("sub");
     let (host, _project) = open(&fx.base, &sub).await;
-    let infos = svn::svn_working_copy_info(&host, "main", Some(sub.clone())).await.unwrap();
+    let infos =
+        svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), Some(sub.clone())).await.unwrap();
     let newest = infos[0].formats.last().cloned().expect("the formats this svn writes");
     let before = fx.svn(&outer, &["info", "--show-item", "wc-format"]);
     let err = svn::svn_upgrade(&host, "main", ide_core::RequestId::next(), sub, newest).await.unwrap_err();
