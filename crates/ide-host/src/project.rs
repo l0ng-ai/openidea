@@ -26,6 +26,8 @@ pub struct Project {
     pub(crate) files_events_active: Arc<AtomicBool>,
     /// Cancelled synchronously when this project incarnation begins closing.
     pub(crate) closed: CancellationToken,
+    /// Stops the background unwatched-document sync loop; cancelled with `closed`.
+    unwatched_sync: CancellationToken,
     pub root: PathBuf,
     /// Window-scoped event sink, for commands that emit project events.
     pub sink: SharedSink,
@@ -892,10 +894,12 @@ impl Host {
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &root);
         documents.add_observer(plugin_diagnostics.clone());
+        let closed = CancellationToken::new();
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted,
-            closed: CancellationToken::new(),
+            unwatched_sync: closed.child_token(),
+            closed,
             flutter: ide_flutter::FlutterDaemon::new(
                 root.clone(),
                 sink.clone(),
@@ -1314,10 +1318,12 @@ impl Host {
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &dir);
         documents.add_observer(plugin_diagnostics.clone());
+        let closed = CancellationToken::new();
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted: Arc::new(AtomicBool::new(false)),
-            closed: CancellationToken::new(),
+            unwatched_sync: closed.child_token(),
+            closed,
             flutter: ide_flutter::FlutterDaemon::new(
                 dir.clone(),
                 sink.clone(),
@@ -1393,29 +1399,51 @@ impl Project {
         if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_MODE)) }
     }
 
+    fn is_covered_by_watchers(&self, path: &Path) -> bool {
+        self.watcher.covers_file(path)
+            || self.content_watchers.lock().iter().any(|(_, w)| w.covers_file(path))
+            || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    fn is_covered_by_watchers_nonblocking(&self, path: &Path) -> bool {
+        self.watcher.covers_file(path)
+            || self.content_watchers.try_lock().is_some_and(|w| w.iter().any(|(_, w)| w.covers_file(path)))
+            || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_unwatched_document_sync(&self) {
+        self.unwatched_sync.cancel();
+    }
+
     /// The project watcher cannot see every open file (for example, dependency sources
     /// outside its roots or generated sources in excluded build folders). Check only
     /// those open documents on a blocking worker, rather than scanning those directories.
     fn start_unwatched_document_sync(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
         let project = Arc::downgrade(self);
-        let closed = self.closed.clone();
+        let stop = self.unwatched_sync.clone();
         runtime.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = closed.cancelled() => break,
+                    _ = stop.cancelled() => break,
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
-                let weak = project.clone();
+                let Some(project_arc) = project.upgrade() else { break };
+                if stop.is_cancelled() {
+                    break;
+                }
+                if !project_arc
+                    .documents
+                    .has_unwatched_documents(|path| project_arc.is_covered_by_watchers_nonblocking(path))
+                {
+                    continue;
+                }
+                let stop_blocking = stop.clone();
                 if tokio::task::spawn_blocking(move || {
-                    let Some(project) = weak.upgrade() else { return false };
-                    if project.closed.is_cancelled() {
+                    if stop_blocking.is_cancelled() {
                         return false;
                     }
-                    project.documents.sync_unwatched_from_disk(|path| {
-                        project.watcher.covers_file(path)
-                            || project.content_watchers.lock().iter().any(|(_, w)| w.covers_file(path))
-                            || project._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
-                    });
+                    project_arc.documents.sync_unwatched_from_disk(|path| project_arc.is_covered_by_watchers(path));
                     true
                 })
                 .await

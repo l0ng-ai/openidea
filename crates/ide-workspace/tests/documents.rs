@@ -77,6 +77,37 @@ fn unwatched_sync_leaves_covered_documents_to_the_watcher() {
 }
 
 #[test]
+fn has_unwatched_documents_tracks_open_disk_buffers() {
+    let f = fixture();
+    let watched = f.root.join("watched.txt");
+    let unwatched = f.root.join("unwatched.txt");
+    let binary = f.root.join("blob.bin");
+    fs::write(&watched, "a\n").unwrap();
+    fs::write(&unwatched, "b\n").unwrap();
+    fs::write(&binary, b"\0\0binary").unwrap();
+    let is_watched = |path: &Path| path == watched;
+
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let _virtual_doc =
+        f.docs.open_virtual("test://virtual", LanguageId::plain_text(), "v", "utf-8", false, false).unwrap();
+    let untitled = f.docs.open_untitled(None).unwrap();
+    let _binary_doc = f.docs.open(&binary).unwrap();
+    let _watched_doc = f.docs.open(&watched).unwrap();
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let unwatched_doc = f.docs.open(&unwatched).unwrap();
+    assert!(f.docs.has_unwatched_documents(is_watched));
+
+    f.docs.close(unwatched_doc.id);
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let saved_outside = f.root.join("saved-unwatched.txt");
+    f.docs.save_as(untitled.id, &saved_outside).unwrap();
+    assert!(f.docs.has_unwatched_documents(is_watched));
+}
+
+#[test]
 fn own_disk_changes_preserve_the_open_documents_encoding() {
     let f = fixture();
     let path = f.root.join("query.sql");
