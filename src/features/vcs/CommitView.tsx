@@ -18,6 +18,8 @@ import {
 } from "react";
 import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
+import { EditorSelection } from "@codemirror/state";
+import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { executeAction } from "@/platform/actions";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
@@ -1562,7 +1564,8 @@ export function CommitMessageField({
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
   const messageFocus = useCommit((s) => s.messageFocus);
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const field = useRef<TextFieldHandle>(null);
+  const fieldAnchor = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyTick = useCommit((s) => s.historyTick);
   const { emptyError } = runner;
@@ -1570,7 +1573,7 @@ export function CommitMessageField({
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
 
   useEffect(() => {
-    if (focusTick) ref.current?.focus();
+    if (focusTick) field.current?.focus();
   }, [focusTick]);
   // Show Commit Message History (⌃M) asks through the store.
   const [seenHistoryTick, setSeenHistoryTick] = useState(historyTick);
@@ -1613,7 +1616,7 @@ export function CommitMessageField({
         <Popup
           open={historyOpen}
           onClose={() => setHistoryOpen(false)}
-          anchor={ref}
+          anchor={fieldAnchor}
           placement="top-start"
           offset={3}
           role="presentation"
@@ -1631,7 +1634,7 @@ export function CommitMessageField({
               verbatim: true,
               run: () => {
                 useCommit.setState({ message: m });
-                ref.current?.focus();
+                field.current?.focus();
               },
             }))}
           />
@@ -1644,14 +1647,12 @@ export function CommitMessageField({
           </span>
         )}
       </div>
-      <textarea
-        ref={ref}
-        data-autofocus={!focusOnRequest || messageFocus || undefined}
-        onBlur={() => {
-          if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
-        }}
+      <TextField
+        ref={field}
+        hostRef={fieldAnchor}
+        path="openidea://commit-message"
         className={clsx(styles.message, !showMargin && styles.noMargin, emptyError && styles.messageError)}
-        aria-invalid={emptyError || undefined}
+        invalid={emptyError}
         style={{
           ["--guide" as string]: `${margin}ch`,
           ...messageFont,
@@ -1659,23 +1660,34 @@ export function CommitMessageField({
         }}
         value={message}
         placeholder={tx("Commit Message")}
-        aria-label={tx("Commit message")}
+        ariaLabel={tx("Commit message")}
         spellCheck
-        onChange={(e) => {
-          const el = e.target;
+        autoFocus={!focusOnRequest || messageFocus || false}
+        onBlur={() => {
+          if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
+        }}
+        wrap
+        onChange={(text, view) => {
           const wrapped =
-            cfg.limitBody && cfg.wrapAtMargin ? wrapAtMargin(el.value, el.selectionStart, cfg.bodyLimit) : null;
-          useCommit.setState({ message: wrapped?.text ?? el.value });
+            cfg.limitBody && cfg.wrapAtMargin
+              ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
+              : null;
+          useCommit.setState({ message: wrapped?.text ?? text });
           runner.clearEmptyError();
-          if (wrapped) requestAnimationFrame(() => el.setSelectionRange(wrapped.caret, wrapped.caret));
+          if (wrapped)
+            view.dispatch({
+              changes: { from: 0, to: view.state.doc.length, insert: wrapped.text },
+              selection: EditorSelection.cursor(wrapped.caret),
+              annotations: fieldEcho.of(true),
+            });
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             if (runner.canCommit) void runner.run(e.altKey);
-          } else if (e.key === "Escape") {
-            e.currentTarget.blur();
+            return true;
           }
+          return false;
         }}
       />
       {emptyError && (
@@ -1694,12 +1706,14 @@ export function CommitMessageField({
                   type="button"
                   className={styles.inspectionFix}
                   onClick={() => {
-                    const el = ref.current;
-                    const caret = el ? el.selectionStart + (el.selectionStart > first.length ? 1 : 0) : 0;
+                    const view = field.current?.view();
+                    const head = view?.state.selection.main.head ?? 0;
+                    const caret = head + (head > first.length ? 1 : 0);
                     useCommit.setState({ message: addBlankLineAfterSubject(message) });
                     requestAnimationFrame(() => {
-                      el?.focus();
-                      el?.setSelectionRange(caret, caret);
+                      field.current?.focus();
+                      const editor = field.current?.view();
+                      editor?.dispatch({ selection: EditorSelection.cursor(Math.min(caret, editor.state.doc.length)) });
                     });
                   }}
                 >
