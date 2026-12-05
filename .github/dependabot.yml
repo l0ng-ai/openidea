@@ -6,4 +6,6 @@ updates:
     directory: /
     schedule: { interval: weekly }
     groups:
-      actions: { patterns: ["*"] }
+      # tauri-action builds and uploads the release, so its updates come as their own PR and are
+      # merged after a draft release has gone through with them.
+      actions: { patterns: ["*"], exclude-patterns: ["tauri-apps/tauri-action"] }

@@ -28,7 +28,7 @@ import styles from "./List.module.css";
 const MAX_AVATARS = 2;
 
 /** Sets the full title as the tooltip only while it is cut off. */
-function titleTooltip(e: PointerEvent<HTMLElement>) {
+export function titleTooltip(e: PointerEvent<HTMLElement>) {
   const el = e.currentTarget;
   if (el.scrollWidth > el.clientWidth) el.dataset.tooltip = el.textContent ?? "";
   else delete el.dataset.tooltip;

@@ -15,6 +15,7 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { addContributedTheme, pluginThemeRef } from "@/platform/themes";
 import { currentThemeChoice, setTheme, useThemeOverride } from "@/workbench/theme";
+import { isGitActionArgument } from "@/workbench/gitActions";
 import { useProject } from "@/platform/project";
 import { Button, Kbd, T } from "@/ui";
 import { addIconTheme, iconThemeKey, selectIconTheme, useSelectedIconTheme } from "./iconThemes";
@@ -29,16 +30,19 @@ import styles from "./PluginsPage.module.css";
 /** Unpacks an action argument: a bare path, or a menu's `{ path, paths }`. */
 export function commandArgs(arg: unknown): [string | null, string[]] {
   if (typeof arg === "string") return [arg, []];
-  const { path, paths, line, column } = (arg ?? {}) as {
+  const { path, paths, line, column, projectView } = (arg ?? {}) as {
     path?: unknown;
     paths?: unknown;
     line?: unknown;
     column?: unknown;
+    projectView?: unknown;
   };
-  if (typeof path !== "string" || !Array.isArray(paths)) return [null, []];
-  if (typeof line === "number" && typeof column === "number")
-    return [JSON.stringify({ path, line, column }), paths.filter((p): p is string => typeof p === "string")];
-  return [path, paths.filter((p): p is string => typeof p === "string")];
+  if (!Array.isArray(paths)) return [null, []];
+  const selected = paths.filter((p): p is string => typeof p === "string");
+  if (projectView && typeof projectView === "object") return [JSON.stringify(projectView), selected];
+  if (typeof path !== "string") return [null, []];
+  if (typeof line === "number" && typeof column === "number") return [JSON.stringify({ path, line, column }), selected];
+  return [path, selected];
 }
 
 export const pluginActionId = (pluginId: string, commandId: string) => `plugin.${pluginId}.${commandId}`;
@@ -269,6 +273,10 @@ export function defineCoreUiPoints(): () => void {
           keywords: ["plugin", plugin.name, pluginId],
           description: tx`From plugin ${plugin.name}`,
           run: async ({ arg }: { arg?: unknown }) => {
+            if (isGitActionArgument(arg)) {
+              await runPluginCommand(pluginId, decl.id, null, [], arg.gitAction);
+              return;
+            }
             // A shortcut passes nothing: the plugin's focused view supplies its selected item.
             const [path, paths] = commandArgs(arg ?? focusedViewItem(pluginId, action.id));
             await runPluginCommand(pluginId, decl.id, path, paths);

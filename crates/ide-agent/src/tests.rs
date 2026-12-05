@@ -6684,6 +6684,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::from([("slack".into(), false)]),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -6717,25 +6718,28 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cursor_and_hermes() {
+async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    std::fs::write(root.join("AGENTS.md"), "# Workspace Rules\nRun vitest first.\n").unwrap();
-    std::fs::write(root.join("CLAUDE.local.md"), "Noisy local draft\n").unwrap();
 
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(root, agent.clone());
     mgr.set_memory_policy_hook(Box::new({
         let root = root.to_path_buf();
         move || memory::MemoryPolicy {
-            user: AgentMemorySettings { auto_memory: AutoMemoryMode::ReadWrite, ..Default::default() },
+            user: AgentMemorySettings {
+                providers: BTreeMap::from([
+                    ("claude".into(), AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite }),
+                    ("codex".into(), AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite }),
+                ]),
+            },
             workspace: AgentMemorySettings::default(),
             workspace_trusted: true,
             workspace_roots: vec![root.clone()],
         }
     }));
 
-    // 1. Claude task with initial `ReadOnly` + muted `CLAUDE.local.md`, then updated while idle, forked, and deleted.
+    // 1. Native Claude task with initial `Off`, then updated while idle, then forked.
     let claude_task = mgr
         .create(NewAgentTask {
             project_root: None,
@@ -6744,12 +6748,10 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
-            memory_overrides: Some(AgentMemoryOverrides {
-                auto_memory: Some(AutoMemoryMode::ReadOnly),
-                entries: BTreeMap::from([("claudeWorkspace::CLAUDE.local.md".into(), AgentMemoryMode::Off)]),
-            }),
+            memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
         })
@@ -6760,51 +6762,64 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/new");
         let mem = payload.unwrap();
-        assert_eq!(mem["autoMemory"], "readOnly");
+        assert_eq!(mem["autoMemory"], "off");
         assert_eq!(mem["claudeAutoMemory"], false);
-        assert!(
-            mem["claudeMdExcludes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str().is_some_and(|s| s.ends_with("CLAUDE.local.md")))
-        );
     }
 
-    // Updating `set_memory_overrides` while idle recycles the session so the next turn reloads (`session/load`) with `Off`.
+    // Updating `set_memory_overrides` while idle recycles the session so the next turn reloads (`session/load`) with `ReadWrite`.
     let updated = mgr
-        .set_memory_overrides(
-            &claude_task.id,
-            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
-        )
+        .set_memory_overrides(&claude_task.id, AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadWrite) })
         .unwrap();
-    assert_eq!(updated.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::Off));
+    assert_eq!(updated.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::ReadWrite));
     mgr.prompt(&claude_task.id, text("again"), false).await.unwrap();
     wait_for(&mgr, &claude_task.id, AgentStatus::Ready).await;
     {
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/load");
-        assert_eq!(payload.unwrap()["autoMemory"], "off");
+        let mem = payload.unwrap();
+        assert_eq!(mem["autoMemory"], "readWrite");
+        assert_eq!(mem["claudeAutoMemory"], true);
     }
 
     // Forking carries `memory_overrides` onto the forked task and sends `_meta.openidea.memory` on `session/fork`.
     let forked = mgr.fork(&claude_task.id, None).await.unwrap();
-    assert_eq!(forked.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::Off));
+    assert_eq!(forked.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::ReadWrite));
     {
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/fork");
-        assert_eq!(payload.unwrap()["autoMemory"], "off");
+        assert_eq!(payload.unwrap()["autoMemory"], "readWrite");
     }
-    mgr.delete(&claude_task.id, false).await.unwrap();
-    assert!(!memory::farm_dir(&mgr.shared.paths.store_dir, &claude_task.id).exists());
 
-    // 2. Codex, Copilot, Cursor (ACP), and Hermes (ACP) each receive their normalized `_meta.openidea.memory`.
-    for (provider, expected_field) in [
-        ("codex", Some("codexUseMemories")),
-        ("copilot", Some("copilotEnableMemory")),
-        ("cursor", None),
-        ("hermes", None),
-    ] {
+    // 2. Native Codex delivers `codexUseMemories` / `codexGenerateMemories`.
+    let codex_task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("again"),
+            provider: "codex".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            worktree_path: None,
+            mcp_overrides: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
+            memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
+            idle: false,
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &codex_task.id, AgentStatus::Ready).await;
+    {
+        let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
+        assert_eq!(method, "session/new");
+        let mem = payload.unwrap();
+        assert_eq!(mem["autoMemory"], "readOnly");
+        assert_eq!(mem["codexUseMemories"], true);
+        assert_eq!(mem["codexGenerateMemories"], false);
+    }
+
+    // 3. ACP and non-native providers (copilot, cursor, hermes, claude-acp) receive NO `_meta.openidea.memory`.
+    for provider in ["copilot", "cursor", "hermes", "claude-acp"] {
         let t = mgr
             .create(NewAgentTask {
                 project_root: None,
@@ -6813,12 +6828,10 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
                 config: Vec::new(),
                 isolation: Isolation::Local,
                 base: None,
+                worktree_path: None,
                 mcp_overrides: BTreeMap::new(),
                 skill_overrides: BTreeMap::new(),
-                memory_overrides: Some(AgentMemoryOverrides {
-                    auto_memory: Some(AutoMemoryMode::ReadOnly),
-                    entries: BTreeMap::new(),
-                }),
+                memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
             })
@@ -6827,11 +6840,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
         wait_for(&mgr, &t.id, AgentStatus::Ready).await;
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/new", "provider {provider}");
-        let mem = payload.expect("memory delivery present");
-        assert_eq!(mem["autoMemory"], "readOnly", "provider {provider}");
-        if let Some(field) = expected_field {
-            assert!(mem.get(field).is_some(), "provider {provider} missing {field}: {mem}");
-        }
+        assert!(payload.is_none(), "provider {provider} should not receive memory delivery: {payload:?}");
     }
 
     mgr.shutdown();
@@ -6866,6 +6875,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::from([
@@ -7015,6 +7025,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             config: vec![AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() }],
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -7043,6 +7054,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             config: vec![],
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -7745,12 +7757,8 @@ async fn metadata_edits_do_not_bump_updated_ms() {
         mgr.set_skill_overrides(&task.id, BTreeMap::from([("triage".into(), AgentSkillMode::Off)])).unwrap();
     assert_eq!(after_skill.updated_ms, fixed_ms);
 
-    let after_memory = mgr
-        .set_memory_overrides(
-            &task.id,
-            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
-        )
-        .unwrap();
+    let after_memory =
+        mgr.set_memory_overrides(&task.id, AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }).unwrap();
     assert_eq!(after_memory.updated_ms, fixed_ms);
 }
 
@@ -7771,4 +7779,163 @@ async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
     // The single-threaded runtime has not started the spawned turn yet.
     assert_eq!(mgr.task_snapshot(&task.id).unwrap().status, AgentStatus::Starting);
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_worktree_delete_preserves_checkout_across_subdirs() {
+    let repo = Checkout::new(Eol::Lf);
+    std::fs::create_dir_all(repo.dir.join("packages").join("app")).unwrap();
+    repo.write("packages/app/a.txt", "hello\n");
+    repo.commit("init");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let root_task = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Reuse the same worktree for a task rooted in a subdirectory of the repository.
+    let sub_task = mgr
+        .create(NewAgentTask {
+            project_root: Some(IpcPath(repo.dir.join("packages").join("app"))),
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            worktree_path: Some(root_task.cwd.clone()),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_ne!(root_task.cwd.0, sub_task.cwd.0);
+    assert!(sub_task.cwd.0.starts_with(&root_task.cwd.0));
+
+    // Deleting the root task with `remove_worktree = true` MUST keep the shared worktree intact.
+    mgr.delete(&root_task.id, true).await.unwrap();
+    assert!(sub_task.cwd.0.exists(), "shared worktree was deleted while subdir sibling still exists");
+
+    // Deleting the final surviving task removes the worktree.
+    mgr.delete(&sub_task.id, true).await.unwrap();
+    assert!(!root_task.cwd.0.exists(), "worktree should be removed once no tasks share it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checkout_branch_guards_archived_untrusted_busy_siblings_and_updates_base_commit() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    // Create a diverged branch with its own commit.
+    repo.git(&["checkout", "-q", "-b", "feat/diverged"]);
+    repo.write("diverged.txt", "from diverged\n");
+    repo.commit("diverged commit");
+    let diverged_head = worktree::head_of(&repo.dir).unwrap().1;
+    repo.git(&["checkout", "-q", "main"]);
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let wt_a = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let wt_b = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            worktree_path: Some(wt_a.cwd.clone()),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let original_base_commit = wt_a.base_commit.clone();
+
+    // 1. Busy sibling blocks checkout on the shared worktree.
+    mgr.task(&wt_b.id).unwrap().state.lock().busy = true;
+    let err = mgr.checkout_branch(&wt_a.id, "feat/diverged", false).await.unwrap_err();
+    assert!(err.to_string().contains("running"), "unexpected error: {err}");
+    mgr.task(&wt_b.id).unwrap().state.lock().busy = false;
+
+    // 2. Creating a new branch (`create == true`) updates `branch` on both siblings while preserving `base_commit`.
+    let out = mgr.checkout_branch(&wt_a.id, "feat/new-from-wt", true).await.unwrap();
+    assert_eq!(out, ide_vcs::CheckoutOutcome::Done);
+    let snap_a = mgr.task_snapshot(&wt_a.id).unwrap();
+    let snap_b = mgr.task_snapshot(&wt_b.id).unwrap();
+    assert_eq!(snap_a.branch.as_deref(), Some("feat/new-from-wt"));
+    assert_eq!(snap_b.branch.as_deref(), Some("feat/new-from-wt"));
+    assert_eq!(snap_a.base_commit, original_base_commit);
+    assert_eq!(snap_b.base_commit, original_base_commit);
+
+    // 3. Switching to an existing diverged branch (`create == false`) updates `branch`, `base`,
+    //    and `base_commit` on both siblings so unrelated commits don't pollute Changes.
+    let out = mgr.checkout_branch(&wt_a.id, "feat/diverged", false).await.unwrap();
+    assert_eq!(out, ide_vcs::CheckoutOutcome::Done);
+    let snap_a = mgr.task_snapshot(&wt_a.id).unwrap();
+    let snap_b = mgr.task_snapshot(&wt_b.id).unwrap();
+    assert_eq!(snap_a.branch.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_b.branch.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_a.base.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_a.base_commit.as_deref(), Some(diverged_head.as_str()));
+    assert_eq!(snap_b.base_commit.as_deref(), Some(diverged_head.as_str()));
+    let grouped = mgr.grouped_changes(&wt_a.id).await.unwrap();
+    assert!(grouped.commits.is_empty(), "unrelated commits on switched branch leaked into Changes");
+    assert!(grouped.uncommitted.is_empty());
+
+    // 4. Archived task rejects branch checkout.
+    mgr.archive(&wt_a.id).unwrap();
+    let err = mgr.checkout_branch(&wt_a.id, "feat/new-from-wt", false).await.unwrap_err();
+    assert!(err.to_string().contains("archived"), "unexpected error: {err}");
+
+    // 5. Untrusted local repo rejects `checkout_branch`.
+    let local_task = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    mgr.set_repo_trust_hook(Arc::new(|_| false));
+    let err = mgr.checkout_branch(&local_task.id, "feat/diverged", false).await.unwrap_err();
+    assert!(err.to_string().contains("not trusted"), "unexpected error: {err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_clears_prompt_suggestions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    {
+        let handle = mgr.task(&task.id).unwrap();
+        *handle.state.lock().task.prompt_suggestions = vec!["Follow up".into()];
+    }
+    assert_eq!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.as_slice(), ["Follow up"]);
+
+    mgr.rollback(&task.id, 0, false).await.unwrap();
+    assert!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.is_empty());
 }

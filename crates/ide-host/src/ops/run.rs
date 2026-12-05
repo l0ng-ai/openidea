@@ -451,7 +451,7 @@ async fn start_inner(
                     python_paths: Vec::new(),
                     ruby_reporter: None,
                     plots: None,
-                    capture_junit_reports: false,
+                    junit_report_snapshot: None,
                     conda_prefix: None,
                     direct_stop: None,
                     plugin_authorized: true,
@@ -484,7 +484,7 @@ async fn start_inner(
                 // A folder on this machine: not in the container or distribution.
                 ruby_reporter: None,
                 plots: None,
-                capture_junit_reports: false,
+                junit_report_snapshot: None,
                 conda_prefix: None,
                 direct_stop: None,
                 plugin_authorized,
@@ -507,6 +507,17 @@ async fn start_inner(
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
+    // A CMake profile's Visual Studio toolchain: vcvarsall can take seconds the first time.
+    if config.extras.params.contains_key("cmakeToolchain") {
+        let mut applied = config.clone();
+        let tool_settings = settings.clone();
+        config = host
+            .blocking(move || {
+                super::build::apply_cmake_toolchain(&mut applied, &tool_settings)?;
+                Ok(applied)
+            })
+            .await?;
+    }
     let root = &root;
     // Configurations made in the UI name bare tools (`godot`) that may live outside PATH.
     // Maven re-applies too: a config listed before a settings change (daemon toggle,
@@ -628,13 +639,39 @@ async fn start_inner(
         );
         conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
     }
+    let junit_report_snapshot = if config.is_test && config.extras.test_runner.as_deref() == Some("jvm") {
+        let tool = match config.kind.as_str() {
+            "maven" => Some(ide_build::BuildTool::Maven),
+            "gradle" => Some(ide_build::BuildTool::Gradle),
+            _ => None,
+        };
+        let project = project.clone();
+        let dir = run_dir.clone();
+        Some(
+            host.blocking(move || {
+                let modules = if let Some(tool) = tool {
+                    let scope = super::build::workspace::scope_for(&project, &dir)?;
+                    super::build::junit_report_modules(&scope, &dir, tool)
+                } else {
+                    Vec::new()
+                };
+                Ok(Arc::new(ide_run::junit::ReportSnapshot::capture(&dir, &modules)))
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
     let encoding = settings.console.encoding;
     let options = StartOptions {
         encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
         python_paths,
         ruby_reporter: ruby_reporter_dir(host, &config),
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
-        capture_junit_reports: config.is_test && config.extras.test_runner.as_deref() == Some("jvm"),
+        junit_report_snapshot,
         conda_prefix,
         direct_stop,
         plugin_authorized,
@@ -947,6 +984,57 @@ pub use commands::*;
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_reactor_run_completes_and_returns_module_reports() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><artifactId>root</artifactId><modules><module>child</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(root.join("child/pom.xml"), "<project><artifactId>child</artifactId></project>").unwrap();
+        let host = Host::new(crate::HostConfig::for_test(temp.path()));
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let config = RunConfig {
+            id: "maven:report-test".into(),
+            name: "Test reactor".into(),
+            kind: "maven".into(),
+            command: "/bin/sh".into(),
+            args: vec![
+                "-ec".into(),
+                r#"sleep 0.1
+                mkdir -p child/target/surefire-reports
+                printf '%s' '<testcase classname="ChildTest" name="first"/>' > child/target/surefire-reports/TEST-ChildTest.xml"#.into(),
+            ],
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: true,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: ide_run::RunExtras { test_runner: Some("jvm".into()), ..Default::default() },
+        };
+        let info = run_start(&host, "main", config, Channel::new(|_| {}), None).await.unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(code) = host.processes.exit_code(info.id).unwrap() {
+                    break code;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, Some(0));
+        let reports = host.processes.test_reports(info.id, &root, std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(reports.into_iter().map(|r| r.name).collect::<Vec<_>>(), ["first"]);
+        host.close_project("main");
+    }
 
     #[cfg(unix)]
     #[test]

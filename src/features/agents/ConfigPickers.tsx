@@ -433,9 +433,15 @@ function ConfigPicker({
       />
     );
   }
+  const planActive =
+    !framed &&
+    !!value &&
+    ((option.category === "collaboration_mode" && value.toLowerCase().includes("plan")) ||
+      (option.category === "mode" && modeIcon(value) === "todo"));
   return (
     <Select
       variant={framed ? "framed" : "ghost"}
+      className={clsx(planActive && styles.chipActive)}
       aria-label={option.name}
       value={value}
       placeholder={tx(option.name)}
@@ -448,7 +454,11 @@ function ConfigPicker({
               : "lock"
             : option.category === "mode"
               ? modeIcon(opt.value)
-              : undefined,
+              : option.category === "collaboration_mode"
+                ? opt.value.toLowerCase().includes("plan")
+                  ? "todo"
+                  : undefined
+                : undefined,
       }))}
       alignDetails
       searchable={option.category === "model"}
@@ -525,11 +535,13 @@ function ModelPicker({
     setOpen(which);
   };
 
+  const hasSettingsChip = !unavailable && !modelRefresh?.loadingSettings && !!summary;
+
   return (
     <span ref={anchor} className={styles.modelControl}>
       <button
         type="button"
-        className={styles.chip}
+        className={clsx(styles.chip, styles.modelPrimary, hasSettingsChip && styles.modelPrimarySplit)}
         aria-label={tx(model.name)}
         aria-haspopup="dialog"
         aria-expanded={open === "models"}
@@ -537,29 +549,33 @@ function ModelPicker({
         onClick={() => toggle("models")}
       >
         <span className={styles.chipValue}>{modelName}</span>
-        <Icon name="chevron-down" size={12} className={styles.chipChevron} />
+        {!hasSettingsChip && <Icon name="chevron-down" size={12} className={styles.chipChevron} />}
       </button>
       {!unavailable && modelRefresh?.loadingSettings ? (
         <LoadingSettingsChip />
       ) : (
-        summary &&
-        !unavailable && (
-          <button
-            type="button"
-            className={styles.chip}
-            aria-label={tx`Model settings: ${summary}`}
-            title={
-              fullSummary && fullSummary !== summary
-                ? `${tx`Configure ${modelName}…`} (${fullSummary})`
-                : tx`Configure ${modelName}…`
-            }
-            aria-haspopup="dialog"
-            aria-expanded={open === "settings"}
-            onClick={() => toggle("settings")}
-          >
-            <span className={styles.chipValue}>{summary}</span>
-            <Icon name="chevron-down" size={12} className={styles.chipChevron} />
-          </button>
+        hasSettingsChip && (
+          <>
+            <span className={styles.modelDot} aria-hidden="true">
+              ·
+            </span>
+            <button
+              type="button"
+              className={clsx(styles.chip, styles.modelSettingsChip)}
+              aria-label={tx`Model settings: ${summary}`}
+              title={
+                fullSummary && fullSummary !== summary
+                  ? `${tx`Configure ${modelName}…`} (${fullSummary})`
+                  : tx`Configure ${modelName}…`
+              }
+              aria-haspopup="dialog"
+              aria-expanded={open === "settings"}
+              onClick={() => toggle("settings")}
+            >
+              <span className={styles.chipValue}>{summary}</span>
+              <Icon name="chevron-down" size={12} className={styles.chipChevron} />
+            </button>
+          </>
         )
       )}
       <Popup
@@ -757,6 +773,7 @@ function ModePicker({
   const switchLabel = toggle.verbatimLabel ? toggle.label : tx(toggle.label);
   const current = selected(mode, modeValue);
   const on = allowAllValue === toggle.on;
+  const isPlan = !on && !!current?.value && modeIcon(current.value) === "todo";
   const approvalText =
     allowAll.category === "approval"
       ? (selected(allowAll, allowAllValue)?.name ?? (on ? tx("On") : tx("Off")))
@@ -769,7 +786,7 @@ function ModePicker({
       <button
         ref={anchor}
         type="button"
-        className={styles.chip}
+        className={clsx(styles.chip, isPlan && styles.chipActive)}
         aria-label={tx(mode.name)}
         aria-haspopup="dialog"
         aria-expanded={open}

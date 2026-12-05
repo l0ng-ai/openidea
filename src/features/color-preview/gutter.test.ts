@@ -46,7 +46,7 @@ async function openCssPicker() {
     }),
     parent: document.body,
   });
-  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span")!;
+  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
   await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
   return view;
 }
@@ -121,7 +121,7 @@ it("samples a screen color and offers it again as a recent color", async () => {
     parent: document.body,
   });
   const open = async () => {
-    const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span")!;
+    const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
     await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
   };
   await open();
@@ -223,7 +223,7 @@ it("updates a CSS literal from alpha and hex fields and ignores invalid input", 
     }),
     parent: document.body,
   });
-  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span")!;
+  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
   await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
 
   const field = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;

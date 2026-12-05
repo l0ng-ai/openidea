@@ -96,6 +96,7 @@ async function runToEnd(
   const session = await startRun(config, undefined, undefined, {
     chain,
     show,
+    noDevice: true,
     onExit: (code, stopped) => done(code === 0 && !stopped),
   });
   if (!session || session.status === "failed") return false;

@@ -124,8 +124,7 @@ beforeEach(() => {
     data: {
       entries: [],
       providers: [],
-      autoMemory: "inherit",
-      autoMemoryOrigin: "none",
+      workspaceTrusted: true,
     },
   });
   clipboardImage.mockReset().mockResolvedValue({
@@ -174,11 +173,17 @@ describe("New Task composer commands", () => {
       within(list)
         .getAllByRole("option")
         .map((o) => o.textContent),
-    ).toEqual(["/compact", "/triage", "/review"]);
-    expect(list.textContent).toBe("Commands/compactSkills/triage/review");
+    ).toEqual([
+      "/compact",
+      "/mcpConfigure MCP servers for this session",
+      "/skillsConfigure skills for this session",
+      "/memoryConfigure memory and instructions for this session",
+      "/triage",
+      "/review",
+    ]);
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/compact");
     fireEvent.keyDown(box, { key: "ArrowDown" });
-    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/triage");
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/mcp");
     fireEvent.keyDown(box, { key: "ArrowUp" });
     fireEvent.keyDown(box, { key: "ArrowUp" });
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/review");

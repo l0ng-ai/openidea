@@ -19,7 +19,7 @@ import { jdwpLaunch } from "./javaDebug";
 import { DELEGATED_DEBUG } from "./gradleRun";
 import { firstTopLevelType, jvmMainCandidates, scanJvmTargets } from "./jvmTargets";
 import { adoptTemporary, applyTestReports, MAX_TEMPORARY, saveTemporary, testReportEvents, useRun } from "./store";
-import { TestResults } from "./testing";
+import { jvmParser, TestResults } from "./testing";
 import { detectRunTargets, targetConfig } from "./targets";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
@@ -658,6 +658,97 @@ describe("what JUnit XML reports say a test printed", () => {
     ...over,
   });
   const output = (r: TestResults, name: string) => r.get(["a.B", name].join("\u0000"))?.output;
+
+  it("reconciles Gradle display names with their original method identities", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    r.apply(
+      parser.feed(
+        "##teamcity[testFinished name='setsTimeZone()' className='a.B' reportName='sets the time zone' duration='3']",
+      ),
+    );
+    r.apply(
+      parser.feed("##teamcity[testFailed name='bad()' className='a.B' reportName='custom failure' message='boom']"),
+    );
+    r.apply(
+      parser.feed("##teamcity[testFinished name='bad()' className='a.B' reportName='custom failure' duration='4']"),
+    );
+    applyTestReports(r, [
+      report({ name: "sets the time zone", stdout: "printed" }),
+      report({ name: "custom failure", status: "failed", stdout: "before failure" }),
+      report({ name: "xmlOnly" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 3, passed: 2, failed: 1 });
+    expect(output(r, "setsTimeZone")).toEqual(["printed"]);
+    expect(output(r, "bad")).toEqual(["before failure", "boom"]);
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["setsTimeZone", "bad", "xmlOnly"]);
+  });
+
+  it("uses the XML-normalized name without losing the source method path", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    r.apply(parser.feed("##teamcity[testFinished name='ok()' className='a.B' reportName='ok()' duration='1']"));
+    r.apply(parser.feed("##teamcity[testIgnored name='later()' className='a.B' reportName='later (not yet)']"));
+    r.apply(
+      parser.feed("##teamcity[testFinished name='later()' className='a.B' reportName='later (not yet)' duration='0']"),
+    );
+    applyTestReports(r, [report({ name: "ok" }), report({ name: "later", status: "skipped" })]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 1, skipped: 1 });
+    expect(r.roots[0]?.children.map((n) => n.path)).toEqual([
+      ["a.B", "ok"],
+      ["a.B", "later"],
+    ]);
+  });
+
+  it("does not add display-name rows beside parameterized Gradle invocations", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    for (const name of ["first case", "second case"]) {
+      r.apply(
+        parser.feed(
+          `##teamcity[testFinished name='check(String)' className='a.B' invocation='${name}' reportName='${name}' duration='1']`,
+        ),
+      );
+    }
+    applyTestReports(r, [report({ name: "first case" }), report({ name: "second case" })]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 2 });
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["check"]);
+    expect(r.roots[0]?.children[0]?.children.map((n) => n.name)).toEqual(["first case", "second case"]);
+  });
+
+  it("prefers the Gradle report identity when a display name is another method's name", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    r.apply(parser.feed("##teamcity[testFinished name='first()' className='a.B' reportName='second' duration='1']"));
+    r.apply(
+      parser.feed("##teamcity[testFinished name='second()' className='a.B' reportName='second title' duration='1']"),
+    );
+    applyTestReports(r, [
+      report({ name: "second", stdout: "first output" }),
+      report({ name: "second title", stdout: "second output" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 2 });
+    expect(output(r, "first")).toEqual(["first output"]);
+    expect(output(r, "second")).toEqual(["second output"]);
+  });
+
+  it("does not attach an ambiguous XML display name to the wrong Gradle method", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    for (const method of ["first", "second"]) {
+      r.apply(
+        parser.feed(`##teamcity[testFinished name='${method}()' className='a.B' reportName='same title' duration='1']`),
+      );
+    }
+    applyTestReports(r, [
+      report({ name: "same title", stdout: "first output" }),
+      report({ name: "same title", stdout: "second output" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 2 });
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["first", "second"]);
+    expect(output(r, "first")).toEqual([]);
+    expect(output(r, "second")).toEqual([]);
+  });
 
   it("is shown for passed tests, and before a failure", () => {
     const r = new TestResults();

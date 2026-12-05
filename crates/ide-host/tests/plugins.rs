@@ -428,6 +428,7 @@ impl Fixture {
             editor: None,
             selected_paths: Vec::new(),
             global_settings: false,
+            git_action: None,
         }
     }
 
@@ -2839,6 +2840,25 @@ fn official_string_tools() {
     f.run_in(&editor, "openidea.string-tools", "upper-case").unwrap();
     assert_eq!(f.workspace.text("src/notes.txt"), "ONE two three\nfour FIVE\n");
     assert_eq!(f.workspace.document(&editor.path).unwrap().0, before + 1, "both selections in one change");
+}
+
+/// Android Devices: a device provider without code, offered once
+/// `process:sh` is granted, for Gradle install and connected test tasks.
+#[cfg(unix)]
+#[test]
+fn official_android_devices() {
+    let f = fixture(Limits::default());
+    let info = f.install(&official("android-devices"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let providers = f.host.device_providers();
+    assert_eq!(providers.len(), 1, "{providers:?}");
+    let android = &providers[0];
+    assert_eq!((android.plugin_id.as_str(), android.id.as_str()), ("openidea.android-devices", "android"));
+    assert_eq!(android.env.get("ANDROID_SERIAL").map(String::as_str), Some("${device.id}"));
+    let applies = regex_lite::Regex::new(&android.applies_to).unwrap();
+    assert!(applies.is_match("./gradlew :app:installDebug"));
+    assert!(applies.is_match("./gradlew connectedDebugAndroidTest"));
+    assert!(!applies.is_match("./gradlew build"));
 }
 
 /// Key Promoter: action events are batched; an idle plugin is
@@ -8533,4 +8553,84 @@ web = "clone/index.html"
     .unwrap();
     let err = f.host.install_from_dir(&old, &Consent::all()).unwrap_err();
     assert!(err.message.contains("new in plugin API 1.21"), "{}", err.message);
+}
+
+#[test]
+fn custom_editor_toolbar_installs_and_validates_manifest() {
+    let f = fixture(Limits::default());
+    let sample = repo().join("crates/ide-plugin/tests/fixtures/custom-editor-toolbar");
+    let info = f.install(&sample);
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let menus: Vec<_> =
+        f.host.ui_items("menus").into_iter().filter(|i| i.plugin_id == "custom-editor-toolbar").collect();
+    let keys: Vec<_> = menus.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "customEditor.toolbar/statement/run",
+            "customEditor.toolbar/statement/submit",
+            "customEditor.toolbar/statement/inspect",
+        ]
+    );
+    assert_eq!(menus[0].decl["view"], "statement");
+    assert_eq!(menus[2].decl["when"], "editorLang == python");
+    assert!(
+        f.host
+            .assets("custom-editor-toolbar", "commandIcon/run")
+            .unwrap()
+            .iter()
+            .any(|(id, svg)| id == "commandIcon/run" && svg.contains("<svg"))
+    );
+
+    // Running a toolbar command receives the active editor context.
+    std::fs::write(f.project.join("two_sum.problem.py"), "def solve():\n    return 42\n").unwrap();
+    let editor = f.workspace.open("two_sum.problem.py", &[(0, 0, 0, 0)]);
+    let out = f.run_in(&editor, "custom-editor-toolbar", "run").unwrap();
+    assert_eq!(out.as_deref(), Some(format!("run:{}:2", to_ipc(&f.project.join("two_sum.problem.py"))).as_str()));
+
+    // Install-time validation rejects tab layout, missing/unknown view, unknown command, and older engines.
+    let invalid = |name: &str, api: &str, layout: &str, menu_block: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(pkg.join("web")).unwrap();
+        std::fs::write(pkg.join("web/index.html"), "<!doctype html><p>ok</p>").unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"toolbar-{name}\"\nname = \"Toolbar\"\nversion = \"1.0.0\"\nengines.openidea = \"{api}\"\n\
+                 [[contributes.commands]]\nid = \"run\"\ntitle = \"Run\"\n\
+                 [[contributes.customEditors]]\nid = \"statement\"\ntitle = \"Statement\"\npatterns = [\"*.p\"]\nlayout = \"{layout}\"\nweb = \"web/index.html\"\n\
+                 [[contributes.menus]]\n{menu_block}\n"
+            ),
+        )
+        .unwrap();
+        f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err().message
+    };
+
+    assert!(
+        invalid("old", "^1.20", "split", "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"run\"")
+            .contains("1.21")
+    );
+    assert!(
+        invalid("tab", "^1.21", "tab", "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"run\"")
+            .contains("layout = \"tab\"")
+    );
+    assert!(
+        invalid("no-view", "^1.21", "split", "menu = \"customEditor.toolbar\"\ncommand = \"run\"")
+            .contains("needs `view`")
+    );
+    assert!(
+        invalid("bad-view", "^1.21", "split", "menu = \"customEditor.toolbar\"\nview = \"nope\"\ncommand = \"run\"")
+            .contains("[[contributes.customEditors]]")
+    );
+    assert!(
+        invalid(
+            "bad-cmd",
+            "^1.21",
+            "split",
+            "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"nope\""
+        )
+        .contains("[[contributes.commands]]")
+    );
 }

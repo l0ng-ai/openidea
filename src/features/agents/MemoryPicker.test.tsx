@@ -33,19 +33,18 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 const CATALOG: AgentMemoryCatalog = {
-  autoMemory: "inherit",
-  autoMemoryOrigin: "none",
+  workspaceTrusted: true,
   providers: [
     {
       provider: "claude",
       label: "Claude Code",
       mode: "readWrite",
       origin: "none",
+      supportedModes: ["inherit", "readWrite", "off"],
+      nativeConfigOnly: false,
       noteCount: 1,
       rolloutCount: 0,
       approxTokens: 100,
-      supportsAutoControl: true,
-      supportsFileExclusion: true,
       supportsReset: true,
     },
     {
@@ -53,142 +52,111 @@ const CATALOG: AgentMemoryCatalog = {
       label: "Codex",
       mode: "inherit",
       origin: "none",
+      supportedModes: ["inherit", "readWrite", "readOnly", "off"],
+      nativeConfigOnly: false,
       noteCount: 1,
       rolloutCount: 2,
       approxTokens: 150,
-      supportsAutoControl: true,
-      supportsFileExclusion: false,
       supportsReset: true,
     },
     {
-      provider: "copilot",
-      label: "GitHub Copilot",
-      mode: "inherit",
-      origin: "none",
-      noteCount: 0,
+      provider: "hermes",
+      label: "Hermes Agent",
+      mode: "readWrite",
+      origin: "native",
+      supportedModes: ["readWrite", "off"],
+      nativeConfigOnly: true,
+      noteCount: 1,
       rolloutCount: 0,
-      approxTokens: 0,
-      supportsAutoControl: true,
-      supportsFileExclusion: false,
-      supportsReset: false,
-    },
-    {
-      provider: "acp",
-      label: "Cursor / Gemini / ACP",
-      mode: "inherit",
-      origin: "none",
-      noteCount: 0,
-      rolloutCount: 0,
-      approxTokens: 0,
-      supportsAutoControl: false,
-      supportsFileExclusion: false,
-      supportsReset: false,
+      approxTokens: 60,
+      supportsReset: true,
     },
   ],
   entries: [
     {
-      entry: {
-        id: "workspace::AGENTS.md",
-        title: "AGENTS.md",
-        description: "Shared repo rules",
-        kind: "instruction",
-        source: "workspace",
-        path: "/repo/AGENTS.md",
-        approxTokens: 400,
-        lineCount: 80,
-        byteLen: 1600,
-        writable: false,
-        valid: true,
-      },
-      mode: "auto",
-      origin: "none",
+      id: "workspace::AGENTS.md",
+      title: "AGENTS.md",
+      description: "Shared repo rules",
+      kind: "instruction",
+      source: "workspace",
+      path: "/repo/AGENTS.md",
+      approxTokens: 400,
+      lineCount: 80,
+      byteLen: 1600,
+      writable: false,
+      valid: true,
     },
     {
-      entry: {
-        id: "claudeWorkspace::CLAUDE.local.md",
-        title: "CLAUDE.local.md",
-        description: "Local Claude notes",
-        kind: "instruction",
-        source: "claudeWorkspace",
-        path: "/repo/CLAUDE.local.md",
-        approxTokens: 120,
-        lineCount: 25,
-        byteLen: 480,
-        writable: false,
-        valid: true,
-      },
-      mode: "auto",
-      origin: "none",
+      id: "claudeWorkspace::CLAUDE.local.md",
+      title: "CLAUDE.local.md",
+      description: "Local Claude notes",
+      kind: "instruction",
+      source: "claudeWorkspace",
+      path: "/repo/CLAUDE.local.md",
+      approxTokens: 120,
+      lineCount: 25,
+      byteLen: 480,
+      writable: false,
+      valid: true,
     },
     {
-      entry: {
-        id: "claudeAuto::MEMORY.md",
-        title: "MEMORY.md",
-        description: "Claude auto index",
-        kind: "autoNote",
-        source: "claudeAuto",
-        path: "/home/.claude/projects/repo/memory/MEMORY.md",
-        approxTokens: 100,
-        lineCount: 20,
-        byteLen: 400,
-        writable: true,
-        valid: true,
-      },
-      mode: "auto",
-      origin: "none",
+      id: "claudeAuto::MEMORY.md",
+      title: "MEMORY.md",
+      description: "Claude auto index",
+      kind: "autoNote",
+      source: "claudeAuto",
+      path: "/home/.claude/projects/repo/memory/MEMORY.md",
+      approxTokens: 100,
+      lineCount: 20,
+      byteLen: 400,
+      writable: true,
+      valid: true,
     },
     {
-      entry: {
-        id: "cursorWorkspace::react.mdc",
-        title: "react.mdc",
-        description: "Cursor TSX rules",
-        kind: "rule",
-        source: "cursorWorkspace",
-        path: "/repo/.cursor/rules/react.mdc",
-        paths: ["src/**/*.tsx"],
-        approxTokens: 90,
-        lineCount: 18,
-        byteLen: 360,
-        writable: false,
-        valid: true,
-      },
-      mode: "auto",
-      origin: "none",
-    },
-    {
-      entry: {
-        id: "workspace::untrusted.md",
-        title: "untrusted.md",
-        description: "Locked by workspace trust",
-        kind: "instruction",
-        source: "workspace",
-        path: "/repo/untrusted.md",
-        approxTokens: 50,
-        lineCount: 10,
-        byteLen: 200,
-        writable: true,
-        valid: true,
-      },
-      mode: "off",
-      origin: "trust",
+      id: "cursorWorkspace::react.mdc",
+      title: "react.mdc",
+      description: "Cursor TSX rules",
+      kind: "rule",
+      source: "cursorWorkspace",
+      path: "/repo/.cursor/rules/react.mdc",
+      paths: ["src/**/*.tsx"],
+      approxTokens: 90,
+      lineCount: 18,
+      byteLen: 360,
+      writable: false,
+      valid: true,
     },
   ],
 };
 
-function Harness({ provider }: { provider: string }) {
-  const [overrides, setOverrides] = useState<AgentMemoryOverrides>({ autoMemory: null, entries: {} });
+function Harness({
+  provider,
+  catalog = CATALOG,
+  onOpenFile,
+}: {
+  provider: string;
+  catalog?: AgentMemoryCatalog;
+  onOpenFile?: (path: string) => void;
+}) {
+  const [overrides, setOverrides] = useState<AgentMemoryOverrides>({ autoMemory: null });
   return (
-    <MemoryPicker provider={provider} overrides={overrides} onChange={setOverrides} testData={{ catalog: CATALOG }} />
+    <MemoryPicker
+      provider={provider}
+      overrides={overrides}
+      onChange={setOverrides}
+      onOpenFile={onOpenFile}
+      testData={{ catalog }}
+    />
   );
 }
 
 describe("MemoryPicker", () => {
-  it("filters relevant entries for Claude, overrides Auto Memory and individual files, and resets", async () => {
-    render(<Harness provider="claude" />);
+  it("lists natively loaded files read-only (with Open) and lets native Claude override Auto Memory", async () => {
+    const opened: string[] = [];
+    render(<Harness provider="claude" onOpenFile={(p) => opened.push(p)} />);
 
     const trigger = screen.getByRole("button", { name: "Memory" });
-    // Claude sees workspace (2: AGENTS.md active, untrusted.md off), claudeWorkspace (1), claudeAuto (1) -> 3/4 active
-    expect(trigger).toHaveTextContent("Memory3/4");
+    expect(trigger).toHaveTextContent("Memory3");
 
     fireEvent.click(trigger);
     expect(await screen.findByText("Session Memory")).toBeInTheDocument();
@@ -196,25 +164,28 @@ describe("MemoryPicker", () => {
     expect(screen.getByText("CLAUDE.local.md")).toBeInTheDocument();
     expect(screen.getByText("MEMORY.md")).toBeInTheDocument();
     expect(screen.queryByText("react.mdc")).not.toBeInTheDocument();
-    expect(screen.getByText("Untrusted workspace")).toBeInTheDocument();
+    // No fake per-file switches
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
 
-    // Override Auto Memory to Read Only
+    // Override Auto Memory to Off (Claude exposes Default / On / Off, not Read Only)
     const autoSelect = screen.getByRole("button", { name: "Session auto-memory mode" });
     fireEvent.click(autoSelect);
-    fireEvent.click(within(screen.getByRole("listbox", { name: "Session auto-memory mode" })).getByText("Read Only"));
+    const listbox = screen.getByRole("listbox", { name: "Session auto-memory mode" });
+    expect(within(listbox).queryByText("Read Only")).not.toBeInTheDocument();
+    fireEvent.click(within(listbox).getByText("Off"));
+    expect(screen.getByText("Session")).toBeInTheDocument();
 
-    // Mute CLAUDE.local.md for this session
-    fireEvent.click(screen.getByRole("switch", { name: "Enable CLAUDE.local.md for this session" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Memory" })).toHaveTextContent("Memory2/4"));
-    expect(screen.getAllByText("Session")).toHaveLength(2);
-
-    // Reset clears both overrides
+    // Reset clears auto-memory override
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Memory" })).toHaveTextContent("Memory3/4"));
-    expect(screen.queryByText("Session")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Session")).not.toBeInTheDocument());
+
+    // Clicking Open opens the file directly
+    const openLinks = screen.getAllByRole("button", { name: "Open" });
+    fireEvent.click(openLinks[0]!);
+    expect(opened).toEqual(["/repo/AGENTS.md"]);
   });
 
-  it("shows Cursor rules and the ACP capability note when running an ACP provider without native auto-memory control", async () => {
+  it("shows Cursor rules without auto-memory dropdown and with an honest footer note", async () => {
     render(<Harness provider="cursor" />);
 
     fireEvent.click(screen.getByRole("button", { name: "Memory" }));
@@ -223,114 +194,95 @@ describe("MemoryPicker", () => {
     expect(screen.getByText("react.mdc")).toBeInTheDocument();
     expect(screen.queryByText("CLAUDE.local.md")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Session auto-memory mode" })).not.toBeInTheDocument();
-    expect(
-      screen.getByText("This agent manages its own memory. Set a file to Always in Settings to pass it to this agent."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Instruction files are loaded directly by this agent.")).toBeInTheDocument();
   });
 
-  it("resolves provider-specific entries across Codex, Copilot (including CLAUDE.md), Gemini, OpenCode, and Hermes profiles", () => {
+  it("marks workspace files as Untrusted workspace when the project is untrusted", async () => {
+    render(<Harness provider="claude" catalog={{ ...CATALOG, workspaceTrusted: false }} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(await screen.findAllByText("Untrusted workspace")).toHaveLength(2);
+  });
+
+  it("enables per-session auto-memory control only for native claude and codex (not ACP adapters, copilot, or hermes)", () => {
     const extended: AgentMemoryCatalog = {
       ...CATALOG,
-      providers: [
-        ...CATALOG.providers,
-        {
-          provider: "hermes",
-          label: "Hermes Agent",
-          mode: "readWrite",
-          origin: "none",
-          noteCount: 2,
-          rolloutCount: 0,
-          approxTokens: 80,
-          supportsAutoControl: true,
-          supportsFileExclusion: false,
-          supportsReset: true,
-        },
-      ],
       entries: [
         ...CATALOG.entries,
         {
-          entry: {
-            id: "codexAuto::memory_summary.md",
-            title: "memory_summary.md",
-            description: "Codex summary",
-            kind: "autoNote",
-            source: "codexAuto",
-            path: "/home/.codex/memories/memory_summary.md",
-            approxTokens: 150,
-            lineCount: 30,
-            byteLen: 600,
-            writable: true,
-            valid: true,
-          },
-          mode: "auto",
-          origin: "none",
+          id: "codexAuto::memory_summary.md",
+          title: "memory_summary.md",
+          description: "Codex summary",
+          kind: "autoNote",
+          source: "codexAuto",
+          path: "/home/.codex/memories/memory_summary.md",
+          approxTokens: 150,
+          lineCount: 30,
+          byteLen: 600,
+          writable: true,
+          valid: true,
         },
         {
-          entry: {
-            id: "geminiWorkspace::GEMINI.md",
-            title: "GEMINI.md",
-            description: "Gemini workspace rules",
-            kind: "instruction",
-            source: "geminiWorkspace",
-            path: "/repo/GEMINI.md",
-            approxTokens: 70,
-            lineCount: 15,
-            byteLen: 280,
-            writable: false,
-            valid: true,
-          },
-          mode: "auto",
-          origin: "none",
+          id: "geminiWorkspace::GEMINI.md",
+          title: "GEMINI.md",
+          description: "Gemini workspace rules",
+          kind: "instruction",
+          source: "geminiWorkspace",
+          path: "/repo/GEMINI.md",
+          approxTokens: 70,
+          lineCount: 15,
+          byteLen: 280,
+          writable: false,
+          valid: true,
         },
         {
-          entry: {
-            id: "hermesAuto::work/USER.md",
-            title: "work/USER.md",
-            description: "Hermes profile note",
-            kind: "autoNote",
-            source: "hermesAuto",
-            path: "/home/.hermes/profiles/work/memories/USER.md",
-            approxTokens: 60,
-            lineCount: 12,
-            byteLen: 240,
-            writable: true,
-            valid: true,
-          },
-          mode: "auto",
-          origin: "none",
+          id: "hermesAuto::work/USER.md",
+          title: "work/USER.md",
+          description: "Hermes profile note",
+          kind: "autoNote",
+          source: "hermesAuto",
+          path: "/home/.hermes/profiles/work/memories/USER.md",
+          approxTokens: 60,
+          lineCount: 12,
+          byteLen: 240,
+          writable: true,
+          valid: true,
         },
       ],
     };
 
-    // Copilot natively reads `claudeWorkspace` (`CLAUDE.local.md`) + `workspace` (`AGENTS.md`), not `codexAuto` or `geminiWorkspace`.
+    // Native Codex has per-session Read & Write / Read Only / Off control.
+    const codex = resolveSessionMemory(extended, "codex");
+    expect(codex.supportsSessionAutoControl).toBe(true);
+    expect(codex.supportedModes).toEqual(["inherit", "readWrite", "readOnly", "off"]);
+    expect(codex.groups.flatMap((g) => g.items.map((i) => i.id))).toContain("codexAuto::memory_summary.md");
+
+    // External ACP adapters (`codex-acp`, `claude-acp`) still see their native files, but have NO fake session control.
+    const codexAcp = resolveSessionMemory(extended, "codex-acp");
+    expect(codexAcp.supportsSessionAutoControl).toBe(false);
+    expect(codexAcp.groups.flatMap((g) => g.items.map((i) => i.id))).toContain("codexAuto::memory_summary.md");
+
+    const claudeAcp = resolveSessionMemory(extended, "claude-acp");
+    expect(claudeAcp.supportsSessionAutoControl).toBe(false);
+    expect(claudeAcp.groups.flatMap((g) => g.items.map((i) => i.id))).toContain("claudeWorkspace::CLAUDE.local.md");
+
+    // Copilot sees `CLAUDE.local.md` + `AGENTS.md`, without fake session auto-memory control.
     const copilot = resolveSessionMemory(extended, "copilot");
-    expect(copilot.supportsAutoControl).toBe(true);
+    expect(copilot.supportsSessionAutoControl).toBe(false);
     const copilotIds = copilot.groups.flatMap((g) => g.items.map((i) => i.id));
     expect(copilotIds).toContain("workspace::AGENTS.md");
     expect(copilotIds).toContain("claudeWorkspace::CLAUDE.local.md");
     expect(copilotIds).not.toContain("codexAuto::memory_summary.md");
 
-    // Codex sees `codexAuto` (`codex-acp` normalizes to `codex`).
-    const codex = resolveSessionMemory(extended, "codex-acp");
-    expect(codex.supportsAutoControl).toBe(true);
-    expect(codex.groups.flatMap((g) => g.items.map((i) => i.id))).toContain("codexAuto::memory_summary.md");
-
-    // Gemini sees `GEMINI.md` and lacks native auto-memory toggle (`supportsAutoControl: false`).
+    // Gemini sees `GEMINI.md` without session auto-memory control.
     const gemini = resolveSessionMemory(extended, "gemini");
-    expect(gemini.supportsAutoControl).toBe(false);
+    expect(gemini.supportsSessionAutoControl).toBe(false);
     expect(gemini.groups.flatMap((g) => g.items.map((i) => i.id))).toContain("geminiWorkspace::GEMINI.md");
 
-    // OpenCode (generic ACP) sees portable `workspace::AGENTS.md` only.
-    const opencode = resolveSessionMemory(extended, "opencode");
-    expect(opencode.supportsAutoControl).toBe(false);
-    expect(opencode.groups.flatMap((g) => g.items.map((i) => i.id))).toEqual([
-      "workspace::AGENTS.md",
-      "workspace::untrusted.md",
-    ]);
-
-    // Named Hermes profile (`hermes-work`) normalizes to `hermes` and sees `hermesAuto` with auto-memory control!
+    // Hermes (`hermes-work`) sees `hermesAuto`, marked nativeConfigOnly (no session override).
     const hermes = resolveSessionMemory(extended, "hermes-work");
-    expect(hermes.supportsAutoControl).toBe(true);
+    expect(hermes.supportsSessionAutoControl).toBe(false);
+    expect(hermes.nativeConfigOnly).toBe(true);
     expect(hermes.groups.flatMap((g) => g.items.map((i) => i.id))).toContain("hermesAuto::work/USER.md");
   });
 

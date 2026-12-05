@@ -312,20 +312,7 @@ impl Default for AgentSkillPolicy {
     }
 }
 
-/// How an agent instruction, rule, or memory entry may load (`[agents.memory.entries.<id>] mode = …`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentMemoryMode {
-    /// Load according to its native rules (always for instructions, matching files for path-scoped rules).
-    #[default]
-    Auto,
-    /// Force-load into every session regardless of path scoping.
-    Always,
-    /// Exclude from sessions where the harness supports it.
-    Off,
-}
-
-/// How an agent's automatic cross-session memory runs (`[agents.memory] autoMemory = …`).
+/// How an agent's automatic cross-session memory runs (`[agents.memory.providers.<id>]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AutoMemoryMode {
@@ -338,24 +325,6 @@ pub enum AutoMemoryMode {
     ReadOnly,
     /// Neither read nor record cross-session auto-memories.
     Off,
-}
-
-/// One memory or instruction entry's policy in Settings › Agents › Memory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AgentMemoryEntryPolicy {
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = AgentMemoryMode)]
-    pub mode: AgentMemoryMode,
-    /// Agent provider ids this entry applies to; empty means all agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
-}
-
-impl Default for AgentMemoryEntryPolicy {
-    fn default() -> Self {
-        Self { mode: AgentMemoryMode::Auto, agents: Vec::new() }
-    }
 }
 
 /// Per-provider auto-memory policy (`[agents.memory.providers.<id>]`).
@@ -371,18 +340,10 @@ pub struct AgentProviderMemoryPolicy {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentMemorySettings {
-    /// Default cross-session auto-memory policy across agents.
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = AutoMemoryMode)]
-    pub auto_memory: AutoMemoryMode,
-    /// Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`).
+    /// Per-provider cross-session auto-memory overrides (`[agents.memory.providers.<provider>]`).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentProviderMemoryPolicy>)]
     pub providers: BTreeMap<String, AgentProviderMemoryPolicy>,
-    /// Per-entry modes (`[agents.memory.entries.<id>]`).
-    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
-    #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
-    pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
 }
 
 /// One agent plugin bundle's policy in Settings › Agents › Plugins
@@ -865,19 +826,25 @@ pub enum ToolchainKind {
     /// mingw32-make and gdb from there.
     #[serde(rename = "mingw")]
     MinGw,
+    /// A Visual Studio installation: configure, build and run get the environment its
+    /// `vcvarsall.bat` sets up (Windows only).
+    #[serde(rename = "visualStudio")]
+    VisualStudio,
 }
 
 /// Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
-/// detected: from the MinGW directory, else from `PATH`.
+/// detected from the toolchain installation when it has them, else from `PATH`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Toolchain {
     pub name: String,
     pub kind: ToolchainKind,
-    /// The MinGW directory (the one holding `bin`).
+    /// The MinGW directory (the one holding `bin`), or the Visual Studio installation directory.
     pub path: String,
+    /// `vcvarsall.bat`'s architecture argument (`x64`, `x86`, `x64_arm64` …); empty is the host's.
+    pub arch: String,
     pub cmake: String,
-    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja.
+    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make, nmake or ninja.
     pub build_tool: String,
     pub c_compiler: String,
     pub cxx_compiler: String,
@@ -1915,8 +1882,9 @@ pub struct PythonSettings {
     /// Default test runner (Settings › Python › Testing): `auto` (pytest when the project uses
     /// it, else unittest), `pytest` or `unittest`.
     pub test_runner: String,
-    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
-    /// is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (yappi when the
+    /// interpreter can import it, else py-spy where it is installed and samples without root, else
+    /// cProfile), `cprofile`, `py-spy` or `yappi`.
     pub profiler: String,
     /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
     /// unless the run sets it); off: matplotlib's own window.

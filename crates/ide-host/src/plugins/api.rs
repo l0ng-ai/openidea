@@ -161,6 +161,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn repositories(&self, _root: &Path) -> Result<ide_vcs::Repos, HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
     }
+    /// The invoking window's project, mapped Git roots, and project-close token.
+    fn git_comparison_project(&self, _window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        Err(HostError::NotFound("no open project repositories".into()))
+    }
     /// The git executable of the project at `root` (see [`crate::Project::git_executable`]).
     fn git_executable(&self, _root: &Path) -> Option<PathBuf> {
         None
@@ -786,6 +790,8 @@ pub(super) struct Shared {
     status: Mutex<BTreeMap<(String, String), StatusItem>>,
     setting_snapshots: Mutex<SettingSnapshots>,
     window_status: Mutex<BTreeMap<(String, String, String), StatusItem>>,
+    /// (window, plugin, view) → normalized stripe badge text (API 1.21).
+    view_badges: Mutex<BTreeMap<(String, String, String), String>>,
     /// (scope, plugin, key) → JSON value.
     contexts: Mutex<BTreeMap<ContextKey, String>>,
     pub(super) closed_clients: Mutex<BTreeSet<String>>,
@@ -895,6 +901,7 @@ impl Shared {
             console_rules: Mutex::default(),
             console_links: Mutex::default(),
             window_status: Mutex::default(),
+            view_badges: Mutex::default(),
             setting_snapshots: Mutex::default(),
             contexts: Mutex::default(),
             closed_clients: Mutex::default(),
@@ -1009,6 +1016,19 @@ impl Shared {
         items
     }
 
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<super::PluginViewBadge> {
+        self.view_badges
+            .lock()
+            .iter()
+            .filter(|((w, ..), _)| w == client)
+            .map(|((_, plugin_id, view), badge)| super::PluginViewBadge {
+                plugin_id: plugin_id.clone(),
+                view: view.clone(),
+                badge: badge.clone(),
+            })
+            .collect()
+    }
+
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
         let contexts = self.contexts.lock();
         let mut keys: BTreeMap<(&str, &str), &str> = BTreeMap::new();
@@ -1035,6 +1055,7 @@ impl Shared {
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
         self.loopbacks.read().forget_window(client);
         self.window_status.lock().retain(|(window, ..), _| window != client);
+        self.view_badges.lock().retain(|(window, ..), _| window != client);
         self.operations.lock().retain(|_, op| op.client != client);
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
@@ -1141,6 +1162,18 @@ impl Shared {
         for (window, _, id) in removed {
             self.sink
                 .emit(Some(&window), PluginEvent::WindowStatusItemChanged { plugin_id: plugin.into(), id, item: None });
+        }
+        let removed: Vec<_> = {
+            let mut badges = self.view_badges.lock();
+            let keys: Vec<_> = badges.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
+            for key in &keys {
+                badges.remove(key);
+            }
+            keys
+        };
+        for (window, _, view) in removed {
+            self.sink
+                .emit(Some(&window), PluginEvent::ViewBadgeChanged { plugin_id: plugin.into(), view, badge: None });
         }
         if self.decorations.lock().remove(plugin).is_some() {
             self.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: plugin.into(), sets: Vec::new() });
@@ -1362,6 +1395,14 @@ pub(super) struct PluginApi {
 impl PluginApi {
     fn id(&self) -> &str {
         self.pkg.id()
+    }
+
+    fn project_view_pane(&self, view: &str, allow_project: bool) -> Result<(), HostError> {
+        let panes = self.shared.ui.items(super::ui_points::PROJECT_VIEW_PANES, Some(self.id()));
+        if (allow_project && view == "project" && !panes.is_empty()) || panes.iter().any(|pane| pane.key == view) {
+            return Ok(());
+        }
+        Err(HostError::NotFound(format!("the plugin declares no project view pane {view:?}")))
     }
 
     /// The storage directory, after moving a `storage.json` written by an
@@ -2278,6 +2319,15 @@ impl HostApi for PluginApi {
         self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
         Ok(())
     }
+    fn open_revision_comparison(
+        &self,
+        invocation: &ide_plugin::Invocation,
+        comparison: ide_plugin::RevisionComparison,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.open_git_comparison(invocation, comparison, cancel, timeout)
+    }
     fn reply_content_tab(
         &self,
         client: &str,
@@ -2788,6 +2838,44 @@ impl HostApi for PluginApi {
         self.shared
             .sink
             .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+        Ok(())
+    }
+
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError> {
+        let client = from_window(client, "set a view badge")?;
+        let declared = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+        }
+        let badge = ide_plugin::normalize_view_badge(badge.as_deref()).map_err(HostError::Invalid)?;
+        let closed = self.shared.closed_clients.lock();
+        let blocked = self.shared.prompts_blocked.lock();
+        if closed.contains(client) || blocked.contains(self.id()) {
+            return Err(HostError::Cancelled);
+        }
+        let key = (client.to_owned(), self.id().to_owned(), view.to_owned());
+        let changed = {
+            let mut badges = self.shared.view_badges.lock();
+            match &badge {
+                Some(value) => {
+                    if badges.get(&key) == Some(value) {
+                        false
+                    } else {
+                        badges.insert(key, value.clone());
+                        true
+                    }
+                }
+                None => badges.remove(&key).is_some(),
+            }
+        };
+        drop(blocked);
+        drop(closed);
+        if changed {
+            self.shared.sink.emit(
+                Some(client),
+                PluginEvent::ViewBadgeChanged { plugin_id: self.id().to_owned(), view: view.to_owned(), badge },
+            );
+        }
         Ok(())
     }
 
@@ -3963,6 +4051,50 @@ impl HostApi for PluginApi {
             .emit(None, PluginEvent::ViewChanged { plugin_id: self.id().to_owned(), view: view.to_owned() });
     }
 
+    fn refresh_project_view(
+        &self,
+        client: Option<&str>,
+        root: Option<&Path>,
+        view: &str,
+        directory: Option<String>,
+    ) -> Result<(), HostError> {
+        self.project_view_pane(view, false)?;
+        let directory = directory
+            .map(|directory| {
+                let root = root.ok_or_else(|| HostError::NotFound("the invoking project is closed".into()))?;
+                let path = super::project_view::resolve_path(root, &directory)?;
+                if !path.is_dir() {
+                    return Err(HostError::Invalid("project view refresh requires a directory".into()));
+                }
+                Ok(path.into())
+            })
+            .transpose()?;
+        self.shared.sink.emit(
+            client,
+            PluginEvent::ProjectViewRefresh { plugin_id: self.id().into(), view_id: view.into(), directory },
+        );
+        Ok(())
+    }
+
+    fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError> {
+        self.project_view_pane(view, true)?;
+        let root = self
+            .shared
+            .project_of(client)
+            .ok_or_else(|| HostError::NotFound("the window's project is closed".into()))?;
+        let path = super::project_view::resolve_path(&root, &path)?;
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::ProjectViewSelect {
+                plugin_id: self.id().into(),
+                view_id: view.into(),
+                path: path.into(),
+                focus,
+            },
+        );
+        Ok(())
+    }
+
     fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
         let declared = super::ui_points::WEB_POINTS
             .iter()
@@ -4559,6 +4691,18 @@ impl PluginWorkspace for HostWorkspace {
             .project_covering(root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?
             .repos())
+    }
+
+    fn git_comparison_project(&self, window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(window).map_err(|error| HostError::NotFound(error.message))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        if !project.git_enabled() {
+            return Err(HostError::NotFound("Git integration is disabled".into()));
+        }
+        Ok((project.root.clone(), project.repos(), project.closed.clone()))
     }
 
     fn git_executable(&self, root: &Path) -> Option<PathBuf> {

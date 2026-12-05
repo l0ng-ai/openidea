@@ -33,6 +33,13 @@ describe(".NET workspace formats and runners", () => {
     expect(line.args.indexOf("--no-build")).toBeLessThan(line.args.indexOf("--"));
     expect(line.args.slice(line.args.indexOf("--") + 1)).toEqual(["--filter", "FullyQualifiedName=A.Tests.Two"]);
   });
+  it.each([
+    ["vstest", ["--cov", "--", "A=1"]],
+    ["mtp", ["--", "A=1", "--cov"]],
+  ])("places %s coverage arguments", (runner, tail) => {
+    const p = { project: project.path, runner, programArgs: "-- A=1", coverageArgs: '["--cov"]' };
+    expect(dotnetTestType.commandLine(p)!.args.slice(-3)).toEqual(tail);
+  });
   it("resolves solution projects, XML entities and external references", () => {
     expect(
       solutionPaths(

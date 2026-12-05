@@ -16,10 +16,12 @@ def tc = { String s ->
 // test (its parent is the method, not the class) adds `invocation='[1] a'`, its display name.
 def id = { TestDescriptor test ->
     def own = "name='${tc(test.name)}' className='${tc(test.className)}'"
-    def parent = test.parent
-    if (parent == null || parent.className != test.className || parent.name == test.className) return own
+    // Gradle's XML uses the display name; the method name is still needed to navigate and rerun.
     // `getDisplayName` is Gradle 4.10+.
     def shown = test.hasProperty('displayName') ? test.displayName : test.name
+    if (test.hasProperty('displayName')) own += " reportName='${tc(shown)}'"
+    def parent = test.parent
+    if (parent == null || parent.className != test.className || parent.name == test.className) return own
     "${own} invocation='${tc(shown)}'"
 }
 
