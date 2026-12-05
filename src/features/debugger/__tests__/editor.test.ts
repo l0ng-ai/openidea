@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
+import { languages } from "@codemirror/language-data";
 import { EditorView, GutterMarker, gutter, lineNumbers } from "@codemirror/view";
 import { breakpointGutter, lookOf } from "../editor/breakpointGutter";
 import { executionPoint } from "../editor/execution";
@@ -25,9 +26,12 @@ import styles from "../editor/editor.module.css";
 const ctx = { doc: 1, path: "/proj/a.py", language: "python", uiMode: null, readOnly: false };
 const views: EditorView[] = [];
 
-function makeView(doc: string) {
+function makeView(doc: string, language: Extension = []) {
   const view = new EditorView({
-    state: EditorState.create({ doc, extensions: [lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)] }),
+    state: EditorState.create({
+      doc,
+      extensions: [language, lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)],
+    }),
     parent: document.body,
   });
   views.push(view);
@@ -301,8 +305,234 @@ describe("execution point", () => {
     expect(restored.dom.querySelector(`.${styles.execLine}`)?.textContent ?? null).toBe(line == null ? null : "third");
   });
 
-  it("highlights the suspended line and shows inline values", async () => {
+  const frameCases: {
+    language: string;
+    source: string[];
+    line: number;
+    values: Record<string, string>;
+    expected: [number, string][];
+  }[] = [
+    {
+      language: "Java",
+      source: [
+        "class Example {",
+        "  void earlier() {",
+        "    int value = 11;",
+        "    // value in the earlier frame",
+        "    use(value);",
+        "  }",
+        "  void active() {",
+        "    int value = 42;",
+        "    /*",
+        "     * value is not a reference",
+        "     */",
+        '    String text = "value"; /* text in a comment */ use(value);',
+        "    use(value); // text only in a comment",
+        "  }",
+        "}",
+      ],
+      line: 12,
+      values: { value: "42", text: '"value"' },
+      expected: [
+        [7, "value: 42"],
+        [11, 'text: "value", value: 42'],
+        [12, "value: 42"],
+      ],
+    },
+    {
+      language: "Python",
+      source: [
+        "def earlier():",
+        "    value = 11",
+        "    # value belongs to the earlier frame",
+        "    return value",
+        "",
+        "def active():",
+        "    value = 42",
+        "    # value in a comment is not a reference",
+        '    text = "value"',
+        "    result = value + 1",
+        "    print(result)",
+      ],
+      line: 10,
+      values: { value: "42", text: '"value"', result: "43" },
+      expected: [
+        [6, "value: 42"],
+        [8, 'text: "value"'],
+        [9, "result: 43, value: 42"],
+        [10, "result: 43"],
+      ],
+    },
+    {
+      language: "JavaScript",
+      source: [
+        "function earlier() {",
+        "  let value = 11;",
+        "}",
+        "const value = 42;",
+        "// value belongs to a comment",
+        "const result = value + 1;",
+        "console.log(result);",
+      ],
+      line: 6,
+      values: { value: "42", result: "43" },
+      expected: [
+        [3, "value: 42"],
+        [5, "result: 43, value: 42"],
+        [6, "result: 43"],
+      ],
+    },
+    {
+      language: "TypeScript",
+      source: [
+        "function outer() {",
+        "  const value = 42;",
+        "  const ignored = () => {",
+        "    const value = 11;",
+        "    console.log(value);",
+        "  };",
+        "  console.log(value);",
+        "}",
+      ],
+      line: 6,
+      values: { value: "42" },
+      expected: [
+        [1, "value: 42"],
+        [6, "value: 42"],
+      ],
+    },
+    {
+      language: "Go",
+      source: [
+        "package main",
+        "func earlier() {",
+        "  value := 11",
+        "  fmt.Println(value)",
+        "}",
+        "func active() {",
+        "  value := 42",
+        "  // value in a comment",
+        "  fmt.Println(value)",
+        "}",
+      ],
+      line: 8,
+      values: { value: "42" },
+      expected: [
+        [6, "value: 42"],
+        [8, "value: 42"],
+      ],
+    },
+    {
+      language: "Rust",
+      source: [
+        "fn outer() {",
+        "  let value = 42;",
+        "  let ignored = || {",
+        "    let value = 11;",
+        '    println!("{}", value);',
+        "  };",
+        '  println!("{}", value);',
+        "}",
+      ],
+      line: 6,
+      values: { value: "42" },
+      expected: [
+        [1, "value: 42"],
+        [6, "value: 42"],
+      ],
+    },
+    {
+      language: "Kotlin",
+      source: [
+        "fun earlier() {",
+        "  val value = 11",
+        "}",
+        "fun active() {",
+        "  val value = 42",
+        "  println(value)",
+        "}",
+      ],
+      line: 5,
+      values: { value: "42" },
+      expected: [[5, "value: 42"]],
+    },
+    {
+      language: "C++",
+      source: [
+        "void earlier() {",
+        "  int value = 11;",
+        "  use(value);",
+        "}",
+        "void active() {",
+        "  int value = 42;",
+        "  // value in a comment",
+        "  use(value);",
+        "}",
+      ],
+      line: 7,
+      values: { value: "42" },
+      expected: [
+        [5, "value: 42"],
+        [7, "value: 42"],
+      ],
+    },
+  ];
+
+  it.each(frameCases)(
+    "keeps inline values in the selected $language frame and out of comments",
+    async ({ language, source, line, values, expected }) => {
+      const parser = await languages.find((l) => l.name === language)!.load();
+      const view = makeView(source.join("\n"), parser);
+      useExecutionPoint.setState({ path: ctx.path, line, top: true, values });
+      await flush();
+      const inline = [...view.dom.querySelectorAll(".cm-line")].flatMap((e, i) => {
+        const widget = e.querySelector(`.${styles.inlineValue}`);
+        return widget ? [[i, widget.textContent]] : [];
+      });
+      expect(inline).toEqual(expected);
+    },
+  );
+
+  it("replaces inline values when switching selected frames in the same file", async () => {
+    const parser = await languages.find((l) => l.name === "Python")!.load();
+    const view = makeView(
+      "def first():\n    value = 11\n    return value\ndef second():\n    value = 42\n    return value",
+      parser,
+    );
+    const inline = () =>
+      [...view.dom.querySelectorAll(".cm-line")].flatMap((e, i) => {
+        const widget = e.querySelector(`.${styles.inlineValue}`);
+        return widget ? [[i, widget.textContent]] : [];
+      });
+    useExecutionPoint.setState({ path: ctx.path, line: 2, top: true, values: { value: "11" } });
+    await flush();
+    expect(inline()).toEqual([
+      [1, "value: 11"],
+      [2, "value: 11"],
+    ]);
+    useExecutionPoint.setState({ line: 5, top: false, values: { value: "42" } });
+    await flush();
+    expect(inline()).toEqual([
+      [4, "value: 42"],
+      [5, "value: 42"],
+    ]);
+    useExecutionPoint.setState({ path: null, values: {} });
+    await flush();
+    expect(inline()).toEqual([]);
+  });
+
+  it("does not guess the scope of earlier lines without a structural parser", async () => {
     const view = makeView("x = 1\ny = x + 1\nprint(y)");
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values: { x: "1", y: "2" } });
+    await flush();
+    const inline = [...view.dom.querySelectorAll(`.${styles.inlineValue}`)].map((e) => e.textContent);
+    expect(inline).toEqual(["y: 2, x: 1"]);
+    expect(view.dom.querySelectorAll(".cm-line")[1]!.className).toContain(styles.execLine);
+  });
+
+  it("highlights the suspended line and shows inline values", async () => {
+    const parser = await languages.find((l) => l.name === "Python")!.load();
+    const view = makeView("x = 1\ny = x + 1\nprint(y)", parser);
     useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values: { x: "1", y: "2" } });
     await flush();
     const line = view.dom.querySelectorAll(".cm-line")[1]!;
