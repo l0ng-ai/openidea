@@ -5,17 +5,10 @@
  * Designed so follow-up limit-editing flows (`#7468` Change Limits…) can plug actions
  * into `extraLimitActions` without rewriting the dashboard layout.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { tx } from "@/platform/i18n";
-import {
-  call,
-  commands,
-  isTauri,
-  type DevContainerResourceStatus,
-  type DockerContainer,
-  type DockerContainerStats,
-} from "@/platform/ipc";
-import { Button, Icon, Spinner, T } from "@/ui";
+import { call, commands, isTauri, type DevContainerResourceStatus, type DockerContainer } from "@/platform/ipc";
+import { Button, Icon, T } from "@/ui";
 import {
   formatCpuLimit,
   formatMemoryLimit,
@@ -25,6 +18,8 @@ import {
   resolveDevContainerLimits,
   type DevContainerLimitAction,
 } from "@/workbench/devcontainerResources";
+import { ContainerStatsCharts } from "./ContainerStatsCharts";
+import { sampleFromLegacyStats, type StatsSample } from "./containerStats";
 import { isDevContainer } from "./model";
 import { endpointOf } from "./store";
 import styles from "./Services.module.css";
@@ -139,31 +134,33 @@ export function ContainerOomBanner({
 export interface ContainerResourcesSectionProps {
   container: DockerContainer;
   running: boolean;
-  stats: DockerContainerStats | null;
+  samples: readonly StatsSample[];
   statsLoading: boolean;
+  paused: boolean;
+  onTogglePause: () => void;
+  onClearHistory: () => void;
   inspect: ContainerInspectLimits | null;
   devStatus: DevContainerResourceStatus | null;
-  cpuPercent: number;
-  memoryPercent: number;
   extraLimitActions?: ReadonlyArray<DevContainerLimitAction>;
-  renderProgress: (percent: number) => React.ReactNode;
 }
 
 /**
- * Renders live CPU & memory usage next to effective limits (and configured limits /
- * `hostRequirements` for dev containers, even while stopped).
+ * Renders live 2×2 resource charts (CPU, Memory, Disk I/O, Network I/O) with effective
+ * limits while running or when session history was recorded, and falls back to compact
+ * `Resource Limits` rows for stopped containers that carry configured limits or
+ * dev container `hostRequirements`.
  */
 export function ContainerResourcesSection({
   container,
   running,
-  stats,
+  samples,
   statsLoading,
+  paused,
+  onTogglePause,
+  onClearHistory,
   inspect,
   devStatus,
-  cpuPercent,
-  memoryPercent,
   extraLimitActions,
-  renderProgress,
 }: ContainerResourcesSectionProps) {
   const isDev = isDevContainer(container);
   const resolved = resolveDevContainerLimits(devStatus);
@@ -184,170 +181,125 @@ export function ContainerResourcesSection({
   const shortfalls = devStatus?.hostRequirements.shortfalls ?? [];
 
   const hasLimits = cpuLimit !== null || memoryLimitBytes !== null || isDev;
-  if (!running && !hasLimits) return null;
+  const devUsage = devStatus?.usage ?? null;
+  const effectiveSamples = useMemo(() => {
+    if (samples.length > 0) return samples;
+    if (running && devUsage) {
+      return [sampleFromLegacyStats(devUsage, 0)];
+    }
+    return samples;
+  }, [samples, running, devUsage]);
 
-  const effectiveStats = stats ?? (running ? (devStatus?.usage ?? null) : null);
-  // `docker stats` CPU% can exceed 100% on multi-core containers; scale bar against the CPU limit when set.
-  const scaledCpuPercent = cpuLimit && cpuLimit > 0 ? Math.min(100, cpuPercent / cpuLimit) : cpuPercent;
+  const showCharts = running || effectiveSamples.length > 0;
+  if (!showCharts && !hasLimits) return null;
+
+  const limitActionButtons = (
+    <>
+      {configPath && (
+        <Button size="small" onClick={() => void openDevContainerConfig(configPath, folder)}>
+          <T>Open Configuration</T>
+        </Button>
+      )}
+      {extraLimitActions?.map((action) => (
+        <Button key={action.id} size="small" onClick={() => void action.run()}>
+          {action.label}
+        </Button>
+      ))}
+    </>
+  );
+
+  const requirementsRow = req && (
+    <div className={styles.propList}>
+      <div className={styles.propRow}>
+        <div className={styles.propName}>
+          <T>Host requirements</T>
+        </div>
+        <div className={styles.propVal}>
+          <div className={styles.requirementsList}>
+            <span className={styles.mono}>
+              {[
+                formatCpuLimit(req.cpus),
+                req.memoryBytes ? tx`${formatMemoryLimit(req.memoryBytes)} RAM` : null,
+                req.storageBytes ? tx`${formatMemoryLimit(req.storageBytes)} storage` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            {shortfalls.map((s) => (
+              <span key={`${s.resource}:${s.source}`} className={styles.shortfallWarn}>
+                {s.message}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (showCharts) {
+    return (
+      <>
+        <ContainerStatsCharts
+          samples={effectiveSamples}
+          running={running}
+          paused={paused}
+          statsLoading={statsLoading}
+          onTogglePause={onTogglePause}
+          onClear={onClearHistory}
+          cpuLimit={cpuLimit}
+          cpuLimitText={cpuLimitText}
+          vmCpuText={vmCpuText}
+          memoryLimitBytes={memoryLimitBytes}
+          memLimitText={memLimitText}
+          vmMemText={vmMemText}
+          sourceLabel={sourceLabel}
+          extraBannerActions={limitActionButtons}
+        />
+        {requirementsRow}
+      </>
+    );
+  }
 
   return (
     <>
       <div className={styles.sectionBanner}>
-        <span>{running ? <T>Resource Usage</T> : <T>Resource Limits</T>}</span>
-        <span className={styles.limitActions}>
-          {configPath && (
-            <Button size="small" onClick={() => void openDevContainerConfig(configPath, folder)}>
-              <T>Open Configuration</T>
-            </Button>
-          )}
-          {extraLimitActions?.map((action) => (
-            <Button key={action.id} size="small" onClick={() => void action.run()}>
-              {action.label}
-            </Button>
-          ))}
+        <span>
+          <T>Resource Limits</T>
         </span>
+        <span className={styles.limitActions}>{limitActionButtons}</span>
       </div>
 
-      {running && !effectiveStats && statsLoading && !hasLimits ? (
-        <div className={styles.emptySection}>
-          <Spinner size={12} /> <T>Loading…</T>
-        </div>
-      ) : running && !effectiveStats && !hasLimits ? (
-        <div className={styles.emptySection}>
-          <T>Metrics unavailable</T>
-        </div>
-      ) : (
-        <div className={styles.propList}>
-          <div className={styles.propRow}>
-            <div className={styles.propName}>
-              <T>CPU</T>
-            </div>
-            <div className={styles.propVal}>
-              {running && effectiveStats ? (
-                <div className={styles.metricBlock}>
-                  <span className={styles.inlineRow}>
-                    <span className={styles.mono}>{effectiveStats.cpuPerc}</span>
-                    {cpuLimitText ? (
-                      <span className={styles.mutedMeta}>{tx`Limit: ${cpuLimitText}`}</span>
-                    ) : vmCpuText ? (
-                      <span className={styles.mutedMeta}>{tx`Unlimited (Docker VM: ${vmCpuText})`}</span>
-                    ) : null}
-                  </span>
-                  {renderProgress(scaledCpuPercent)}
-                </div>
-              ) : running && statsLoading ? (
-                <span className={styles.inlineRow}>
-                  <Spinner size={12} /> <T>Loading…</T>
-                  {cpuLimitText && <span className={styles.mutedMeta}>{tx`Limit: ${cpuLimitText}`}</span>}
-                </span>
-              ) : (
-                <span className={styles.inlineRow}>
-                  <span className={styles.mono}>
-                    {cpuLimitText ?? (vmCpuText ? tx`Unlimited (Docker VM: ${vmCpuText})` : tx("Unlimited"))}
-                  </span>
-                  {sourceLabel && cpuLimitText && <span className={styles.mutedMeta}>{sourceLabel}</span>}
-                </span>
-              )}
-            </div>
+      <div className={styles.propList}>
+        <div className={styles.propRow}>
+          <div className={styles.propName}>
+            <T>CPU</T>
           </div>
-
-          <div className={styles.propRow}>
-            <div className={styles.propName}>
-              <T>Memory</T>
-            </div>
-            <div className={styles.propVal}>
-              {running && effectiveStats ? (
-                <div className={styles.metricBlock}>
-                  <span className={styles.inlineRow}>
-                    <span className={styles.mono}>
-                      {effectiveStats.memUsage} ({effectiveStats.memPerc})
-                    </span>
-                    {memLimitText && sourceLabel ? (
-                      <span className={styles.mutedMeta}>{tx`Limit: ${memLimitText} · ${sourceLabel}`}</span>
-                    ) : memLimitText ? (
-                      <span className={styles.mutedMeta}>{tx`Limit: ${memLimitText}`}</span>
-                    ) : vmMemText ? (
-                      <span className={styles.mutedMeta}>{tx`Docker VM: ${vmMemText}`}</span>
-                    ) : null}
-                  </span>
-                  {renderProgress(memoryPercent)}
-                </div>
-              ) : running && statsLoading ? (
-                <span className={styles.inlineRow}>
-                  <Spinner size={12} /> <T>Loading…</T>
-                  {memLimitText && <span className={styles.mutedMeta}>{tx`Limit: ${memLimitText}`}</span>}
-                </span>
-              ) : (
-                <span className={styles.inlineRow}>
-                  <span className={styles.mono}>
-                    {memLimitText ?? (vmMemText ? tx`Unlimited (Docker VM: ${vmMemText})` : tx("Unlimited"))}
-                  </span>
-                  {sourceLabel && memLimitText && <span className={styles.mutedMeta}>{sourceLabel}</span>}
-                </span>
-              )}
-            </div>
+          <div className={styles.propVal}>
+            <span className={styles.inlineRow}>
+              <span className={styles.mono}>
+                {cpuLimitText ?? (vmCpuText ? tx`Unlimited (Docker VM: ${vmCpuText})` : tx("Unlimited"))}
+              </span>
+              {sourceLabel && cpuLimitText && <span className={styles.mutedMeta}>{sourceLabel}</span>}
+            </span>
           </div>
-
-          {running && effectiveStats?.netIo && (
-            <div className={styles.propRow}>
-              <div className={styles.propName}>
-                <T>Network I/O</T>
-              </div>
-              <div className={styles.propVal}>
-                <span className={styles.mono}>{effectiveStats.netIo}</span>
-              </div>
-            </div>
-          )}
-
-          {running && effectiveStats?.blockIo && (
-            <div className={styles.propRow}>
-              <div className={styles.propName}>
-                <T>Block I/O</T>
-              </div>
-              <div className={styles.propVal}>
-                <span className={styles.mono}>{effectiveStats.blockIo}</span>
-              </div>
-            </div>
-          )}
-
-          {running && effectiveStats?.pids && (
-            <div className={styles.propRow}>
-              <div className={styles.propName}>
-                <T>PIDs</T>
-              </div>
-              <div className={styles.propVal}>
-                <span className={styles.mono}>{effectiveStats.pids}</span>
-              </div>
-            </div>
-          )}
-
-          {req && (
-            <div className={styles.propRow}>
-              <div className={styles.propName}>
-                <T>Host requirements</T>
-              </div>
-              <div className={styles.propVal}>
-                <div className={styles.requirementsList}>
-                  <span className={styles.mono}>
-                    {[
-                      formatCpuLimit(req.cpus),
-                      req.memoryBytes ? tx`${formatMemoryLimit(req.memoryBytes)} RAM` : null,
-                      req.storageBytes ? tx`${formatMemoryLimit(req.storageBytes)} storage` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                  {shortfalls.map((s) => (
-                    <span key={`${s.resource}:${s.source}`} className={styles.shortfallWarn}>
-                      {s.message}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
         </div>
-      )}
+
+        <div className={styles.propRow}>
+          <div className={styles.propName}>
+            <T>Memory</T>
+          </div>
+          <div className={styles.propVal}>
+            <span className={styles.inlineRow}>
+              <span className={styles.mono}>
+                {memLimitText ?? (vmMemText ? tx`Unlimited (Docker VM: ${vmMemText})` : tx("Unlimited"))}
+              </span>
+              {sourceLabel && memLimitText && <span className={styles.mutedMeta}>{sourceLabel}</span>}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {requirementsRow}
     </>
   );
 }

@@ -907,6 +907,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "ols",
+        display: "OLS (Odin)",
+        kind: LanguageServer,
+        commands: &["ols"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "DanielGavin/ols" },
+            assets: &[
+                rule(Mac, Arm64, "ols-arm64-darwin.zip"),
+                rule(Mac, X64, "ols-x86_64-darwin.zip"),
+                rule(Linux, X64, "ols-x86_64-unknown-linux-gnu.zip"),
+                rule(Linux, Arm64, "ols-arm64-unknown-linux-gnu.zip"),
+                rule(Windows, X64, "ols-x86_64-pc-windows-msvc.zip"),
+            ],
+            // The release names the program after its platform: `ols-x86_64-pc-windows-msvc.exe`.
+            locate: &["ols", "ols-*"],
+        },
+        fallback: None,
+        version: Some(("ols", &["version"])),
+        homepage: "https://github.com/DanielGavin/ols",
+        needs: &[],
+    },
+    ToolSpec {
         name: "terraform-ls",
         display: "Terraform Language Server",
         kind: LanguageServer,

@@ -62,7 +62,8 @@ done
     }
     for _ in 0..20 {
         for window in ["first", "second"] {
-            let state = ops::agent::agent_refresh_models(&host, window, "catalog-test".into(), true, None).unwrap();
+            let state =
+                ops::agent::agent_refresh_models(&host, window, "catalog-test".into(), true, None).await.unwrap();
             assert!(state.refreshing);
         }
     }
@@ -81,7 +82,8 @@ done
     assert!(completed.is_ok(), "both windows must receive the completed catalog");
     for _ in 0..20 {
         for window in ["first", "second"] {
-            let catalog = ops::agent::agent_refresh_models(&host, window, "catalog-test".into(), true, None).unwrap();
+            let catalog =
+                ops::agent::agent_refresh_models(&host, window, "catalog-test".into(), true, None).await.unwrap();
             assert!(!catalog.refreshing);
             assert!(catalog.retry_at_ms.is_some());
             let models = catalog.config.iter().find(|o| o.category.as_deref() == Some("model")).unwrap();

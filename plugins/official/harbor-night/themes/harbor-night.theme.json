@@ -45,6 +45,7 @@
 
     // Charts
     "--chart-series": "#e07a7c",
+    "--chart-series-secondary": "#d59637",
 
     // Status
     "--danger": "#f57e84",

@@ -511,6 +511,53 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    let api = h.root.join("target/generated-sources/openapi/src/main/java/api");
+    std::fs::create_dir_all(&api).unwrap();
+    let owners = api.join("OwnersApi.java");
+    std::fs::write(&owners, "package api; public interface OwnersApi {}").unwrap();
+    let (_, main) = h.open("Main.java", "import api.OwnersApi; class Main { OwnersApi owners; }");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let resent = || {
+        s.notified("textDocument/didChange")
+            .iter()
+            .filter(|v| v["textDocument"]["uri"] == uri_of(&main) && v["contentChanges"][0]["text"].is_string())
+            .count()
+    };
+    let changes = || -> Vec<(String, u64)> {
+        s.notified("workspace/didChangeWatchedFiles")
+            .iter()
+            .flat_map(|v| v["changes"].as_array().cloned().unwrap_or_default())
+            .map(|c| (c["uri"].as_str().unwrap_or_default().to_owned(), c["type"].as_u64().unwrap_or_default()))
+            .collect()
+    };
+    let owners_uri = uri_of(&owners);
+
+    // A Maven build or reload generated the sources while the server ran.
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes() == vec![(owners_uri.clone(), 1)]).await;
+    // The open file that refers to them is checked again.
+    eventually(|| resent() == 1).await;
+    // Nothing new: nothing sent.
+    h.mgr.notify_generated_sources(&h.root).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(changes().len(), 1);
+    // Regenerated, then cleaned.
+    let file = std::fs::File::options().write(true).open(&owners).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+    drop(file);
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 2))).await;
+    std::fs::remove_file(&owners).unwrap();
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 3))).await;
+    h.mgr.shutdown_all().await;
+}
+
 // ------------------------------------------------------------------ tests
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10231,6 +10278,50 @@ async fn extract_interface_falls_back_to_jdtls_without_capability() {
     let err = h.mgr.extract_interface_info(doc, Pos::new(1, 13), Default::default()).await.unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_source_origin_asks_running_java_analyzer_only() {
+    const METHOD: &str = "java-analyzer/sourceOrigin";
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("jdtls", incremental_caps()), ("java-analyzer", json!({"experimental":{METHOD:true}}))],
+        |_| {},
+    );
+    let cached = h.root.join("cache dir/sources/src/0123456789abcdef/org/demo/Foo.java");
+    // Revealing a cached file neither starts a server nor adds a route.
+    assert_eq!(h.mgr.java_source_origin(&cached).await.unwrap(), None);
+    assert!(h.mgr.servers().is_empty());
+
+    h.open("Main.java", "class Main {}\n");
+    for name in ["jdtls", "java-analyzer"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let server = h.launcher.state("java-analyzer");
+    let m2 = h.root.join("m2");
+    let (sources, jar) = (m2.join("foo-1.0-sources.jar"), m2.join("foo-1.0.jar"));
+    server.respond(
+        METHOD,
+        json!({"archive":uri_of(&sources), "entry":"org/demo/Foo.java", "binaryArchive":uri_of(&jar), "decompiled":false}),
+    );
+    assert_eq!(
+        h.mgr.java_source_origin(&cached).await.unwrap(),
+        Some(LibrarySourceOrigin {
+            archive: sources.to_string_lossy().into_owned(),
+            entry: "org/demo/Foo.java".into(),
+            binary_archive: Some(jar.to_string_lossy().into_owned()),
+        })
+    );
+    assert_eq!(server.requested(METHOD), [json!({"uri":uri_of(&cached)})]);
+    assert!(h.launcher.state("jdtls").requested(METHOD).is_empty());
+
+    // A generated stub has no sources jar; files outside the cache have no origin.
+    server.respond(METHOD, json!({"archive":uri_of(&jar), "entry":"org/demo/Foo.class", "decompiled":true}));
+    let stub = h.mgr.java_source_origin(&cached).await.unwrap().unwrap();
+    assert_eq!((stub.entry.as_str(), stub.binary_archive), ("org/demo/Foo.class", None));
+    server.respond(METHOD, Value::Null);
+    assert_eq!(h.mgr.java_source_origin(&h.root.join("Main.java")).await.unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
