@@ -4440,6 +4440,7 @@
   "Reload '{fileName}' into the running debug session?": "Reload '{fileName}' into the running debug session?",
   "Tomcat classes updated": "Tomcat classes updated",
   "Hover card": "Hover card",
+  "Card action": "Card action",
   "Resize hover card from the top": "Resize hover card from the top",
   "Resize hover card from the right": "Resize hover card from the right",
   "Resize hover card from the bottom": "Resize hover card from the bottom",

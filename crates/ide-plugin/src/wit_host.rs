@@ -3522,6 +3522,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: None,
                 colors: None,
+                actions: vec![],
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3541,6 +3542,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: d.markdown_hover,
                 colors: None,
+                actions: vec![],
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3562,6 +3564,42 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: d
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: vec![],
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_actionable(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::ActionableDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-actionable", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4158,6 +4196,20 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         }
         let client = self.invocation.client.clone().unwrap_or_default();
         Ok(self.host.fork_agent_session(&client, &agent, &session_id, Path::new(&cwd)).map_err(to_wit))
+    }
+    fn start_task(&mut self, task: bindings::openidea::plugin::agents::NewTask) -> Fallible<String> {
+        if let Err(e) = self.host.require_api("agents.start-task", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::Agents) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let fork = task.fork.as_ref().map(|f| (f.session_id.as_str(), Path::new(&f.cwd)));
+        Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
     }
 }
 
