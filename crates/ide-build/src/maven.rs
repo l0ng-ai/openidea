@@ -16,8 +16,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod activation;
 pub mod completion;
 pub mod sources;
+
+pub use activation::ProfileActivation;
+use activation::{Activation, Env, MavenConfig};
 
 /// Lets the IDE's own Maven runs (Reload, Build) use what the local repository already
 /// has. Maven 3.9 re-resolves an artifact whose recorded origin repository (`_remote.repositories`)
@@ -258,6 +262,9 @@ pub struct MavenProfile {
     #[specta(optional)]
     pub project_root: Option<String>,
     pub id: String,
+    /// On unless the Maven tool window turns it off: `activeByDefault` while no other profile of
+    /// its POM is on, its `<activation>` holds, or `.mvn/maven.config`, Settings or `settings.xml`
+    /// turn it on. Unticking such a profile passes `-P !id`.
     pub active_by_default: bool,
 }
 
@@ -313,66 +320,15 @@ impl RawPlugin {
 #[derive(Clone, Debug, Default)]
 struct RawProfile {
     id: String,
-    active_by_default: bool,
-    /// `<activation><jdk>` (the common `1.8`, `21` and `[17,)` forms).
-    activation_jdk: Option<String>,
-    /// `<activation><os>` (`<name>`, `<family>`, `<arch>`; Maven matches all present fields).
-    activation_os: Option<RawOsActivation>,
+    activation: Activation,
     modules: Vec<String>,
     properties: Vec<(String, String)>,
     deps: Vec<RawDep>,
     managed: Vec<RawDep>,
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
-}
-
-/// `<activation><os>`: the fields the POM names, all of which Maven requires to match.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct RawOsActivation {
-    name: Option<String>,
-    family: Option<String>,
-    arch: Option<String>,
-}
-
-impl RawOsActivation {
-    /// Whether this machine satisfies the activation: every named field matches, as Maven's
-    /// `OsActivation` does. Families map as Maven's `OsUtils` (`windows`, `unix`/`linux`,
-    /// `mac`/`darwin`); a name matches the running OS name or its family alias.
-    fn matches(&self) -> bool {
-        let os = std::env::consts::OS; // "macos" | "windows" | "linux"
-        let arch = std::env::consts::ARCH; // "x86_64" | "aarch64"
-        fn family_of(name: &str) -> &str {
-            match name {
-                "macos" | "darwin" => "mac",
-                "windows" => "windows",
-                "linux" => "unix",
-                other => other,
-            }
-        }
-        let running_family = family_of(os);
-        // Absent fields impose no constraint (Maven matches only what the POM names); a leading
-        // `!` negates the field, as in Maven's `<family>!windows</family>`.
-        let ok = |value: Option<&String>, f: &dyn Fn(&str) -> bool| {
-            value.is_none_or(|v| match v.trim().strip_prefix('!') {
-                Some(negated) => !f(negated.trim()),
-                None => f(v.trim()),
-            })
-        };
-        let name_ok = ok(self.name.as_ref(), &|v| {
-            v.eq_ignore_ascii_case(os) || v.eq_ignore_ascii_case(running_family) || family_of(v) == running_family
-        });
-        let family_ok = ok(self.family.as_ref(), &|v| {
-            v.eq_ignore_ascii_case(running_family)
-                || (v.eq_ignore_ascii_case("unix") && matches!(running_family, "mac" | "unix"))
-        });
-        let arch_ok = ok(self.arch.as_ref(), &|v| {
-            v.eq_ignore_ascii_case(arch)
-                || (v.eq_ignore_ascii_case("amd64") && arch == "x86_64")
-                || (v.eq_ignore_ascii_case("aarch64") && arch == "aarch64")
-                || (v.eq_ignore_ascii_case("arm64") && arch == "aarch64")
-        });
-        name_ok && family_ok && arch_ok
-    }
+    compiler: CompilerLevel,
+    managed_compiler: CompilerLevel,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -390,9 +346,49 @@ struct RawPom {
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
     profiles: Vec<RawProfile>,
-    /// `maven-compiler-plugin` `<release>` / `<source>` of `<build><plugins>`, else of
-    /// `<pluginManagement>`.
-    compiler_release: Option<String>,
+    /// Of `<build><plugins>`.
+    compiler: CompilerLevel,
+    /// Of `<pluginManagement>`.
+    managed_compiler: CompilerLevel,
+}
+
+/// The Java level of a `maven-compiler-plugin` `<configuration>`.
+#[derive(Clone, Debug, Default)]
+struct CompilerLevel {
+    release: Option<String>,
+    source: Option<String>,
+    target: Option<String>,
+}
+
+impl CompilerLevel {
+    /// The configuration of the compiler plugin among the plugins at `path` of `e`.
+    fn read(e: &Element, path: &str) -> Self {
+        let config = e
+            .list(path, "plugin")
+            .into_iter()
+            .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"))
+            .and_then(|p| p.child("configuration"));
+        let value = |name: &str| config.and_then(|c| c.text_of(name));
+        Self { release: value("release"), source: value("source"), target: value("target") }
+    }
+
+    /// Maven merges a plugin's configuration element by element: what `own` sets wins.
+    fn merge(&mut self, own: &Self) {
+        for (value, own) in
+            [(&mut self.release, &own.release), (&mut self.source, &own.source), (&mut self.target, &own.target)]
+        {
+            if own.is_some() {
+                value.clone_from(own);
+            }
+        }
+    }
+
+    /// The configuration the plugin runs with: its own, then what `<pluginManagement>` adds.
+    fn with_managed(&self, managed: &Self) -> Self {
+        let mut config = managed.clone();
+        config.merge(self);
+        config
+    }
 }
 
 fn read_dep(e: &Element) -> Option<RawDep> {
@@ -447,16 +443,6 @@ fn read_build(e: &Element, plugins: &mut Vec<RawPlugin>, managed: &mut Vec<RawPl
     managed.extend(e.list("build/pluginManagement/plugins", "plugin").into_iter().filter_map(read_plugin));
 }
 
-/// `maven-compiler-plugin` `<release>` / `<source>` among the plugins at `path`.
-fn compiler_level(project: &Element, path: &str) -> Option<String> {
-    project
-        .list(path, "plugin")
-        .into_iter()
-        .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"))
-        .and_then(|p| p.child("configuration"))
-        .and_then(|c| c.text_of("release").or_else(|| c.text_of("source")))
-}
-
 fn read_raw(project: &Element) -> RawPom {
     let parent = project.child("parent").and_then(|p| {
         Some(ParentRef {
@@ -485,23 +471,12 @@ fn read_raw(project: &Element) -> RawPom {
         ..RawPom::default()
     };
     read_build(project, &mut pom.plugins, &mut pom.managed_plugins);
-    pom.compiler_release =
-        compiler_level(project, "build/plugins").or_else(|| compiler_level(project, "build/pluginManagement/plugins"));
+    pom.compiler = CompilerLevel::read(project, "build/plugins");
+    pom.managed_compiler = CompilerLevel::read(project, "build/pluginManagement/plugins");
     for p in project.list("profiles", "profile") {
         let mut profile = RawProfile {
             id: p.text_of("id").unwrap_or_else(|| "default".into()),
-            active_by_default: p
-                .at("activation/activeByDefault")
-                .is_some_and(|a| a.text.trim().eq_ignore_ascii_case("true")),
-            activation_jdk: p.at("activation/jdk").map(|jdk| jdk.text.trim().to_owned()).filter(|jdk| !jdk.is_empty()),
-            activation_os: p
-                .at("activation/os")
-                .map(|os| RawOsActivation {
-                    name: os.text_of("name").map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
-                    family: os.text_of("family").map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()),
-                    arch: os.text_of("arch").map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()),
-                })
-                .filter(|os| os.name.is_some() || os.family.is_some() || os.arch.is_some()),
+            activation: Activation::read(p),
             modules: module_names(p),
             properties: read_properties(p.child("properties")),
             deps: p.list("dependencies", "dependency").into_iter().filter_map(read_dep).collect(),
@@ -510,6 +485,8 @@ fn read_raw(project: &Element) -> RawPom {
                 .into_iter()
                 .filter_map(read_dep)
                 .collect(),
+            compiler: CompilerLevel::read(p, "build/plugins"),
+            managed_compiler: CompilerLevel::read(p, "build/pluginManagement/plugins"),
             ..RawProfile::default()
         };
         read_build(p, &mut profile.plugins, &mut profile.managed_plugins);
@@ -578,12 +555,19 @@ struct Inherited {
     managed: Vec<RawDep>,
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
-    /// The nearest `maven-compiler-plugin` `<release>` / `<source>`: a module usually
-    /// inherits its compiler level from the parent's (managed) plugin configuration.
-    compiler_release: Option<String>,
-    /// `<id>`, `activeByDefault`, OS-activation matched on this machine: profiles of the POM and
-    /// its ancestors — Maven lets a child enable a parent's profiles with `-P`.
-    profiles: Vec<(String, bool, bool)>,
+    /// A module usually inherits its compiler level from the parent's (managed) plugin
+    /// configuration.
+    compiler: CompilerLevel,
+    managed_compiler: CompilerLevel,
+    /// `<id>` and whether it is on unless the Maven tool window turns it off: profiles of the POM
+    /// and its ancestors — Maven lets a child enable a parent's profiles with `-P`.
+    profiles: Vec<(String, bool)>,
+    /// A profile of the POM or an ancestor has a file condition, which looks at the folder of
+    /// the project being built.
+    per_project: bool,
+    /// The POM or an ancestor names a parent that is neither in the project nor in the local
+    /// repository, so what it sets is unknown.
+    parent_missing: bool,
 }
 
 fn merge_by<T: Clone>(base: &mut Vec<T>, own: &[T], key: impl Fn(&T) -> String) {
@@ -621,12 +605,13 @@ const MAX_PARENT_DEPTH: usize = 10;
 
 struct Resolver {
     local_repo: Option<PathBuf>,
-    /// The chosen profiles (`-P` entries; `!id` / `-id` deactivates).
-    profiles: Vec<String>,
-    /// The JDK Maven runs on, for `<activation><jdk>` profiles.
-    jdk_version: Option<u32>,
+    activation: ProfileActivation,
+    /// The `.mvn/maven.config` of each project folder.
+    configs: HashMap<PathBuf, (PathBuf, std::rc::Rc<MavenConfig>)>,
     poms: HashMap<PathBuf, Option<RawPom>>,
-    contexts: HashMap<PathBuf, Inherited>,
+    /// By POM and the `maven.config` it was resolved with, or the project folder when
+    /// [`Inherited::per_project`].
+    contexts: HashMap<(PathBuf, PathBuf), Inherited>,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -829,31 +814,34 @@ fn required_maven_version(jar: &Path) -> Option<MavenVersion> {
 }
 
 impl Resolver {
-    fn new(local_repo: Option<PathBuf>, profiles: &[String]) -> Self {
-        Self::new_with_jdk(local_repo, profiles, None)
+    fn new(local_repo: Option<PathBuf>, activation: ProfileActivation) -> Self {
+        Self { local_repo, activation, configs: HashMap::new(), poms: HashMap::new(), contexts: HashMap::new() }
     }
 
-    fn new_with_jdk(local_repo: Option<PathBuf>, profiles: &[String], jdk_version: Option<u32>) -> Self {
-        Self { local_repo, profiles: profiles.to_vec(), jdk_version, poms: HashMap::new(), contexts: HashMap::new() }
+    /// The `maven.config` file of a Maven run in project folder `dir`, and what it sets.
+    fn config(&mut self, dir: &Path) -> (PathBuf, std::rc::Rc<MavenConfig>) {
+        self.configs
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                let file = MavenConfig::file(dir);
+                let config = MavenConfig::read(&file);
+                (file, std::rc::Rc::new(config))
+            })
+            .clone()
     }
 
-    /// The active profiles of a POM: chosen ones, JDK- and OS-activated ones, and the
-    /// `activeByDefault` ones not turned off while another profile is active.
-    fn active<'a>(&self, profiles: &'a [RawProfile]) -> impl Iterator<Item = &'a RawProfile> {
-        let chosen = |id: &str| profile_choice(&self.profiles, id);
-        let jdk_version = self.jdk_version;
-        let auto_active = move |p: &RawProfile| {
-            p.activation_jdk.as_deref().is_some_and(|spec| jdk_matches(spec, jdk_version))
-                || p.activation_os.as_ref().is_some_and(RawOsActivation::matches)
-        };
-        let any_active = profiles.iter().any(|p| {
-            let choice = chosen(&p.id);
-            choice == Some(true) || (choice.is_none() && auto_active(p))
-        });
-        profiles.iter().filter(move |p| match chosen(&p.id) {
-            Some(value) => value,
-            None => auto_active(p) || (p.active_by_default && !any_active),
-        })
+    /// Which profiles of `pom` are on for the project in `project_dir`, and which of them are
+    /// on unless the Maven tool window turns them off.
+    fn selection(&mut self, pom: &RawPom, project_dir: &Path) -> (Vec<bool>, Vec<bool>) {
+        let (_, config) = self.config(project_dir);
+        let env = Env { activation: &self.activation, config: &config, basedir: project_dir };
+        let conditions = env.conditions(&pom.profiles, &pom.properties, &mut Vec::new());
+        (env.select(&pom.profiles, &conditions, None), env.implicit(&pom.profiles, &conditions))
+    }
+
+    fn active<'a>(&mut self, pom: &'a RawPom, project_dir: &Path) -> Vec<&'a RawProfile> {
+        let (on, _) = self.selection(pom, project_dir);
+        pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect()
     }
 
     fn pom(&mut self, path: &Path) -> Option<RawPom> {
@@ -894,17 +882,21 @@ impl Resolver {
         self.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version)
     }
 
-    /// What the POM at `path` hands down to its children (its parents' plus its own).
-    fn context(&mut self, path: &Path, depth: usize) -> Inherited {
-        if let Some(c) = self.contexts.get(path) {
-            return c.clone();
+    /// What the POM at `path` hands down to its children (its parents' plus its own) when the
+    /// project in `project_dir` is built.
+    fn context(&mut self, path: &Path, project_dir: &Path, depth: usize) -> Inherited {
+        let (config, _) = self.config(project_dir);
+        for scope in [config.as_path(), project_dir] {
+            if let Some(c) = self.contexts.get(&(path.to_path_buf(), scope.to_path_buf())) {
+                return c.clone();
+            }
         }
         let Some(pom) = self.pom(path) else { return Inherited::default() };
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let mut ctx = match &pom.parent {
             Some(parent) if depth < MAX_PARENT_DEPTH => match self.parent_path(&dir, parent) {
-                Some(pp) => self.context(&pp, depth + 1),
-                None => Inherited::default(),
+                Some(pp) => self.context(&pp, project_dir, depth + 1),
+                None => Inherited { parent_missing: true, ..Inherited::default() },
             },
             _ => Inherited::default(),
         };
@@ -915,26 +907,26 @@ impl Resolver {
         merge_by(&mut ctx.deps, &pom.deps, RawDep::key);
         merge_plugins(&mut ctx.plugins, &pom.plugins);
         merge_plugins(&mut ctx.managed_plugins, &pom.managed_plugins);
-        if pom.compiler_release.is_some() {
-            ctx.compiler_release = pom.compiler_release.clone();
-        }
-        let active = self.active(&pom.profiles).cloned().collect::<Vec<_>>();
+        ctx.compiler.merge(&pom.compiler);
+        ctx.managed_compiler.merge(&pom.managed_compiler);
+        let (on, implicit) = self.selection(&pom, project_dir);
+        let active: Vec<&RawProfile> = pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect();
         for p in &active {
             merge_by(&mut ctx.properties, &p.properties, |(k, _)| k.clone());
             merge_by(&mut ctx.deps, &p.deps, RawDep::key);
             merge_plugins(&mut ctx.plugins, &p.plugins);
             merge_plugins(&mut ctx.managed_plugins, &p.managed_plugins);
+            ctx.compiler.merge(&p.compiler);
+            ctx.managed_compiler.merge(&p.managed_compiler);
         }
-        merge_by(
-            &mut ctx.profiles,
-            &pom.profiles
-                .iter()
-                .map(|p| {
-                    (p.id.clone(), p.active_by_default, p.activation_os.as_ref().is_some_and(RawOsActivation::matches))
-                })
-                .collect::<Vec<_>>(),
-            |(id, ..)| id.clone(),
-        );
+        // A parent and a child declaring the same id are two profiles; `-Pid` turns on both.
+        for (p, on) in pom.profiles.iter().zip(implicit) {
+            match ctx.profiles.iter_mut().find(|(id, _)| *id == p.id) {
+                Some((_, known)) => *known |= on,
+                None => ctx.profiles.push((p.id.clone(), on)),
+            }
+        }
+        ctx.per_project |= pom.profiles.iter().any(|p| p.activation.checks_files());
         // Managed dependencies: own entries win; imported BOMs fill the gaps.
         let props = self.properties_for(&pom, &ctx, &dir);
         let mut local_managed = pom.managed.clone();
@@ -959,15 +951,16 @@ impl Resolver {
                 ctx.managed.push(d);
             }
         }
-        self.contexts.insert(path.to_path_buf(), ctx.clone());
+        let scope = if ctx.per_project { project_dir.to_path_buf() } else { config };
+        self.contexts.insert((path.to_path_buf(), scope), ctx.clone());
         ctx
     }
 
     /// Managed dependencies of a BOM, interpolated with the BOM's own properties.
     fn resolved_managed(&mut self, bom: &Path, depth: usize) -> Vec<RawDep> {
-        let ctx = self.context(bom, depth);
-        let Some(pom) = self.pom(bom) else { return Vec::new() };
         let dir = bom.parent().unwrap_or(Path::new("")).to_path_buf();
+        let ctx = self.context(bom, &dir, depth);
+        let Some(pom) = self.pom(bom) else { return Vec::new() };
         let props = self.properties_for(&pom, &ctx, &dir);
         ctx.managed
             .iter()
@@ -1074,7 +1067,7 @@ fn project_inputs(
         }
         Some(())
     }
-    let mut resolver = Resolver::new(local_repo.or_else(default_local_repo), &[]);
+    let mut resolver = Resolver::new(local_repo.or_else(default_local_repo), ProfileActivation::default());
     let mut out = Vec::new();
     for project in projects {
         let dir = root.join(&project.dir);
@@ -1083,7 +1076,7 @@ fn project_inputs(
             out.push(dir.join("src"));
         }
         let pom = root.join(&project.pom);
-        resolver.context(&pom, 0);
+        resolver.context(&pom, &dir, 0);
         let mut path = pom;
         let mut seen = HashSet::new();
         loop {
@@ -1434,7 +1427,8 @@ pub fn load(root: &Path) -> MavenModel {
 
 /// [`load`] with the POMs `settings` link (Add Maven Projects).
 pub fn load_linked(root: &Path, settings: &ide_core::settings::MavenSettings) -> MavenModel {
-    load_with_linked(root, default_local_repo(), &settings.profiles(&[]), &settings.linked_projects)
+    let activation = ProfileActivation::new(root, settings, &[], None);
+    load_with_activation(root, default_local_repo(), &activation, &settings.linked_projects)
 }
 
 pub(crate) fn load_with_repo(root: &Path, local_repo: Option<PathBuf>) -> MavenModel {
@@ -1466,20 +1460,6 @@ fn jdk_term_matches(term: &str, jdk: u32) -> bool {
         return lower_ok && upper_ok;
     }
     java_version(term).is_some_and(|v| v == jdk)
-}
-
-/// The `-P` entries' choice for profile `id`: on, off (`!id` / `-id`), or none (the last wins).
-fn profile_choice(chosen: &[String], id: &str) -> Option<bool> {
-    chosen.iter().rev().find_map(|c| {
-        let c = c.trim();
-        if c == id {
-            Some(true)
-        } else if c.strip_prefix('!').or_else(|| c.strip_prefix('-')) == Some(id) {
-            Some(false)
-        } else {
-            None
-        }
-    })
 }
 
 pub(crate) fn load_with(root: &Path, local_repo: Option<PathBuf>, profiles: &[String]) -> MavenModel {
@@ -1620,8 +1600,9 @@ fn file_stamp(path: &Path) -> FileStamp {
     std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()))
 }
 
-/// The POM files a reactor walk read or looked for, the module folders it found outside the
-/// root, and the folders of every project in the reactor (canonical, the root's first).
+/// The files a reactor walk read or looked for (POMs, `maven.config`, files of profile
+/// conditions), the module folders it found outside the root, and the folders of every project
+/// in the reactor (canonical, the root's first).
 #[derive(Clone)]
 struct ReactorScan {
     stamps: Vec<(PathBuf, FileStamp)>,
@@ -1631,43 +1612,44 @@ struct ReactorScan {
 
 /// Folders of the modules that the reactor of `root/pom.xml` lists outside `root`
 /// (`<module>../service-a</module>`), with their own modules in turn, including those of
-/// the active `profiles`. An `unlinked` POM leaves out its modules too. A folder that
+/// the active profiles. An `unlinked` POM leaves out its modules too. A folder that
 /// holds `root` (`<module>..</module>`) is not a module beside the project and is skipped.
-/// Callers keep the outermost directory only. Memoized on the POMs' modification times and
-/// sizes: content roots are read on hot paths (every references search, Find in Files).
-pub fn reactor_external_dirs(root: &Path, profiles: &[String], unlinked: &[String]) -> Vec<PathBuf> {
-    reactor(root, profiles, unlinked).dirs
+/// Callers keep the outermost directory only. Memoized on the modification times and sizes of
+/// the files it read: content roots are read on hot paths (every references search, Find in Files).
+pub fn reactor_external_dirs(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> Vec<PathBuf> {
+    reactor(root, activation, unlinked).dirs
 }
 
 /// Folders of every project in the reactor of `root/pom.xml` (canonical): `root` itself and its
-/// modules, theirs in turn, including those of the active `profiles`. A POM elsewhere below `root`
+/// modules, theirs in turn, including those of the active profiles. A POM elsewhere below `root`
 /// that no `<module>` reaches is a separate build.
-pub fn reactor_member_dirs(root: &Path, profiles: &[String]) -> Vec<PathBuf> {
-    reactor(root, profiles, &[]).members
+pub fn reactor_member_dirs(root: &Path, activation: &ProfileActivation) -> Vec<PathBuf> {
+    reactor(root, activation, &[]).members
 }
 
-fn reactor(root: &Path, profiles: &[String], unlinked: &[String]) -> ReactorScan {
-    type Memo = HashMap<(PathBuf, Vec<String>, Vec<String>), ReactorScan>;
+fn reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
+    type Memo = HashMap<(PathBuf, ProfileActivation, Vec<String>), ReactorScan>;
     static MEMO: std::sync::LazyLock<Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
-    let key = (root.to_path_buf(), profiles.to_vec(), unlinked.to_vec());
+    let key = (root.to_path_buf(), activation.clone(), unlinked.to_vec());
     if let Some(scan) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && scan.stamps.iter().all(|(path, stamp)| file_stamp(path) == *stamp)
     {
         return scan.clone();
     }
-    let scan = scan_reactor(root, profiles, unlinked);
+    let scan = scan_reactor(root, activation, unlinked);
     MEMO.lock().unwrap_or_else(|e| e.into_inner()).insert(key, scan.clone());
     scan
 }
 
 /// Reads only the POMs the reactor lists (no parent resolution and no directory walk).
-fn scan_reactor(root: &Path, profiles: &[String], unlinked: &[String]) -> ReactorScan {
+fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
     let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let chosen = Resolver::new(None, profiles);
+    let mut resolver = Resolver::new(None, activation.clone());
     let unlinked: HashSet<String> = unlinked.iter().map(|p| normalized_pom(p.trim())).collect();
     let first = root.join("pom.xml");
     let mut scan =
         ReactorScan { stamps: vec![(first.clone(), file_stamp(&first))], dirs: Vec::new(), members: Vec::new() };
+    let mut stamped: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut pending = vec![first];
     while let Some(path) = pending.pop() {
@@ -1688,7 +1670,18 @@ fn scan_reactor(root: &Path, profiles: &[String], unlinked: &[String]) -> Reacto
             }
             scan.dirs.push(dir_canon);
         }
-        let active: Vec<&RawProfile> = chosen.active(&pom.profiles).collect();
+        let (config_file, config) = resolver.config(&dir);
+        let env = Env { activation, config: &config, basedir: &dir };
+        let mut files = vec![config_file];
+        let conditions = env.conditions(&pom.profiles, &pom.properties, &mut files);
+        let on = env.select(&pom.profiles, &conditions, None);
+        for file in files {
+            if stamped.insert(file.clone()) {
+                let stamp = file_stamp(&file);
+                scan.stamps.push((file, stamp));
+            }
+        }
+        let active: Vec<&RawProfile> = pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect();
         let props: HashMap<String, String> =
             pom.properties.iter().chain(active.iter().flat_map(|p| &p.properties)).cloned().collect();
         for module in pom.modules.iter().chain(active.iter().flat_map(|p| &p.modules)) {
@@ -1738,7 +1731,20 @@ pub fn load_with_linked_jdk(
     jdk_version: Option<u32>,
     linked: &[String],
 ) -> MavenModel {
-    let mut resolver = Resolver::new_with_jdk(local_repo, profiles, jdk_version);
+    let activation = ProfileActivation { profiles: profiles.to_vec(), choices: Vec::new(), jdk: jdk_version };
+    load_with_activation(root, local_repo, &activation, linked)
+}
+
+/// [`load_with_linked`] with the profiles Maven turns on as it would build the projects: those
+/// `activation` and `.mvn/maven.config` choose, and those whose conditions hold.
+pub fn load_with_activation(
+    root: &Path,
+    local_repo: Option<PathBuf>,
+    activation: &ProfileActivation,
+    linked: &[String],
+) -> MavenModel {
+    let jdk_version = activation.jdk;
+    let mut resolver = Resolver::new(local_repo, activation.clone());
     let mut model = MavenModel::default();
     // Canonical POM → its project, for a module listed again by a later aggregator.
     let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::new();
@@ -1776,15 +1782,15 @@ pub fn load_with_linked_jdk(
         let Some(pom) = resolver.pom(&path) else { continue };
         let dir = path.parent().unwrap_or(root).to_path_buf();
         let dir_canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        let ctx = resolver.context(&path, 0);
+        let ctx = resolver.context(&path, &dir, 0);
         let props = resolver.properties_for(&pom, &ctx, &dir);
         let i = |s: &str| interpolate(s, &props);
 
         let mut module_names: Vec<String> = pom.modules.clone();
-        for p in resolver.active(&pom.profiles) {
+        for p in resolver.active(&pom, &dir) {
             module_names.extend(p.modules.iter().cloned());
         }
-        let jdks = pom.profiles.iter().filter_map(|p| p.activation_jdk.as_ref());
+        let jdks = pom.profiles.iter().filter_map(|p| p.activation.jdk.as_ref());
         model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
@@ -1860,26 +1866,40 @@ pub fn load_with_linked_jdk(
             })
             .collect();
 
-        let jv = ["maven.compiler.release", "java.version", "maven.compiler.source", "maven.compiler.target"]
-            .iter()
-            .find_map(|k| props.get(*k).map(|v| i(v)))
-            .or_else(|| ctx.compiler_release.as_deref().map(i))
-            .and_then(|v| java_version(&v));
+        // As maven-compiler-plugin hands it to javac: `release` wins over `source` and `target`, and
+        // the plugin's configuration over the `maven.compiler.*` property it defaults to.
+        let compiler = ctx.compiler.with_managed(&ctx.managed_compiler);
+        let mut levels = vec![
+            compiler.release,
+            props.get("maven.compiler.release").cloned(),
+            compiler.source,
+            props.get("maven.compiler.source").cloned(),
+            compiler.target,
+            props.get("maven.compiler.target").cloned(),
+        ];
+        // `java.version` reaches the compiler only through a parent such as spring-boot-starter-parent,
+        // which is unknown until it is in the local repository.
+        if ctx.parent_missing {
+            levels.push(props.get("java.version").cloned());
+        }
+        let jv = levels.into_iter().flatten().find_map(|v| java_version(&i(&v)));
         let source_encoding = props
             .get("project.build.sourceEncoding")
             .map(|v| i(v).trim().to_owned())
             .filter(|v| !v.is_empty() && !v.contains("${"));
 
-        // The project can activate the profiles of its own POM and its ancestors'.
-        // OS-activated ones count as active by default for the tool window: a click
-        // then disables them explicitly (-P !id), which is the only way to keep
-        // Maven's own <os> activation from putting them in the build (#8171).
-        for (id, by_default, os_active) in &ctx.profiles {
-            let auto = *by_default || *os_active;
+        // The project can activate the profiles of its own POM and its ancestors'. One Maven
+        // turns on by itself (its `<os>`, say) is unticked with an explicit `-P !id`: only that
+        // keeps it out of the build (#8171).
+        for (id, implicit) in &ctx.profiles {
             if let Some(existing) = model.profiles.iter_mut().find(|x| x.id == *id) {
-                existing.active_by_default |= auto;
+                existing.active_by_default |= *implicit;
             } else {
-                model.profiles.push(MavenProfile { id: id.clone(), active_by_default: auto, ..Default::default() });
+                model.profiles.push(MavenProfile {
+                    id: id.clone(),
+                    active_by_default: *implicit,
+                    ..Default::default()
+                });
             }
         }
         let artifact_id = i(&pom.artifact_id);
@@ -2236,6 +2256,14 @@ pub struct PomNavigationOptions {
     pub jdk_version: Option<u32>,
 }
 
+impl PomNavigationOptions {
+    fn resolver(&self) -> Resolver {
+        let activation =
+            ProfileActivation { profiles: self.profiles.clone(), choices: Vec::new(), jdk: self.jdk_version };
+        Resolver::new(self.local_repo.clone(), activation)
+    }
+}
+
 /// A Maven project of the workspace, for going to a dependency on it.
 #[derive(Clone, Debug)]
 pub struct ModulePom {
@@ -2467,7 +2495,7 @@ pub fn managed_declarations_with(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let profiles = root.list("profiles", "profile");
-    let active_profiles = active_profile_ids(text, &options);
+    let active_profiles = active_profile_ids(text, path, &options);
 
     let mut add = |e: &Element, kind: PomGotoKind| {
         if e.text_of("version").is_some() {
@@ -2526,8 +2554,7 @@ fn parent_target(
     if let Some((pom, parent_text)) = chain.get(1) {
         return Some(pom_goto(pom.clone(), parent_text, artifact));
     }
-    let resolver = Resolver::new_with_jdk(options.local_repo.clone(), &options.profiles, options.jdk_version);
-    let pom = resolver.repo_pom(&group, &artifact, &version)?;
+    let pom = options.resolver().repo_pom(&group, &artifact, &version)?;
     let parent_text = xml::read_text(&pom)?;
     Some(pom_goto(pom, &parent_text, artifact))
 }
@@ -2541,7 +2568,7 @@ fn artifact_target(
     modules: &mut dyn FnMut() -> Vec<ModulePom>,
     use_managed_version: bool,
 ) -> Option<PomGoto> {
-    let mut resolver = Resolver::new_with_jdk(options.local_repo.clone(), &options.profiles, options.jdk_version);
+    let mut resolver = options.resolver();
     let chain = parent_chain(path, text, options.local_repo.clone());
     let props = properties_at(&mut resolver, &chain, 0);
     let (group, artifact) = coordinates(e, &props)?;
@@ -2586,7 +2613,7 @@ fn pom_goto(path: PathBuf, text: &str, label: String) -> PomGoto {
 /// The parent POMs of the POM in `text` at `path`, child-first (its `<parent>` refs,
 /// via `relativePath` in the project or the local repository), with their texts.
 fn parent_chain(path: &Path, text: &str, local_repo: Option<PathBuf>) -> Vec<(PathBuf, String)> {
-    let mut resolver = Resolver::new(local_repo, &[]);
+    let mut resolver = Resolver::new(local_repo, ProfileActivation::default());
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut chain = vec![(path.clone(), text.to_owned())];
     let mut dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -2609,7 +2636,7 @@ fn properties_at(resolver: &mut Resolver, chain: &[(PathBuf, String)], i: usize)
     let (p, text) = &chain[i];
     let Some(pom) = parse_pom(text) else { return HashMap::new() };
     let dir = p.parent().unwrap_or(Path::new("")).to_path_buf();
-    let ctx = resolver.context(p, 0);
+    let ctx = resolver.context(p, &dir, 0);
     resolver.properties_for(&pom, &ctx, &dir)
 }
 
@@ -2619,7 +2646,7 @@ fn properties_at(resolver: &mut Resolver, chain: &[(PathBuf, String)], i: usize)
 /// profile's counts as the POM's own). The winner's path, element range and name.
 fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationOptions) -> Option<PomGoto> {
     let name = name.strip_prefix("pom.").map(|n| format!("project.{n}")).unwrap_or_else(|| name.to_owned());
-    let resolver = Resolver::new_with_jdk(options.local_repo.clone(), &options.profiles, options.jdk_version);
+    let mut resolver = options.resolver();
     let chain = parent_chain(path, text, options.local_repo.clone());
     // `project.parent.*` (and the legacy `parent.*` spellings) are declared by the
     // clicked POM's own `<parent>` section.
@@ -2658,7 +2685,7 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
         Some(_) => None,
         None if matches!(name.as_str(), "groupId" | "artifactId" | "version" | "packaging" | "name") => {
             // The bare shorthand of a built-in; a custom property of that name wins.
-            if let Some(found) = properties_target(&chain, &name, &resolver) {
+            if let Some(found) = properties_target(&chain, &name, &mut resolver) {
                 return Some(found);
             }
             Some(name.as_str())
@@ -2678,16 +2705,17 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
         }
         return None;
     }
-    properties_target(&chain, &name, &resolver)
+    properties_target(&chain, &name, &mut resolver)
 }
 
 /// A property of `<properties>`: the first POM of the chain (child-first) that
 /// declares it, at project level or in an active profile.
-fn properties_target(chain: &[(PathBuf, String)], name: &str, resolver: &Resolver) -> Option<PomGoto> {
+fn properties_target(chain: &[(PathBuf, String)], name: &str, resolver: &mut Resolver) -> Option<PomGoto> {
+    let project_dir = chain[0].0.parent().unwrap_or(Path::new("")).to_path_buf();
     for (p, text) in chain {
         let Some(root) = xml::parse(text).filter(|e| e.name == "project") else { continue };
         let active: Vec<String> = parse_pom(text)
-            .map(|pom| resolver.active(&pom.profiles).map(|pr| pr.id.clone()).collect())
+            .map(|pom| resolver.active(&pom, &project_dir).into_iter().map(|pr| pr.id.clone()).collect())
             .unwrap_or_default();
         // Project level first, then the first active profile declaring the property.
         let e = root.child("properties").and_then(|props| props.child(name)).or_else(|| {
@@ -2724,19 +2752,19 @@ fn managed_target(
     options: &PomNavigationOptions,
     modules: &mut dyn FnMut() -> Vec<ModulePom>,
 ) -> Option<ManagedDeclaration> {
-    let mut resolver = Resolver::new_with_jdk(options.local_repo.clone(), &options.profiles, options.jdk_version);
+    let mut resolver = options.resolver();
     let chain = parent_chain(path, text, options.local_repo.clone());
     let props = properties_at(&mut resolver, &chain, 0);
     let mut search = ManagedSearch { options, key: dependency_key(e, &props)?, kind, modules, visited: HashSet::new() };
     search.in_pom(path, text, 0)
 }
 
-fn active_profile_ids(text: &str, options: &PomNavigationOptions) -> HashSet<String> {
+/// The profiles of the POM in `text` that are on when the project of the POM at `project_pom`
+/// is built.
+fn active_profile_ids(text: &str, project_pom: &Path, options: &PomNavigationOptions) -> HashSet<String> {
     let Some(pom) = parse_pom(text) else { return HashSet::new() };
-    Resolver::new_with_jdk(None, &options.profiles, options.jdk_version)
-        .active(&pom.profiles)
-        .map(|profile| profile.id.clone())
-        .collect()
+    let project_dir = project_pom.parent().unwrap_or(Path::new(""));
+    options.resolver().active(&pom, project_dir).into_iter().map(|profile| profile.id.clone()).collect()
 }
 
 /// State shared by the recursive management lookup: visited BOMs prevent import
@@ -2759,8 +2787,7 @@ impl ManagedSearch<'_> {
             return None;
         }
         let chain = parent_chain(path, text, self.options.local_repo.clone());
-        let mut resolver =
-            Resolver::new_with_jdk(self.options.local_repo.clone(), &self.options.profiles, self.options.jdk_version);
+        let mut resolver = self.options.resolver();
         for (i, (p, t)) in chain.iter().enumerate() {
             let Some(root) = xml::parse(t).filter(|e| e.name == "project") else { continue };
             let props = properties_at(&mut resolver, &chain, i);
@@ -2771,7 +2798,7 @@ impl ManagedSearch<'_> {
             };
             let imported = |entry: &&Element| entry.text_of("scope").as_deref() == Some("import");
             let base = root.list(section, item);
-            let active = active_profile_ids(t, self.options);
+            let active = active_profile_ids(t, path, self.options);
             let profiles = root
                 .list("profiles", "profile")
                 .into_iter()
@@ -3222,6 +3249,63 @@ mod tests {
                 "{build}"
             );
         }
+    }
+
+    #[test]
+    fn the_compiler_plugin_decides_the_java_level_before_the_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = |config: &str| {
+            format!(
+                "<plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>{config}</configuration></plugin></plugins>"
+            )
+        };
+        let build = |config: &str| format!("<build>{}</build>", plugins(config));
+        let managed = |config: &str| format!("<build><pluginManagement>{}</pluginManagement></build>", plugins(config));
+        let properties = |props: &str| format!("<properties>{props}</properties>");
+        // spring-boot-starter-parent passes `java.version` on as `maven.compiler.release`.
+        let boot = properties(
+            "<java.version>17</java.version><maven.compiler.release>${java.version}</maven.compiler.release>",
+        );
+        let parent = |content: &str| {
+            format!(
+                "<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging>\
+                 <modules><module>app</module></modules>{content}</project>"
+            )
+        };
+        let module = |parent: &str, content: &str| {
+            format!("<project>{parent}<artifactId>app</artifactId><version>1</version>{content}</project>")
+        };
+        let local = "<parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>";
+        let unknown = "<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId>\
+                       <version>3.4.1</version><relativePath/></parent>";
+        // (parent, module): what `mvn compile` passes to javac for each, with the parent in the project.
+        let cases = [
+            (boot.clone(), module(local, &build("<release>21</release>"))),
+            (
+                managed("<release>21</release>"),
+                module(local, &properties("<maven.compiler.release>17</maven.compiler.release>")),
+            ),
+            (
+                properties("<maven.compiler.release>17</maven.compiler.release>"),
+                module(local, &build("<source>11</source><target>11</target>")),
+            ),
+            (build("<release>17</release>"), module(local, &build("<source>21</source>"))),
+            (
+                properties("<java.version>17</java.version>"),
+                module(local, &properties("<maven.compiler.source>11</maven.compiler.source>")),
+            ),
+            (properties("<java.version>17</java.version>"), module(local, "")),
+            // Before its parent is downloaded, `java.version` is all there is to go by.
+            (String::new(), module(unknown, &properties("<java.version>17</java.version>"))),
+        ];
+        let mut levels = Vec::new();
+        for (i, (parent_content, module)) in cases.iter().enumerate() {
+            let root = tmp.path().join(i.to_string());
+            write(&root, "pom.xml", &parent(parent_content));
+            write(&root, "app/pom.xml", module);
+            levels.push(load_with_repo(&root, None).projects.iter().find(|p| p.dir == "app").unwrap().java_version);
+        }
+        assert_eq!(levels, [Some(21), Some(21), Some(17), Some(17), Some(11), None, Some(17)]);
     }
 
     #[test]
@@ -3718,7 +3802,8 @@ mod tests {
             &repo,
             "org/boot/boot-parent/3.0/boot-parent-3.0.pom",
             r#"<project><groupId>org.boot</groupId><artifactId>boot-parent</artifactId><version>3.0</version>
-              <properties><java.version>17</java.version><lib.version>9.9</lib.version></properties>
+              <properties><java.version>17</java.version><lib.version>9.9</lib.version>
+                <maven.compiler.release>${java.version}</maven.compiler.release></properties>
               <dependencyManagement><dependencies>
                 <dependency><groupId>org.boot</groupId><artifactId>bom</artifactId><version>${project.parent.version}</version><type>pom</type><scope>import</scope></dependency>
                 <dependency><groupId>org.boot</groupId><artifactId>web</artifactId><version>${lib.version}</version></dependency>
@@ -4446,6 +4531,109 @@ mod tests {
         assert!(!off.projects.iter().any(|project| project.artifact_id == "jdk21"));
         let on = load_with_linked_jdk(tmp.path(), None, &[], Some(21), &[]);
         assert!(on.projects.iter().any(|project| project.artifact_id == "jdk21"));
+    }
+
+    /// The `<os><family>` of the machine running the tests.
+    fn os_family() -> &'static str {
+        if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "unix"
+        }
+    }
+
+    #[test]
+    fn profiles_maven_turns_on_by_itself_bring_their_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let family = os_family();
+        write(
+            root,
+            "pom.xml",
+            &format!(
+                r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <modules><module>core</module></modules>
+              <properties><docs>docs-src</docs></properties>
+              <profiles>
+                <profile><id>dev</id><activation><activeByDefault>true</activeByDefault></activation><modules><module>dev</module></modules></profile>
+                <profile><id>full</id><activation><property><name>!quick</name></property></activation><modules><module>extras</module></modules></profile>
+                <profile><id>flavor</id><activation><property><name>flavor</name><value>x</value></property></activation><modules><module>flavored</module></modules></profile>
+                <profile><id>native</id><activation><os><family>{family}</family></os></activation><modules><module>native</module></modules></profile>
+                <profile><id>as400</id><activation><os><family>os/400</family></os></activation><modules><module>as400</module></modules></profile>
+                <profile><id>with-docs</id><activation><file><exists>${{basedir}}/${{docs}}</exists></file></activation><modules><module>docs</module></modules></profile>
+                <profile><id>unlocked</id><activation><file><missing>build.lock</missing></file></activation><modules><module>unlocked</module></modules></profile>
+                <profile><id>modern</id><activation><jdk>[17,)</jdk></activation><modules><module>modern</module></modules></profile>
+                <profile><id>future</id><activation><os><family>{family}</family></os><jdk>[30,)</jdk></activation><modules><module>future</module></modules></profile>
+                <profile><id>ci</id><modules><module>it</module></modules></profile>
+              </profiles>
+            </project>"#
+            ),
+        );
+        for m in ["core", "dev", "extras", "flavored", "native", "as400", "docs", "unlocked", "modern", "future", "it"]
+        {
+            write(root, &format!("{m}/pom.xml"), &format!("<project><artifactId>{m}</artifactId></project>"));
+        }
+        std::fs::create_dir(root.join("docs-src")).unwrap();
+        write(root, ".mvn/maven.config", "-Pci\n-Dflavor=x\n");
+        let dirs = |m: &MavenModel| m.projects.iter().map(|p| p.dir.clone()).collect::<Vec<_>>();
+        let on = |m: &MavenModel| {
+            m.profiles.iter().filter(|p| p.active_by_default).map(|p| p.id.clone()).collect::<Vec<_>>()
+        };
+
+        // The reactor `mvn validate` builds from these POMs on JDK 21: every condition of a
+        // profile has to hold, and `dev` steps aside because other profiles of its POM are on.
+        let model = load_with_linked_jdk(root, None, &[], Some(21), &[]);
+        assert_eq!(dirs(&model), ["", "core", "extras", "flavored", "native", "docs", "unlocked", "modern", "it"]);
+        assert_eq!(on(&model), ["full", "flavor", "native", "with-docs", "unlocked", "modern", "ci"]);
+
+        write(root, ".mvn/maven.config", "-Dquick\n");
+        std::fs::write(root.join("build.lock"), "").unwrap();
+        let model = load_with_linked_jdk(root, None, &["!native".into(), "!with-docs".into()], Some(11), &[]);
+        assert_eq!(dirs(&model), ["", "core", "dev"]);
+        assert_eq!(on(&model), ["dev"]);
+    }
+
+    #[test]
+    fn a_parent_profile_activated_by_a_file_looks_at_each_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging>
+              <modules><module>app</module><module>docs</module></modules>
+              <profiles><profile><id>java</id><activation><file><exists>src/main/java</exists></file></activation>
+                <dependencies><dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId><version>2.0.16</version></dependency></dependencies>
+              </profile></profiles>
+            </project>"#,
+        );
+        for m in ["app", "docs"] {
+            write(
+                root,
+                &format!("{m}/pom.xml"),
+                &format!(
+                    "<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>{m}</artifactId></project>"
+                ),
+            );
+        }
+        std::fs::create_dir_all(root.join("app/src/main/java")).unwrap();
+        let model = load_with_linked_jdk(root, None, &[], None, &[]);
+        let slf4j = |dir: &str| {
+            model
+                .projects
+                .iter()
+                .find(|p| p.dir == dir)
+                .unwrap()
+                .dependencies
+                .iter()
+                .any(|d| d.artifact_id == "slf4j-api")
+        };
+        // As in Maven, a parent's file condition is checked in the folder of the module being built.
+        assert!(slf4j("app"));
+        assert!(!slf4j("docs"));
+        assert!(!slf4j(""));
     }
 
     #[test]

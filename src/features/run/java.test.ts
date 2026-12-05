@@ -9,6 +9,7 @@ import {
   parseJavaArgs,
   resolveJavaCommand,
 } from "@/platform/javaLaunch";
+import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { applicationConfig, jvmModuleDir, jvmTestConfig } from "./application";
@@ -492,6 +493,43 @@ describe("debugging build tool configurations", () => {
     expect(jdwpLaunch(cfg({ id: "n", kind: "npm", args: ["test"] }))).toBeNull();
   });
 
+  it("debugs the Test tasks Gradle reported, whatever their name", () => {
+    const functional = cfg({ id: "ft", kind: "gradle", args: [":app:functionalTest"] });
+    expect(jdwpLaunch(functional)).toBeNull();
+    useBuildModel.setState({
+      model: {
+        maven: null,
+        sbt: [],
+        gradle: [
+          {
+            dir: "",
+            projects: [
+              {
+                path: ":app",
+                name: "app",
+                dir: "app",
+                buildFile: null,
+                tasks: [],
+                testTasks: [{ name: "functionalTest", sourceFolders: ["app/src/functionalTest/java"] }],
+              },
+            ],
+            javaVersion: null,
+            command: "gradle",
+            env: {},
+            syncedAt: 1,
+            stale: false,
+            syncError: null,
+          },
+        ],
+      },
+    } as never);
+    try {
+      expect(jdwpLaunch(functional)!.args).toEqual([":app:functionalTest", DELEGATED_DEBUG]);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
+  });
+
   const AGENT = /-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127\.0\.0\.1:0$/;
 
   it.each([
@@ -619,7 +657,7 @@ describe("JUnit XML reports", () => {
       },
     ]);
     expect(events[0]).toEqual({ type: "result", path: ["a.B", "ok"], status: "passed", durationMs: 3 });
-    expect(events).toContainEqual({ type: "output", path: ["a.B$Inner", "bad"], line: "expected 1" });
+    expect(events).toContainEqual({ type: "output", path: ["a.B$Inner", "bad"], line: "expected 1", failure: true });
     expect(events).toContainEqual({
       type: "location",
       path: ["a.B$Inner", "bad"],
@@ -692,12 +730,31 @@ describe("what JUnit XML reports say a test printed", () => {
     r.apply(
       parser.feed("##teamcity[testFinished name='later()' className='a.B' reportName='later (not yet)' duration='0']"),
     );
-    applyTestReports(r, [report({ name: "ok" }), report({ name: "later", status: "skipped" })]);
+    applyTestReports(r, [report({ name: "ok" }), report({ name: "later (not yet)", status: "skipped" })]);
     expect(r.counts()).toMatchObject({ total: 2, passed: 1, skipped: 1 });
     expect(r.roots[0]?.children.map((n) => n.path)).toEqual([
       ["a.B", "ok"],
       ["a.B", "later"],
     ]);
+  });
+
+  it("matches Kotlin tests named with parentheses to their own XML cases", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    for (const name of ["parse (empty input)", "parse (valid input)"]) {
+      const own = `name='${name}()' className='a.B' reportName='${name}()'`;
+      r.apply(parser.feed(`##teamcity[testStarted ${own}]`));
+      if (name.includes("empty")) r.apply(parser.feed(`##teamcity[testFailed ${own} message='no' details='no']`));
+      r.apply(parser.feed(`##teamcity[testFinished ${own} duration='1']`));
+    }
+    // The names ide-run's report parser gives Gradle's `parse (empty input)()` and `parse (valid input)()`.
+    applyTestReports(r, [
+      report({ name: "parse (empty input)", status: "failed", stdout: "printed by empty" }),
+      report({ name: "parse (valid input)", stdout: "printed by valid" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 1, failed: 1 });
+    expect(output(r, "parse (empty input)")).toEqual(["printed by empty", "no"]);
+    expect(output(r, "parse (valid input)")).toEqual(["printed by valid"]);
   });
 
   it("does not add display-name rows beside parameterized Gradle invocations", () => {
@@ -777,6 +834,32 @@ describe("what JUnit XML reports say a test printed", () => {
     expect(output(r, "bad")).toEqual(["bad says hi", "Error: boom"]);
     applyTestReports(r, reports);
     expect(output(r, "bad")).toEqual(["bad says hi", "Error: boom"]);
+  });
+
+  it("keeps the start and the end of long printed output, and the whole failure", () => {
+    const r = new TestResults();
+    const stdout = Array.from({ length: 1000 }, (_, i) => `line ${i}`);
+    const trace = ["AssertionError: no", ...Array.from({ length: 250 }, (_, i) => `\tat a.B.f${i}(B.java:${i + 1})`)];
+    applyTestReports(r, [
+      report({ name: "bad", status: "failed", message: "no", output: trace.join("\n"), stdout: stdout.join("\n") }),
+    ]);
+    const lines = output(r, "bad")!;
+    expect(lines.slice(0, 2)).toEqual(["line 0", "line 1"]);
+    expect(lines.find((l) => l.startsWith("… "))).toMatch(/^… [\d,]+ lines not shown …$/);
+    expect(lines.slice(-trace.length - 2)).toEqual(["line 999", "no", ...trace]);
+  });
+
+  it("is not repeated for a test whose long output the Gradle init script reported", () => {
+    const r = new TestResults();
+    const path = ["a.B", "ok"];
+    const printed = Array.from({ length: 1000 }, (_, i) => `line ${i}`);
+    r.apply([
+      ...printed.map((line) => ({ type: "output" as const, path, line })),
+      { type: "result", path, status: "passed" },
+    ]);
+    const shown = [...output(r, "ok")!];
+    applyTestReports(r, [report({ name: "ok", stdout: printed.join("\n") })]);
+    expect(output(r, "ok")).toEqual(shown);
   });
 
   it("is not repeated for tests the Gradle init script reported with their output", () => {

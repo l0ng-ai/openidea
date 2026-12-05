@@ -15,6 +15,7 @@ import {
   TestResults,
   type TestOutputParser,
 } from "./index";
+import { parseComparison } from "./comparison";
 import { moveToReportedClasses } from "./jvm";
 import { failedTestPaths } from "./rerun";
 
@@ -590,6 +591,53 @@ CalcTest > fails() FAILED
     expect(r.hasResult(["demo.CalcTest", "other"])).toBe(false);
   });
 
+  it("keeps the parentheses of Kotlin and Spock test names", () => {
+    // As Gradle reports Kotlin tests named in backticks and Spock features, and as OpenIDEA's
+    // JUnit runner reports a Kotlin test (by its method name alone).
+    const r = results(
+      jvmParser(),
+      `##teamcity[testStarted name='parse (empty input)()' className='a.ParserTest' reportName='parse (empty input)()']
+##teamcity[testFailed name='parse (empty input)()' className='a.ParserTest' reportName='parse (empty input)()' message='no' details='org.opentest4j.AssertionFailedError: no|n\tat app//a.ParserTest.parse (empty input)(ParserTest.kt:16)|n']
+##teamcity[testFinished name='parse (empty input)()' className='a.ParserTest' reportName='parse (empty input)()' duration='11']
+##teamcity[testStarted name='parse (valid input)()' className='a.ParserTest' reportName='parse (valid input)()']
+##teamcity[testFinished name='parse (valid input)()' className='a.ParserTest' reportName='parse (valid input)()' duration='1']
+##teamcity[testStarted name='add(int, int, int)|[2|]' className='a.ParserTest' reportName='2 plus 2' invocation='2 plus 2']
+##teamcity[testFailed name='add(int, int, int)|[2|]' className='a.ParserTest' reportName='2 plus 2' invocation='2 plus 2' message='no' details='no']
+##teamcity[testFinished name='add(int, int, int)|[2|]' className='a.ParserTest' reportName='2 plus 2' invocation='2 plus 2' duration='1']
+##teamcity[testStarted name='parse (valid input)' className='a.ParserSpec' reportName='parse (valid input)']
+##teamcity[testFinished name='parse (valid input)' className='a.ParserSpec' reportName='parse (valid input)' duration='20']
+##teamcity[testStarted name='parse (empty input)' className='a.ParserSpec' reportName='parse (empty input)']
+##teamcity[testFailed name='parse (empty input)' className='a.ParserSpec' reportName='parse (empty input)' message='no' details='no']
+##teamcity[testFinished name='parse (empty input)' className='a.ParserSpec' reportName='parse (empty input)' duration='144']
+##teamcity[testStarted name='parse (empty input)' className='a.RunnerTest']
+##teamcity[testFailed name='parse (empty input)' className='a.RunnerTest' message='no' details='no']
+##teamcity[testFinished name='parse (empty input)' className='a.RunnerTest' duration='3']
+##teamcity[testStarted name='parse (valid input)' className='a.RunnerTest']
+##teamcity[testFinished name='parse (valid input)' className='a.RunnerTest' duration='1']
+`,
+    );
+    const tests = (cls: string) => r.get(cls)!.children.map((n) => [n.name, nodeStatus(n), n.reportName]);
+    expect(tests("a.ParserTest")).toEqual([
+      ["parse (empty input)", "failed", "parse (empty input)"],
+      ["parse (valid input)", "passed", "parse (valid input)"],
+      ["add", "failed", undefined],
+    ]);
+    expect(tests("a.ParserSpec")).toEqual([
+      ["parse (valid input)", "passed", "parse (valid input)"],
+      ["parse (empty input)", "failed", "parse (empty input)"],
+    ]);
+    expect(tests("a.RunnerTest")).toEqual([
+      ["parse (empty input)", "failed", undefined],
+      ["parse (valid input)", "passed", undefined],
+    ]);
+    expect(failedTestPaths(r)).toEqual([
+      ["a.ParserTest", "parse (empty input)"],
+      ["a.ParserTest", "add", "2 plus 2"],
+      ["a.ParserSpec", "parse (empty input)"],
+      ["a.RunnerTest", "parse (empty input)"],
+    ]);
+  });
+
   it("shows each invocation of a parameterized test under its method", () => {
     const r = results(
       jvmParser(),
@@ -745,6 +793,45 @@ describe("parser selection", () => {
 });
 
 describe("TestResults", () => {
+  it("keeps the failure of a test that printed a lot, and the start and the end of what it printed", () => {
+    const own = "name='total()' className='a.NoisyTest' reportName='total()'";
+    const lines = [`##teamcity[testStarted ${own}]`];
+    for (let i = 0; i < 2000; i++) lines.push(`##teamcity[testStdOut ${own} out='step ${i}|n']`);
+    lines.push(
+      `##teamcity[testFailed ${own} message='order total ==> expected: <42> but was: <41>' details='org.opentest4j.AssertionFailedError: order total ==> expected: <42> but was: <41>|n\tat app//a.NoisyTest.total(NoisyTest.kt:10)|n']`,
+      `##teamcity[testFinished ${own} duration='5']`,
+    );
+    const r = results(jvmParser(), lines.join("\n"));
+    const output = leaf(r, "a.NoisyTest", "total")!.output;
+    expect(output.slice(0, 2)).toEqual(["step 0", "step 1"]);
+    const marker = output.find((l) => l.startsWith("… "));
+    expect(marker).toMatch(/^… [\d,]+ lines not shown …$/);
+    // Each printed line is shown or counted.
+    const shown = output.filter((l) => l.startsWith("step ")).length;
+    expect(Number(marker!.replace(/\D/g, "")) + shown).toBe(2000);
+    expect(output.slice(-5)).toEqual([
+      "step 1998",
+      "step 1999",
+      "org.opentest4j.AssertionFailedError: order total ==> expected: <42> but was: <41>",
+      "\tat app//a.NoisyTest.total(NoisyTest.kt:10)",
+      "",
+    ]);
+    expect(output.length).toBeLessThan(800);
+    expect(parseComparison(output)).toEqual({ expected: "42", actual: "41" });
+  });
+
+  it("keeps failure details at the end, whatever is printed after them", () => {
+    const r = new TestResults();
+    const path = ["a.B", "t"];
+    r.apply([
+      { type: "output", path, line: "before" },
+      { type: "output", path, line: "boom", failure: true },
+      { type: "output", path, line: "after" },
+    ]);
+    r.prependOutput(path, ["from the report"]);
+    expect(r.get("a.B\u0000t")!.output).toEqual(["from the report", "before", "after", "boom"]);
+  });
+
   it("marks unfinished tests when the process ends", () => {
     const r = new TestResults();
     r.apply([{ type: "start", path: ["s", "a"] }]);
