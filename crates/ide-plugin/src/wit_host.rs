@@ -1496,6 +1496,25 @@ impl invocation::HostInvocation for StoreData {
         Ok(self.invocation.selected_paths.iter().take(MAX_FIND as usize).map(|p| to_ipc(p)).collect())
     }
 
+    fn git_action_context(
+        &mut self,
+        _this: Resource<InvocationRes>,
+    ) -> wasmtime::Result<Option<invocation::GitActionContext>> {
+        if self.require(Capability::VcsRead).is_err()
+            || self.host.require_api("invocation.git-action-context", 21).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(self.invocation.git_action.as_ref().map(|context| invocation::GitActionContext {
+            repositories: context.repositories.clone(),
+            branch: context.branch.as_ref().map(|branch| invocation::GitActionBranch {
+                name: branch.name.clone(),
+                full_ref: branch.full_ref.clone(),
+                remote: branch.remote,
+            }),
+        }))
+    }
+
     fn drop(&mut self, rep: Resource<InvocationRes>) -> wasmtime::Result<()> {
         // Owned by the host for the duration of the call.
         let _ = rep;
@@ -2446,6 +2465,30 @@ impl process::HostChild for StoreData {
 }
 
 impl StoreData {
+    fn request_revision_comparison(&self, comparison: views::RevisionComparison) -> Fallible<()> {
+        if let Err(e) = self.require_window().and_then(|()| self.require(Capability::VcsRead)) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("views.open-revision-comparison", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self
+            .host
+            .open_revision_comparison(
+                &self.invocation,
+                crate::RevisionComparison {
+                    repository: comparison.repository,
+                    left: comparison.left,
+                    right: comparison.right,
+                    left_label: comparison.left_label,
+                    right_label: comparison.right_label,
+                },
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
     fn open_keyed_terminal(
         &mut self,
         key: String,
@@ -2535,6 +2578,9 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
+    }
+    fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
+        self.request_revision_comparison(comparison)
     }
     fn reply_content_tab(&mut self, request_id: String, reply: views::ContentTabReply) -> Fallible<()> {
         if let Err(e) = self.require_window() {
@@ -2880,6 +2926,43 @@ pub(crate) mod search_bindings {
             "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
         },
     });
+}
+
+pub(crate) mod project_view_bindings {
+    wasmtime::component::bindgen!({
+        world: "project-view-exports", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/project-view-types": super::bindings::openidea::plugin::project_view_types,
+        },
+    });
+}
+
+impl bindings::openidea::plugin::project_view_types::Host for StoreData {}
+
+impl bindings::openidea::plugin::project_view::Host for StoreData {
+    fn refresh(&mut self, view_id: String, directory: Option<String>) -> Fallible<()> {
+        if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_interactive()) {
+            return Ok(Err(error));
+        }
+        Ok(self
+            .host
+            .refresh_project_view(self.client(), self.invocation.workspace_root.as_deref(), &view_id, directory)
+            .map_err(to_wit))
+    }
+
+    fn select_in(&mut self, view_id: String, path: String, focus: Option<bool>) -> Fallible<()> {
+        if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_window()) {
+            return Ok(Err(error));
+        }
+        Ok(self
+            .host
+            .select_in_project_view(self.client().expect("checked"), &view_id, path, focus.unwrap_or(true))
+            .map_err(to_wit))
+    }
 }
 
 /// The optional `file-actions` export.

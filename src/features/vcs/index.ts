@@ -21,6 +21,7 @@ import {
   registerTitleItem,
   registerToolWindow,
 } from "@/workbench/contributions";
+import { provideRevisionComparisonService } from "@/workbench/gitActions";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
@@ -33,7 +34,13 @@ import {
   comparisonPaneIds,
   type BranchComparisonData,
 } from "./CompareBranches";
-import { controlLabel, controlOperation, inProgress, installOperationNoticeExpiry } from "./operations";
+import {
+  controlLabel,
+  controlOperation,
+  inProgress,
+  installOperationNoticeExpiry,
+  openGitRevisionComparison,
+} from "./operations";
 import { annotationsShown, blameSlot } from "./blame";
 import { activateRevisionAnnotations } from "./annotateRevisionProvider";
 import { inlineBlame } from "./inlineBlame";
@@ -221,6 +228,7 @@ function registerGitContributions(): () => void {
     trackCommitWindow(),
     registerVcsToolWindow(),
     installVcsArgContext(),
+    provideRevisionComparisonService(openGitRevisionComparison),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,

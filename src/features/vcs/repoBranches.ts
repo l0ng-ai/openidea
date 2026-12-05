@@ -8,6 +8,7 @@ import {
   defaultFolderOpen,
   favoritesInAny,
   isFavoriteBranch,
+  popupActionLabel,
   preferredMatch,
   prefixTreeRows,
   recentLocal,
@@ -402,7 +403,7 @@ export function preferredRepoRow(rows: readonly RepoRow[], query: string): numbe
   return preferredMatch(rows, query, (r) => {
     switch (r.type) {
       case "action":
-        return { rank: 0, name: tx(r.action.label) };
+        return { rank: 0, name: popupActionLabel(r.action) };
       case "repo":
         return { rank: 1, name: r.repo.name };
       case "common":

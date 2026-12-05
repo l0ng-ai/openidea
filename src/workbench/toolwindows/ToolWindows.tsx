@@ -603,7 +603,7 @@ function staticHeaderMenu(items: MenuItem[] | undefined): (id: string) => MenuIt
   return f;
 }
 
-const noTitleMenu = (): { label: string; items: MenuItem[] } | null => null;
+const noTitleMenu = () => null;
 
 /** The tool window around its content, for `ToolWindowHeader` and `useOwnToolWindowHeader`. */
 const ToolWindowFrame = createContext<{ tw: ToolWindowContribution; setOwnHeader: (own: boolean) => void } | null>(
@@ -754,7 +754,7 @@ function HeaderRow({
   const titleMenu = useTitleMenu(tw.id);
   const titleItems = titleMenu?.items ?? (tw.plainTitle ? [] : own);
   const windowTitle = toolWindowTitle(tw);
-  const titleLabel = titleMenu ? tx(titleMenu.label) : windowTitle;
+  const titleLabel = titleMenu ? (titleMenu.verbatim ? titleMenu.label : tx(titleMenu.label)) : windowTitle;
 
   return (
     <header

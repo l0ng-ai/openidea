@@ -9,6 +9,7 @@ export interface TestNode {
   /** Own status (leaf result, or a suite-level hint such as jest's `FAIL file`). */
   own: TestStatus | null;
   durationMs?: number;
+  reportName?: string;
   location?: TestLocation;
   /** Output captured for this node: its console output and failure details. */
   output: string[];
@@ -135,6 +136,7 @@ export class TestResults {
     const target = this.node(into);
     if (source.own && (!target.own || source.own === "failed")) target.own = source.own;
     target.durationMs ??= source.durationMs;
+    if (source.reportName !== undefined) target.reportName ??= source.reportName;
     target.location ??= source.location;
     if (target.output.length === 0) target.output = source.output;
     for (const child of source.children) this.mergeInto(child, [...into, child.name]);
@@ -157,6 +159,7 @@ export class TestResults {
           // A failure is sticky (jest reports `FAIL file` before its passing tests).
           if (n.own !== "failed" || e.status === "failed") n.own = e.status;
           if (e.durationMs !== undefined) n.durationMs = e.durationMs;
+          if (e.reportName !== undefined) n.reportName = e.reportName;
           break;
         }
         case "location": {

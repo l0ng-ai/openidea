@@ -58,6 +58,7 @@ import {
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
 import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
@@ -226,6 +227,8 @@ function tailPath(path: string, keep = 2): string {
 /** The `path:line` after a chooser row's name: project-relative, or a `…`-tail outside the project. */
 function chooserWhere(root: string, path: string, line: number): string {
   if (isVirtualUri(path)) return `${virtualContainer(path)}:${line}`;
+  const container = materializedLibraryContainer(path);
+  if (container) return `${container}:${line}`;
   const p = relativePath(root, path);
   return `${p === path ? tailPath(p) : p}:${line}`;
 }

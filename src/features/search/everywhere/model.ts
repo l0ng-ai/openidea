@@ -9,6 +9,7 @@ import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
 import { byScore, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 export type SeTab = "all" | "classes" | "files" | "symbols" | "endpoints" | "actions" | "text" | SearchCategoryId;
@@ -296,9 +297,11 @@ const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${
  * index doesn't know are scored locally and appended (or interleaved when they
  * clearly match better, e.g. an exact name hit).
  */
-/** A library class (`jdt://`, `jar:`) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
+/** A library class (`jdt://`, `jar:`, or java-analyzer cache) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
 function libraryLocation(path: string): string {
-  return isVirtualUri(path) ? (virtualContainer(path).split(" › ")[0] ?? path) : path;
+  if (isVirtualUri(path)) return virtualContainer(path).split(" › ")[0] ?? path;
+  const container = materializedLibraryContainer(path);
+  return container ? (container.split(" › ")[0] ?? container) : path;
 }
 
 export function mergeSymbols(

@@ -630,6 +630,19 @@ pub struct LibrarySourceOrigin {
     pub entry: String,
     /// The class jar when `archive` is a sources jar.
     pub binary_archive: Option<String>,
+    /// Whether the file is a stub generated from bytecode without sources.
+    pub decompiled: bool,
+}
+
+impl LibrarySourceOrigin {
+    /// The binary `.jar` behind this class, when it comes from a jar (not a JDK image or class directory).
+    pub fn binary_jar(&self) -> Option<std::path::PathBuf> {
+        let is_jar = |p: &str| std::path::Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+        if let Some(binary) = self.binary_archive.as_deref() {
+            return is_jar(binary).then(|| std::path::PathBuf::from(binary));
+        }
+        is_jar(&self.archive).then(|| std::path::PathBuf::from(&self.archive))
+    }
 }
 
 /// A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when

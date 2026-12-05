@@ -1,7 +1,30 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { isLibraryPath, setLibraryRoots } from "@/editor/api";
-import { librariesRoot, openedLibraryGroup, rootDetail, touchesManifest } from "./index";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isLibraryPath, setLibraryRoots, useEditorRegistry } from "@/editor/api";
+import { commands } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { mergeLibraryGroups } from "@/platform/libraries";
+import { resetLibrarySourceOrigins } from "@/platform/libraryOrigin";
+import { useProject } from "@/platform/project";
+import { useProjectViewRoots } from "@/workbench/contributions";
+import {
+  activate,
+  librariesRoot,
+  openedLibraryGroup,
+  openedOriginLibraryGroup,
+  rootDetail,
+  touchesManifest,
+} from "./index";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    onmessage: (msg: unknown) => void = () => {};
+  },
+}));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  isTauri: () => true,
+}));
 
 describe("External Libraries", () => {
   let dispose = () => {};
@@ -240,5 +263,64 @@ describe("External Libraries", () => {
       expect(kids.map((c) => c.detail)).toEqual(Array(4).fill("library root"));
       expect(kids.map((c) => c.note)).toEqual(["cpython-3.12-windows-x86_64-none", ".venv", undefined, undefined]);
     });
+  });
+
+  it("surfaces unlisted jars from java-analyzer sourceOrigin", () => {
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+    };
+    expect(openedOriginLibraryGroup(origin, [])).toEqual({
+      name: "demo-1.0.jar",
+      kind: "classpath",
+      roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+    });
+    expect(
+      openedOriginLibraryGroup(origin, [
+        {
+          name: "Maven: org.demo:demo:1.0",
+          kind: "maven",
+          roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it("surfaces a restored materialized library tab when java-analyzer becomes ready", async () => {
+    const stub = "/Users/u/Library/Caches/java-analyzer/sources/stubs/0123456789abcdef/org/demo/Bar.java";
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+      decompiled: false,
+    };
+    let serverReady = false;
+    vi.spyOn(commands, "sdkProjectLibraries").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "lspLibrarySourceOrigin").mockImplementation(async () => ({
+      status: "ok",
+      data: serverReady ? origin : null,
+    }));
+    useProject.setState({ project: { root: "/proj", name: "proj", trusted: true } as never });
+    useEditorRegistry.setState({ active: { ctx: { path: stub } } as never });
+
+    const stop = activate();
+    dispose = () => {
+      stop();
+      useEditorRegistry.setState({ active: null });
+      useProject.setState({ project: null });
+      resetLibrarySourceOrigins();
+      vi.restoreAllMocks();
+    };
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useProjectViewRoots.getState().roots.get("externalLibraries")).toBeUndefined();
+
+    serverReady = true;
+    emitLocalIdeEvent({ type: "languageServer", server: 1, name: "java-analyzer", status: "ready", message: null });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const ext = useProjectViewRoots.getState().roots.get("externalLibraries");
+    expect(ext?.children?.map((c) => c.label)).toEqual(["demo-1.0.jar"]);
   });
 });

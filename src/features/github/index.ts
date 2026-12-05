@@ -29,11 +29,13 @@ import { GithubDialogHost } from "./ui/dialogs";
 import { activateSettingsPages } from "./settingsPages";
 
 const WINDOW = "pullRequests";
+const ISSUES_WINDOW = "githubIssues";
 const ACTIONS_WINDOW = "githubActions";
 const TIMELINE_KIND = "github.timeline";
 const WHEN = "projectOpen";
 const CONNECTED = "projectOpen && githubConnected";
 const IN_WINDOW = `activeToolWindow == '${WINDOW}'`;
+const IN_ISSUES_WINDOW = `activeToolWindow == '${ISSUES_WINDOW}'`;
 
 /** The pull requests UI and data load after start-up (or on first use); registrations stay here. */
 type Runtime = typeof import("./runtime");
@@ -69,6 +71,14 @@ function actions(): ActionSpec[] {
       run: async () => (await import("./issues/actions")).newIssue(),
     },
     {
+      id: "github.issue.show",
+      title: "View Issue",
+      description: "View issue description and comments",
+      category: "GitHub",
+      when: CONNECTED,
+      run: async ({ arg }) => (await import("./issues/actions")).openIssue(arg),
+    },
+    {
       id: "github.issue.createBranch",
       title: "Create Branch from Issue…",
       category: "GitHub",
@@ -76,6 +86,32 @@ function actions(): ActionSpec[] {
       when: CONNECTED,
       enabled: ({ arg }) => Boolean(arg) || maybeEditorService()?.activeInput?.()?.kind === ISSUE_KIND,
       run: async ({ arg }) => (await import("./issues/actions")).createIssueBranch(arg),
+    },
+    {
+      id: "github.issue.openInBrowser",
+      title: "View Issue in Browser",
+      category: "GitHub",
+      icon: "external-link",
+      when: CONNECTED,
+      run: async ({ arg }) => (await import("./issues/actions")).openIssueInBrowser(arg),
+    },
+    {
+      id: "github.issue.copyUrl",
+      title: "Copy Issue URL",
+      category: "GitHub",
+      icon: "copy",
+      when: CONNECTED,
+      run: async ({ arg }) => (await import("./issues/actions")).copyIssueUrl(arg),
+    },
+    {
+      id: "github.issue.refresh",
+      title: "Refresh Issues List",
+      category: "GitHub",
+      icon: "refresh",
+      keywords: ["refresh list", "reload"],
+      when: WHEN,
+      keyWhen: IN_ISSUES_WINDOW,
+      run: async () => (await import("./issues/actions")).refreshIssues(),
     },
     // Git › GitHub
     {
@@ -338,6 +374,9 @@ function actions(): ActionSpec[] {
 const lazyView = (name: "PullRequestsToolWindow" | "PullRequestsTabs" | "PullRequestsHeaderActions") =>
   lazyComponent<{ id: string }>(() => import("./toolwindow/PullRequestsToolWindow").then((m) => m[name]));
 
+const lazyIssueView = (name: "IssuesToolWindow" | "IssuesHeaderTabs" | "IssuesHeaderActions") =>
+  lazyComponent<{ id: string }>(() => import("./issues/IssuesToolWindow").then((m) => m[name]));
+
 const useHeaderMenu = () => useGithubShell((s) => s.headerMenu);
 
 export function activate(): () => void {
@@ -380,13 +419,15 @@ export function activate(): () => void {
           icon: (input) => (issueData(input)?.state === "CLOSED" ? "issue-closed" : "issue-open"),
         }),
         registerToolWindow({
-          id: "githubIssues",
+          id: ISSUES_WINDOW,
           title: "GitHub Issues",
           icon: "toolwindow-github-issues",
           anchor: "left",
           order: 3,
           stripe: "onUse",
-          component: lazyComponent(() => import("./issues/IssuesToolWindow").then((m) => m.IssuesToolWindow)),
+          component: lazyIssueView("IssuesToolWindow"),
+          headerContent: lazyIssueView("IssuesHeaderTabs"),
+          headerActions: lazyIssueView("IssuesHeaderActions"),
           headerMenu: useHeaderMenu,
         }),
         registerToolWindow({

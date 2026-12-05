@@ -116,9 +116,9 @@ export function withQuery(v: PrSearchValue, text: string): PrSearchValue {
 /** IntelliJ waits this long before keeping a search whose text did not change (chip-only changes). */
 export const CHIP_ONLY_SAVE_DELAY_MS = 10_000;
 
-export interface SearchHistoryRecorder {
+export interface SearchHistoryRecorder<V = PrSearchValue> {
   /** The search changed to `v` (the first call is the initial value). */
-  onChange(v: PrSearchValue): void;
+  onChange(v: V): void;
   dispose(): void;
 }
 
@@ -128,13 +128,17 @@ export interface SearchHistoryRecorder {
  * added to the history, at once when its text changed, else after 10 seconds unless the
  * search changes again in the meantime.
  */
-export function createSearchHistoryRecorder(opts: {
-  defaultSearch: PrSearchValue;
-  saveLast: (v: PrSearchValue) => void;
-  remember: (v: PrSearchValue) => void;
+export function createSearchHistoryRecorder<V extends { searchQuery?: string } = PrSearchValue>(opts: {
+  defaultSearch: V;
+  saveLast: (v: V) => void;
+  remember: (v: V) => void;
+  countFilters?: (v: V) => number;
+  isSame?: (a: V, b: V) => boolean;
   delayMs?: number;
-}): SearchHistoryRecorder {
-  let previous: PrSearchValue | null = null;
+}): SearchHistoryRecorder<V> {
+  const count = opts.countFilters ?? (filterCount as (v: V) => number);
+  const same = opts.isSame ?? (sameSearch as (a: V, b: V) => boolean);
+  let previous: V | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   return {
     onChange(v) {
@@ -144,7 +148,7 @@ export function createSearchHistoryRecorder(opts: {
       previous = v;
       opts.saveLast(v);
       if (!old) return;
-      if (filterCount(v) === 0 || sameSearch(v, opts.defaultSearch)) return;
+      if (count(v) === 0 || same(v, opts.defaultSearch)) return;
       if (old.searchQuery === v.searchQuery)
         timer = setTimeout(() => opts.remember(v), opts.delayMs ?? CHIP_ONLY_SAVE_DELAY_MS);
       else opts.remember(v);

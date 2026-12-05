@@ -189,6 +189,9 @@ interface invocation {
     use workspace.{project};
     use editor.{text-editor};
 
+    record git-action-branch { name: string, full-ref: string, remote: bool }
+    record git-action-context { repositories: list<string>, branch: option<git-action-branch> }
+
     resource invocation {
         /// The window's project.
         project: func() -> option<project>;
@@ -199,6 +202,10 @@ interface invocation {
         /// Empty when it was not run on any, or when the menu was for a tab
         /// without a file (a virtual document).
         selected-paths: func() -> list<string>;
+        /// Git branch-menu selection at invocation time (API 1.21). Requires
+        /// `vcs.read`. In the branches popup, `branch` is absent and `repositories`
+        /// contains the candidate Git roots. A branch row supplies its own roots.
+        git-action-context: func() -> option<git-action-context>;
     }
 }
 

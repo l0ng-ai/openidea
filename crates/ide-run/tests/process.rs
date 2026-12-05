@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use ide_core::{IdeEvent, RunId, SharedSink};
+use ide_run::junit::ReportSnapshot;
 use ide_run::{OutputChunk, ProcessManager, RunConfig, StartOptions};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
@@ -149,18 +150,52 @@ fn test_reports_belong_to_the_completed_run_and_project() {
         &["-c", r#"printf '%s' '<testcase classname="New" name="fresh"/>' > target/surefire-reports/TEST-fresh.xml"#],
     );
     config.cwd = Some(PathBuf::from("module").into());
-    let options = StartOptions { capture_junit_reports: true, ..Default::default() };
-    let id = h.pm.start(h.root.path(), &config, &options, h.sink.clone(), Box::new(|_| {})).unwrap().id;
+    let options = || StartOptions {
+        junit_report_snapshot: Some(Arc::new(ReportSnapshot::capture(&h.root.path().join("module"), &[]))),
+        ..Default::default()
+    };
+    let id = h.pm.start(h.root.path(), &config, &options(), h.sink.clone(), Box::new(|_| {})).unwrap().id;
     assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
     let since = std::time::SystemTime::UNIX_EPOCH;
     let reports = h.pm.test_reports(id, h.root.path(), since);
     assert_eq!(reports.into_iter().map(|r| r.name).collect::<Vec<_>>(), ["fresh"]);
     assert!(h.pm.test_reports(id, &h.root.path().join("another-project"), since).is_empty());
 
-    let rerun = h.pm.start(h.root.path(), &config, &options, h.sink.clone(), Box::new(|_| {})).unwrap().id;
+    let rerun = h.pm.start(h.root.path(), &config, &options(), h.sink.clone(), Box::new(|_| {})).unwrap().id;
     assert_ne!(id, rerun);
     assert_eq!(wait_exit(&h, rerun, Duration::from_secs(10)), Some(0));
     assert!(h.pm.test_reports(id, h.root.path(), since).is_empty(), "a replaced run can't read the new run's reports");
+}
+
+#[test]
+fn test_reports_include_modules_of_the_completed_build() {
+    let h = harness();
+    let module = h.root.path().join("module");
+    let nested = module.join("nested");
+    let unrelated = h.root.path().join("unrelated");
+    for dir in [&module, &nested, &unrelated] {
+        std::fs::create_dir_all(dir.join("target/surefire-reports")).unwrap();
+        std::fs::write(dir.join("target/surefire-reports/TEST-old.xml"), r#"<testcase classname="Old" name="old"/>"#)
+            .unwrap();
+    }
+    let script = r#"
+        printf '%s' '<testcase classname="A" name="maven"/>' > module/target/surefire-reports/TEST-new.xml
+        mkdir -p module/nested/build/test-results/test
+        printf '%s' '<testcase classname="B" name="gradle"/>' > module/nested/build/test-results/test/TEST-new.xml
+        printf '%s' '<testcase classname="Other" name="unrelated"/>' > unrelated/target/surefire-reports/TEST-new.xml
+    "#;
+    let config = cfg("t:module-reports", "/bin/sh", &["-ec", script]);
+    let options = StartOptions {
+        junit_report_snapshot: Some(Arc::new(ReportSnapshot::capture(
+            h.root.path(),
+            &[module.clone(), nested, module],
+        ))),
+        ..Default::default()
+    };
+    let id = h.pm.start(h.root.path(), &config, &options, h.sink.clone(), Box::new(|_| {})).unwrap().id;
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+    let reports = h.pm.test_reports(id, h.root.path(), std::time::SystemTime::UNIX_EPOCH);
+    assert_eq!(reports.into_iter().map(|r| r.name).collect::<Vec<_>>(), ["gradle", "maven"]);
 }
 
 #[test]

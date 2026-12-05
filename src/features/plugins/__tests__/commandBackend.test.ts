@@ -9,6 +9,21 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 
 afterEach(() => vi.clearAllMocks());
 
+it("uses the Git command IPC with the captured repositories and full ref", async () => {
+  vi.mocked(invoke).mockResolvedValue("finished");
+  const context = {
+    repositories: ["/project/a", "/project/b"],
+    branch: { name: "origin/release", fullRef: "refs/remotes/origin/release", remote: true },
+  };
+  await expect(tauriPluginsBackend.runGitCommand("example", "compare-branch", context, null)).resolves.toBe("finished");
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("plugin_run_git_command", {
+    pluginId: "example",
+    commandId: "compare-branch",
+    context,
+    editor: null,
+  });
+});
+
 it("cancels the same IPC request and settles the caller as soon as it aborts", async () => {
   let complete!: (value: string) => void;
   vi.mocked(invoke).mockImplementation((command) =>

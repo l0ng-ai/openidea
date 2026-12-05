@@ -170,6 +170,18 @@ impl Watcher {
         &self.root
     }
 
+    /// Whether an ordinary file can produce a change in this watcher's batch
+    /// (including the ignored-file bucket). Excluded files and paths outside
+    /// a flat watch need a different source of notifications.
+    pub fn covers_file(&self, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.root) else { return false };
+        !rel.as_os_str().is_empty()
+            && (self.inner.state.mode != WatchMode::Flat || path.parent() == Some(self.root.as_path()))
+            && EventFilter::git_internal(rel).is_none()
+            && !crate::encoding::is_atomic_temp(path)
+            && !self.excludes.read().is_excluded(rel)
+    }
+
     /// Repository enclosing the watched root, if any.
     pub fn repo_root(&self) -> Option<&Path> {
         self.rules.repo_root()
@@ -1859,6 +1871,27 @@ mod tests {
 
     fn all_paths(b: &[FsBatch]) -> BTreeSet<PathBuf> {
         b.iter().flat_map(|b| b.created.iter().chain(&b.modified).chain(&b.removed).cloned()).collect()
+    }
+
+    #[test]
+    fn file_coverage_tracks_exclusions_and_watch_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let sink: SharedSink = Arc::new(|_e: IdeEvent| {});
+        let watcher =
+            Watcher::start_with(&root, vec!["target".into()], sink.clone(), Box::new(|_| {}), WatchMode::Recursive)
+                .unwrap();
+        assert!(watcher.covers_file(&root.join("src/main.rs")));
+        assert!(!watcher.covers_file(&root.join("target/generated-sources/Api.java")));
+        assert!(!watcher.covers_file(&root.with_extension("outside")));
+        assert!(!watcher.covers_file(&root.join(".git/HEAD")));
+        watcher.set_excludes(&["dist".into()]);
+        assert!(watcher.covers_file(&root.join("target/generated-sources/Api.java")));
+        assert!(!watcher.covers_file(&root.join("dist/generated.ts")));
+
+        let flat = Watcher::start_with(&root, Vec::new(), sink, Box::new(|_| {}), WatchMode::Flat).unwrap();
+        assert!(flat.covers_file(&root.join("file.txt")));
+        assert!(!flat.covers_file(&root.join("src/file.txt")));
     }
 
     #[test]
