@@ -1,13 +1,14 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { FileIconThemeOptions as Options } from "@/bindings";
-import { Checkbox, Select } from "@/ui";
+import { Checkbox, Icon, RadioGroup, SegmentedControl, Select } from "@/ui";
+import { useGivenTx, VerbatimTextContext } from "@/platform/i18n";
 import { ICON_THEME_LIMITS, validateIconThemeOptions } from "@/platform/iconThemeOptions";
 import type { IconThemeDetails, IconThemeSettingItem } from "@/platform/themes";
 import { ColorSwatches, NumberInput, Row, Section, Toggle } from "../components/Form";
 import { useSetting } from "../components/context";
 import styles from "./Behavior.module.css";
 
-type Flag = "hideFiles" | "hideFolders" | "hideUiIcons" | "hidePsiIcons" | "hollowFolders";
+type Flag = "hideFiles" | "hideFolders" | "hideUiIcons" | "hidePsiIcons" | "hollowFolders" | "fileIconsForCode";
 type Colour = "accent" | "monochrome";
 type Amount = keyof typeof ICON_THEME_LIMITS;
 
@@ -18,6 +19,8 @@ interface ItemProps {
   details: IconThemeDetails;
   options: Options;
   set: (patch: Partial<Options>) => void;
+  /** The `Icon` name for an icon of the theme (a group's or option's `icon`); the theme need not be selected. */
+  iconName?: (icon: string) => string | undefined;
 }
 
 function Hint({ text }: { text?: string | null }) {
@@ -40,16 +43,31 @@ function FlagItem({ item, options, set, flag }: ItemProps & { flag: Flag }) {
   );
 }
 
-function GroupsItem({ item, details, options, set }: ItemProps) {
+function GroupsItem({ item, details, options, set, iconName }: ItemProps) {
+  const tx = useGivenTx();
+  // Groups a choice turns on are not listed: the choice owns them.
+  if (details.groups.length === 0) return null;
   const style = { "--icon-pack-columns": item.columns ?? 1 } as CSSProperties;
+  const icons = details.groups.map((g) => (g.icon ? iconName?.(g.icon) : undefined));
+  // With some previews, the packs without one keep an empty slot so the labels stay aligned.
+  const previewed = icons.some(Boolean);
   return (
     <>
       {item.label && <div className={styles.iconLabel}>{item.label}</div>}
       <div className={styles.iconPacks} style={style}>
-        {details.groups.map((g) => (
+        {details.groups.map((g, i) => (
           <Checkbox
             key={g.id}
-            label={g.name}
+            label={
+              previewed ? (
+                <span className={styles.iconPackLabel}>
+                  {icons[i] ? <Icon name={icons[i]} size={16} /> : <span className={styles.iconPackSlot} />}
+                  {tx(g.name)}
+                </span>
+              ) : (
+                g.name
+              )
+            }
             checked={options.groups?.[g.id] ?? g.enabled}
             onChange={(on) => set({ groups: { ...options.groups, [g.id]: on } })}
           />
@@ -60,16 +78,38 @@ function GroupsItem({ item, details, options, set }: ItemProps) {
   );
 }
 
-function ChoiceItem({ item, details, options, set }: ItemProps) {
+function ChoiceItem({ item, details, options, set, iconName }: ItemProps) {
   const choice = details.choices.find((c) => c.id === item.choice);
   if (!choice) return null;
+  const label = item.label ?? choice.name;
+  const value = options.choices?.[choice.id] ?? choice.default;
+  const pick = (picked: string) => set({ choices: { ...options.choices, [choice.id]: picked } });
+  const choices = choice.options.map((o) => ({
+    value: o.id,
+    label: o.name,
+    icon: (o.icon && iconName?.(o.icon)) || undefined,
+  }));
+  const hint = item.hint ? <span>{item.hint}</span> : undefined;
+  if (item.presentation === "radio" || item.presentation === "segmented") {
+    return (
+      <Row label={label} hint={hint}>
+        <VerbatimTextContext.Provider value={true}>
+          {item.presentation === "radio" ? (
+            <RadioGroup aria-label={label} value={value} options={choices} onChange={pick} inline />
+          ) : (
+            <SegmentedControl aria-label={label} value={value} options={choices} onChange={pick} />
+          )}
+        </VerbatimTextContext.Provider>
+      </Row>
+    );
+  }
   return (
-    <Row label={item.label ?? choice.name} hint={item.hint ? <span>{item.hint}</span> : undefined}>
+    <Row label={label} hint={hint}>
       <Select
-        aria-label={item.label ?? choice.name}
-        value={options.choices?.[choice.id] ?? choice.default}
-        options={choice.options.map((o) => ({ value: o.id, verbatim: true, label: o.name }))}
-        onChange={(value) => set({ choices: { ...options.choices, [choice.id]: value } })}
+        aria-label={label}
+        value={value}
+        options={choices.map((o) => ({ ...o, verbatim: true }))}
+        onChange={pick}
       />
     </Row>
   );
@@ -129,6 +169,7 @@ function Item(props: ItemProps) {
     case "hideUiIcons":
     case "hidePsiIcons":
     case "hollowFolders":
+    case "fileIconsForCode":
       return <FlagItem {...props} flag={option} />;
     case "groups":
       return <GroupsItem {...props} />;
@@ -145,7 +186,15 @@ function Item(props: ItemProps) {
   }
 }
 
-export function IconThemeSettings({ themeKey, details }: { themeKey: string; details: IconThemeDetails }) {
+export function IconThemeSettings({
+  themeKey,
+  details,
+  iconName,
+}: {
+  themeKey: string;
+  details: IconThemeDetails;
+  iconName?: ItemProps["iconName"];
+}) {
   const [all, setAll] = useSetting<Record<string, Options> | undefined>("appearance.fileIconThemeOptions");
   const options = validateIconThemeOptions(all?.[themeKey]);
   const set = (patch: Partial<Options>) => setAll({ ...all, [themeKey]: { ...options, ...patch } });
@@ -153,7 +202,7 @@ export function IconThemeSettings({ themeKey, details }: { themeKey: string; det
     <Section key={section.title} title={section.title}>
       {section.items.map((item, j) => (
         // oxlint-disable-next-line react/no-array-index-key -- items can repeat; position is the identity
-        <Item key={j} item={item} details={details} options={options} set={set} />
+        <Item key={j} item={item} details={details} options={options} set={set} iconName={iconName} />
       ))}
     </Section>
   ));

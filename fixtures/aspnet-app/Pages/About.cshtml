@@ -1,0 +1,15 @@
+@page
+@model AboutModel
+@{
+    ViewData["Title"] = "About";
+}
+
+<h1>About Corner Stage</h1>
+<p>We sell tickets for @Model.Venues.Count small venues around town:</p>
+<ul>
+    @foreach (var venue in Model.Venues)
+    {
+        <li>@venue</li>
+    }
+</ul>
+<p>Questions? Write to tickets@example.com. Back to <a asp-controller="Shows" asp-action="Index">the shows</a>.</p>

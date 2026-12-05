@@ -8,7 +8,7 @@ import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
 import { registerVcsToolWindow } from "./vcsToolWindow";
 import { installVcsArgContext } from "./vcsArgContext";
-import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
+import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
@@ -21,8 +21,7 @@ import {
   registerTitleItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { executeAction, registerActions } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { installChangelists } from "./changelists";
@@ -52,7 +51,7 @@ import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
 import { installCloneHandoff } from "./clone";
-import { changeMarkers } from "./gutter";
+import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
 import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
 import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareData } from "./directoryCompareKind";
@@ -78,6 +77,7 @@ import {
   annotateLabel,
   existsOnDisk,
   installVcsStore,
+  trackOtherVcsRoots,
   onConflictsChanged,
   onConflictsCleared,
   refreshNow,
@@ -231,11 +231,16 @@ function registerGitContributions(): () => void {
       menus: ["editorGutter"],
       order: 10,
       items: (_menu, { paths: [path] }) => {
-        if (!path || !getContext().vcsAvailable) return [];
-        const shown = editorsFor(path).some((h) => annotationsShown(h.view));
+        const action = getAction("vcs.annotate");
+        if (!path || !action || !isActionEnabled(action, undefined, path)) return [];
+        const editors = editorsFor(path);
+        const shown = editors.some((h) => annotationsShown(h.view));
+        const label = editors.some(({ view }) => hasLinkedHistory(view.state))
+          ? "Annotate with Git Blame"
+          : annotateLabel(path);
         return [
           {
-            label: shown ? "Close Annotations" : annotateLabel(path),
+            label: shown ? "Close Annotations" : label,
             run: () => void executeAction("vcs.annotate", path),
           },
         ];
@@ -392,6 +397,7 @@ export function activate(): () => void {
   const disposers = [
     installGitEnabledContext(),
     installVcsStore(),
+    trackOtherVcsRoots(),
     installLfsNotice(),
     installSubmoduleNotice(),
     installUnavailableReposNotice(),
@@ -509,8 +515,9 @@ export function activate(): () => void {
       },
       icon: () => "history",
     }),
-    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration is on.
-    whileGitEnabled(registerGitContributions),
+    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration
+    // is on, or while the project has a working copy of another system (Git's own parts hidden by `vcsKind`).
+    whileVcsEnabled(registerGitContributions),
   ];
   return () => {
     onConflictsChanged(() => undefined);

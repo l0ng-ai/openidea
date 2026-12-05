@@ -17,10 +17,82 @@
   flex: 1;
   min-width: 0;
 }
-
-.mavenSettings .sdkField {
+.projectSettings {
+  container: settings-content / inline-size;
+  row-gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.toolchainSettings {
+  overflow-wrap: anywhere;
+}
+.projectSettings .sdkField,
+.toolchainSettings .sdkField,
+.toolchainSettings .pathRow,
+.localDistribution,
+.alignedField {
+  display: grid;
+  /* Reserve the refresh and browse columns even on rows with fewer actions. */
+  grid-template-columns: minmax(0, 1fr) repeat(2, 20px);
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  max-width: 560px;
+  min-width: 0;
+}
+.alignedField > :first-child,
+.localDistribution > :first-child {
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+}
+.alignedBrowse,
+.toolchainSettings .pathRow > button {
+  grid-column: 3;
+}
+/* Editable ComboBox (Maven home): a text field with the combo's arrow inside its frame. */
+.sdkEditable {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 180px;
+  max-width: 560px;
+}
+.sdkEditable > .sdkField {
   min-width: 0;
   max-width: none;
+}
+.sdkCombo {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.sdkComboInput {
+  flex: 1;
+  padding-right: 26px;
+}
+.sdkComboArrow {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  color: var(--fg-muted);
+}
+.sdkComboPopup {
+  padding: 6px 0;
+  overflow: hidden;
+}
+.sdkProblem {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.toolchainSettings .sdkEditable {
+  min-width: 0;
 }
 
 .mavenThreads {
@@ -286,28 +358,20 @@
   min-width: 0;
 }
 
-.gradleSettings .pathRow {
-  max-width: 560px;
+.localDistribution {
+  grid-template-columns: minmax(0, 180px) minmax(0, 1fr) repeat(2, 20px);
 }
-
-.gradleSettings .sdkField {
-  min-width: 0;
+.localDistribution > .pathRow {
+  grid-column: 2 / -1;
+  grid-template-columns: subgrid;
 }
-
-.gradleDistribution {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  width: 560px;
-}
-
-.gradleDistribution > :first-child {
-  flex: 0 1 180px;
-}
-
-.gradleDistribution > .pathRow {
-  flex: 1 1 230px;
+@container settings-content (max-width: 600px) {
+  .localDistribution {
+    grid-template-columns: minmax(0, 1fr) repeat(2, 20px);
+  }
+  .localDistribution > .pathRow {
+    grid-column: 1 / -1;
+  }
 }
 
 /* Project Structure */
@@ -896,4 +960,16 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* Settings › .NET: the installed SDKs, one per line. */
+.dotnetSdks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  margin: 0;
+  /* The first line sits level with the row label. */
+  padding: max(0px, calc((var(--h-field) - 1.4em) / 2)) 0 0;
+  list-style: none;
 }

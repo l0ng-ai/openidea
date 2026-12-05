@@ -105,13 +105,26 @@ impl ProjectModel {
     }
 
     /// Why the IDE can't compile this project with javac itself, if it can't.
-    pub fn unsupported(&self, test: bool) -> Option<String> {
+    pub fn unsupported(&self, test: bool, ignored_maven_compile_goals: &[String]) -> Option<String> {
         // What the build tool couldn't resolve or read: the model would be incomplete.
         if let Some(problem) = self.problems.first() {
             return Some(format!("{}: {problem}", self.artifact_id));
         }
-        if !self.other_compilers.is_empty() {
-            return Some(format!("{} also compiles with {}", self.artifact_id, self.other_compilers.join(", ")));
+        // Keep the recorded model intact: adding or removing a project override must also
+        // affect an already prepared model. Gradle tasks never use Maven overrides.
+        let other_compilers: Vec<&str> = self
+            .other_compilers
+            .iter()
+            .filter(|execution| {
+                !(self.gradle_path.is_none()
+                    && execution.split_once('@').is_some_and(|(goal, _)| {
+                        ignored_maven_compile_goals.iter().any(|ignored| ignored.trim() == goal)
+                    }))
+            })
+            .map(String::as_str)
+            .collect();
+        if !other_compilers.is_empty() {
+            return Some(format!("{} also compiles with {}", self.artifact_id, other_compilers.join(", ")));
         }
         if test && !self.test_generators.is_empty() {
             return Some(format!(

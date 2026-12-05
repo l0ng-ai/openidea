@@ -205,6 +205,18 @@ describe("moving a conversation to a lightweight editor window", () => {
     expect(backend.unsubscribe).not.toHaveBeenCalled();
   });
 
+  it("keeps the draft without reopening an archived conversation when its window closes", async () => {
+    await detach();
+    receive({ type: "draft", task: "running-task", label: CHILD, draft: { text: "Typed before archive" } });
+    backend.state.tasks.set("running-task", { status: "archived", title: "Fix the build" });
+    receive({ type: "closed", task: "running-task", label: CHILD });
+    expect(backend.updateComposer).toHaveBeenCalledWith("running-task", {
+      ...backend.draft,
+      text: "Typed before archive",
+    });
+    expect(backend.openTask).not.toHaveBeenCalled();
+  });
+
   it("counts a conversation in a focused window as read", async () => {
     await detach();
     backend.state.unread.add("running-task");

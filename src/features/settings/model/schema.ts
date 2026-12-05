@@ -6,7 +6,7 @@
  */
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
-import { validateCMake } from "@/platform/cmakeSettings";
+import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
@@ -145,11 +145,13 @@ export interface ValidSettings extends WorkflowSettings {
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean };
+  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
   /** Settings Sync (global): the repository and the categories that sync. */
   settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
   cmake: ReturnType<typeof validateCMake>;
+  /** Build, Execution, Deployment › Toolchains (global); the first is the default. */
+  toolchains: ToolchainValid[];
   projectStructure: ProjectStructureValid;
   inspections: InspectionSettingsValid;
   /** Editor › Natural Languages › Spelling. */
@@ -271,10 +273,11 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false },
+  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
+  toolchains: [],
   projectStructure: DEFAULT_PROJECT_STRUCTURE,
   inspections: DEFAULT_INSPECTIONS,
   spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
@@ -306,6 +309,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     confirmTerminateOnClose: true,
     defaults: {},
     mcpServers: {},
+    mcpRegistryUrl: "",
     skills: {},
     memory: {
       autoMemory: "inherit",
@@ -380,6 +384,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
     const url = typeof s.url === "string" && s.url.trim() ? s.url.trim() : null;
     const headers = stringMap(s.headers);
     const agents = stringList(s.agents);
+    const registryName = typeof s.registryName === "string" && s.registryName.trim() ? s.registryName.trim() : null;
+    const registryUrl = typeof s.registryUrl === "string" && s.registryUrl.trim() ? s.registryUrl.trim() : null;
     out[name] = {
       transport,
       enabled,
@@ -389,6 +395,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
       ...(url ? { url } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(agents.length ? { agents } : {}),
+      ...(registryName ? { registryName } : {}),
+      ...(registryUrl ? { registryUrl } : {}),
     };
   }
   return out;
@@ -571,6 +579,10 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      vueLanguageServerVersion:
+        typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
+          ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
+          : "",
     },
     settingsSync: Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {
@@ -580,6 +592,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     ) as SettingsSyncValid,
     languages: validateLanguages(root.languages),
     cmake: validateCMake(root.cmake),
+    toolchains: validateToolchains(root.toolchains),
     projectStructure: validateProjectStructure(root.projectStructure),
     inspections: validateInspections(root.inspections),
     spelling: validateSpelling(root.spelling),
@@ -626,6 +639,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
+      mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),

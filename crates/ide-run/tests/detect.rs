@@ -934,10 +934,17 @@ fn cmake_detection_is_read_only_and_preserves_existing_build_directories() {
     assert!(!dir.path().join("build").exists());
     assert!(!dir.path().join("cmake-build-debug/.cmake").exists());
     let build = find(&configs, "cmake:cmake-build-debug:build");
-    assert!(build.extras.before_launch.is_empty(), "a configured build regenerates by itself");
+    // Configured by another tool, without File API reply: configure again to learn the targets.
+    assert_eq!(build.extras.before_launch[0].target, configure.id);
+    assert_eq!(configure.extras.params["cmakeNeedsConfigure"], "true");
     assert!(build.args.windows(2).any(|a| a == ["--config", "Release"]));
     let test = find(&configs, "cmake:cmake-build-debug:test");
     assert_eq!(test.extras.before_launch[0].target, build.id);
+    cmake_reply(dir.path(), "cmake-build-debug", &[("Release", &[])]);
+    let configs = detect(dir.path());
+    let build = find(&configs, "cmake:cmake-build-debug:build");
+    assert!(build.extras.before_launch.is_empty(), "a configured build regenerates by itself");
+    assert!(!find(&configs, "cmake:cmake-build-debug:configure").extras.params.contains_key("cmakeNeedsConfigure"));
 }
 
 fn cmake_reply(root: &Path, dir: &str, configurations: &[(&str, &[&str])]) {
@@ -1030,37 +1037,32 @@ fn cmake_multiconfig_names_use_configuration_without_redundant_directory() {
 }
 
 #[test]
-fn cmake_profile_names_disambiguate_before_adding_directory_locations() {
+fn only_the_active_cmake_profile_is_detected_under_the_same_ids() {
     use ide_core::settings::CMakeProfile;
     let root = project(&[("CMakeLists.txt", "project(demo)")]);
-    cmake_reply(root.path(), "out/debug", &[("Debug", &["hello"])]);
-    cmake_reply(root.path(), "out/release", &[("Release", &["hello"])]);
-    for same_name in [false, true] {
-        let profiles = [
-            CMakeProfile { name: "Development".into(), build_dir: "out/debug".into(), ..Default::default() },
-            CMakeProfile {
-                name: if same_name { "Development" } else { "Production" }.into(),
-                build_type: "Release".into(),
-                build_dir: "out/release".into(),
-                ..Default::default()
-            },
-        ];
+    cmake_reply(root.path(), "out/debug", &[("Debug", &["hello", "build", "configure", "test"])]);
+    cmake_reply(root.path(), "out/release", &[("Release", &["hello", "build", "configure", "test"])]);
+    let development = CMakeProfile { name: "Development".into(), build_dir: "out/debug".into(), ..Default::default() };
+    let production = CMakeProfile {
+        name: "Production".into(),
+        build_type: "Release".into(),
+        build_dir: "out/release".into(),
+        ..Default::default()
+    };
+    // The active profile comes first (`cmake_profiles` puts it there).
+    for profiles in [[development.clone(), production.clone()], [production, development]] {
         let configs = ide_run::detect_with_profiles(root.path(), &[], Some(&profiles));
-        for (index, profile) in profiles.iter().enumerate() {
-            let context =
-                if same_name { format!("{} · {}/", profile.name, profile.build_dir) } else { profile.name.clone() };
-            for (id, name) in [("configure", "CMake Configure"), ("build", "CMake Build"), ("test", "CTest")] {
-                assert_eq!(find(&configs, &format!("cmake:profile:{index}:{id}")).name, format!("{name} [{context}]"));
-            }
-            assert_eq!(
-                find(&configs, &format!("cmake:profile:{index}:{}:hello", profile.build_type)).name,
-                format!("hello [{context}]")
-            );
-            assert_eq!(
-                find(&configs, &format!("cmake:profile:{index}:{}:hello:build", profile.build_type)).name,
-                format!("Build hello [{context}]")
-            );
+        let active = &profiles[0];
+        for (id, name) in [("configure", "CMake Configure"), ("build", "CMake Build"), ("test", "CTest")] {
+            assert_eq!(find(&configs, &format!("cmake:profile:{id}")).name, name);
+            assert_eq!(find(&configs, &format!("cmake:profile:target:{id}")).name, id);
         }
+        let hello = find(&configs, "cmake:profile:target:hello");
+        assert_eq!(hello.name, "hello");
+        assert!(hello.command.replace('\\', "/").contains(&active.build_dir), "{}", hello.command);
+        assert_eq!(hello.extras.params["cmakeProfile"], active.name);
+        assert_eq!(find(&configs, "cmake:profile:target:hello:build").name, "Build hello");
+        assert!(configs.iter().all(|c| c.extras.params["cmakeProfile"] == active.name));
     }
 }
 
@@ -1181,9 +1183,10 @@ fn cmake_profiles_control_commands_names_and_environment() {
             build_dir: "output dir".into(),
             build_args: ["-j", "8", "--", "VERBOSE=1"].map(String::from).into(),
             env: [("MY_ENV".into(), "yes".into())].into(),
+            ..Default::default()
         };
         let configs = ide_run::detect_with_profiles(dir.path(), &[], Some(std::slice::from_ref(&profile)));
-        let configure = find(&configs, "cmake:profile:0:configure");
+        let configure = find(&configs, "cmake:profile:configure");
         let mut expected = vec!["-S", ".", "-B", "output dir"];
         if !generator.is_empty() {
             expected.extend(["-G", generator]);
@@ -1198,14 +1201,14 @@ fn cmake_profiles_control_commands_names_and_environment() {
         ]);
         assert_eq!(configure.args, expected);
         assert_eq!(configure.name, "CMake Configure");
-        let build = find(&configs, "cmake:profile:0:build");
+        let build = find(&configs, "cmake:profile:build");
         assert_eq!(build.args, ["--build", "output dir", "--config", "Release", "-j", "8", "--", "VERBOSE=1"]);
         assert_eq!(build.extras.before_launch[0].target, configure.id);
         assert!(configs.iter().all(|c| c.env == profile.env));
+        // Only the first (active) profile builds.
         let configs = ide_run::detect_with_profiles(dir.path(), &[], Some(&[CMakeProfile::default(), profile]));
-        assert!(find(&configs, "cmake:profile:0:build").name.ends_with("[Debug]"));
-        assert!(find(&configs, "cmake:profile:1:build").name.ends_with("[Production]"));
-        assert_eq!(find(&configs, "cmake:profile:0:build").args[1], "cmake-build-debug");
+        assert_eq!(find(&configs, "cmake:profile:build").args[1], "cmake-build-debug");
+        assert!(configs.iter().all(|c| c.extras.params["cmakeProfile"] == "Debug"));
     }
     assert_eq!(ide_run::detect_with_profiles(dir.path(), &[], None), detect(dir.path()));
     assert!(ide_run::detect_with_profiles(dir.path(), &[], Some(&[])).is_empty());
@@ -1220,19 +1223,20 @@ fn cmake_profile_build_configures_only_without_a_cache() {
         let build_dir = root.path().join(if dir.is_empty() { "cmake-build-debug" } else { dir });
         for cached in [false, true] {
             if cached {
-                fs::create_dir_all(&build_dir).unwrap();
+                let relative = build_dir.strip_prefix(root.path()).unwrap().to_string_lossy().into_owned();
+                cmake_reply(root.path(), &relative, &[("Debug", &[])]);
                 // Generator changes are handled by an explicit Configure, not every Build.
                 fs::write(build_dir.join("CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n").unwrap();
             }
             let configs = ide_run::detect_with_profiles(root.path(), &[], Some(std::slice::from_ref(&profile)));
-            let build = find(&configs, "cmake:profile:0:build");
+            let build = find(&configs, "cmake:profile:build");
             if cached {
                 assert!(build.extras.before_launch.is_empty());
             } else {
                 assert_eq!(build.extras.before_launch.len(), 1);
-                assert_eq!(build.extras.before_launch[0].target, "cmake:profile:0:configure");
+                assert_eq!(build.extras.before_launch[0].target, "cmake:profile:configure");
             }
-            assert_eq!(find(&configs, "cmake:profile:0:test").extras.before_launch[0].target, build.id);
+            assert_eq!(find(&configs, "cmake:profile:test").extras.before_launch[0].target, build.id);
         }
     }
 }
@@ -1280,6 +1284,41 @@ fn php_pest_project() {
     assert_eq!(pest.debug_adapter.as_deref(), Some("php-debug"));
     let dir = project(&[("composer.json", r#"{"require-dev":{"pestphp/pest":"^3"}}"#)]);
     assert_eq!(find(&detect(dir.path()), "phpunit").name, "PHPUnit");
+}
+
+#[test]
+fn php_framework_servers() {
+    // Laravel: `artisan` at the root.
+    let dir = project(&[("composer.json", r#"{"require":{"laravel/framework":"^12"}}"#), ("artisan", "")]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["php:artisan-serve"]);
+    let serve = find(&c, "php:artisan-serve");
+    assert_eq!((serve.kind.as_str(), cmdline(serve).as_str()), ("php", "php artisan serve"));
+    assert_eq!(serve.debug_adapter.as_deref(), Some("php-debug"));
+    assert!(!serve.is_test);
+
+    // Symfony: the framework bundle, its console and a front controller.
+    let symfony = r#"{"require":{"symfony/framework-bundle":"^7.2"}}"#;
+    let dir = project(&[("composer.json", symfony), ("bin/console", ""), ("public/index.php", "<?php")]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["php:symfony-serve"]);
+    let serve = find(&c, "php:symfony-serve");
+    assert_eq!(serve.name, "Symfony server");
+    assert_eq!((serve.kind.as_str(), cmdline(serve).as_str()), ("php", "php -S 127.0.0.1:8000 -t public"));
+    assert_eq!(serve.debug_adapter.as_deref(), Some("php-debug"));
+
+    // A library that uses the bundle, or a console tool without a front controller, serves nothing.
+    for files in [
+        &[("composer.json", symfony), ("public/index.php", "<?php")][..],
+        &[("composer.json", symfony), ("bin/console", "")][..],
+        &[
+            ("composer.json", r#"{"require":{"symfony/console":"^7.2"}}"#),
+            ("bin/console", ""),
+            ("public/index.php", ""),
+        ][..],
+    ] {
+        assert!(detect(project(files).path()).is_empty(), "{files:?}");
+    }
 }
 
 #[test]
@@ -1544,4 +1583,82 @@ fn csproj_under_unreal_generated_directories_is_not_detected() {
     ]);
     let c = detect(dir.path());
     assert!(c.is_empty(), "{:?}", ids(&c));
+}
+
+#[test]
+fn nested_cmake_projects_use_their_own_presets() {
+    use ide_core::settings::{CMakeProfile, CMakeSettings};
+    let presets = r#"{"version": 3, "configurePresets": [{"name": "dev", "binaryDir": "out/dev"}]}"#;
+    let dir = project(&[
+        ("one/CMakeLists.txt", "project(one)"),
+        ("one/CMakePresets.json", presets),
+        ("two/CMakeLists.txt", "project(two)"),
+    ]);
+    let preset_configures = |configs: &[RunConfig]| -> Vec<String> {
+        let mut ids: Vec<_> =
+            configs.iter().filter(|c| c.args.first().is_some_and(|a| a == "--preset")).map(|c| c.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    // The settings' explicit profiles describe the root project only, never nested ones.
+    let settings = CMakeSettings {
+        profiles: Some(vec![CMakeProfile::default()]),
+        enabled_presets: vec!["dev".into()],
+        ..Default::default()
+    };
+    let configs = ide_run::detect_with_cmake(dir.path(), &[], &settings, &[]);
+    let ids = preset_configures(&configs);
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert!(ids[0].contains("cmake:profile:configure") && ids[0].contains("one"), "{ids:?}");
+    // Without presets, the nested project without any keeps the automatic discovery.
+    assert!(configs.iter().any(|c| c.id.contains("two") && c.args.first().is_some_and(|a| a == "-S")));
+    // Presets are disabled until enabled (as in CLion), and can all be ignored.
+    for settings in [
+        CMakeSettings { ignore_presets: true, enabled_presets: vec!["dev".into()], ..Default::default() },
+        CMakeSettings::default(),
+    ] {
+        assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &settings, &[])).is_empty());
+    }
+}
+
+#[test]
+fn saved_configurations_of_the_active_profile_keep_their_ids_from_before_the_switcher() {
+    use ide_core::settings::{CMakeProfile, CMakeSettings};
+    let dir = project(&[("CMakeLists.txt", "project(app)\n")]);
+    let profile = |name: &str| CMakeProfile { name: name.into(), build_type: name.into(), ..Default::default() };
+    let settings = CMakeSettings {
+        profiles: Some(vec![profile("Debug"), profile("Release")]),
+        active_profile: "Release".into(),
+        ..Default::default()
+    };
+    cmake_reply(dir.path(), "cmake-build-release", &[("Release", &["app"])]);
+    fs::remove_file(dir.path().join("cmake-build-release/CMakeCache.txt")).unwrap();
+    let detected = ide_run::detect_with_cmake(dir.path(), &[], &settings, &[]);
+    // Saved when every profile was detected: Release, the second profile, had `cmake:profile:1:`.
+    let mut build = find(&detected, "cmake:profile:build").clone();
+    build.id = "cmake:profile:1:build".into();
+    build.args.push("-j3".into());
+    build.extras.before_launch[0].target = "cmake:profile:1:configure".into();
+    let mut other = build.clone();
+    other.id = "cmake:profile:0:build".into();
+    let mut app = find(&detected, "cmake:profile:target:app").clone();
+    app.id = "cmake:profile:1::app".into();
+    app.extras.before_launch[0].target = "cmake:profile:1:Release:app:build".into();
+    let mut saved = vec![build, other, app];
+    let mut removed =
+        ["cmake:profile:1:test", "cmake:profile:0:test", "cmake:profile:1:Release:app:build"].map(String::from);
+    ide_run::upgrade_cmake_profile_ids(dir.path(), &settings, &mut saved, &mut removed);
+    assert_eq!(ids(&saved), ["cmake:profile:build", "cmake:profile:0:build", "cmake:profile:target:app"]);
+    assert_eq!(saved[0].extras.before_launch[0].target, "cmake:profile:configure");
+    assert_eq!(saved[2].extras.before_launch[0].target, "cmake:profile:target:app:build");
+    assert_eq!(removed, ["cmake:profile:test", "cmake:profile:0:test", "cmake:profile:target:app:build"]);
+    // The ids are the ones detection gives, so the customization replaces the detected one.
+    assert!(detected.iter().any(|c| c.id == saved[0].id));
+    assert!(detected.iter().any(|c| c.id == saved[2].id));
+    assert!(detected.iter().any(|c| c.id == removed[2]));
+    // Without saved profiles (automatic discovery or presets only) there were no such ids.
+    let presets = CMakeSettings { profiles: None, ..settings };
+    let mut untouched = vec!["cmake:profile:0:test".to_owned()];
+    ide_run::upgrade_cmake_profile_ids(dir.path(), &presets, &mut [], &mut untouched);
+    assert_eq!(untouched, ["cmake:profile:0:test"]);
 }

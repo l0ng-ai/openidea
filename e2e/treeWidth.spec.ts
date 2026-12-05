@@ -10,11 +10,21 @@ async function open(page: Page) {
 }
 async function wheel(page: Page, tree: Locator, x: number, y: number) {
   await tree.hover();
+  const target = y > 0 ? await tree.evaluate((node) => node.scrollHeight - node.clientHeight) : 0;
   await page.mouse.wheel(x, y);
+  // Mounting a wide row can reveal a native horizontal bar and increase the
+  // vertical range after the wheel movement has already reached its old end.
   await expect
-    .poll(async () => tree.evaluate((node) => node.scrollTop === node.scrollHeight - node.clientHeight))
-    .toBe(y > 0);
-  if (y < 0) await expect.poll(async () => tree.evaluate((node) => node.scrollTop)).toBe(0);
+    .poll(() =>
+      tree.evaluate(
+        (node, target) =>
+          target === 0
+            ? node.scrollTop === 0
+            : node.scrollTop >= Math.min(target, node.scrollHeight - node.clientHeight),
+        target,
+      ),
+    )
+    .toBe(true);
 }
 async function measureLong(page: Page, tree: Locator) {
   await tree.getByRole("treeitem", { name: "src", exact: true }).click();
@@ -187,17 +197,18 @@ test("large wheel and thumb jumps keep the viewport covered", async ({ page }) =
       const { top, left } = element.getBoundingClientRect();
       const bottom = top + element.clientHeight;
       let covered = true;
-      for (let y = top + 1; y < bottom; y += 8) {
+      // Skip Tree.border's 4px top/bottom padding: rows never cover it at either end.
+      for (let y = top + 5; y < bottom - 4; y += 8) {
         const row = element.ownerDocument.elementFromPoint(left + 12, y)?.closest("[data-row]");
         if (!row || !element.contains(row)) covered = false;
       }
       return { offset: element.scrollTop, covered, mounted: element.querySelectorAll("[data-row]").length };
     };
     const state = { wheel: coverage(), drag: coverage() };
-    // At the end of the input event, before the browser can paint the new offset.
+    // Wheel offsets change during the event; thumb drag offsets change before the next paint.
     window.addEventListener("wheel", () => (state.wheel = coverage()));
     window.addEventListener("pointermove", (event) => {
-      if (event.buttons === 1) state.drag = coverage();
+      if (event.buttons === 1) requestAnimationFrame(() => (state.drag = coverage()));
     });
     return state;
   });
@@ -232,10 +243,13 @@ test("large wheel and thumb jumps keep the viewport covered", async ({ page }) =
     for (const fraction of [0.65, 0.2, 0.95, 0.4, 1]) {
       const distance = Math.round(travel * fraction);
       await page.mouse.move(thumbX, thumbY + distance);
+      const desired = (distance / travel) * maximum;
+      await expect
+        .poll(async () => Math.abs((await eventState.evaluate((state) => state.drag.offset)) - desired))
+        .toBeLessThanOrEqual(1);
       const state = await eventState.evaluate((state) => state.drag);
       expect(state.covered).toBe(true);
       expect(state.mounted).toBeLessThanOrEqual(40);
-      expect(Math.abs(state.offset - (distance / travel) * maximum)).toBeLessThanOrEqual(1);
     }
   } finally {
     await page.mouse.up();
@@ -296,4 +310,34 @@ test("reveals the Project-style horizontal scrollbar for sideways scrolling and 
 
   await page.getByRole("button", { name: "Resize panel" }).click();
   await expect(bar).toHaveCSS("display", "none");
+});
+
+test("reveals the Project-style horizontal scrollbar at the tree's bottom edge without a sideways wheel", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/e2e/treeWidth.html?overlay");
+  const tree = page.getByRole("tree", { name: "Width fixture" });
+  const bar = page.locator("[data-horizontal-scrollbar]");
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
+  await tree.hover();
+  await page.mouse.wheel(0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeVisible();
+  await page.clock.fastForward(1200);
+  await expect(bar).toHaveCSS("opacity", "0");
+
+  const box = (await tree.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(bar).toHaveCSS("opacity", "0");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 4);
+  await expect(bar).toHaveCSS("opacity", "1");
+  const thumb = (await bar.locator("div").boundingBox())!;
+  await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x + thumb.width / 2 + 40, thumb.y + thumb.height / 2);
+  await page.mouse.up();
+  expect((await metrics(tree)).left).toBeGreaterThan(0);
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(1200);
+  await expect(bar).toHaveCSS("opacity", "0");
 });

@@ -56,6 +56,7 @@ const model: BuildModel = {
       dependencies: [],
       profiles: ["local"],
       javaVersion: null,
+      sourceEncoding: null,
       command: `${projectRoot}/mvnw`,
       options: [],
       env: {},
@@ -132,13 +133,13 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
     await vi.advanceTimersByTimeAsync(PROFILE_RELOAD_DELAY_MS);
   });
   expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, ["local"], members[1], expect.anything());
-  const runs: RunConfig[] = [];
+  const runs: { config: RunConfig; select?: boolean }[] = [];
   const off = registerAction({
     id: "run.runConfig",
     title: "Run",
     hidden: true,
     run: ({ arg }) => {
-      runs.push((arg as { config: RunConfig }).config);
+      runs.push(arg as { config: RunConfig; select?: boolean });
     },
   });
   await act(async () => {
@@ -146,8 +147,14 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
   });
   expect(executeBuildLine("maven", "validate", maven.projects[0]!.pom)).toBe(true);
   off();
-  expect(runs[0]).toMatchObject({ cwd: members[1], command: `${members[1]}/mvnw`, args: ["validate", "-Plocal"] });
-  expect(runs[1]).toMatchObject({ cwd: members[0], command: `${members[0]}/mvnw`, args: ["validate"] });
+  expect(runs[0]!.config).toMatchObject({
+    cwd: members[1],
+    command: `${members[1]}/mvnw`,
+    args: ["validate", "-Plocal"],
+  });
+  expect(runs[1]!.config).toMatchObject({ cwd: members[0], command: `${members[0]}/mvnw`, args: ["validate"] });
+  // IDEA parity: running a goal from the tool window leaves the selected configuration alone.
+  expect(runs.every((r) => r.select === false)).toBe(true);
 });
 
 it("reloads all Maven members with their own profile choices", async () => {

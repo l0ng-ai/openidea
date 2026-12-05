@@ -31,22 +31,45 @@ clangd 需要知道每个文件的编译参数，否则只能猜测，常见的�
 - **`.clangd`**：clangd 自己的配置文件，例如用 `CompilationDatabase` 指向某个构建目录。
 
 <Tip>
-clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录里查找 `compile_commands.json`。如果构建目录叫别的名字（例如 CMake 配置生成的 `cmake-build-debug`），在项目根目录添加一个 `.clangd`，写上 `CompileFlags: { CompilationDatabase: cmake-build-debug }`，或者把该文件复制或链接到项目根目录。
+使用 CMake 配置或启用的预设时，clangd 读取**当前配置**的 `compile_commands.json`：OpenIDEA 启动 clangd 时把 `--compile-commands-dir` 设为该配置的构建目录，并在标题栏切换配置或当前配置的目录首次完成配置后重启 clangd。项目根目录下的 `compile_commands.json`、指定了 `CompilationDatabase` 的 `.clangd` 文件或服务器参数中的 `--compile-commands-dir` 优先。其他情况下，clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录里查找 `compile_commands.json`；如需使用其他目录，添加一个 `.clangd` 文件，写上 `CompileFlags: { CompilationDatabase: <目录> }`。
 </Tip>
+
+### 未定义的函数
+
+声明了但没有函数体（在头文件、命名空间或类中）、且 clangd 找不到定义的函数会显示为灰色，悬停时提示“函数 'name' 已声明但从未定义”。纯虚函数、默认和删除的函数、运算符以及 Qt 类的 `signals:`（由 moc 生成）不在此列。clangd 仍在建立索引时不作判断，因为尚未索引的文件中的定义会被误认为缺失。
+
+这是 **已声明但从未定义的函数** 检查（位于 **设置 › 编辑器 › 检查** 的 C/C++ 分组，默认为弱警告），因此也会显示在“问题”工具窗口中。`⌥↵` / `Alt+Enter` 中的修复：
+
+- **创建定义**：在头文件对应的源文件（与 **切换头文件/源文件** 的查找方式相同）末尾写入一个空的定义，带上命名空间和类的限定、去掉默认参数，并把光标放到函数体中；当前文件本身是源文件时写在它的末尾。模板不提供此修复。
+- **内联实现**：在原位置为声明加上空的函数体（头文件中的自由函数会加上 `inline`）。
 
 ### Xcode 项目
 
 文件夹里有 `buildServer.json`（Xcode 项目的构建服务器配置，见 [Swift › Xcode 项目](/zh/languages/swift#xcode-项目)）时，C、C++、Objective-C 和 Objective-C++ 文件改由 sourcekit-lsp 处理，不再用 clangd。sourcekit-lsp 从构建服务器拿到每个文件的编译参数，再交给它自带的 clangd，因此 target 搜索路径里的头文件和生成的 `<Module>-Swift.h` 都能找到。同一项目的 Swift 文件和 C 系文件共用一个 sourcekit-lsp。只放在 `.bsp/` 下的构建服务器配置不在此列，因为 sbt、Mill 和 Bazel 也会写这个文件夹。没有 `buildServer.json`，或者没有安装 sourcekit-lsp 时，仍由 clangd 处理，方式同上。
 
+### 实时模板
+
+C/C++ 的实时模板包括 `main`、`fori`、`iter`（基于范围的 `for`）、`itit`、`incg`（按文件名命名的头文件保护）、`cl`、`nsp`、`lam`、`cout`、`uptr`，以及 `test`（GoogleTest）/ `tc`（Catch2 或 doctest），列在 **设置 › 编辑器 › 实时模板** 中。
+
 ### 头文件与源文件
 
 **切换头文件/源文件**（可在“查找操作”中运行；`F10`，VS Code 键位下为 `⌥O` / `Alt+O`）打开当前文件对应的另一半：在 `Foo.h` 中打开 `Foo.m` 或 `Foo.cpp`，反之亦然。它先询问 clangd（`textDocument/switchSourceHeader`，能找到放在其他文件夹里的源文件）；clangd 没有为该文件运行或没有给出结果时，打开项目中同名、扩展名对应的文件，优先同一文件夹。**相关符号…**（`⌃⌘↑` / `Ctrl+Alt+Home`）则按名称列出所有匹配。
+
+### 生成
+
+在 C++ 类或结构体中，**生成…**（`⌘N` / `Alt+Insert`）提供 **构造函数**、**Getter**、**Setter**、**Getter 和 Setter**、**相等运算符**（`operator==` 与 `operator!=`）和 **流输出运算符**（`operator<<`，需要时添加 `#include <ostream>`），与 clangd 自己的生成操作并列。字段在对话框中选择，成员以内联方式写在类末尾的 `public:` 段中。访问器按去掉 `m_`、`_` 前缀或末尾 `_` 的字段名命名（`getName`、`isEnabled`、`setName`），标量和指针按值返回，其他类型按 `const &` 返回。
 
 ### Apple 自带的 clangd
 
 Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项目里有 `.clang-tidy`，而 IDE 正在使用 Apple 的 clangd，会弹出提示并提供 **安装** 按钮，改装 LLVM 版本的 clangd。
 
+### 预处理器
+
+在当前编译参数下被 `#if`、`#ifdef` 或 `#else` 分支排除的代码会按 clangd 的报告显示为灰色。**视图 › 显示宏展开**（可在“查找操作”中运行）根据 clangd 的悬停信息显示光标处宏的展开结果；`⌥↵` / `Alt+Enter` 中的 **Expand macro** 则在代码中把宏替换为展开结果。
+
 ## 环境配置
+
+**文件 › 新建 › 项目 › C/C++** 创建 C 或 C++ 的 CMake 项目：**可执行文件**（`src/main.cpp` 或 `src/main.c`）或 **库**，静态或共享（`include/<名称>.h` 和 `src/<名称>.cpp` 或 `.c`，`include` 目录对链接它的目标公开）。共享库在 Windows 上也导出全部符号（`CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`）。
 
 缺少 clangd 时，打开 C/C++ 文件会弹出“clangd 未安装”的通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装。
 
@@ -69,28 +92,60 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 
 - **CMake Configure**：`cmake -S . -B <构建目录> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`（新构建目录还会加上 `-DCMAKE_BUILD_TYPE=Debug`）。
 - **CMake Build**：`cmake --build <构建目录>`，构建目录尚未配置时会先执行配置步骤。
-- **CTest**：先构建，再执行 `ctest --test-dir <构建目录> --output-on-failure`。
-- **Build &lt;目标&gt;**，以及每个可执行目标各一个运行配置。运行目标前会先构建它。
+- **CTest**：先构建，再执行 `ctest --test-dir <构建目录> --output-on-failure`。CTest 运行的每个测试都会列在测试树中，失败的测试附带其输出。
+- **Build &lt;目标&gt;**：每个可执行目标和库目标（静态库、共享库、模块库、对象库）各一个；另外每个可执行目标还有一个运行配置。运行目标前会先构建它。
 
-可执行目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
+目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。接口库、工具目标（例如 Qt 的 `*_autogen`）以及 CMake 自己添加的目标（`ZERO_CHECK`、`ALL_BUILD`）不会生成配置。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
 
-没有配置 CMake 配置文件时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
+没有已保存的配置也没有启用的预设时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
+
+**重新加载 CMake 项目**（在 **构建 › CMake**、“查找操作”和标题栏的 CMake 配置切换器中）会重新配置当前配置，刷新其目标和 `compile_commands.json`。**重置缓存并重新加载 CMake 项目** 会先删除构建目录中的 `CMakeCache.txt` 和 `CMakeFiles`。配置输出显示在运行窗口中。
 
 #### CMake 配置
 
-如果想自己控制构建目录，在 **设置 › 构建、执行、部署 › CMake** 中添加配置（界面上叫“CMake 配置”）。每个配置包含：
+要自己控制构建目录，可在 **设置 › 构建、执行、部署 › CMake** 中添加配置。页面布局与 CLion 相同：同一个列表包含已保存的配置和预设，提供 **添加**、**移除**、**复制**（<kbd>Ctrl+D</kbd>）、**上移**、**下移**。每个配置包含：
 
-| 字段       | 含义                                                                                                                              |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 名称       | 显示在运行配置名称后面。                                                                                                          |
-| 构建类型   | `Debug`、`Release`、`RelWithDebInfo` 或 `MinSizeRel`（作为 `CMAKE_BUILD_TYPE` 传入）。                                            |
-| 生成器     | 可选的 `-G` 参数，例如 `Ninja`、`Unix Makefiles`、`Ninja Multi-Config`、`Visual Studio 17 2022`、`Xcode`。留空使用 CMake 默认值。 |
-| CMake 参数 | 配置步骤的额外参数。                                                                                                              |
-| 构建目录   | 留空表示 `cmake-build-<构建类型>`，例如 `cmake-build-debug`。                                                                     |
-| 构建参数   | `cmake --build` 的额外参数。                                                                                                      |
-| 环境变量   | 配置、构建、测试和运行时都会设置。                                                                                                |
+| 字段       | 含义                                                                                                                                                            |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 启用配置   | 停用的配置仍留在列表中（灰色显示），但不会被使用。                                                                                                              |
+| 名称       | 显示在配置切换器中。                                                                                                                                            |
+| 构建类型   | `Debug`、`Release`、`RelWithDebInfo`、`MinSizeRel` 或自定义类型（作为 `CMAKE_BUILD_TYPE` 传入）。留空即 CLion 的 **Default**：不设构建类型，也不传 `--config`。 |
+| 工具链     | **使用默认值**（第一个工具链）或某个[工具链](#工具链)。                                                                                                         |
+| 生成器     | 可选的 `-G` 值，例如 `Ninja`、`Unix Makefiles`、`MinGW Makefiles`、`Ninja Multi-Config`、`Visual Studio 17 2022` 或 `Xcode`。留空由 CMake 决定。                |
+| CMake 选项 | 配置步骤的额外参数。                                                                                                                                            |
+| 构建目录   | 留空表示 `cmake-build-<构建类型>`，例如 `cmake-build-debug`（Default 构建类型为 `cmake-build-default`）。                                                       |
+| 构建选项   | `cmake --build` 的额外参数；`--` 之后的参数传给原生构建工具。                                                                                                   |
+| 缓存变量   | 配置后构建目录中的 `CMakeCache.txt`（勾选 **显示高级** 可看全部）。修改某个值会在 CMake 选项中加入 `-DNAME:TYPE=value`，并以粗体显示；**还原** 会将其移除。     |
+| 环境       | 用于配置、构建、测试和运行。                                                                                                                                    |
 
-一旦添加了配置，就只使用这些配置。修改已有构建目录的生成器后，下次配置时会清掉它的 CMake 缓存。
+与 CLion 一样，只有**当前配置**会参与构建和运行。可在标题栏中运行配置选择器旁边的配置切换器里选择（或使用 **选择 CMake 配置…**）；未选择时使用第一个启用的配置。无论当前是哪个配置，运行配置的 ID 都保持不变，因此切换后自定义设置依然有效。修改已有构建目录的生成器后，下次配置时会清掉它的 CMake 缓存。
+
+#### CMake 预设
+
+项目根目录的 `CMakePresets.json` 或 `CMakeUserPresets.json` 中，每个可见且 `condition` 成立的配置预设都会列在已保存的配置之后。与 CLion 一样，预设是只读的，并且**在启用之前处于停用状态**；复制预设即可得到可编辑的配置。
+
+- **CMake Configure** 执行 `cmake --preset <名称> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`。构建目录是预设的 `binaryDir`；没有时 IDE 会加上 `-B build/<名称>`。
+- **CMake Build** 和 **Build &lt;目标&gt;** 使用该配置预设的第一个构建预设执行 `cmake --build --preset <构建预设>`；没有构建预设时，像普通配置一样构建目录。
+- **CTest** 以同样的方式执行 `ctest --preset <测试预设>`。
+- 预设的 `environment` 也会用于运行配置。目标使用的构建类型取自其 `CMAKE_BUILD_TYPE`，没有时取其构建预设的 `configuration`（多配置生成器），默认 `Debug`。
+- CLion 的 vendor 字段可指定工具链：`"vendor": { "jetbrains.com/clion": { "toolchain": "MinGW" } }`。
+- 嵌套的 CMake 项目使用各自的预设；设置中的配置只用于根项目。
+
+IDE 支持 `include`、`inherits` 和各种条件（`equals`、`inList`、`matches`、`anyOf`、`not` 等），并展开 `${sourceDir}`、`${presetName}`、`$env{NAME}` 等宏。无法读取的文件（JSON 无效、名称重复、继承成环）会被跳过，CMake 设置页面会显示原因。**使用 CMakePresets.json** 可完全关闭预设。
+
+#### 工具链
+
+**设置 › 构建、执行、部署 › 工具链** 列出所有项目共用的工具链，第一个为默认工具链。工具链分为 **System**（使用指定路径中的工具，否则使用 `PATH` 中的工具）、**MinGW**（MinGW 或 MSYS2 目录：其 `bin` 放在 `PATH` 最前面，`gcc`、`g++`、`mingw32-make` 和 `gdb` 都取自该目录；除非构建工具是 Ninja，否则使用 `MinGW Makefiles` 生成器）和 **Visual Studio**（Windows：带 C++ 工具的 Visual Studio 或 Build Tools 安装）。**检测工具链**会添加在常见位置找到的 MSYS2 环境、MinGW 安装和 Visual Studio 安装。
+
+Visual Studio 工具链指定安装位置，以及传给它 `vcvarsall.bat` 的**架构**（`x64`、`x86`、`arm64`，或交叉编译用的 `宿主_目标`，例如 `x64_arm64`；留空表示本机架构）。配置、构建、CTest 和运行会使用得到的环境；Ninja 等生成器需要这个环境才能找到 `cl.exe` 以及系统头文件和库。每个安装和架构的环境只获取一次，配置自己的环境变量优先。已配置的构建目录切换工具链或架构后，请删除其中的 `CMakeCache.txt`，让 CMake 重新选择编译器。调试会话暂不使用工具链的环境。
+
+每个工具都可以单独设置：**CMake**（用于配置、构建，以及同目录下的 `ctest`）、**构建工具**（`CMAKE_MAKE_PROGRAM`）、**C 编译器**和 **C++ 编译器**（`CMAKE_C_COMPILER`、`CMAKE_CXX_COMPILER`），以及**调试器**（该配置的运行配置会优先使用它，而不是 lldb-dap）。页面会在每个工具下方显示解析到的可执行文件及其版本。工具链不会覆盖配置自身设置的内容：其 CMake 选项或预设 `cacheVariables` 中的变量；配置指定了工具链文件时的编译器和构建工具；以及生成器无法使用该构建工具时的构建工具（Visual Studio、Xcode，或 Ninja 搭配 make）。
+
+#### 测试可执行文件
+
+源文件包含 GoogleTest（`gtest/…`、`gmock/…`）、Catch2 v3（`catch2/catch_…`）或 doctest 的可执行目标会作为测试配置：运行后在测试树中列出其中的测试，附带每个失败的消息和位置。Catch2 以 `--reporter teamcity` 运行，doctest 以 `--duration=true` 运行，以便逐个报告测试；配置自己指定了报告器或 duration 选项时除外。
+
+在测试可执行文件的源文件中，`TEST`、`TEST_F`、`TEST_P`、`TYPED_TEST`、`TEST_CASE`、`SCENARIO` 和 `TEST_CASE_METHOD` 旁边会显示行号栏运行图标，只运行该测试（`--gtest_filter`、Catch2 测试规格、doctest 的 `--test-case`），并按最近一次结果显示为绿色或红色。
 
 ### Makefile
 
@@ -126,6 +181,5 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 
 - C/C++ 代码智能的质量取决于 clangd 拿到的编译参数。没有 `compile_commands.json` 或 `compile_flags.txt` 时会有误报。
 - IDE 不会为 Make、Meson 等构建系统生成编译数据库。
-- CTest 作为一个整体配置运行，只显示控制台输出，不会在测试树中列出单个测试。
-- 没有针对 C/C++ 测试框架（GoogleTest、Catch2 等）的行号栏运行图标。
+- Catch2 v2（`catch.hpp`）和 Boost.Test 的可执行文件按普通应用运行，其中的测试不会列在测试树中。
 - lldb-dap 和 GDB 不由 IDE 安装。

@@ -5,6 +5,12 @@ import { runBeforeLaunch } from "./beforeLaunch";
 import { prepareLaunch, setBeforeLaunchRunner, startRun } from "./store";
 import { TOMCAT_BUILD_TASK, tomcatType } from "./tomcat";
 
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    onmessage = null;
+  },
+}));
 vi.mock("@/platform/ipc", async (original) => {
   const ipc = await original<typeof import("@/platform/ipc")>();
   return {

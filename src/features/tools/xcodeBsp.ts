@@ -5,11 +5,16 @@
  * whichever is on PATH; the backend keeps it out of Git (`.git/info/exclude`) and restarts
  * sourcekit-lsp. A config that exists is never replaced. With neither tool installed it says,
  * once per root, how to install one: the IDE does not install them itself.
+ *
+ * xcode-build-server reads compiler arguments from the project's last build, so until then
+ * cross-file code insight doesn't work. Unless Settings › Build › Compiler turns it off, the
+ * backend builds what Run builds in the background (`xcodeIndexBuild`) when there is no build yet.
  */
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 
 // v2: v1 remembered every root it offered to generate for, which would now skip generating.
@@ -48,6 +53,25 @@ export function bspStep(
   return setup.tool ? "generate" : "hint";
 }
 
+/** Builds the open project once in the background when its build server has no build to read. */
+async function indexBuild(root: string) {
+  if (!workflowSettings().build.xcodeIndexBuild) return;
+  let result;
+  try {
+    result = await call(commands.xcodeIndexBuild());
+  } catch (e) {
+    result = { kind: "failed" as const, message: e instanceof Error ? e.message : String(e) };
+  }
+  if (result.kind !== "failed" || useProject.getState().project?.root !== root) return;
+  notifications().notify({
+    group: "tools",
+    level: "warning",
+    key: hintKey(root),
+    title: "Background build for code insight failed",
+    body: `${tx("Code insight reads what it built. Run shows the whole build log.")}\n\n${result.message}`,
+  });
+}
+
 async function generate(root: string, tool: string, container: string) {
   const key = hintKey(root);
   try {
@@ -57,8 +81,11 @@ async function generate(root: string, tool: string, container: string) {
       level: "info",
       key,
       title: "Build server config generated",
-      body: tx`Code insight for ${container} reads its last build: Run, or a build in Xcode, refreshes it.`,
+      body: workflowSettings().build.xcodeIndexBuild
+        ? tx`Code insight for ${container} reads its last build. Without one yet, it is built in the background.`
+        : tx`Code insight for ${container} reads its last build: Run, or a build in Xcode, refreshes it.`,
     });
+    await indexBuild(root);
   } catch (e) {
     rememberHint(root);
     notifications().notify({
@@ -75,11 +102,13 @@ async function generate(root: string, tool: string, container: string) {
 /** Generates the open project's config, or says how to install a generator ([`bspStep`]). */
 export async function checkXcodeBsp(again = false) {
   const project = useProject.getState().project;
-  if (!project?.trusted || !isTauri() || (!again && hinted().includes(project.root))) return;
+  if (!project?.trusted || !isTauri()) return;
   const setup = await call(commands.xcodeBspSetup());
   if (useProject.getState().project?.root !== project.root) return;
+  // Configured already (or no Xcode project: the backend does nothing then).
+  if (!setup) return indexBuild(project.root);
   const step = bspStep(project.trusted, setup, hinted().includes(project.root), again);
-  if (!setup || !step) return;
+  if (!step) return;
   const { container, tool } = setup;
   if (step === "generate" && tool) return generate(project.root, tool, container);
   rememberHint(project.root);

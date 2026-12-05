@@ -285,11 +285,12 @@ const BACKGROUND_MODE_LABELS: Record<(typeof MCP_BACKGROUND_MODES)[number], stri
 };
 const BACKGROUND_MODES = MCP_BACKGROUND_MODES.map((value) => ({ value, label: BACKGROUND_MODE_LABELS[value] }));
 
+/** Settings › Agents › MCP › IDE Server: rendered by the Agents feature, indexed for search by the registry. */
 export const MCP_SERVER_PAGE: PageSpec = {
-  id: "agents.mcpServer",
-  title: "IDE MCP Server",
-  group: "Agents",
-  order: 470,
+  id: "agents.mcp.server",
+  title: "IDE Server",
+  order: 2,
+  alignFields: true,
   keywords: [
     "mcp",
     "model context protocol",

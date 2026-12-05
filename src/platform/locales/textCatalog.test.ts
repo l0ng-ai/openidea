@@ -138,6 +138,7 @@ const UNTRANSLATED = new Set<string>([
   "example.com",
   "java",
   "node",
+  "php",
   "python3",
   // Command Rules pattern placeholders
   "cargo test",
@@ -330,6 +331,7 @@ const COMPLETE_LOCALES = new Set(["zh"]);
 const TEMPLATES_AS_WRITTEN = new Set<string>([
   "{name} (#[cfg(test)])", // Rust attribute after a module name
   "HEAD ({renamedFrom})", // Git revision and a path
+  "var({m}) = {fill}", // a CSS custom property and the color it resolves to
 ]);
 
 /**

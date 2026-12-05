@@ -93,6 +93,11 @@ pub trait Backend: Send + Sync + Any {
     /// is not on disk reads them); `None` when absent there.
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>>;
 
+    /// The size of `path` at `rev` without reading it, for a bounded read; `None` when unknown.
+    fn file_size_at(&self, _path: &Path, _rev: Option<&str>) -> IdeResult<Option<u64>> {
+        Ok(None)
+    }
+
     /// Text of `path` at `rev`; `None` when absent there.
     fn file_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>>;
 
@@ -211,9 +216,11 @@ pub trait Backend: Send + Sync + Any {
     // ---- shared actions a backend may support ----
 
     /// Update Project (`vcs.update`): brings the working copy up to date with the
-    /// server (`svn update`, `p4 sync`), sending output lines to `output`. Git's
-    /// pull stays on [`Repo`].
-    fn update(&self, _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<()> {
+    /// server (`svn update`, `p4 sync`), sending output lines to `output`. `paths`
+    /// limits it to those files and folders (Update File / Update Directory); empty
+    /// is the whole working copy. Returns how many files and folders it changed.
+    /// Git's pull stays on [`Repo`].
+    fn update(&self, _paths: &[PathBuf], _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<usize> {
         Err(IdeError::unavailable("this version control system cannot update the working copy"))
     }
 
@@ -308,10 +315,16 @@ pub trait Backend: Send + Sync + Any {
 
     /// Files or folders the IDE deleted (project tree Delete, refactorings).
     /// A checkout backend opens them for delete (`p4 delete`); Git records the
-    /// deletion at commit time, so this is a no-op. Called after they are gone
-    /// from disk.
+    /// deletion at commit time, but drops files that were only added from the
+    /// index. Called after they are gone from disk.
     fn files_deleted(&self, _paths: &[PathBuf]) -> IdeResult<()> {
         Ok(())
+    }
+
+    /// Working copies of their own inside this one that the nested-folder search may not reach
+    /// (Subversion's externals, also in skipped or deep folders). None by default.
+    fn nested_roots(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     /// A file or folder the IDE moved or renamed (project tree Rename/Move,
@@ -454,6 +467,11 @@ impl Backend for Repo {
 
     fn unstage(&self, paths: &[PathBuf]) -> IdeResult<()> {
         Repo::unstage(self, paths)
+    }
+
+    fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        crate::write::forget_deleted_added(self, paths)
     }
 
     fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {

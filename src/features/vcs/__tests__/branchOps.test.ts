@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MessagesHost } from "@/workbench/messages";
 import type { Branch, BranchInfo, ProjectInfo, Worktree } from "@/bindings";
 const mocks = vi.hoisted(() => ({
   prompt: vi.fn(),
@@ -312,6 +315,7 @@ it("shows a partial failure without claiming that the rename failed", async () =
   expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({
     group: "vcs",
     level: "error",
+    userInitiated: true,
     title: "Rename branch topic",
     body: message,
   });
@@ -411,7 +415,9 @@ it("checks every affected repository before moving any HEAD", async () => {
   await checkoutRevision({ repos });
   expect(mocks.hasCommit.mock.calls).toEqual(repos.map((root) => [root, "release"]));
   expect(mocks.checkout).not.toHaveBeenCalled();
-  expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: "Revision was not found in nested" }));
+  expect(mocks.notify).toHaveBeenCalledWith(
+    expect.objectContaining({ userInitiated: true, body: "Revision was not found in nested" }),
+  );
 
   mocks.hasCommit.mockResolvedValue(ok(true));
   mocks.checkout.mockResolvedValue(ok({ kind: "done" }));
@@ -478,32 +484,19 @@ it("does not open the worktree when the checkout offer is declined", async () =>
   expect(mocks.executeAction).not.toHaveBeenCalled();
 });
 
-it("names the files git would remove when untracked ones block the checkout", async () => {
-  mocks.checkout.mockResolvedValue(ok({ kind: "untrackedFiles", files: ["TEST.md"], removed: true }));
-  await checkoutBranch(local("feature/x"));
+it.each([
+  [true, "removed"],
+  [false, "overwritten"],
+])("shows the files that checkout would affect in an error dialog (%s)", async (removed, verb) => {
+  mocks.checkout.mockResolvedValue(ok({ kind: "untrackedFiles", files: ["TEST.md", "dir/new.txt"], removed }));
+  render(createElement(MessagesHost));
+  const checkout = checkoutBranch(local("feature/x"));
+  const dialog = await screen.findByRole("dialog", { name: "Untracked files prevent checkout" });
+  expect(dialog).toHaveTextContent(`The following untracked working tree files would be ${verb} by checkout:`);
+  expect(dialog).toHaveTextContent("TEST.md dir/new.txt");
+  fireEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+  await checkout;
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
-  expect(mocks.notify).toHaveBeenCalledWith(
-    expect.objectContaining({
-      level: "error",
-      title: "Untracked files prevent checkout",
-      body: expect.stringContaining(
-        "The following untracked working tree files would be removed by checkout:\nTEST.md",
-      ),
-    }),
-  );
-});
-
-it("still says overwritten when untracked files would be overwritten", async () => {
-  mocks.checkout.mockResolvedValue(ok({ kind: "untrackedFiles", files: ["dir/new.txt"], removed: false }));
-  await checkoutBranch(local("feature/x"));
-  expect(mocks.notify).toHaveBeenCalledWith(
-    expect.objectContaining({
-      level: "error",
-      body: expect.stringContaining(
-        "The following untracked working tree files would be overwritten by checkout:\ndir/new.txt",
-      ),
-    }),
-  );
 });
 
 it("keeps the branch when the worktree question is turned down", async () => {
@@ -676,7 +669,7 @@ it.each(["focused", "failed"])("opens a checked-out SSH branch without retrying 
   mocks.executeAction.mockClear();
   mocks.notify.mockClear();
   await checkoutBranch(local("feature/wt"));
-  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true);
+  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true, false);
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
   expect(mocks.executeAction).not.toHaveBeenCalledWith("file.openProjectPath", expect.anything());
   if (outcome === "failed") {

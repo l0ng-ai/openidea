@@ -18,6 +18,25 @@ install-hint = "Install Roslyn (C#) in Settings › Languages & Frameworks › L
 [language-servers.settings."csharp|completion"]
 dotnet_show_completion_items_from_unimported_namespaces = true
 
+# Roslyn's inlay hints are off unless asked for (#7678). Parameter names where the argument
+# doesn't say what it is (literals, `new X()`, indexers), not at variables and other expressions;
+# the types of `var` and lambda parameters. Editor › Inlay Hints turns each kind off.
+[language-servers.settings."csharp|inlay_hints"]
+dotnet_enable_inlay_hints_for_parameters = true
+dotnet_enable_inlay_hints_for_literal_parameters = true
+dotnet_enable_inlay_hints_for_object_creation_parameters = true
+dotnet_enable_inlay_hints_for_indexer_parameters = true
+dotnet_suppress_inlay_hints_for_parameters_that_differ_only_by_suffix = true
+dotnet_suppress_inlay_hints_for_parameters_that_match_method_intent = true
+dotnet_suppress_inlay_hints_for_parameters_that_match_argument_name = true
+csharp_enable_inlay_hints_for_types = true
+csharp_enable_inlay_hints_for_implicit_variable_types = true
+csharp_enable_inlay_hints_for_lambda_parameter_types = true
+dotnet_enable_inlay_hints_for_other_parameters = false
+# On by default in Roslyn; the type is mostly written beside them already (#7326).
+csharp_enable_inlay_hints_for_implicit_object_creation = false
+csharp_enable_inlay_hints_for_collection_expressions = false
+
 [[language-servers]]
 name = "csharp-ls"
 # Alternative: used only when the server above is not installed.

@@ -44,6 +44,7 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
         }
         Command::Version => {
             println!("OpenIDEA {}", env!("CARGO_PKG_VERSION"));
+            println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
             return Ok(());
         }
         Command::Open(targets) | Command::Diff(targets) => targets,

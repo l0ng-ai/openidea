@@ -16,6 +16,7 @@ mod python_exports;
 mod python_facts;
 mod python_fixtures;
 mod python_imports;
+mod python_mentions;
 mod rearrange;
 mod rst;
 mod selection;

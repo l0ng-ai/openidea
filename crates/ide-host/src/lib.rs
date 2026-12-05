@@ -9,6 +9,7 @@ pub mod catalogue;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
+pub mod devcontainer;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;
@@ -24,6 +25,8 @@ mod phpstan;
 pub mod plugins;
 mod project;
 mod proxy;
+mod python_move;
+mod python_signature;
 pub mod relay;
 mod requests;
 pub mod rpc;
@@ -91,6 +94,7 @@ impl HostConfig {
 }
 
 pub struct Host {
+    pub(crate) local_desktop: bool,
     local_database_tunnels: bool,
     /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
     pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
@@ -106,6 +110,8 @@ pub struct Host {
     pub mcp_requests: mcp::Requests,
     /// Commands agents run in the Run tool window (`run_command`).
     pub mcp_agent_runs: mcp::AgentRuns,
+    /// Dev containers a window is attached to; the MCP tools leave them alone.
+    pub dev_containers_attached: Arc<devcontainer::AttachedContainers>,
     /// Projects the MCP server serves without a window.
     pub mcp_background: mcp::BackgroundProjects,
     /// Host-owned scheduled agent automations and in-session follow-up timers.
@@ -212,6 +218,12 @@ impl Host {
         windows
     }
 
+    /// Enables tools that control services on the local desktop.
+    pub fn with_local_desktop(mut self) -> Self {
+        self.local_desktop = true;
+        self
+    }
+
     /// Enables user-approved database helper processes on the local desktop.
     pub fn with_local_database_tunnels(mut self) -> Self {
         self.local_database_tunnels = true;
@@ -262,6 +274,7 @@ impl Host {
         let automations = automations::AutomationService::new(&data_dir, boot_override);
         let host = Self {
             plugin_host: RwLock::default(),
+            local_desktop: false,
             local_database_tunnels: false,
             vcs_providers: Vec::new(),
             subversion: None,
@@ -271,6 +284,7 @@ impl Host {
             mcp_reports: Default::default(),
             mcp_requests: Default::default(),
             mcp_agent_runs: Default::default(),
+            dev_containers_attached: Default::default(),
             mcp_background: Default::default(),
             automations,
             agent_catalogs: Arc::default(),
@@ -502,7 +516,6 @@ impl Host {
             watch.stop();
         }
         project.documents.clear_workspace_edit_history();
-        project.agents.detach_sinks();
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
@@ -515,8 +528,11 @@ impl Host {
         let shutdown_agents = if !project.light
             && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
         {
+            // Keep internal automation watchers/peer bridges subscribed while dropping UI sinks.
+            project.agents.detach_ui_sinks();
             Vec::new()
         } else {
+            project.agents.detach_sinks();
             vec![project.agents.clone()]
         };
         let handle = self.spawn_project_shutdown(ShutdownWork {

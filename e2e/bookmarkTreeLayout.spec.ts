@@ -36,6 +36,7 @@ test("line bookmarks keep their code or description readable in the dock", async
   );
 
   const tree = page.getByRole("tree", { name: "Bookmarks" });
+  await page.getByRole("button", { name: "Expand All", exact: true }).click();
   await expect(tree.getByText(name, { exact: true })).toBeVisible();
   const snippet = tree.getByText(code, { exact: true });
   await expect.poll(() => snippet.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(105);
@@ -78,6 +79,7 @@ test("selecting a bookmark shows its code in the preview below the side-docked B
   const previewButton = page.getByRole("button", { name: "Editor Preview" });
   if ((await previewButton.getAttribute("aria-pressed")) !== "true") await previewButton.click();
   const tree = page.getByRole("tree", { name: "Bookmarks" });
+  await page.getByRole("button", { name: "Expand All", exact: true }).click();
   await tree.getByRole("treeitem", { name: /const previewBookmark/ }).click();
   const preview = page.locator("#bookmarks-preview");
   await expect(preview).toBeVisible();

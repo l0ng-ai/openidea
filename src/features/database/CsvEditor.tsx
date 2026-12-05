@@ -8,8 +8,8 @@ import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { Checkbox, Tabs, T } from "@/ui";
-import type { CsvTable } from "./csv";
-import { useCsvModes, useCsvVersions, type CsvMode } from "./csvModes";
+import { csvCellAt, type CsvTable } from "./csv";
+import { useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
 import { DataView, type DataPanel } from "./DataView";
 import styles from "./Database.module.css";
 
@@ -22,6 +22,16 @@ function CsvData({ path }: { path: string }) {
   const [failed, setFailed] = useState(false);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  // A navigation into the text while the table is shown (Find in Files, Go to Line) selects its cell.
+  const reveal = useCsvReveals((s) => s[path]);
+  const [shownFrom] = useState(() => useCsvReveals.getState()[path]?.seq ?? 0);
+  const revealCell = useMemo(() => {
+    if (!table || !reveal || reveal.seq <= shownFrom) return null;
+    const text = editorsFor(path)[0]?.view.state.doc.toString();
+    const cell = text == null ? null : csvCellAt(text, table.delimiter, reveal.offset);
+    const row = cell ? cell.record - (table.header ? 1 : 0) : -1;
+    return cell && row >= 0 && cell.col < table.columns.length ? { row, col: cell.col } : null;
+  }, [table, reveal, path, shownFrom]);
 
   useEffect(() => {
     const text = editorsFor(path)[0]?.view.state.doc.toString();
@@ -67,6 +77,7 @@ function CsvData({ path }: { path: string }) {
           onPanelChange={setPanel}
           searchOpen={searchOpen}
           onSearchOpenChange={setSearchOpen}
+          revealCell={revealCell}
           aria-label={tx("Table view of the file")}
         />
       </div>

@@ -51,3 +51,31 @@ export function gutterIconsOn(
   const local = state?.field(localAppearanceField, false)?.gutterIcons;
   return (local ?? prefs.showGutterIcons) && (!group || !prefs.gutterIconsDisabled.includes(group));
 }
+
+/**
+ * The editor's highlighting level (IDEA's Configure Current File Analysis): All Problems
+ * (the default), Syntax (colouring without problems) and None (plain text). It lives in
+ * the editor state and is not saved.
+ */
+export type HighlightingLevel = "inspections" | "syntax" | "none";
+
+/** The chooser's items in IDEA's order and wording. */
+export const HIGHLIGHTING_LEVEL_ITEMS: readonly { id: HighlightingLevel; label: string }[] = [
+  { id: "none", label: "None" },
+  { id: "syntax", label: "Syntax" },
+  { id: "inspections", label: "All Problems" },
+];
+
+export const setHighlightingLevel = StateEffect.define<HighlightingLevel>();
+export const highlightingLevelField = StateField.define<HighlightingLevel>({
+  create: () => "inspections",
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(setHighlightingLevel)) value = effect.value;
+    return value;
+  },
+});
+
+/** The level of the editor `state` belongs to; anything without the field highlights everything. */
+export function highlightingLevelOf(state: EditorState | undefined): HighlightingLevel {
+  return state?.field(highlightingLevelField, false) ?? "inspections";
+}

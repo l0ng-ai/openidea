@@ -42,8 +42,8 @@ Content-Type: application/json
 | 请求行    | `METHOD URL [HTTP/版本]`，只写 URL 时为 `GET`。支持的方法：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`、`TRACE`、`CONNECT`。 |
 | 长 URL    | 以 `?`、`&` 或 `/` 开头的缩进行会接到 URL 后面。                                                                                            |
 | 相对 URL  | `GET /path` 需要 `Host:` 请求头。没有协议的 URL 会补上 `http://`。                                                                          |
-| 请求头    | 第一个空行之前的 `Name: value` 行。                                                                                                         |
-| 请求体    | 空行之后的所有内容。`< ./file` 插入文件内容，路径相对于 `.http` 文件。                                                                      |
+| 请求头    | 第一个空行之前的 `Name: value` 行。`Authorization: Basic user password` 会以 Base64 编码发送。                                              |
+| 请求体    | 空行之后的所有内容。`< ./file` 按原始字节发送文件内容，路径相对于 `.http` 文件。                                                            |
 | Multipart | `Content-Type` 为 `multipart/*` 时，请求体各行用 CRLF 连接。边界需要自己写。                                                                |
 
 ## 变量
@@ -105,7 +105,7 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 - 状态码、HTTP 版本、总耗时（悬停可看收到响应头的时间）和大小。
 - **响应**：响应体。JSON、XML 和 HTML 会自动格式化，可用 **显示原始内容** / **显示格式化内容** 切换。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
 - **标头**：响应头。
-- **请求**：实际发出的请求（已替换变量）。
+- **请求**：实际发出的请求（已替换变量）。请求体中的二进制文件显示为它的 `< ./file` 行。
 
 工具栏有 **停止请求**、**重新加载历史记录** 和 **清除历史记录**。每个项目最多保留最近 100 条记录。
 
@@ -139,6 +139,18 @@ Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框�
 - 只有已知应用、蓝图或路由器上的装饰器才算路由，测试里的 `@mock.patch(...)` 不算。
 - 路径参数写成 `{name}`（Flask 的 `<int:id>` 变成 `{id}`）。这些路由会出现在随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全，请求 URL 也能跳转到对应的视图函数。
 - 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:5000`（Flask）或 `http://127.0.0.1:8000`（FastAPI）。
+
+### Laravel 和 Symfony
+
+Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP 和 YAML 文件（跳过 `vendor`、`node_modules`、Symfony 的 `var`、Laravel 的 `storage` 以及排除的文件夹）：
+
+- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`，还有 `Route::resource` / `apiResource` 及其 `only` 和 `except`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
+- Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
+- 路径只有在运行时才能确定的路由（变量、字符串拼接）会被略过，而不是显示在错误的 URL 下。其他文件添加的前缀无法得知：服务提供者中的 `Route::prefix()`，或带 `prefix` 的 YAML `resource:` 导入。
+- 路径参数写成 `{name}`（Laravel 的 `{user?}` 和 `{post:slug}` 变成 `{user}` 和 `{post}`）。这些路由会出现在随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
+- 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `artisan serve` 和 **Symfony server** 配置监听的地址。
+
+使用任何 PHP 语言服务器时都可用。
 
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 

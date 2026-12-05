@@ -1,116 +1,56 @@
-.row {
-  min-height: var(--h-row);
-  padding-block: 2px;
-}
-
-.entryTitle {
-  flex-shrink: 0;
-  color: var(--fg-strong);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.subtitle {
-  flex: 1;
+.filterSelect {
+  flex: 1 1 100px;
   min-width: 0;
-  color: var(--fg-muted);
-  font-size: var(--fs-small);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.scopeSelect {
-  min-width: 120px;
-}
-
-.controls {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
-.summaryBox {
+.includesList {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: 10px 12px;
-  border-radius: var(--radius-control);
-  background: var(--bg-elev);
-  box-shadow: inset 0 0 0 1px var(--border);
+  gap: var(--space-1);
 }
 
-.summaryHeader {
+.includeRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: var(--space-2);
+  font-size: var(--fs-small);
 }
 
-.summaryPills {
+.includeLeft {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--space-1-5);
+  color: var(--fg);
+  min-width: 0;
 }
 
-.summaryTitle {
-  font-weight: 600;
-  color: var(--fg-strong);
-}
-
-.projectionLink {
+.nativeHint {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 2px 8px;
-  border-radius: var(--radius-small);
-  border: 1px solid var(--border);
-  background: var(--bg-app);
-  color: var(--link);
-  font-size: var(--fs-tiny);
-  cursor: pointer;
-}
-
-.projectionLink:hover {
-  text-decoration: underline;
-}
-
-.marketplaceRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.marketplaceChips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1-5);
-}
-
-.marketplaceChip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 2px 7px;
-  border-radius: var(--radius-small);
-  background: var(--bg-app);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: var(--fs-tiny);
-  color: var(--fg-secondary);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
 }
 
 .dialogBody {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4) 0;
+  gap: 10px;
+  padding: 12px 16px;
+  min-width: min(500px, 84vw);
+}
+
+.fieldRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.fieldGrow {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .field {
@@ -119,24 +59,25 @@
   gap: var(--space-1);
 }
 
-.fieldRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+.fieldLabel {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
 }
 
-.fieldLabel {
+.hint {
+  color: var(--fg-muted);
   font-size: var(--fs-small);
-  color: var(--fg-secondary);
+  line-height: 1.45;
 }
 
 .capBox {
   display: flex;
   flex-direction: column;
   gap: var(--space-1-5);
-  padding: var(--space-2) var(--space-3);
+  padding: 8px 10px;
   border-radius: var(--radius-control);
-  background: var(--bg-app);
+  background: var(--bg-control);
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: var(--fs-small);
 }
@@ -151,7 +92,7 @@
 .candidateList {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1-5);
+  gap: var(--space-1);
   max-height: 280px;
   overflow-y: auto;
 }
@@ -161,10 +102,34 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding: 6px 8px;
   border-radius: var(--radius-control);
-  background: var(--bg-elev);
+  background: var(--bg-control);
   box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.candidateIcon {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.candidateDetailTitle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.marketplaceRowIcon {
+  width: 24px;
+  height: 24px;
+  margin-top: 0;
+}
+
+.marketplaceRowIcon img {
+  width: 20px;
+  height: 20px;
 }
 
 .candidateMain {
@@ -175,8 +140,48 @@
   flex: 1;
 }
 
-.hint {
+.entryTitle {
+  font-weight: 600;
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
+}
+
+.controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.marketplaceChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.errorBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-feedback-error);
+  box-shadow: inset 0 0 0 1px var(--border-feedback-error);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.errorBox > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger);
+}
+
+.loadingState {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 16px 12px;
   color: var(--fg-muted);
   font-size: var(--fs-small);
-  line-height: 1.4;
 }

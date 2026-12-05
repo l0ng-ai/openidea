@@ -4,7 +4,8 @@
  * action ids; what only Git has is disabled and left out of menus for it.
  *
  * Actions of the selected repository go by the `vcsKind` context key; actions over every
- * repository of the project (Stash, Worktrees) by `vcsAnyGit`.
+ * repository of the project (Stash, Worktrees) by `vcsAnyGit`. The Shelf is Git's and
+ * Subversion's.
  */
 import type { VcsKind } from "@/bindings";
 import type { Action } from "@/platform/actions";
@@ -13,6 +14,9 @@ import type { Action } from "@/platform/actions";
 // window without a project) is Git's, as it was before other systems existed.
 const GIT = "vcsKind != subversion && vcsKind != perforce";
 const ANY_GIT = "vcsAnyGit != false";
+/** The shelf keeps patches of Git repositories and Subversion working copies. */
+const SHELF = "vcsKind != perforce";
+const ANY_SHELF = "(vcsAnyGit != false || vcsKind == subversion)";
 export const SUBVERSION = "vcsKind == subversion";
 
 /** Git concepts: remotes, the index, rewriting history, tags, submodules, LFS. */
@@ -33,11 +37,8 @@ const GIT_ONLY = new Set([
   "vcs.stageAll",
   "vcs.stageAllTracked",
   "vcs.stageWithoutContent",
-  // The shelf saves Git patches (the host shelves files of Git repositories only).
-  "vcs.shelve",
   // Stashes the files it is given: Git's files only.
   "vcs.stashSelected",
-  "vcs.shelveSilently",
   "vcs.stageGutterChange",
   "vcs.unstageGutterChange",
   "vcs.toggleStagedRepositories",
@@ -94,7 +95,22 @@ const GIT_ONLY = new Set([
   "vcs.log.changes.drop",
   "vcs.log.changes.extract",
   "vcs.log.changes.revert",
+  // Git patches and Git's branches; `git log -L` (Subversion has no history of a selection yet).
+  "vcs.createPatch",
+  "vcs.copyPatch",
+  "vcs.applyPatch",
+  "vcs.applyPatchFromClipboard",
+  "vcs.log.createPatch",
+  "vcs.log.changes.createPatch",
+  "vcs.log.changes.copyPatch",
+  "vcs.log.changes.apply",
+  "vcs.compareWithBranch",
+  "vcs.showHistoryForSelection",
 ]);
+
+/** Shelve the selected root's files; Unshelve and Show Shelf over the project's shelf. */
+const SHELF_ACTIONS = new Set(["vcs.shelve", "vcs.shelveSilently"]);
+const ANY_SHELF_ACTIONS = new Set(["vcs.unshelve", "vcs.showShelf"]);
 
 /** Git features that span the project's repositories. */
 const ANY_GIT_ONLY = new Set([
@@ -107,8 +123,6 @@ const ANY_GIT_ONLY = new Set([
   "vcs.clearStashes",
   "vcs.unstash",
   "vcs.unstashAs",
-  "vcs.unshelve",
-  "vcs.showShelf",
   "vcs.newWorktree",
   "vcs.worktrees",
   "vcs.worktree.openReview",
@@ -121,7 +135,15 @@ function and(when: string | undefined, condition: string): string {
 /** `actions` with what only Git has gated on the root's version control system. */
 export function gateByVcsKind(actions: Action[]): Action[] {
   return actions.map((a) => {
-    const condition = GIT_ONLY.has(a.id) ? GIT : ANY_GIT_ONLY.has(a.id) ? ANY_GIT : null;
+    const condition = GIT_ONLY.has(a.id)
+      ? GIT
+      : ANY_GIT_ONLY.has(a.id)
+        ? ANY_GIT
+        : SHELF_ACTIONS.has(a.id)
+          ? SHELF
+          : ANY_SHELF_ACTIONS.has(a.id)
+            ? ANY_SHELF
+            : null;
     return condition ? { ...a, when: and(a.when, condition), visibleWhen: and(a.visibleWhen, condition) } : a;
   });
 }
@@ -141,6 +163,10 @@ export function vcsIcon(kind: VcsKind): "subversion" | null {
  */
 export function vcsToolWindowTitle(kind: VcsKind): string {
   return kind === "subversion" ? "SVN" : "Git";
+}
+
+export function showCommitInLogLabel(kind: VcsKind): string {
+  return kind === "subversion" ? "Show Revision in SVN Log" : "Show Commit in Git Log";
 }
 
 /** The tool window's stripe icon: Subversion's for a Subversion root, the VCS icon otherwise. */

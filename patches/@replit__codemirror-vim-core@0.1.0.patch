@@ -22,7 +22,16 @@ diff --git a/vim.js b/vim.js
      { keys: 'a<register>', type: 'motion', motion: 'textObjectManipulation' },
      { keys: 'i<register>', type: 'motion', motion: 'textObjectManipulation', motionArgs: { textObjectInner: true }},
      // Search
-@@ -2582,6 +2589,8 @@
+@@ -1974,6 +1981,8 @@
+       if (command.type == 'keyToEx') {
+         // Handle user defined Ex to Ex mappings
+         exCommandDispatcher.processCommand(cm, command.exArgs.input);
++        // OpenIDEA: end the command like the `:` prompt does, so the typed keys leave the status.
++        if (cm.state.vim) clearInputState(cm);
+       } else {
+         /**@type{import("./types").PromptOptions} */
+         var promptOptions = {
+@@ -2582,6 +2591,8 @@
        if (head.sticky == "before") head.ch--;
        return head;
      },
@@ -31,7 +40,7 @@ diff --git a/vim.js b/vim.js
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -3423,6 +3432,8 @@
+@@ -3423,6 +3434,8 @@
          cm.replaceSelection(text);
        }
      },

@@ -1,10 +1,11 @@
 /**
- * The navigation modifier (⌘ on macOS, Ctrl elsewhere) as a live, window-wide
- * state: ⌘/Ctrl-hover shows the navigation link and its brief info, and every
- * plain hover popup (quick documentation, problems, debugger values) yields to
- * it. Tracked on the window so an editor sees the key even when it isn't focused.
+ * The navigation hover gesture (⌘/Ctrl, or the modifiers of a bound navigation
+ * click such as ⌘⌥/Ctrl+Alt for implementations) as a live, window-wide state:
+ * it shows the navigation link and its brief info, and every plain hover popup
+ * (quick documentation, problems, debugger values) yields to it. Tracked on the
+ * window so an editor sees the key even when it isn't focused.
  */
-import { hasPrimaryModifier, isMacHost } from "./keymap";
+import { bindingsFor, hasPrimaryModifier, isMacHost, mouseStrokeOf, normalizeBinding } from "./keymap";
 import { notifyEach } from "./listeners";
 
 type ModifierEvent = Pick<MouseEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
@@ -12,6 +13,33 @@ type ModifierEvent = Pick<MouseEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftK
 /** ⌘/Ctrl alone: no ⌥/⇧ (other gestures) and not the other platform's Ctrl/⌘. */
 export function isNavigationGesture(e: ModifierEvent): boolean {
   return hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && !(isMacHost() ? e.ctrlKey : e.metaKey);
+}
+
+/** Left-click actions that navigate: their modifiers carry the link affordance too. */
+const NAVIGATION_MOUSE_ACTIONS = [
+  "navigate.declaration",
+  "navigate.implementation",
+  "navigate.typeDeclaration",
+  "navigate.superMethod",
+];
+
+function isBoundNavigationClick(e: ModifierEvent): boolean {
+  const stroke = mouseStrokeOf({
+    button: 0,
+    metaKey: e.metaKey,
+    ctrlKey: e.ctrlKey,
+    altKey: e.altKey,
+    shiftKey: e.shiftKey,
+  });
+  return (
+    stroke !== null &&
+    NAVIGATION_MOUSE_ACTIONS.some((id) => bindingsFor(id).some((binding) => normalizeBinding(binding) === stroke))
+  );
+}
+
+/** The declaration gesture, or the modifiers of a navigation click the keymap binds (e.g. ⌘⌥). */
+export function isNavigationHoverGesture(e: ModifierEvent): boolean {
+  return isNavigationGesture(e) || isBoundNavigationClick(e);
 }
 
 let held = false;
@@ -27,11 +55,11 @@ function setHeld(value: boolean) {
 
 function install() {
   if (installed || typeof window === "undefined") return;
-  const onKey = (e: KeyboardEvent) => setHeld(isNavigationGesture(e));
+  const onKey = (e: KeyboardEvent) => setHeld(isNavigationHoverGesture(e));
   // Also from pointer events: a key released outside the window never reports its keyup.
   const onMouse = (e: MouseEvent) => {
     pointer = e.target instanceof Element ? e.target : null;
-    setHeld(isNavigationGesture(e));
+    setHeld(isNavigationHoverGesture(e));
   };
   const onBlur = () => setHeld(false);
   const opts = { capture: true, passive: true } as const;
@@ -50,7 +78,7 @@ function install() {
   };
 }
 
-/** Whether ⌘ (macOS) / Ctrl is held on its own right now. */
+/** Whether a navigation hover gesture (⌘/Ctrl, or a bound navigation click's modifiers) is held. */
 export function navigationModifierHeld(): boolean {
   install();
   return held;

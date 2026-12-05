@@ -170,6 +170,88 @@ function loadRatio(fallback = 50): number {
   return fallback;
 }
 
+function verticalWheelPixels(view: EditorView, event: WheelEvent): number {
+  const mode = event.deltaMode;
+  const scale =
+    mode === WheelEvent.DOM_DELTA_LINE
+      ? view.defaultLineHeight
+      : mode === WheelEvent.DOM_DELTA_PAGE
+        ? view.scrollDOM.clientHeight
+        : 1;
+  return event.deltaY * scale;
+}
+
+/** Routes a divider's wheel to its editor so pane synchronization can handle the scroll. */
+export function bindDividerWheel(divider: HTMLElement, view: EditorView, beforeScroll?: (event: WheelEvent) => void) {
+  const scroller = view.scrollDOM;
+  const onWheel = (event: WheelEvent) => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    beforeScroll?.(event);
+    const mode = event.deltaMode;
+    const x = event.deltaX;
+    const y = verticalWheelPixels(view, event);
+    // Use offsets to avoid stale compositor positions in WebKit's scrollBy.
+    if (x) {
+      const scale =
+        mode === WheelEvent.DOM_DELTA_LINE
+          ? view.defaultCharacterWidth
+          : mode === WheelEvent.DOM_DELTA_PAGE
+            ? scroller.clientWidth
+            : 1;
+      scroller.scrollLeft += x * scale;
+    }
+    if (y) scroller.scrollTop += y;
+  };
+  divider.setAttribute("data-wheel-scroll", "");
+  divider.addEventListener("wheel", onWheel, { passive: false });
+  return () => {
+    divider.removeEventListener("wheel", onWheel);
+    divider.removeAttribute("data-wheel-scroll");
+  };
+}
+
+/**
+ * How long Next / Previous Difference animates a scroll of `distance` px, as IntelliJ's editor
+ * navigation does (`ScrollingModelImpl`): no animation for a line or less, growing to 100 ms at
+ * eleven lines and never longer, however far the next change is.
+ */
+export function navigationScrollDuration(distance: number, lineHeight: number): number {
+  if (!(lineHeight > 0)) return 0;
+  return Math.round(Math.min(Math.max((distance / lineHeight - 1) / 10, 0), 1) * 100);
+}
+
+/**
+ * Scrolls `el` to `top` over {@link navigationScrollDuration}, easing out, calling `step` after
+ * each move (so a synchronized pane moves in the same frame). Returns a function that stops it.
+ */
+export function animateScrollTop(el: HTMLElement, top: number, lineHeight: number, step = () => {}): () => void {
+  const from = el.scrollTop;
+  const duration = navigationScrollDuration(Math.abs(top - from), lineHeight);
+  if (!duration) {
+    el.scrollTop = top;
+    step();
+    return () => {};
+  }
+  const start = performance.now();
+  let frame = requestAnimationFrame(function tick(now) {
+    const t = Math.min(1, Math.max(0, now - start) / duration);
+    el.scrollTop = from + (top - from) * (1 - (1 - t) ** 3);
+    step();
+    if (t < 1) frame = requestAnimationFrame(tick);
+  });
+  return () => cancelAnimationFrame(frame);
+}
+
+/** Moves `view`'s pane: a "smooth" scroll is the short navigation scroll above, not the browser's. */
+function scrollPane(view: EditorView, options: ScrollToOptions, step: () => void): () => void {
+  if (options.behavior !== "smooth" || options.top === undefined) {
+    view.scrollDOM.scrollTo(options);
+    return () => {};
+  }
+  return animateScrollTop(view.scrollDOM, options.top, view.defaultLineHeight, step);
+}
+
 /**
  * The scroll machinery of a side-by-side diff's panes: added to both editors,
  * attached to their MergeView, and torn down with the diff.
@@ -197,6 +279,8 @@ export class PaddedPanes implements DiffPanes {
   private mv: MergeView | null = null;
   private sync: boolean;
   private scrolling: Side | null = null;
+  /** Stops a Next / Previous Difference scroll still under way. */
+  private stopJump = () => {};
   private scrollTimer: ReturnType<typeof setTimeout> | undefined;
   private wheelLeader: Side | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -257,7 +341,9 @@ export class PaddedPanes implements DiffPanes {
     this.clearWheel();
     this.scrolling = this.sync ? side : null;
     this.releaseScroll();
-    this.view(side).scrollDOM.scrollTo(options);
+    this.stopJump = scrollPane(this.view(side), options, () => {
+      if (this.sync) this.follow(side);
+    });
   }
 
   /**
@@ -271,6 +357,7 @@ export class PaddedPanes implements DiffPanes {
   }
 
   destroy() {
+    this.stopJump();
     clearTimeout(this.scrollTimer);
     clearTimeout(this.wheelTimer);
     for (const f of this.cleanup) f();
@@ -332,6 +419,8 @@ export class PaddedPanes implements DiffPanes {
   }
 
   private interruptScroll() {
+    this.stopJump();
+    this.stopJump = () => {};
     const side = this.scrolling;
     this.scrolling = null;
     clearTimeout(this.scrollTimer);
@@ -362,6 +451,8 @@ export class UnalignedPanes implements DiffPanes {
   private readonly passed: Record<Side, { top: number; dir: number } | null> = { a: null, b: null };
   private sync: boolean;
   private scrolling: Side | null = null;
+  /** Stops a Next / Previous Difference scroll still under way. */
+  private stopJump = () => {};
   private scrollTimer: ReturnType<typeof setTimeout> | undefined;
   private wheelLeader: Side | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -395,7 +486,6 @@ export class UnalignedPanes implements DiffPanes {
     this.divider.className = "cm-diffDivider";
     // A lone arrow is centred in the divider; a pair keeps to the two edges.
     this.divider.classList.toggle("cm-diffDivider-lone", !!opts.arrows && opts.arrows.toA !== opts.arrows.toB);
-    this.divider.setAttribute("data-wheel-scroll", "");
     this.divider.setAttribute("role", "separator");
     this.divider.setAttribute("aria-orientation", "vertical");
     this.divider.setAttribute("aria-label", "Resize diff panes");
@@ -498,18 +588,13 @@ export class UnalignedPanes implements DiffPanes {
       this.divider.removeEventListener("dblclick", onDblClick);
     });
     // The divider scrolls the right pane (and, when synchronized, through it the left one).
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      this.interruptScroll();
-      this.leadWheel("b");
-      this.passOn("b", e);
-      // Offsets rather than scrollBy, which can leave WebKit's compositor at a stale, unpainted offset.
-      const scroller = mv.b.scrollDOM;
-      scroller.scrollLeft += e.deltaX;
-      scroller.scrollTop += e.deltaY;
-    };
-    this.divider.addEventListener("wheel", onWheel, { passive: false });
-    this.cleanup.push(() => this.divider.removeEventListener("wheel", onWheel));
+    this.cleanup.push(
+      bindDividerWheel(this.divider, mv.b, (event) => {
+        this.interruptScroll();
+        this.leadWheel("b");
+        this.passOn("b", event);
+      }),
+    );
     if (typeof ResizeObserver !== "undefined") {
       this.resize = new ResizeObserver(() => this.schedule());
       this.resize.observe(this.divider);
@@ -547,7 +632,9 @@ export class UnalignedPanes implements DiffPanes {
     this.clearWheel();
     this.scrolling = this.sync ? side : null;
     this.releaseScroll();
-    this.view(side).scrollDOM.scrollTo(options);
+    this.stopJump = scrollPane(this.view(side), options, () => {
+      if (this.sync) this.follow(side);
+    });
   }
 
   private leadWheel(side: Side) {
@@ -567,6 +654,8 @@ export class UnalignedPanes implements DiffPanes {
   }
 
   private interruptScroll() {
+    this.stopJump();
+    this.stopJump = () => {};
     const side = this.scrolling;
     this.scrolling = null;
     clearTimeout(this.scrollTimer);
@@ -577,6 +666,7 @@ export class UnalignedPanes implements DiffPanes {
   }
 
   destroy() {
+    this.stopJump();
     clearTimeout(this.scrollTimer);
     clearTimeout(this.wheelTimer);
     if (this.frame >= 0) cancelAnimationFrame(this.frame);
@@ -615,7 +705,7 @@ export class UnalignedPanes implements DiffPanes {
     const el = view.scrollDOM;
     const to: Side = side === "a" ? "b" : "a";
     const other = this.view(to).scrollDOM;
-    const dy = e.deltaMode === 1 ? e.deltaY * view.defaultLineHeight : e.deltaY;
+    const dy = verticalWheelPixels(view, e);
     const room = dy > 0 ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop;
     const scroll = (by: number, dir: number) => {
       const before = other.scrollTop;

@@ -16,6 +16,7 @@ const terminal = vi.hoisted(() => ({
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    unicode = { activeVersion: "6" };
     cols = 80;
     rows = 24;
     options = {};

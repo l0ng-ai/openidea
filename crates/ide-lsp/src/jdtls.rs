@@ -43,8 +43,10 @@ const READY_TIMEOUT: Duration = Duration::from_secs(240);
 /// an editor request; the user can always cancel the launch waiting on it.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long to retry while the project is still being imported.
-const IMPORT_WAIT: Duration = Duration::from_secs(90);
+/// How long to retry while the project is still being imported. The first import of a large
+/// multi-module Maven project takes minutes, and m2e only registers the aggregator project at
+/// the very end, so this must cover it rather than a few seconds.
+const IMPORT_WAIT: Duration = Duration::from_secs(240);
 /// Compile errors listed with a launch; the rest are only counted.
 const MAX_LAUNCH_ERRORS: usize = 10;
 /// Build markers can be published just after `java/buildWorkspace` answers.
@@ -575,6 +577,9 @@ fn not_imported(e: &IdeError) -> bool {
         || m.contains("not a java project")
         || m.contains("no project")
         || m.contains("cannot find")
+        // `java.project.getClasspaths` fails this way while m2e is still importing: the temporary
+        // launch configuration names a Maven project the Eclipse workspace has not registered yet.
+        || m.contains("references non-existing project")
 }
 
 const BUILD_FILES: [&str; 5] =
@@ -780,6 +785,58 @@ impl LspManager {
             let Some(run) = server.running() else { continue };
             self.sync_generated_sources(&server, &run).await;
         }
+        self.notify_generated_sources(root).await;
+    }
+
+    /// Tells the running Java servers that don't import Maven output themselves (java-analyzer)
+    /// which generated Java sources below the Maven build folders of `root` appeared, changed or
+    /// went since the last call, as watched-file changes. The project's file watcher reports
+    /// them as they are written only where it watches the excluded build folder; Linux watches
+    /// folder by folder and skips it.
+    pub async fn notify_generated_sources(&self, root: &Path) {
+        let java = LanguageId::new("java");
+        let servers: HashSet<ide_core::ServerId> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|server| server.running().is_some() && !crate::java_project::reports_import(server))
+            .filter(|server| server.languages().contains(&java))
+            .filter(|server| server.root == root || root.starts_with(&server.root) || server.root.starts_with(root))
+            .map(|server| server.id)
+            .collect();
+        if servers.is_empty() {
+            return;
+        }
+        let scan_root = root.to_path_buf();
+        let Ok(Some((files, truncated))) = tokio::task::spawn_blocking(move || generated::java_files(&scan_root)).await
+        else {
+            return;
+        };
+        let current: HashMap<PathBuf, std::time::SystemTime> = files.into_iter().collect();
+        let (mut created, mut modified, mut removed) = (Vec::new(), Vec::new(), Vec::new());
+        {
+            let mut reported = self.generated_sources.lock();
+            let previous = reported.get(root);
+            for (path, stamp) in &current {
+                match previous.and_then(|previous| previous.get(path)) {
+                    None => created.push(path.clone()),
+                    Some(before) if before != stamp => modified.push(path.clone()),
+                    Some(_) => {}
+                }
+            }
+            // A listing cut at the limit can't tell a file that went from one it left out.
+            if let Some(previous) = previous.filter(|_| !truncated) {
+                removed.extend(previous.keys().filter(|path| !current.contains_key(*path)).cloned());
+            }
+            reported.insert(root.to_path_buf(), current);
+        }
+        if created.is_empty() && modified.is_empty() && removed.is_empty() {
+            return;
+        }
+        created.sort();
+        modified.sort();
+        removed.sort();
+        self.watched_files_changed_for(Some(&servers), &created, &modified, &removed, &[]);
     }
 
     async fn sync_generated_sources(&self, server: &Arc<Server>, run: &Running) {
@@ -925,6 +982,52 @@ impl LspManager {
             cancel,
         )
         .await
+    }
+
+    fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {
+        self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name == SERVER)
+    }
+
+    /// Whether no jdtls serves `path` and none comes back by itself: not configured, not
+    /// installed, stopped on request or given up on.
+    pub fn jdtls_stopped(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_none_or(|s| s.is_stopped())
+    }
+
+    /// Whether [`Self::wait_jdtls_imported`] would return at once.
+    pub fn jdtls_imported(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_some_and(|s| {
+            s.running().is_some_and(|run| !crate::java_project::reports_import(&s) || s.java_ready(run.generation))
+        })
+    }
+
+    /// Waits until the jdtls serving `path`, started if needed, imported the project: it holds
+    /// commands until then, so their timeout would count the import. Past `deadline` this
+    /// returns as well, for a server that never reports its import.
+    pub async fn wait_jdtls_imported(
+        &self,
+        path: &Path,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        loop {
+            let (server, run) = self.jdtls(path, cancel).await?;
+            if !crate::java_project::reports_import(&server) {
+                return Ok(());
+            }
+            let imported = tokio::time::timeout_at(deadline, server.wait_java_ready(run.generation));
+            match cancellable_wait(cancel, imported).await? {
+                Ok(true) => return Ok(()),
+                Ok(false) if server.is_stopped() => {
+                    return Err(IdeError::unavailable("jdtls stopped before it imported the project"));
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    tracing::warn!("jdtls: no ServiceReady yet; sending commands anyway");
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// Like [`jdtls_command`](Self::jdtls_command), retried while the project is still importing.
@@ -1915,6 +2018,9 @@ mod tests {
     fn error_classification() {
         let e = IdeError::invalid("Given URI does not belong to any Java project.");
         assert!(not_imported(&e));
+        assert!(not_imported(&IdeError::invalid(
+            "Launch configuration 1793342372874 references non-existing project knowledge."
+        )));
         assert!(missing_bundle(&IdeError::invalid("No delegateCommandHandler for vscode.java.startDebugSession")));
         assert!(!missing_bundle(&e));
     }

@@ -948,6 +948,69 @@ fn observers_receive_byte_edits() {
 }
 
 #[test]
+fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
+    use ide_core::settings::Settings;
+    use ide_workspace::FileDefaults;
+
+    let f = fixture();
+    let set_limit = |mb| {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "editor": {"maxCodeInsightFileSizeMb": mb},
+        }))
+        .unwrap();
+        f.docs.set_file_defaults(FileDefaults::from_settings(&settings, Some(&f.root)));
+    };
+    set_limit(1);
+    let path = f.root.join("data.go");
+    // The on-disk UTF-16LE bytes cross 1 MiB, although the decoded buffer is smaller.
+    let decoded = "x".repeat(512 * 1024);
+    fs::write(&path, ide_vfs::encode(&decoded, "utf-16le", true).unwrap()).unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    assert!(doc.large && !doc.too_large && !doc.read_only);
+    assert!(f.docs.load_file_as(&path, "utf-16le").unwrap().large);
+    f.docs.close(doc.id);
+    set_limit(2);
+    let reopened = f.docs.open(&path).unwrap();
+    assert!(!reopened.large);
+    set_limit(1);
+    f.docs.set_encoding(reopened.id, "utf-16le", true).unwrap();
+    assert!(!f.docs.snapshot(reopened.id).unwrap().large, "reloading retains the open document's limit");
+    fs::write(&path, ide_vfs::encode(&(decoded + "y"), "utf-16le", true).unwrap()).unwrap();
+    f.docs.sync_after_disk_change();
+    assert!(!f.docs.snapshot(reopened.id).unwrap().large);
+    f.docs.close(reopened.id);
+    let reopened = f.docs.open(&path).unwrap();
+    assert!(reopened.large, "reopening applies the new limit");
+    fs::write(&path, ide_vfs::encode("small", "utf-16le", true).unwrap()).unwrap();
+    f.docs.sync_after_disk_change();
+    assert!(f.docs.snapshot(reopened.id).unwrap().large, "observers still use the decision made on open");
+    f.docs.close(reopened.id);
+    let small = f.docs.open(&path).unwrap();
+    assert!(!small.large);
+    set_limit(2);
+    let mut text = "x".repeat(2 * 1024 * 1024);
+    let doc = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
+    assert!(!doc.large, "the configured limit is inclusive");
+    set_limit(1);
+    f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
+    text.push('x');
+    f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
+    f.docs.close(doc.id);
+    text.pop();
+    let reopened = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
+    assert!(reopened.large);
+
+    // A user raising the threshold can open a previously degraded file with full analysis.
+    let larger = f.root.join("generated.pb.go");
+    fs::write(&larger, "x".repeat(5 * 1024 * 1024 + 1)).unwrap();
+    set_limit(6);
+    let doc = f.docs.open(&larger).unwrap();
+    assert!(!doc.large && !doc.read_only);
+}
+
+#[test]
 fn large_files_degrade() {
     let f = fixture();
     let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
@@ -1411,6 +1474,51 @@ fn save_as_same_path_is_a_noop_and_copy_failures_leave_the_source_unchanged() {
 }
 
 #[test]
+fn save_as_never_replaces_what_exists_at_the_target() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+
+    let file = f.root.join("sub/closed.txt");
+    fs::create_dir(f.root.join("sub")).unwrap();
+    fs::write(&file, "precious\n").unwrap();
+    let folder = f.root.join("folder");
+    fs::create_dir(&folder).unwrap();
+    for target in [&file, &folder] {
+        assert_eq!(f.docs.copy_as(info.id, target).unwrap_err().kind, ErrorKind::AlreadyExists);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "precious\n");
+    assert!(folder.is_dir());
+
+    // A link to nowhere is still a name that is taken.
+    #[cfg(unix)]
+    {
+        let link = f.root.join("link.txt");
+        let missing = f.root.join("missing.txt");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+        assert_eq!(f.docs.copy_as(info.id, &link).unwrap_err().kind, ErrorKind::AlreadyExists);
+        assert!(!missing.exists());
+    }
+    assert!(f.docs.is_dirty(info.id).unwrap());
+}
+
+#[test]
+fn a_failed_save_as_leaves_no_file_behind() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.set_encoding(info.id, "ISO-8859-1", false).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "中")).unwrap();
+
+    let target = f.root.join("copy.txt");
+    assert!(f.docs.copy_as(info.id, &target).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
 fn save_as_rejects_paths_opened_elsewhere_and_reuses_free_names() {
     let f = fixture();
     let first = f.root.join("taken.txt");
@@ -1676,6 +1784,34 @@ fn undo_back_to_the_disk_text_leaves_the_document_clean() {
     let v = f.docs.edit(id, v, change(0, 0, "y")).unwrap();
     f.docs.edit(id, v, change(0, 1, "")).unwrap();
     assert!(f.docs.is_dirty(id).unwrap(), "line ending still differs from the file");
+}
+
+#[test]
+fn undo_clean_snapshot_keeps_its_file_byte_limit_when_code_insight_changes() {
+    // UTF-16 source bytes determine the snapshot budget, even when the rope is smaller.
+    for (insight_limit, units, expect_clean) in [(1, 1024 * 1024, true), (50, 5 * 1024 * 1024 / 2, false)] {
+        let f = fixture();
+        let mut defaults = f.docs.file_defaults();
+        defaults.max_code_insight_bytes = insight_limit * 1024 * 1024;
+        f.docs.set_file_defaults(defaults);
+        let path = f.root.join("undo.txt");
+        let bytes = ide_vfs::encode(&"x".repeat(units), "utf-16le", true).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let doc = f.docs.open(&path).unwrap();
+        assert_eq!(doc.large, expect_clean);
+        let undo = |version| {
+            let version = f.docs.edit(doc.id, version, change(0, 0, "a")).unwrap();
+            let version = f.docs.edit(doc.id, version, change(0, 1, "")).unwrap();
+            assert_eq!(!f.docs.is_dirty(doc.id).unwrap(), expect_clean);
+            version
+        };
+        let version = undo(doc.version);
+        let version = f.docs.edit(doc.id, version, change(0, 0, "b")).unwrap();
+        f.docs.save(doc.id).unwrap();
+        undo(version);
+        f.docs.discard_and_reload(doc.id).unwrap();
+        undo(f.docs.snapshot(doc.id).unwrap().version);
+    }
 }
 
 /// A buffer undone back to the disk text follows a checkout instead of warning about it.
@@ -2177,4 +2313,38 @@ fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
     f.docs.edit(id, 1, change(0, 0, "y")).unwrap();
     assert!(f.docs.autosave(id).unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
+}
+
+#[test]
+fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
+    let f = fixture();
+    let src = f.root.join("app/src");
+    fs::create_dir_all(&src).unwrap();
+    let latin = ide_vfs::encode("Größe = \"€\"", "iso-8859-15", false).unwrap();
+    let (clean, dirty, chosen, outside) =
+        (src.join("A.java"), src.join("B.java"), src.join("C.java"), f.root.join("D.java"));
+    for path in [&clean, &dirty, &chosen, &outside] {
+        fs::write(path, &latin).unwrap();
+    }
+    let a = f.docs.open(&clean).unwrap();
+    let b = f.docs.open(&dirty).unwrap();
+    f.docs.replace_all(b.id, "edited").unwrap();
+    let c = f.docs.open(&chosen).unwrap();
+    f.docs.set_encoding(c.id, "windows-1252", true).unwrap();
+    let d = f.docs.open(&outside).unwrap();
+    assert_ne!(a.encoding, "iso-8859-15");
+
+    f.docs.set_pom_encodings(vec![(src.clone(), "iso-8859-15".into())]);
+    let s = f.docs.snapshot(a.id).unwrap();
+    assert_eq!((s.text.as_str(), s.encoding.as_str(), s.dirty), ("Größe = \"€\"", "iso-8859-15", false));
+    assert!(f.events.lock().iter().any(
+        |e| matches!(e, IdeEvent::DocEncoding { doc, encoding, .. } if *doc == a.id && encoding == "iso-8859-15")
+    ));
+    assert_eq!(f.docs.snapshot(b.id).unwrap().text, "edited", "unsaved changes stay");
+    assert_eq!(f.docs.snapshot(c.id).unwrap().encoding, "windows-1252", "a chosen encoding stays");
+    assert_eq!(f.docs.snapshot(d.id).unwrap().encoding, d.encoding, "outside the module");
+
+    // The POM no longer names it: back to what the file is detected as.
+    f.docs.set_pom_encodings(Vec::new());
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
 }

@@ -29,6 +29,7 @@ describe("agent chat settings", () => {
       codeFontSize: 13,
       defaults: {},
       mcpServers: {},
+      mcpRegistryUrl: "",
       skills: {},
       memory: {
         autoMemory: "inherit",

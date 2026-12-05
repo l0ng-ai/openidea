@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Profile, RunConfig } from "@/platform/ipc";
 import {
   allocationProfilerSupports,
+  liveObjectProfilerSupports,
   colorSlot,
   flameLayout,
   flameStep,
@@ -34,6 +35,7 @@ const profile: Profile = {
   ],
   methods: [],
   calls: [],
+  threads: [],
 };
 
 function cfg(command: string, args: string[], kind = "shell"): RunConfig {
@@ -66,7 +68,14 @@ describe("profiler model", () => {
     expect(allocationProfilerSupports(cfg("java", ["-cp", "x", "A"]))).toBe(true);
     expect(allocationProfilerSupports(cfg("/opt/jdk/bin/java", ["-jar", "a.jar"]))).toBe(true);
     expect(allocationProfilerSupports(cfg("node", ["a.js"]))).toBe(false);
-    expect(allocationProfilerSupports(cfg("python", ["main.py"]))).toBe(false);
+    // Python (memray) except on Windows; live objects stay JVM only.
+    expect(allocationProfilerSupports(cfg("python", ["main.py"]), false)).toBe(true);
+    expect(allocationProfilerSupports(cfg("uv", ["run", "python", "main.py"]), false)).toBe(true);
+    expect(allocationProfilerSupports(cfg(".venv/bin/pytest", ["tests"]), false)).toBe(true);
+    expect(allocationProfilerSupports(cfg("uv", ["sync"]), false)).toBe(false);
+    expect(allocationProfilerSupports(cfg("python", ["main.py"]), true)).toBe(false);
+    expect(allocationProfilerSupports(cfg("java", ["A"]), true)).toBe(true);
+    expect(liveObjectProfilerSupports(cfg("python", ["main.py"]))).toBe(false);
   });
 
   it("formats byte weights with the Memory view's rounding", () => {

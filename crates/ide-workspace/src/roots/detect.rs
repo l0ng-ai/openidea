@@ -3,7 +3,7 @@
 
 use super::{RootKind, SourceFolder, gradle, maven};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Module directories deeper than this below the project root are not looked at.
 const MAX_DEPTH: usize = 6;
@@ -52,6 +52,69 @@ pub(crate) fn virtual_env_marker(dir: &Path) -> Option<&'static str> {
         Some("conda-meta")
     } else {
         None
+    }
+}
+
+/// Resolves the `gitdir:` target of a `.git` file in `dir`, if present.
+fn gitfile_gitdir(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    let meta = std::fs::metadata(&dot_git).ok()?;
+    if !meta.is_file() || meta.len() > 8192 {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let raw = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let target = Path::new(raw);
+    Some(if target.is_absolute() { target.to_path_buf() } else { dir.join(target) })
+}
+
+/// The common `.git` directory of a Git checkout rooted at `dir`, if any.
+fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let gitdir = gitfile_gitdir(dir)?;
+    if let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) {
+        let raw = common.trim();
+        if !raw.is_empty() {
+            let p = Path::new(raw);
+            return Some(if p.is_absolute() { p.to_path_buf() } else { gitdir.join(p) });
+        }
+    }
+    gitdir.is_dir().then_some(gitdir)
+}
+
+/// Records linked Git worktrees registered in `common_dir` that lie strictly below `canon_root`.
+fn linked_worktrees_from_common(canon_root: &Path, common_dir: &Path, out: &mut Vec<SourceFolder>) {
+    let canon_common = dunce::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
+    let Ok(entries) = std::fs::read_dir(canon_common.join("worktrees")) else { return };
+    for entry in entries.flatten() {
+        let wt_meta = entry.path();
+        if !wt_meta.is_dir() || !wt_meta.join("commondir").is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(wt_meta.join("gitdir")) else { continue };
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let target = Path::new(raw);
+        let wt_gitfile = if target.is_absolute() { target.to_path_buf() } else { wt_meta.join(target) };
+        let Some(wt_dir) = wt_gitfile.parent() else { continue };
+        let Ok(canon_wt) = dunce::canonicalize(wt_dir) else { continue };
+        if !canon_wt.is_dir() || canon_wt == canon_root || !canon_wt.starts_with(canon_root) {
+            continue;
+        }
+        let Ok(rel) = canon_wt.strip_prefix(canon_root) else { continue };
+        let rel = super::normalize(&rel.to_string_lossy());
+        if !rel.is_empty() && !out.iter().any(|r| r.path == rel) {
+            let from = join(&rel, ".git");
+            out.push(SourceFolder { path: rel, kind: RootKind::Excluded, detected_from: Some(from) });
+        }
     }
 }
 
@@ -114,6 +177,14 @@ pub fn affects_roots(rel: &Path) -> bool {
 /// Detects roots below `root`; paths in the result are unique and sorted.
 pub fn detect(root: &Path) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
+    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    // Linked worktrees of the repository holding `root` that are placed below `root`
+    // are copies of the same repository and excluded from indexing and search.
+    if let Some(enclosing) = canon_root.ancestors().find(|a| a.join(".git").exists())
+        && let Some(common) = common_git_dir(enclosing)
+    {
+        linked_worktrees_from_common(&canon_root, &common, &mut out);
+    }
     let mut queue: VecDeque<(String, usize)> = VecDeque::from([(String::new(), 0)]);
     let mut visited = 0;
     while let Some((rel, depth)) = queue.pop_front() {
@@ -123,6 +194,9 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             break;
         }
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(&rel) };
+        if !rel.is_empty() && out.iter().any(|r| r.path == rel && r.kind == RootKind::Excluded) {
+            continue;
+        }
         // The listing alone decides which markers to probe: on a network share every
         // probe is a round trip, and most folders have none of them.
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -750,5 +824,88 @@ mod tests {
         for p in ["src/main/java/A.java", "README.md", "docs/guide"] {
             assert!(!affects_roots(Path::new(p)), "{p}");
         }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn init_cargo_repo(dir: &Path) {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn answer() -> i32 { 42 }\n").unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "Test"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", "initial"]);
+    }
+
+    #[test]
+    fn linked_worktrees_of_the_project_repo_below_root_are_excluded_without_affecting_other_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let workspace = base.join("workspace");
+        let app = workspace.join("app");
+        init_cargo_repo(&app);
+
+        // External repo whose linked worktree is placed inside `app`.
+        let external = base.join("external");
+        init_cargo_repo(&external);
+
+        // Worktrees of `app` below `app` (custom path, hidden path, agent path) plus a sibling worktree.
+        let manual_wt = app.join("some/folder");
+        let hidden_wt = app.join(".wt/topic");
+        let claude_wt = app.join(".claude/worktrees/fix-1");
+        let sibling_wt = workspace.join("app-feature");
+        let external_wt = app.join("external-wt");
+        git(&app, &["worktree", "add", "-qb", "manual", manual_wt.to_str().unwrap()]);
+        git(&app, &["worktree", "add", "-qb", "topic", hidden_wt.to_str().unwrap()]);
+        git(&app, &["worktree", "add", "-qb", "fix-1", claude_wt.to_str().unwrap()]);
+        git(&app, &["worktree", "add", "-qb", "sibling", sibling_wt.to_str().unwrap()]);
+        git(&external, &["worktree", "add", "-qb", "ext", external_wt.to_str().unwrap()]);
+
+        // A Git submodule has a `.git` file without `commondir`/`gitdir` and stays included.
+        let submod = app.join("submod");
+        fs::create_dir_all(submod.join("src")).unwrap();
+        fs::create_dir_all(app.join(".git/modules/submod")).unwrap();
+        fs::write(submod.join(".git"), "gitdir: ../.git/modules/submod\n").unwrap();
+        fs::write(submod.join("Cargo.toml"), "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n").unwrap();
+
+        // Opening `app`: only linked worktrees of `app`'s repository placed below `app` are excluded;
+        // worktrees of a different repository (`external-wt`) and submodules stay indexed.
+        let detected = detect(&app);
+        assert_eq!(
+            summary(&detected),
+            vec![
+                ".claude/worktrees/fix-1=Excluded@.claude/worktrees/fix-1/.git",
+                ".wt/topic=Excluded@.wt/topic/.git",
+                "external-wt/src=Source@external-wt/Cargo.toml",
+                "some/folder=Excluded@some/folder/.git",
+                "src=Source@Cargo.toml",
+                "submod/src=Source@submod/Cargo.toml",
+            ]
+        );
+        assert_eq!(detected.iter().filter(|r| r.is_detected_worktree()).count(), 3);
+
+        // Opening a parent folder outside any repository keeps both `app` and sibling `app-feature`.
+        assert_eq!(
+            summary(&detect(&workspace)),
+            vec![
+                "app-feature/src=Source@app-feature/Cargo.toml",
+                "app/external-wt/src=Source@app/external-wt/Cargo.toml",
+                "app/some/folder/src=Source@app/some/folder/Cargo.toml",
+                "app/src=Source@app/Cargo.toml",
+                "app/submod/src=Source@app/submod/Cargo.toml",
+            ]
+        );
+
+        // Opening a linked worktree directly as the project root never excludes the root itself,
+        // while another linked worktree of the same repository placed below it is excluded.
+        let nested_in_wt = sibling_wt.join("nested-wt");
+        git(&sibling_wt, &["worktree", "add", "-qb", "nested-in-wt", nested_in_wt.to_str().unwrap()]);
+        assert_eq!(summary(&detect(&sibling_wt)), vec!["nested-wt=Excluded@nested-wt/.git", "src=Source@Cargo.toml"]);
     }
 }
