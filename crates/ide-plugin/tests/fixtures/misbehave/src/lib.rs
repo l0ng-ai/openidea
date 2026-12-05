@@ -220,6 +220,30 @@ impl commands::Guest for Misbehave {
                 let cwd = parts.next().unwrap_or_default();
                 openidea::plugin::agents::fork_session(agent, session_id, cwd).map(Some)
             }
+            // `agents.start-task`: arg is "provider prompt…", or "fork provider
+            // session-id cwd prompt…" to continue a recorded session. Without the
+            // `agents` grant this is `denied`, not a trap.
+            "start-task" => {
+                use openidea::plugin::agents::{NewTask, RecordedSession};
+                let arg = arg.unwrap_or_default();
+                let (provider, prompt, fork) = if let Some(rest) = arg.strip_prefix("fork ") {
+                    let mut parts = rest.splitn(4, ' ');
+                    let provider = parts.next().unwrap_or_default();
+                    let session_id = parts.next().unwrap_or_default();
+                    let cwd = parts.next().unwrap_or_default();
+                    let prompt = parts.next().unwrap_or_default();
+                    (provider, prompt, Some(RecordedSession { session_id: session_id.into(), cwd: cwd.into() }))
+                } else {
+                    let mut parts = arg.splitn(2, ' ');
+                    (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), None)
+                };
+                openidea::plugin::agents::start_task(&NewTask {
+                    provider: provider.into(),
+                    prompt: prompt.into(),
+                    fork,
+                })
+                .map(Some)
+            }
             // The user gave up: not the plugin failing.
             "cancel" => Err(types::Error::Cancelled),
             // Event kinds are names: one this IDE doesn't know is refused.

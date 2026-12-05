@@ -2047,6 +2047,13 @@ export function focusComposer(key: string) {
   useAgents.setState((s) => ({ focus: { key, seq: (s.focus?.seq ?? 0) + 1 } }));
 }
 
+/** Opens an existing task with `prompt` in its message field, focused, for review before sending. */
+export function openTaskWithPrompt(task: string, prompt: string) {
+  openTask(task);
+  updateComposer(task, { text: prompt });
+  focusComposer(task);
+}
+
 /** Quotes `text` (a selection of the conversation) in the task's composer, to reply to it. */
 export function quoteInComposer(task: string, text: string) {
   updateComposer(task, { text: withQuote(composerDraft(task).text, text) });

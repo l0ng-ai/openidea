@@ -51,6 +51,7 @@ import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
 import {
   notifications,
+  maybeAgentsService,
   maybeCommitService,
   maybeDatabaseService,
   maybeEditorService,
@@ -735,6 +736,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openDatabaseTable":
       maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "openAgentTask":
+      maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);
       return true;
     case "consoleLinksChanged":
       setPluginConsoleLinks(e.pluginId, e.rules);

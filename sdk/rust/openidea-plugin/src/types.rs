@@ -978,6 +978,45 @@ pub struct StyledDecoration {
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
 }
+/// A hover-card action button (API 1.21): runs one of this plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
+}
+/// An editor annotation with its own colors and hover-card actions (API 1.21).
+/// Like [`StyledDecoration`], with buttons rendered on the Markdown hover card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionableDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+}
+/// A recorded native session to continue as a fork (API 1.21). The host validates it and
+/// builds the fork invocation itself, like `fork_agent_session`; a plugin never puts
+/// tokens on an agent's command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedSession {
+    pub session_id: String,
+    pub cwd: String,
+}
+/// A new task a plugin starts (API 1.21). The host does NOT send the prompt: the task opens
+/// in the Agents window with the provider selected and the prompt in its message field,
+/// focused, for the user to review and send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTask {
+    pub provider: String,
+    pub prompt: String,
+    pub fork: Option<RecordedSession>,
+}
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDecoration {
