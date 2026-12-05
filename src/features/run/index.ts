@@ -55,6 +55,7 @@ import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
+import { registerInstallDependencies } from "./installDependencies";
 import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
@@ -619,6 +620,7 @@ export function activate(): () => void {
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    registerInstallDependencies(),
     syncClangdDatabase(),
     registerXcodeFiles(),
     registerPubspecCommands(),

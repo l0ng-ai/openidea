@@ -578,7 +578,7 @@ pub struct JetBrainsSettings {
 }
 
 const JETBRAINS_MARKER: &str = "IntelliJ IDEA Global Settings";
-const JETBRAINS_OPTIONS: [&str; 11] = [
+const JETBRAINS_OPTIONS: [&str; 13] = [
     "options/editor-font.xml",
     "options/terminal-font.xml",
     "options/colors.scheme.xml",
@@ -589,12 +589,19 @@ const JETBRAINS_OPTIONS: [&str; 11] = [
     "options/mac/keymap.xml",
     "options/windows/keymap.xml",
     "options/linux/keymap.xml",
-    // JDKs, and the default project's Maven settings.
+    // JDKs, and the build tool settings for new projects.
     "options/jdk.table.xml",
     "options/project.default.xml",
+    "options/gradle.default.xml",
+    "options/gradle.settings.xml",
 ];
 /// Options files whose paths use `$USER_HOME$`, replaced by this machine's home folder when read.
-const JETBRAINS_HOME_PATHS: [&str; 2] = ["options/jdk.table.xml", "options/project.default.xml"];
+const JETBRAINS_HOME_PATHS: [&str; 4] = [
+    "options/jdk.table.xml",
+    "options/project.default.xml",
+    "options/gradle.default.xml",
+    "options/gradle.settings.xml",
+];
 /// Folders whose files are all read: (folder, extension).
 const JETBRAINS_READ_DIRS: [(&str, &str); 5] = [
     ("colors/", ".icls"),
@@ -1528,11 +1535,13 @@ mod tests {
             r#"<option name="localRepository" value="$USER_HOME$/m2" />"#,
         )
         .unwrap();
+        std::fs::write(options.join("gradle.settings.xml"), r#"<option value="$USER_HOME$/gradle" />"#).unwrap();
         std::fs::write(options.join("editor.xml"), "$USER_HOME$").unwrap();
         let mut files = read_jetbrains_folder(tmp.path()).unwrap().files;
         expand_user_home(&mut files, "/home/me/");
         assert_eq!(files["options/jdk.table.xml"], r#"<homePath value="/home/me/.jdks/corretto-17" />"#);
         assert_eq!(files["options/project.default.xml"], r#"<option name="localRepository" value="/home/me/m2" />"#);
+        assert_eq!(files["options/gradle.settings.xml"], r#"<option value="/home/me/gradle" />"#);
         assert_eq!(files["options/editor.xml"], "$USER_HOME$", "only files with paths are expanded");
     }
 
