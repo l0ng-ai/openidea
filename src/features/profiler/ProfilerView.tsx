@@ -437,7 +437,7 @@ function ThreadSelect({ snapshot }: { snapshot: Snapshot }) {
   };
   return (
     <Select
-      aria-label="Thread"
+      aria-label={tx("Thread")}
       variant="ghost"
       value={snapshot.thread == null ? "all" : String(snapshot.thread)}
       options={options}

@@ -217,23 +217,22 @@ jobs:
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: ${{ steps.jbuild-maven-cache.outputs.cache-primary-key }}
-      # python_yappi.rs profiles real runs; without yappi in an interpreter those tests return early.
+      # python_yappi.rs profiles real runs. Self-hosted runners have no setup-python; without
+      # YAPPI_PYTHON those tests return early.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: runner.environment == 'github-hosted'
-        with: { python-version: "3.12" }
+        id: yappi-python
+        with: { python-version: "3.12", update-environment: false }
       - name: Install yappi for the Python profiler tests
-        # Self-hosted runners may have no Python; the tests then return early.
-        continue-on-error: ${{ runner.environment == 'self-hosted' }}
+        if: steps.yappi-python.outputs.python-path != ''
         shell: bash
+        env:
+          PYTHON: ${{ steps.yappi-python.outputs.python-path }}
         run: |
-          py=$(command -v python || command -v python3)
-          "$py" -m venv "$RUNNER_TEMP/yappi-venv"
-          if [ -x "$RUNNER_TEMP/yappi-venv/Scripts/python.exe" ]; then
-            venv_py="$RUNNER_TEMP/yappi-venv/Scripts/python.exe"
-          else
-            venv_py="$RUNNER_TEMP/yappi-venv/bin/python"
-          fi
-          "$venv_py" -m pip install yappi
+          "$PYTHON" -m venv "$RUNNER_TEMP/yappi-venv"
+          venv_py="$RUNNER_TEMP/yappi-venv/bin/python"
+          [ -x "$venv_py" ] || venv_py="$RUNNER_TEMP/yappi-venv/Scripts/python.exe"
+          "$venv_py" -m pip install yappi==1.7.6
           echo "YAPPI_PYTHON=$venv_py" >> "$GITHUB_ENV"
       # python_memray.rs profiles real runs. memray has no Windows build.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
