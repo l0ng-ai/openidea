@@ -113,6 +113,20 @@ fn nearest_existing_ignore_and_nested_repositories_use_correct_bases() {
     assert!(!fx.root.join(".gitignore").exists());
 }
 
+/// Finder writes names decomposed (NFD) on macOS, where Git matches rules against the precomposed
+/// names it reads (`core.precomposeUnicode`): a rule spelled like the disk would never apply.
+#[test]
+fn decomposed_file_names_get_rules_git_applies() {
+    let fx = Fixture::new();
+    let shared = fx.file("Re\u{301}sume\u{301}/cafe\u{301}.txt");
+    std::fs::write(fx.root.join("Re\u{301}sume\u{301}/.gitignore"), "").unwrap();
+    let private = fx.file("\u{304b}\u{3099}\u{3063}\u{3053}\u{3046}.txt");
+    add_to_ignore(&[shared], Gitignore).unwrap();
+    add_to_ignore(&[private], LocalExclude).unwrap();
+    fx.ignored("Re\u{301}sume\u{301}/cafe\u{301}.txt");
+    fx.ignored("\u{304b}\u{3099}\u{3063}\u{3053}\u{3046}.txt");
+}
+
 #[test]
 fn tracked_files_and_directories_fail_before_any_write() {
     let fx = Fixture::new();
