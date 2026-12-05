@@ -15,6 +15,8 @@
   "Connect GitHub Issues to this repository": "Connect GitHub Issues to this repository",
   "View GitHub Issues": "View GitHub Issues",
   "Search issues": "Search issues",
+  "Title or #number": "Title or #number",
+  "Filters are ignored for #number lookup": "Filters are ignored for #number lookup",
   "View Issue": "View Issue",
   "View issue description and comments": "View issue description and comments",
   "View Issue in Browser": "View Issue in Browser",

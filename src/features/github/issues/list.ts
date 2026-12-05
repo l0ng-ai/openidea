@@ -110,14 +110,5 @@ export function clearIssues() {
 useGhRepository.subscribe((s, prev) => {
   const a = s.connection?.coordinates;
   const b = prev.connection?.coordinates;
-  if (!sameRepository(a, b ?? null) && (a || b)) {
-    clearIssues();
-  } else if (
-    s.connection &&
-    prev.connection &&
-    s.connection.currentUser.login !== prev.connection.currentUser.login &&
-    useGhIssueList.getState().loaded
-  ) {
-    void reloadIssues();
-  }
+  if (!sameRepository(a, b ?? null) && (a || b)) clearIssues();
 });

@@ -37,6 +37,7 @@ import { loadMoreIssues, reloadIssues, setIssueSearch, setSelectedIssue, useGhIs
 import {
   defaultIssueFilter,
   ISSUE_STATE_OPTIONS,
+  isExactIssueNumberQuery,
   isIssueQuickFilterSelected,
   issueFilterCount,
   issueQuickFilters,
@@ -102,6 +103,8 @@ function IssueSearchPanel({
   apply: (v: IssueSearchValue) => void;
   login: string;
 }) {
+  const exactNumber = isExactIssueNumberQuery(search.searchQuery);
+  const disabledTooltip = "Filters are ignored for #number lookup";
   const patch = (p: Partial<IssueSearchValue>) => {
     const next: IssueSearchValue = { ...search, ...p };
     for (const k of Object.keys(p) as (keyof IssueSearchValue)[]) if (next[k] === undefined) delete next[k];
@@ -116,6 +119,7 @@ function IssueSearchPanel({
         formatHistory={issueSearchHistoryText}
         onSelectHistory={apply}
         ariaLabel="Search issues"
+        placeholder="Title or #number"
       />
       <div className={listStyles.filterRow}>
         <QuickFilterButton
@@ -135,24 +139,32 @@ function IssueSearchPanel({
             value={search.state}
             text={issueStateText}
             onChange={(state) => patch({ state })}
+            disabled={exactNumber}
+            disabledTooltip={disabledTooltip}
           />
           <FilterChip
             title="Author"
             value={search.author}
             onChange={(author) => patch({ author })}
             popup={(anchor, done) => <AuthorChooser anchor={anchor} done={done} />}
+            disabled={exactNumber}
+            disabledTooltip={disabledTooltip}
           />
           <FilterChip
             title="Label"
             value={search.label}
             onChange={(label) => patch({ label })}
             popup={(anchor, done) => <LabelChooser anchor={anchor} done={done} />}
+            disabled={exactNumber}
+            disabledTooltip={disabledTooltip}
           />
           <FilterChip
             title="Assignee"
             value={search.assignee}
             onChange={(assignee) => patch({ assignee })}
             popup={(anchor, done) => <AssigneeChooser anchor={anchor} done={done} />}
+            disabled={exactNumber}
+            disabledTooltip={disabledTooltip}
           />
           <OptionChip
             title="Sort"
@@ -160,6 +172,8 @@ function IssueSearchPanel({
             value={search.sort}
             text={sortText}
             onChange={(sort) => patch({ sort })}
+            disabled={exactNumber}
+            disabledTooltip={disabledTooltip}
           />
         </ChipsRow>
       </div>

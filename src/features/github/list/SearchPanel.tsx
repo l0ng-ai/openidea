@@ -147,12 +147,16 @@ export function FilterChip({
   value,
   onChange,
   popup,
+  disabled,
+  disabledTooltip,
 }: {
   title: string;
   /** The chip's text for the current value; undefined when unset. */
   value: string | undefined;
   onChange: (value: string | undefined) => void;
   popup: PopupRender;
+  disabled?: boolean;
+  disabledTooltip?: string;
 }) {
   const t = useTx();
   const chip = useRef<HTMLSpanElement>(null);
@@ -160,19 +164,27 @@ export function FilterChip({
   const set = value !== undefined;
   const name = t(title);
   const onKeyDown = (e: KeyboardEvent) => {
+    if (disabled) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       onChange(undefined);
     }
   };
   return (
-    <span ref={chip} className={styles.chip} data-set={set || undefined} data-tooltip={title}>
+    <span
+      ref={chip}
+      className={styles.chip}
+      data-set={set || undefined}
+      data-disabled={disabled || undefined}
+      data-tooltip={disabled && disabledTooltip ? disabledTooltip : title}
+    >
       <button
         type="button"
         className={styles.chipMain}
         aria-haspopup="dialog"
-        aria-expanded={!!anchor}
-        onClick={() => setAnchor(chip.current)}
+        aria-expanded={!!anchor && !disabled}
+        disabled={disabled}
+        onClick={() => !disabled && setAnchor(chip.current)}
         onKeyDown={onKeyDown}
       >
         <span className={styles.chipText}>{set ? value : name}</span>
@@ -183,6 +195,7 @@ export function FilterChip({
           type="button"
           className={styles.chipReset}
           aria-label={t`Reset ${txPart(title)}`}
+          disabled={disabled}
           onClick={() => onChange(undefined)}
           onKeyDown={onKeyDown}
           tabIndex={-1}
@@ -191,6 +204,7 @@ export function FilterChip({
         />
       )}
       {anchor &&
+        !disabled &&
         popup(anchor, (v) => {
           setAnchor(null);
           onChange(v);
@@ -247,17 +261,23 @@ export function OptionChip<V extends string>({
   value,
   text,
   onChange,
+  disabled,
+  disabledTooltip,
 }: {
   title: string;
   options: readonly ChipOption<V>[];
   value: V | undefined;
   text: (v: V) => string;
   onChange: (v: V | undefined) => void;
+  disabled?: boolean;
+  disabledTooltip?: string;
 }) {
   return (
     <FilterChip
       title={title}
       value={value === undefined ? undefined : text(value)}
+      disabled={disabled}
+      disabledTooltip={disabledTooltip}
       onChange={(v) => onChange(v as V | undefined)}
       popup={(anchor, done) => (
         <Chooser<ChipOption<V>>

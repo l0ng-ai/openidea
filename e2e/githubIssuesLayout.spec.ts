@@ -154,8 +154,6 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
     });
   });
 
-  const screenshotDir = process.env.CAPTURE_GITHUB_ISSUES_SCREENSHOTS;
-
   // Open Pull Requests first (baseline comparison)
   await page.evaluate(async () => {
     const contributions = "/src/workbench/contributions.ts";
@@ -164,11 +162,6 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
   });
   await expect(page.getByRole("textbox", { name: "Search pull requests" })).toBeVisible();
   await expect(page.getByText("feat(run): choose the run device from plugin device providers")).toBeVisible();
-
-  if (screenshotDir) {
-    await page.waitForTimeout(150);
-    await page.screenshot({ path: `${screenshotDir}/pr-light.png`, animations: "disabled" });
-  }
 
   // Switch to GitHub Issues
   await page.evaluate(async () => {
@@ -186,11 +179,6 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
   await expect(page.getByText("Flatpak support")).toBeVisible();
   await expect(page.getByText(/^#8133 · created .+, by charli117$/)).toBeVisible();
 
-  if (screenshotDir) {
-    await page.waitForTimeout(150);
-    await page.screenshot({ path: `${screenshotDir}/issues-light.png`, animations: "disabled" });
-  }
-
   // Clear State chip → closed issue appears with CLOSED pill
   await page.getByRole("button", { name: "Reset State" }).click();
   await expect(page.getByText("Select Opened File in External Libraries")).toBeVisible();
@@ -203,13 +191,4 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
   await expect(page.getByRole("menuitem", { name: "View Issue in Browser", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Copy Issue URL", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Refresh List", exact: true })).toBeVisible();
-
-  if (screenshotDir) {
-    await page.keyboard.press("Escape");
-    await page.evaluate(() => {
-      document.documentElement.dataset.theme = "dark";
-    });
-    await page.waitForTimeout(150);
-    await page.screenshot({ path: `${screenshotDir}/issues-dark.png`, animations: "disabled" });
-  }
 });

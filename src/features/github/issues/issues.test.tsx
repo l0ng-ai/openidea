@@ -440,3 +440,56 @@ it("ignores stale responses when changing filters mid-fetch and supports chip re
   });
   expect(screen.getAllByRole("option")).toHaveLength(1);
 });
+
+it("fetches issues only once when switching the active GitHub account", async () => {
+  connectRepo();
+  const spy = vi.spyOn(api, "issueList").mockResolvedValue({ items: [row], next: null });
+
+  await act(async () => {
+    render(<IssuesToolWindow />);
+  });
+  expect(spy).toHaveBeenCalledTimes(1);
+
+  spy.mockClear();
+  await act(async () => {
+    const cur = useGhRepository.getState().connection!;
+    useGhRepository.setState({
+      connection: { ...cur, currentUser: user("me-work") },
+    });
+  });
+  expect(spy).toHaveBeenCalledTimes(1);
+});
+
+it("hints #number lookup via placeholder and disables ignored filter chips while #number is active", async () => {
+  connectRepo();
+  vi.spyOn(api, "issueList").mockResolvedValue({ items: [row], next: null });
+
+  await act(async () => {
+    render(<IssuesToolWindow />);
+  });
+
+  const search = screen.getByRole("textbox", { name: "Search issues" });
+  expect(search).toHaveAttribute("placeholder", "Title or #number");
+  expect(screen.getByRole("button", { name: "Author" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Reset State" })).toBeEnabled();
+
+  fireEvent.change(search, { target: { value: "#7" } });
+  await act(async () => {
+    fireEvent.keyDown(search, { key: "Enter" });
+  });
+
+  for (const label of ["Open", "Reset State", "Author", "Label", "Assignee", "Sort"]) {
+    expect(screen.getByRole("button", { name: label })).toBeDisabled();
+  }
+  expect(screen.getByRole("button", { name: "Author" }).closest("[data-tooltip]")).toHaveAttribute(
+    "data-tooltip",
+    "Filters are ignored for #number lookup",
+  );
+
+  fireEvent.change(search, { target: { value: "" } });
+  await act(async () => {
+    fireEvent.keyDown(search, { key: "Enter" });
+  });
+  expect(screen.getByRole("button", { name: "Author" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Reset State" })).toBeEnabled();
+});
