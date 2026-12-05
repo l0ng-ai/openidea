@@ -527,6 +527,8 @@ pub fn set_settings(
     let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));
+    // Changing the UI language restarts running language servers so they re-initialize with the new locale.
+    let appearance_locale = key == "appearance" || key == "appearance.locale";
     // A run target chosen as the Python interpreter (or changed) needs a snapshot of its libraries.
     if ["languages", "languages.python", "languages.python.interpreter", "runTargets"].contains(&key) {
         for project in affected() {
@@ -534,9 +536,11 @@ pub fn set_settings(
         }
     }
     // Code style only reaches servers as settings (e.g. jdtls' formatter profile); builds don't depend on it.
-    if code_style || toolchain {
+    if code_style || toolchain || appearance_locale {
         for project in affected() {
-            if toolchain && let Some(bridge) = &project.kotlin_bridge {
+            if (toolchain || appearance_locale)
+                && let Some(bridge) = &project.kotlin_bridge
+            {
                 bridge.schedule();
             }
             let lsp = project.lsp.clone();

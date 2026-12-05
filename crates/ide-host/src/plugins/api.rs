@@ -161,6 +161,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn repositories(&self, _root: &Path) -> Result<ide_vcs::Repos, HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
     }
+    /// The invoking window's project, mapped Git roots, and project-close token.
+    fn git_comparison_project(&self, _window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        Err(HostError::NotFound("no open project repositories".into()))
+    }
     /// The git executable of the project at `root` (see [`crate::Project::git_executable`]).
     fn git_executable(&self, _root: &Path) -> Option<PathBuf> {
         None
@@ -1393,6 +1397,14 @@ impl PluginApi {
         self.pkg.id()
     }
 
+    fn project_view_pane(&self, view: &str, allow_project: bool) -> Result<(), HostError> {
+        let panes = self.shared.ui.items(super::ui_points::PROJECT_VIEW_PANES, Some(self.id()));
+        if (allow_project && view == "project" && !panes.is_empty()) || panes.iter().any(|pane| pane.key == view) {
+            return Ok(());
+        }
+        Err(HostError::NotFound(format!("the plugin declares no project view pane {view:?}")))
+    }
+
     /// The storage directory, after moving a `storage.json` written by an
     /// older version into it.
     fn storage(&self) -> Result<PathBuf, HostError> {
@@ -2306,6 +2318,15 @@ impl HostApi for PluginApi {
         }
         self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
         Ok(())
+    }
+    fn open_revision_comparison(
+        &self,
+        invocation: &ide_plugin::Invocation,
+        comparison: ide_plugin::RevisionComparison,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.open_git_comparison(invocation, comparison, cancel, timeout)
     }
     fn reply_content_tab(
         &self,
@@ -4030,6 +4051,50 @@ impl HostApi for PluginApi {
             .emit(None, PluginEvent::ViewChanged { plugin_id: self.id().to_owned(), view: view.to_owned() });
     }
 
+    fn refresh_project_view(
+        &self,
+        client: Option<&str>,
+        root: Option<&Path>,
+        view: &str,
+        directory: Option<String>,
+    ) -> Result<(), HostError> {
+        self.project_view_pane(view, false)?;
+        let directory = directory
+            .map(|directory| {
+                let root = root.ok_or_else(|| HostError::NotFound("the invoking project is closed".into()))?;
+                let path = super::project_view::resolve_path(root, &directory)?;
+                if !path.is_dir() {
+                    return Err(HostError::Invalid("project view refresh requires a directory".into()));
+                }
+                Ok(path.into())
+            })
+            .transpose()?;
+        self.shared.sink.emit(
+            client,
+            PluginEvent::ProjectViewRefresh { plugin_id: self.id().into(), view_id: view.into(), directory },
+        );
+        Ok(())
+    }
+
+    fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError> {
+        self.project_view_pane(view, true)?;
+        let root = self
+            .shared
+            .project_of(client)
+            .ok_or_else(|| HostError::NotFound("the window's project is closed".into()))?;
+        let path = super::project_view::resolve_path(&root, &path)?;
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::ProjectViewSelect {
+                plugin_id: self.id().into(),
+                view_id: view.into(),
+                path: path.into(),
+                focus,
+            },
+        );
+        Ok(())
+    }
+
     fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
         let declared = super::ui_points::WEB_POINTS
             .iter()
@@ -4626,6 +4691,18 @@ impl PluginWorkspace for HostWorkspace {
             .project_covering(root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?
             .repos())
+    }
+
+    fn git_comparison_project(&self, window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(window).map_err(|error| HostError::NotFound(error.message))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        if !project.git_enabled() {
+            return Err(HostError::NotFound("Git integration is disabled".into()));
+        }
+        Ok((project.root.clone(), project.repos(), project.closed.clone()))
     }
 
     fn git_executable(&self, root: &Path) -> Option<PathBuf> {

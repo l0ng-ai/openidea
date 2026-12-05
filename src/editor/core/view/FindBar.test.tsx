@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { history, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { executeAction, registerAction } from "@/platform/actions";
-import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { installKeyboardDispatcher, isMacHost, useKeymap } from "@/platform/keymap";
 import { getContext } from "@/platform/context";
 import { provideFindResults } from "@/workbench/contributions";
 import { registerEditorActions } from "../actions";
@@ -37,7 +38,7 @@ function setup() {
     parent: document.body,
     state: EditorState.create({
       doc: "foo\nFOO\nfoo",
-      extensions: [findExtension(), EditorState.allowMultipleSelections.of(true)],
+      extensions: [findExtension(), history(), EditorState.allowMultipleSelections.of(true)],
     }),
   });
   const target: FindTarget = {
@@ -74,6 +75,46 @@ function setup() {
 }
 
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+
+describe("Find bar navigation", () => {
+  it.each([
+    ["Next Occurrence", [4, 7]],
+    ["Previous Occurrence", [8, 11]],
+  ])("keeps focus where it was when clicking %s", async (name, range) => {
+    const user = userEvent.setup();
+    const { field, view } = setup();
+    setSearch(field, "foo");
+    expect(field).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name }));
+    expect(field).toHaveFocus();
+    expect([view.state.selection.main.from, view.state.selection.main.to]).toEqual(range);
+
+    view.focus();
+    await user.click(screen.getByRole("button", { name }));
+    expect(view.contentDOM).toHaveFocus();
+  });
+
+  it("hands focus to the editor on Ctrl/Cmd+Enter so a paste replaces the match", async () => {
+    const user = userEvent.setup();
+    const { field, view } = setup();
+    setSearch(field, "foo");
+    await user.keyboard("{Enter}");
+    expect(field).toHaveFocus();
+
+    await user.keyboard(isMacHost() ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}");
+    expect(view.contentDOM).toHaveFocus();
+    await user.paste("first");
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+    await user.click(screen.getByRole("button", { name: "Next Occurrence" }));
+    await user.paste("second");
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nsecond");
+    expect(field).toHaveValue("foo");
+
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+  });
+});
 
 describe("Find bar More actions", () => {
   it("opens current results from the menu and reserves Alt+F7 while focused", async () => {

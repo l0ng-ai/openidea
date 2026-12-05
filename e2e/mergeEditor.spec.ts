@@ -184,6 +184,30 @@ test("Apply saves a CRLF resolution with UTF-16 text as resolved", async ({ page
   expect(await saved(page)).toBe(ours.replace(/\r\n/g, "\n"));
 });
 
+test("a manual edit spanning several changes stays editable and can be applied", async ({ page }) => {
+  await mountMerge(page);
+  await captureWrites(page);
+  await page.getByRole("button", { name: "Resolve Simple Conflicts" }).click();
+  await expect(status(page)).toHaveText("1 change left, 1 conflict");
+  const ours = page.getByRole("region", { name: "Your version" });
+  const theirs = page.getByRole("region", { name: "Their version" });
+  await ours.locator(".cm-merge-accept").click();
+  await theirs.locator(".cm-merge-ignore").click();
+  await expect(status(page)).toHaveText("All changes processed");
+
+  const content = result(page).locator(".cm-content");
+  await content.click();
+  await page.keyboard.press("Meta+A");
+  const combined = BASE.replace("price + tax", "cost + fee")
+    .replace("\nc\n", "\nC\n")
+    .replace("\nsame\n", "\ncombined\n");
+  await page.keyboard.insertText(combined);
+  await expect.poll(async () => (await text(result(page))).trimEnd()).toBe(combined.trimEnd());
+  await page.locator("#merge-host").getByRole("button", { name: "Apply", exact: true }).click();
+  await expect.poll(async () => (await writes(page)).some((call) => call.command === "vcsStage")).toBe(true);
+  expect(await saved(page)).toBe(combined);
+});
+
 test("Apply writes and stages unresolved text only after confirmation", async ({ page }) => {
   await mountMerge(page);
   await captureWrites(page);

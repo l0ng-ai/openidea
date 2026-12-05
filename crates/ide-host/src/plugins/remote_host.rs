@@ -159,6 +159,8 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::SubscriptionsChanged
             | PluginEvent::WebsocketReady { .. }
             | PluginEvent::ViewChanged { .. }
+            | PluginEvent::ProjectViewRefresh { .. }
+            | PluginEvent::ProjectViewSelect { .. }
             | PluginEvent::ViewMessage { .. }
             | PluginEvent::OpenTerminal { .. }
             | PluginEvent::OpenLocation { .. }

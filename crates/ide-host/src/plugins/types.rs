@@ -350,6 +350,10 @@ pub enum PluginEvent {
     /// A view (or the custom editors) of a plugin must be rendered again.
     #[serde(rename_all = "camelCase")]
     ViewChanged { plugin_id: String, view: String },
+    #[serde(rename_all = "camelCase")]
+    ProjectViewRefresh { plugin_id: String, view_id: String, directory: Option<ide_core::IpcPath> },
+    #[serde(rename_all = "camelCase")]
+    ProjectViewSelect { plugin_id: String, view_id: String, path: ide_core::IpcPath, focus: bool },
     /// For the script of a view's `html` body.
     #[serde(rename_all = "camelCase")]
     ViewMessage { plugin_id: String, view: String, message: String },
@@ -604,6 +608,8 @@ pub enum WindowRequest {
     DatabaseConnect { id: String },
     /// Open and acknowledge validation by the shared content editor.
     ContentTab { tab: ide_plugin::ContentTab },
+    /// Open the native comparison of two commits in this window's Compare tool window.
+    RevisionComparison { comparison: ide_plugin::RevisionComparison, project: String },
     #[serde(rename_all = "camelCase")]
     Run { operation: String, config: Box<ide_run::RunConfig>, debug: bool },
     #[serde(rename_all = "camelCase")]

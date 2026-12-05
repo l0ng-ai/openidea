@@ -1,6 +1,7 @@
 import { history, redo, undo } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
+import { resultMarks } from "../mergeGutters";
 import {
   applyNonConflicting,
   applyTo,
@@ -27,7 +28,7 @@ function merge(left: string, base: string, right: string) {
   const start = startMerge(left, base, right);
   let state = EditorState.create({
     doc: start.text,
-    extensions: [history(), mergeHistory, mergeField.init(() => start.changes)],
+    extensions: [history(), mergeHistory, mergeField.init(() => start.changes), resultMarks],
   });
   const view = {
     get state() {
@@ -95,6 +96,21 @@ describe("the model", () => {
     expect(m.changes.map((c) => c.kind)).toEqual(["conflict", "right", "both"]);
     expect(unresolved(m.view.state)).toHaveLength(3);
     expect(m.changes[0]).toMatchObject({ from: 2, to: 4 });
+  });
+
+  it("keeps merge result decorations valid when a manual edit spans several changes", () => {
+    const m = merge(left, base, right);
+    m.act([0], { type: "accept", side: "left", resolve: true });
+    m.act([1], { type: "accept", side: "right", resolve: true });
+    const before = m.text;
+    const combined = lines("a", "combined", "d", "e", "f", "g");
+    m.run({ changes: { from: 0, to: before.length, insert: combined }, userEvent: "input" });
+    expect(m.text).toBe(combined);
+    expect(unresolved(m.view.state)).toHaveLength(1);
+    expect(m.undo()).toBe(true);
+    expect(m.text).toBe(before);
+    expect(m.redo()).toBe(true);
+    expect(m.text).toBe(combined);
   });
 
   it("has no changes for identical versions, and one whole-file conflict for files too different to compare", () => {

@@ -2397,7 +2397,7 @@ impl AgentManager {
             let mcp_servers = source.shared.mcp_servers_for_session(&base_id, &live.init, &mcp_overrides, None);
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
-            let memory_delivery = source.stage_memory(&base_id, &cwd).await;
+            let memory_delivery = source.memory_delivery(live.driver, &base_id);
             let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
             let reply: Value = live
                 .peer
@@ -3346,7 +3346,6 @@ impl AgentManager {
         let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));
         let _ = std::fs::remove_dir_all(task.turn_dir());
         skills::remove_farm(&self.shared.paths.store_dir, id);
-        memory::remove_farm(&self.shared.paths.store_dir, id);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
@@ -3730,17 +3729,11 @@ impl AgentManager {
         Ok(out)
     }
 
-    /// Sets the session's memory overrides (auto-memory mode and per-entry modes); like MCP
-    /// and skill overrides, an idle resumable session recycles so the next turn starts with
-    /// the updated delivery.
+    /// Sets the session's auto-memory override; like MCP and skill overrides, an idle resumable
+    /// session recycles so the next turn starts with the updated delivery.
     pub fn set_memory_overrides(&self, id: &str, overrides: AgentMemoryOverrides) -> IdeResult<AgentTask> {
         let task = self.task(id)?;
-        let cleaned_entries: BTreeMap<String, AgentMemoryMode> = overrides
-            .entries
-            .into_iter()
-            .filter_map(|(k, v)| (!k.trim().is_empty()).then(|| (k.trim().to_owned(), v)))
-            .collect();
-        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory, entries: cleaned_entries };
+        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory };
         let next_boxed = (!cleaned.is_empty()).then(|| Box::new(cleaned));
         let (changed, busy, has_bg, out) = {
             let mut s = task.state.lock();
@@ -3884,42 +3877,17 @@ impl Task {
         }
     }
 
-    /// Resolves and stages the session's memory delivery (`_meta.openidea.memory`).
-    async fn stage_memory(&self, provider: &str, cwd: &Path) -> Option<memory::Delivery> {
-        let (policy, overrides, home, roots) = {
-            let shared = &self.shared;
-            let mut policy = shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-            let (overrides, task_root) = {
-                let s = self.state.lock();
-                (s.task.memory_overrides.as_deref().cloned(), s.task.project_root.as_ref().map(|p| p.0.clone()))
-            };
-            let mut roots = Vec::new();
-            if let Some(tr) = task_root {
-                roots.push(tr);
-            }
-            roots.extend(policy.workspace_roots.iter().cloned());
-            roots.push(shared.paths.project_root.clone());
-            policy.workspace_roots = roots.clone();
-            (policy, overrides, shared.paths.home_dir.clone(), roots)
-        };
-        let farm = memory::farm_dir(&self.shared.paths.store_dir, &self.id);
-        let out_cwd = cwd.to_path_buf();
-        let provider = provider.to_owned();
-        match blocking(move || {
-            let entries = memory::discover_memories(&roots, home.as_deref());
-            let states = memory::resolve_entries(entries, overrides.as_ref(), &policy);
-            let (auto_mode, _) = memory::resolve_provider_auto_memory(&provider, overrides.as_ref(), &policy);
-            memory::stage(&farm, &provider, &states, auto_mode, &out_cwd, home.as_deref())
-                .map_err(|e| IdeError::internal(e.to_string()))
-        })
-        .await
-        {
-            Ok(delivery) => Some(delivery),
-            Err(e) => {
-                tracing::warn!("agent task {}: staging its memory failed: {e}", self.id);
-                None
-            }
+    /// Resolves the session's auto-memory delivery (`_meta.openidea.memory`) for native drivers
+    /// that enforce it (`claude`, `codex`).
+    fn memory_delivery(&self, driver: provider::Driver, provider: &str) -> Option<memory::Delivery> {
+        let driver_key = stage_key(driver);
+        if !matches!(driver_key, "claude" | "codex") {
+            return None;
         }
+        let policy = self.shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let overrides = self.state.lock().task.memory_overrides.as_deref().cloned();
+        let (auto_mode, _) = memory::resolve_provider_auto_memory(provider, overrides.as_ref(), &policy);
+        memory::build_delivery(driver_key, auto_mode)
     }
 
     /// A task whose conversation is at hand (a new task, a copy).
@@ -5115,6 +5083,8 @@ impl Task {
     /// Drops an idle resumable live session so the next turn reloads it.
     fn recycle_resumable_session(&self) {
         self.mcp_reload_pending.store(false, Ordering::Release);
+        self.skills_reload_pending.store(false, Ordering::Release);
+        self.memory_reload_pending.store(false, Ordering::Release);
         let live = {
             let mut live = self.live.lock();
             if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
@@ -5729,24 +5699,12 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
         }
-        let memory_delivery = self.stage_memory(&base_id, cwd).await;
+        let memory_delivery = self.memory_delivery(spec.driver, &base_id);
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
             let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
             for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
-            }
-            if let Some(mem) = memory_delivery.as_ref() {
-                if mem.copilot_enable_memory == Some(true) {
-                    spec.args.push("--enable-memory".into());
-                }
-                if mem.copilot_exclude_store_memory {
-                    spec.args.push("--excluded-tools".into());
-                    spec.args.push("store_memory".into());
-                }
-                if mem.copilot_disable_custom_instructions {
-                    spec.args.push("--no-custom-instructions".into());
-                }
             }
         }
         self.stderr.lock().clear();

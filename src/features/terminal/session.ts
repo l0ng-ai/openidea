@@ -383,7 +383,7 @@ export class TerminalSession {
       drawBoldTextInBrightColors: false,
       minimumContrastRatio: MIN_CONTRAST_RATIO,
       smoothScrollDuration: 0,
-      // Same width as the IDE's scrollbars (global.css); the slider is styled there too (Terminal.module.css).
+      // Same width as the IDE's scrollbars (global.css); the slider is styled to match in xtermInput.css.
       scrollbar: { width: 10 },
       theme: readTerminalTheme(),
       linkHandler: LINK_HANDLER,
