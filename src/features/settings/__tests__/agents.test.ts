@@ -30,6 +30,7 @@ describe("agent chat settings", () => {
       defaults: {},
       mcpServers: {},
       mcpRegistryUrl: "",
+      defaultAgent: "",
       skills: {},
       memory: {
         providers: {},
@@ -66,6 +67,25 @@ describe("agent chat settings", () => {
     }).agents;
     expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
     expect(fonts.codeFontSize).toBe(72);
+  });
+
+  it("keeps the default agent pin and validates the web server block", () => {
+    expect(validateSettings({ agents: { defaultAgent: "codex" } }).agents.defaultAgent).toBe("codex");
+    expect(validateSettings({ agents: { defaultAgent: 42 } }).agents.defaultAgent).toBe("");
+    expect(validateSettings({ agents: { defaultAgent: "  opencode  " } }).agents.defaultAgent).toBe("opencode");
+
+    expect(validateSettings({}).webServer).toEqual({
+      username: "user",
+      password: "user",
+      token: "",
+      port: 8080,
+      host: "127.0.0.1",
+    });
+    const stored = validateSettings({ webServer: { port: 9000, host: "0.0.0.0", token: "abc" } }).webServer;
+    expect(stored).toEqual({ username: "user", password: "user", token: "abc", port: 9000, host: "0.0.0.0" });
+    const invalid = validateSettings({ webServer: { port: "x", username: null } }).webServer;
+    expect(invalid).toEqual({ username: "user", password: "user", token: "", port: 8080, host: "127.0.0.1" });
+    expect(validateSettings({ webServer: { port: 99999 } }).webServer.port).toBe(65535);
   });
 
   it("defaults the status bar and placement settings, keeping only valid choices", () => {

@@ -6,6 +6,7 @@ import { buildPageTree } from "@/features/settings/model/pages";
 import { SettingsFormContext, useSettingsPages, type SettingsForm } from "@/workbench/contributions";
 import { AgentPolicyPage } from "./AgentPolicyPage";
 import { activateSettingsPages } from "./index";
+import { useAgents } from "./store";
 import { AGENTS_GROUP, POLICY_PAGE } from "./model";
 
 vi.mock("@/platform/ipc", async (original) => {
@@ -34,6 +35,7 @@ const useFormStore = create<{
   agentSecurity?: unknown;
   approvals?: string;
   blocked?: string[];
+  defaultAgent?: string;
   staged: Array<[string, unknown]>;
 }>(() => ({
   agentSecurity: undefined,
@@ -48,7 +50,13 @@ function FormWrapper({ children }: { children: ReactNode }) {
       apply: async () => true,
       useValue: (key) =>
         useFormStore((s) =>
-          key === "agentSecurity" ? s.agentSecurity : key === "agents.newTaskApprovals" ? s.approvals : undefined,
+          key === "agentSecurity"
+            ? s.agentSecurity
+            : key === "agents.newTaskApprovals"
+              ? s.approvals
+              : key === "agents.defaultAgent"
+                ? s.defaultAgent
+                : undefined,
         ),
       set: (key, value) => {
         if (key === "agentSecurity") {
@@ -59,6 +67,11 @@ function FormWrapper({ children }: { children: ReactNode }) {
         } else if (key === "agents.newTaskApprovals") {
           useFormStore.setState((s) => ({
             approvals: String(value),
+            staged: [...s.staged, [key, value]],
+          }));
+        } else if (key === "agents.defaultAgent") {
+          useFormStore.setState((s) => ({
+            defaultAgent: String(value),
             staged: [...s.staged, [key, value]],
           }));
         }
@@ -120,6 +133,35 @@ describe("Permissions sub-page", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("pins the default agent from the installed providers", () => {
+    useFormStore.setState({ agentSecurity: undefined, approvals: "bypass", defaultAgent: undefined, staged: [] });
+    useAgents.setState({
+      providers: [
+        { id: "claude", name: "Claude Code", installed: true },
+        { id: "codex", name: "Codex", installed: true },
+        { id: "gemini", name: "Gemini", installed: false },
+      ] as never,
+    });
+    render(
+      <FormWrapper>
+        <AgentPolicyPage />
+      </FormWrapper>,
+    );
+
+    const policy = screen.getByRole("region", { name: "Permissions" });
+    const select = within(policy).getByRole("button", { name: "Default agent" });
+    fireEvent.click(select);
+    const menu = screen.getByRole("listbox", { name: "Default agent" });
+    expect(within(menu).getByText("Claude Code")).toBeInTheDocument();
+    expect(within(menu).getByText("Codex")).toBeInTheDocument();
+    // Uninstalled providers never show as choices.
+    expect(within(menu).queryByText("Gemini")).toBeNull();
+
+    // The menu is still open from the trigger click; pick Codex from it.
+    fireEvent.click(within(menu).getByText("Codex"));
+    expect(useFormStore.getState().staged).toEqual([["agents.defaultAgent", "codex"]]);
   });
 
   it("links default approval mode with command rules and stages edits via SettingsForm", () => {

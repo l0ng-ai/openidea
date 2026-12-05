@@ -165,6 +165,10 @@ pub struct AgentSettings {
     /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_registry_url: String,
+    /// Provider new tasks start with (`agents.defaultAgent`); empty = the last used one.
+    /// User settings only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_agent: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
     #[serde(deserialize_with = "or_default")]
@@ -293,6 +297,7 @@ impl Default for AgentSettings {
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
+            default_agent: String::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),

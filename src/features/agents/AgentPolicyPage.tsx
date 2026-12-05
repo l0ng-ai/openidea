@@ -14,7 +14,32 @@ import { FormGroup, GlobListEditor, Row, Section, Select } from "@/features/sett
 import { Icon, T, type SelectOption } from "@/ui";
 import { useSettingsForm } from "@/workbench/contributions";
 import { IDE_MCP_SETTINGS_PAGE } from "./mcpModel";
+import { useAgents } from "./store";
 import styles from "./AgentPolicy.module.css";
+
+/** Which agent a new task starts with; "Last used" tracks the previous task's choice. */
+function DefaultAgentRow({ form }: { form: ReturnType<typeof useSettingsForm> }) {
+  const providers = useAgents((s) => s.providers);
+  const value = form.useValue("agents.defaultAgent");
+  const pinned = typeof value === "string" ? value : "";
+  const options: ReadonlyArray<SelectOption<string>> = [
+    { value: "", label: "Last used" },
+    ...providers.filter((p) => p.installed).map((p) => ({ value: p.id, label: p.name })),
+  ];
+  return (
+    <Row
+      label="Default agent"
+      hint="Applies when starting a new task; the agent you pick during a task is kept for the next one."
+    >
+      <Select
+        aria-label={tx("Default agent")}
+        value={pinned}
+        options={options}
+        onChange={(v) => form.set("agents.defaultAgent", v)}
+      />
+    </Row>
+  );
+}
 
 const APPROVAL_OPTIONS: ReadonlyArray<SelectOption<string>> = [
   { value: "bypass", label: "Without asking for approval" },
@@ -35,6 +60,10 @@ export function AgentPolicyPage() {
         <ProjectBlockedCommands form={form} />
       ) : (
         <FormGroup className={styles.alignedForm}>
+          <Section title="New Tasks" stackFields>
+            <DefaultAgentRow form={form} />
+          </Section>
+
           <Section title="Default Approval Mode" stackFields>
             <Row
               label="New tasks start"

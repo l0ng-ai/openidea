@@ -5015,6 +5015,11 @@ export type AgentSettings_Deserialize = {
 	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
 	mcpRegistryUrl?: string,
 	/**
+	 *  Provider new tasks start with (`agents.defaultAgent`); empty = the last used one.
+	 *  User settings only.
+	 */
+	defaultAgent?: string,
+	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.
 	 */
@@ -5104,6 +5109,11 @@ export type AgentSettings_Serialize = {
 	mcpServers: { [key in string]: AgentMcpServer_Serialize },
 	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
 	mcpRegistryUrl?: string,
+	/**
+	 *  Provider new tasks start with (`agents.defaultAgent`); empty = the last used one.
+	 *  User settings only.
+	 */
+	defaultAgent?: string,
 	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.

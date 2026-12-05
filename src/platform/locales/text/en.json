@@ -5970,5 +5970,8 @@
   "Applies to projects where you have not moved the panel yourself.": "Applies to projects where you have not moved the panel yourself.",
   "This Project": "This Project",
   "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.",
-  "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards."
+  "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
+  "Default agent": "Default agent",
+  "Last used": "Last used",
+  "Applies when starting a new task; the agent you pick during a task is kept for the next one.": "Applies when starting a new task; the agent you pick during a task is kept for the next one."
 }

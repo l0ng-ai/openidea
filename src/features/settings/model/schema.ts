@@ -184,6 +184,14 @@ export interface ValidSettings extends WorkflowSettings {
     /** Background projects loaded at once. */
     backgroundProjectLimit: number;
   };
+  /** Remote Development › Web Server (global). */
+  webServer: {
+    username: string;
+    password: string;
+    token: string;
+    port: number;
+    host: string;
+  };
 }
 
 /** One `languageServers.<name>` entry; every field optional, like in settings.toml. */
@@ -310,6 +318,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     defaults: {},
     mcpServers: {},
     mcpRegistryUrl: "",
+    defaultAgent: "",
     skills: {},
     memory: {
       providers: {},
@@ -350,6 +359,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectPaths: [],
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
+  },
+  webServer: {
+    username: "user",
+    password: "user",
+    token: "",
+    port: 8080,
+    host: "127.0.0.1",
   },
   ...DEFAULT_WORKFLOW,
 };
@@ -651,6 +667,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
+      defaultAgent: typeof agents.defaultAgent === "string" ? agents.defaultAgent.trim() : "",
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
@@ -686,6 +703,16 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         true,
       ),
     },
+    webServer: (() => {
+      const ws = obj(root.webServer);
+      return {
+        username: str(ws.username, d.webServer.username),
+        password: str(ws.password, d.webServer.password),
+        token: typeof ws.token === "string" ? ws.token : "",
+        port: num(ws.port, d.webServer.port, { min: 1, max: 65535 }, true),
+        host: str(ws.host, d.webServer.host),
+      };
+    })(),
     ...validateWorkflow(root),
   };
 }

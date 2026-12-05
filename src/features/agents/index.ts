@@ -63,13 +63,13 @@ import {
   closeAndNewTask,
   connect,
   disconnect,
-  openHome,
   openTaskWithPrompt,
   refreshModels,
   refreshProviders,
   refreshTaskModels,
   releaseClosedTaskCache,
   setAutoResumeOnce,
+  startNewTask,
   trackNetworkOnline,
   trackPromptHistory,
   useAgents,
@@ -150,7 +150,11 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) sync(s.project?.root);
       // What new tasks start with comes from the agents' list.
-      else if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
+      else if (
+        (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals ||
+          s.settings?.agents?.defaultAgent !== prev.settings?.agents?.defaultAgent) &&
+        s.project?.root
+      )
         void refreshProviders();
     }),
     // Placement settings only change the registered defaults: a saved toolbar layout or a
@@ -406,7 +410,7 @@ export function activate(): () => void {
         icon: "plus",
         when: "projectOpen",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
-        run: ({ arg }) => openHome(typeof arg === "string" ? arg : undefined),
+        run: ({ arg }) => startNewTask(typeof arg === "string" ? arg : undefined),
       },
       {
         id: "agents.refreshModels",

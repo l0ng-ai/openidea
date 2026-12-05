@@ -350,6 +350,20 @@ export function savedDraft(saved: Partial<Draft>): Draft {
   return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
 }
 
+/**
+ * Which provider a new task starts with: the one Settings pins (only if installed) > the
+ * last used one (only if installed) > the first installed > the first known > claude.
+ */
+export function resolveDefaultProvider(
+  providers: readonly AgentProvider[],
+  savedProvider: string | undefined,
+  setting: string | undefined,
+): string {
+  const installed = (id: string) => providers.some((p) => p.id === id && p.installed);
+  const candidates = [setting, savedProvider].filter((id): id is string => !!id && installed(id));
+  return candidates[0] ?? providers.find((p) => p.installed)?.id ?? providers[0]?.id ?? "claude";
+}
+
 export const useAgents = create<AgentsState>(() => ({
   loaded: false,
   shellRunning: new Set(),
@@ -698,7 +712,7 @@ const modelFlights = new Map<string, { launch: string; generation: number; draft
 
 const selectedProvider = () => {
   const { providers, draft } = useAgents.getState();
-  return providers.find((p) => p.id === draft.provider) ?? providers[0];
+  return providers.find((p) => p.id === draft.provider) ?? providers.find((p) => p.installed) ?? providers[0];
 };
 
 const launchKey = (provider: AgentProvider) =>
@@ -1396,6 +1410,13 @@ export async function refreshProviders() {
     }
     return { providers, modelCatalogs, modelRequestTargets };
   });
+  // Heal the draft's provider once the real list is in: settings pin > last used > installed.
+  const { draft } = useAgents.getState();
+  if (!providers.some((p) => p.id === draft.provider && p.installed)) {
+    updateDraft({
+      provider: resolveDefaultProvider(providers, draft.provider, useProject.getState().settings?.agents?.defaultAgent),
+    });
+  }
 }
 
 export const NO_COMMANDS: readonly AgentCommand[] = [];
@@ -1564,7 +1585,21 @@ export function closeActiveTask(): Promise<boolean> | null {
 /** Close Agent Task, then the New Task page, unless closing was cancelled. */
 export async function closeAndNewTask() {
   if ((await closeActiveTask()) === false) return;
-  openHome();
+  startNewTask();
+}
+
+/**
+ * Opens the New Task page for a brand-new task: the settings pin (`agents.defaultAgent`)
+ * overrides the last-used agent when it is installed and differs. Explicit picks (the
+ * chevron menu, mid-composition relocation via `openHome`) never pass through here.
+ */
+export function startNewTask(prompt?: string) {
+  const pin = useProject.getState().settings?.agents?.defaultAgent;
+  const { providers, draft } = useAgents.getState();
+  if (pin && pin !== draft.provider && providers.some((p) => p.id === pin && p.installed)) {
+    updateDraft({ provider: pin, config: {} });
+  }
+  openHome(prompt);
 }
 
 /** Opens the New Task page; `prompt` pre-fills it. */
