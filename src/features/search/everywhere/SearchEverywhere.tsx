@@ -84,6 +84,7 @@ import {
 import styles from "./SearchEverywhere.module.css";
 import { isImeKey } from "@/platform/ime";
 import { nativePath } from "@/platform/paths";
+import { materializedLibraryContainer, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 type SeScope = "allPlaces" | ProjectFileSet;
@@ -839,7 +840,7 @@ function SearchEverywhereDialog() {
       </div>
       {rows.length > 0 && (
         <footer className={styles.footer}>
-          <span className={styles.footerInfo}>{describe(activeRow)}</span>
+          <FooterDescription row={activeRow} />
           {canSplit && (
             <button type="button" className={styles.footerLink} onClick={() => activate(activeRow, true)}>
               <T>Open In Right Split</T>
@@ -872,6 +873,11 @@ function SearchEverywhereDialog() {
   );
 }
 
+function FooterDescription({ row }: { row: SeRow | undefined }) {
+  useLibrarySourceOrigins((s) => s.version);
+  return <span className={styles.footerInfo}>{describe(row)}</span>;
+}
+
 function describe(row: SeRow | undefined): string {
   if (!row) return "";
   switch (row.kind) {
@@ -888,10 +894,12 @@ function describe(row: SeRow | undefined): string {
     case "setting":
       return [...row.path, row.title].map((p) => translate(p)).join(" | ");
     case "file":
-      return row.rel;
-    case "symbol":
-      // A library class: its archive and package, not the server's document URI.
-      return isVirtualUri(row.path) ? virtualContainer(row.path) : `${row.rel}:${row.line + 1}`;
+      return materializedLibraryContainer(row.path) ?? row.rel;
+    case "symbol": {
+      // A library class: its archive and package, not the server's document URI or cache path.
+      const container = isVirtualUri(row.path) ? virtualContainer(row.path) : materializedLibraryContainer(row.path);
+      return container ?? `${row.rel}:${row.line + 1}`;
+    }
     case "text":
       return `${row.rel}:${row.line + 1}`;
   }

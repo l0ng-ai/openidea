@@ -263,6 +263,7 @@ impl Host {
             &settings.effective().languages.java.maven,
             trusted.load(Ordering::Acquire),
         ));
+        lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
         {
             let settings = settings.clone();

@@ -336,6 +336,8 @@ pub struct LspManager {
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
     /// The HTML of open Razor documents, for Roslyn's HTML requests.
     razor: razor::State,
+    /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
+    attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 /// Fetched virtual documents kept before the cache is reset.
@@ -651,6 +653,7 @@ impl LspManager {
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
+            attached_java_sources: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1261,6 +1264,7 @@ impl LspManager {
         self.check_vue_navigation(&server).await;
         server.refresh_busy_status(&self.sink);
         server.announce_ready(generation);
+        self.replay_java_source_attachments(&server, &run);
         self.spawn_supervisor(server, generation, peer);
     }
 

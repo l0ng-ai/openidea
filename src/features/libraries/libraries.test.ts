@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isLibraryPath, setLibraryRoots } from "@/editor/api";
-import { librariesRoot, openedLibraryGroup, rootDetail, touchesManifest } from "./index";
+import { librariesRoot, openedLibraryGroup, openedOriginLibraryGroup, rootDetail, touchesManifest } from "./index";
 import { mergeLibraryGroups } from "@/platform/libraries";
 
 describe("External Libraries", () => {
@@ -240,5 +240,27 @@ describe("External Libraries", () => {
       expect(kids.map((c) => c.detail)).toEqual(Array(4).fill("library root"));
       expect(kids.map((c) => c.note)).toEqual(["cpython-3.12-windows-x86_64-none", ".venv", undefined, undefined]);
     });
+  });
+
+  it("surfaces unlisted jars from java-analyzer sourceOrigin", () => {
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+    };
+    expect(openedOriginLibraryGroup(origin, [])).toEqual({
+      name: "demo-1.0.jar",
+      kind: "classpath",
+      roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+    });
+    expect(
+      openedOriginLibraryGroup(origin, [
+        {
+          name: "Maven: org.demo:demo:1.0",
+          kind: "maven",
+          roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+        },
+      ]),
+    ).toBeNull();
   });
 });
