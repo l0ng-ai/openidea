@@ -575,6 +575,9 @@ plugin_content_tab_action                    trusted            project_host bin
 plugin_context_keys                          trusted            project_host bindings sync
 plugin_debug_attach_target                   trusted            project_host bindings async
 plugin_decoration_sets                       trusted            project_host bindings sync
+plugin_device_prepare                        trusted            project_host bindings async
+plugin_device_providers                      trusted            project_host bindings async
+plugin_devices                               trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
