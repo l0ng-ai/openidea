@@ -738,7 +738,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
         // No sharing at all (os error 32), and readers that don't allow deletion (os error 5).
-        let writers: [fn(&Path, &[u8]) -> IdeResult<f64>; 2] = [write_atomic, save_file];
+        type Write = fn(&Path, &[u8]) -> IdeResult<f64>;
+        let writers: [Write; 2] = [write_atomic, save_file];
         for write in writers {
             for share in [0, FILE_SHARE_READ | FILE_SHARE_WRITE] {
                 let dir = tempfile::tempdir().unwrap();
