@@ -989,6 +989,12 @@ export interface NotificationService {
     userInitiated?: boolean;
     /** Skip the chime even when "Play sound" is on (e.g. native OS sound already played). */
     silent?: boolean;
+    /**
+     * Set to false to keep it inside the IDE: no OS notification (or the dock badge that comes
+     * with one) and no chime while OpenIDEA is in the background. For state the user only needs
+     * on return, such as dependencies to install after a branch switch.
+     */
+    system?: boolean;
   }): void;
   /** Hides the balloon of the notification with `key` (it stays in the log), e.g. once its cause is gone. */
   expire?(key: string): void;

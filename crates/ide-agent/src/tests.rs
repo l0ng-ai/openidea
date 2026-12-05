@@ -4455,6 +4455,56 @@ async fn rapid_idle_model_switches_share_discovery_and_never_apply_a_stale_compl
     restored.shutdown();
 }
 
+/// A model request reaches the catalogs from a blocking task, so it may arrive after a newer
+/// selection's; arriving late, it must not supersede (and abort) the newer discovery.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_model_request_never_supersedes_a_newer_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.model_options.lock() = HashMap::from([
+        ("big".into(), effort_options(&["low", "high"], "high")),
+        ("small".into(), effort_options(&["minimal", "medium"], "minimal")),
+        ("plain".into(), vec![]),
+    ]);
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude-acp".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.shutdown();
+    let restored = Arc::new(manager(tmp.path(), agent.clone()));
+    let (catalogs, shared) = (restored.shared.paths.catalogs.clone(), restored.shared.clone());
+    let spec = || shared.spec("claude-acp").unwrap();
+
+    let late = catalogs.ticket();
+    let (release, gate) = std::sync::mpsc::channel();
+    *agent.model_config_gate.lock() = Some(gate);
+    let newer = {
+        let (catalogs, shared) = (catalogs.clone(), shared.clone());
+        tokio::spawn(async move { catalogs.load_levels(&shared, "claude-acp", "plain").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while agent.model_config_gate.lock().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(catalogs.flight_model(&shared, "claude-acp"), Some(Some("plain".into())));
+
+    catalogs.request_as_of(&shared, spec(), "small", late);
+    assert_eq!(catalogs.flight_model(&shared, "claude-acp"), Some(Some("plain".into())), "not superseded");
+    release.send(()).unwrap();
+    assert_eq!(newer.await.unwrap().unwrap(), Vec::<AgentConfigOption>::new());
+    restored.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_service_tier_reaches_the_session_even_when_it_matches_the_reported_default() {
     for value in [None, Some("false"), Some("true")] {

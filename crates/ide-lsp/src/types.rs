@@ -542,6 +542,10 @@ pub enum ProblemSeverity {
 pub struct RefactoringProblem {
     pub severity: ProblemSeverity,
     pub message: String,
+    /// Where the problem was found, when the server can say.
+    #[serde(default)]
+    #[specta(optional)]
+    pub location: Option<Location>,
 }
 
 /// A checked refactoring: what the server found, and the edit unless a problem is fatal.
@@ -550,6 +554,55 @@ pub struct RefactoringProblem {
 pub struct HierarchyRefactored {
     pub problems: Vec<RefactoringProblem>,
     pub edit: Option<WorkspaceEdit>,
+}
+
+/// The kind of element Move (F6) would move, as java-analyzer reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveKind {
+    Type,
+    StaticMember,
+    InstanceMethod,
+}
+
+/// One destination Move can go to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveDestination {
+    /// `package`, `class`, `newFile`, `field` or `parameter`.
+    pub kind: String,
+    /// Server-owned identity, passed back unchanged.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub qualified_name: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub current: bool,
+    /// For field/parameter destinations: the type of the field or parameter.
+    #[serde(default)]
+    pub target_type: String,
+    #[serde(default)]
+    pub is_field: bool,
+}
+
+/// The element at a position and where Move can take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveInfo {
+    pub kind: MoveKind,
+    /// The element being moved, as the server renders it.
+    pub label: String,
+    pub destinations: Vec<MoveDestination>,
+}
+
+/// A Move destination choice, as the dialog sends it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveChoice {
+    pub kind: String,
+    pub id: String,
 }
 
 /// A parameter in Change Signature: its type, name, the value passed at existing calls when it is

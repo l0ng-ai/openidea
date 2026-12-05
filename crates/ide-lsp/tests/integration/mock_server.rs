@@ -7832,7 +7832,11 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         .await
         .unwrap();
     assert_eq!(created, vec![new_file.clone()]);
-    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "package probe_test\n\nimport \"testing\"\n");
+    // A created file takes the system line separator (CRLF on Windows).
+    assert_eq!(
+        std::fs::read_to_string(&new_file).unwrap().replace("\r\n", "\n"),
+        "package probe_test\n\nimport \"testing\"\n"
+    );
 }
 
 /// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,
@@ -10921,5 +10925,91 @@ async fn initialize_sends_active_locale_and_restarts_on_locale_change() {
     eventually(|| state.requested("initialize").len() == 3).await;
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     assert_eq!(state.requested("initialize")[2]["locale"], "zh-TW");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/moveInfo": true,
+        "java-analyzer/move": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, path) =
+        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int bark() { return 1; }\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(2, 9);
+
+    ja.respond(
+        "java-analyzer/moveInfo",
+        json!({
+            "kind": "instanceMethod",
+            "label": "app.Dog.bark()",
+            "destinations": [{
+                "kind": "parameter", "id": "parameter:target", "name": "target",
+                "qualifiedName": "app.Target", "targetType": "app.Target", "isField": false,
+            }],
+        }),
+    );
+    let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.label, "app.Dog.bark()");
+    assert_eq!(info.destinations[0].id, "parameter:target");
+    assert_eq!(
+        ja.requested("java-analyzer/moveInfo")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 2, "character": 9 } })
+    );
+    assert!(jdtls.requested("java/getMoveDestinations").is_empty());
+
+    ja.respond(
+        "java-analyzer/move",
+        json!({
+            "edit": { "changes": {
+                uri_of(&path): [{
+                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
+                    "newText": "",
+                }],
+            } },
+            "problems": [{ "severity": "warning", "message": "Review this call" }],
+        }),
+    );
+    let res = h
+        .mgr
+        .java_move_refactor(
+            doc,
+            caret,
+            MoveChoice { kind: "parameter".to_owned(), id: "parameter:target".to_owned() },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    assert!(res.edit.is_some());
+    assert!(res.confirmation.is_none());
+    assert_eq!(
+        ja.requested("java-analyzer/move")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 9 },
+            "destination": { "kind": "parameter", "id": "parameter:target" },
+        })
+    );
+    assert!(jdtls.requested("java/move").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_without_the_pair_on_java_analyzer_says_so() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Dog.java", "package app;\nclass Dog {\n    int bark() { return 1; }\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let err = h.mgr.java_move_info(doc, Pos::new(2, 9), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(err.message.starts_with("java-analyzer doesn't support Move"), "{}", err.message);
     h.mgr.shutdown_all().await;
 }
