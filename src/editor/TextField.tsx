@@ -5,15 +5,7 @@
  * `Esc` goes to Vim first and only moves the focus when Vim does not use it.
  * The commit message field is the first user (#7024).
  */
-import {
-  forwardRef,
-  useEffect,
-  useImperativeHandle,
-  useLayoutEffect,
-  useRef,
-  type CSSProperties,
-  type RefObject,
-} from "react";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { Annotation, Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
 import { defaultKeymap, history } from "@codemirror/commands";
@@ -133,8 +125,10 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               }
               return false;
             },
-            blur() {
-              onBlurRef.current?.();
+            blur(_event, current) {
+              // A view being destroyed (unmount, or React re-running the effect) blurs on removal:
+              // only the live field's blur counts.
+              if (view.current === current) onBlurRef.current?.();
               return false;
             },
           }),
@@ -171,8 +165,9 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   }, [value]);
 
   // `data-autofocus` moves at runtime (the Commit window takes the activation focus
-  // only when Commit… asked for the message), like the textarea attribute did.
-  useEffect(() => {
+  // only when Commit… asked for the message), like the textarea attribute did. Set before
+  // paint: the tool window looks for it in the next animation frame.
+  useLayoutEffect(() => {
     const el = view.current?.contentDOM;
     if (!el) return;
     if (invalid) el.setAttribute("aria-invalid", "true");

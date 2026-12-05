@@ -4,7 +4,7 @@
  */
 import type { Page } from "@playwright/test";
 import type { PartialCommitFile } from "../src/bindings";
-import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
+import { expect, fieldText, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
 
 const ROOT = "/dev/acme-api";
 
@@ -357,7 +357,7 @@ test("Commit reviews a paused cherry-pick without collecting unrelated changes o
   await expect(author).toHaveValue("Original Author <original@example.invalid>");
   await expect(review.getByRole("list", { name: "Staged Changes" }).getByRole("button")).toHaveText("build.gradle.kts");
   await review.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(draft).toHaveValue("Unrelated and shared draft");
+  await expect.poll(() => fieldText(draft)).toBe("Unrelated and shared draft");
   await local.click();
   await draft.fill("Commit panel draft for the pick");
   await panel.getByRole("button", { name: "Commit Options", exact: true }).click();
@@ -392,7 +392,7 @@ test("Commit reviews a paused cherry-pick without collecting unrelated changes o
       },
     ]);
   expect(await ipcCalls(page, "vcs_commit")).toEqual([]);
-  await expect(draft).toHaveValue("");
+  await expect.poll(() => fieldText(draft)).toBe("");
 });
 
 test("continuing a resolved operation applies commit modifications to the reviewed staging snapshot", async ({
@@ -965,7 +965,7 @@ test("opening a TODO review from the modal commit leaves the draft available", a
   const todo = page.getByRole("region", { name: "TODO", exact: true });
   await expect(todo.getByRole("tree").getByText("TODO from the commit dialog")).toBeVisible();
   await page.keyboard.press("Meta+k");
-  await expect(dialog.getByRole("textbox", { name: "Commit message" })).toHaveValue("Keep this draft");
+  await expect.poll(() => fieldText(dialog.getByRole("textbox", { name: "Commit message" }))).toBe("Keep this draft");
   expect(await ipcCalls(page, "vcs_commit")).toEqual([]);
 });
 
@@ -1132,7 +1132,7 @@ test("the Commit tool window restores the draft and author options for the inclu
   await page.keyboard.press("Escape");
   await base.click();
   await feature.click();
-  await expect(message).toHaveValue("Message from the changelist");
+  await expect.poll(() => fieldText(message)).toBe("Message from the changelist");
   await message.fill("Feature draft");
   await gear.click();
   await expect(author).toHaveValue("");
@@ -1141,13 +1141,13 @@ test("the Commit tool window restores the draft and author options for the inclu
   await date.fill(featureDate);
   await page.keyboard.press("Escape");
   await feature.click();
-  await expect(message).toHaveValue("Default draft");
+  await expect.poll(() => fieldText(message)).toBe("Default draft");
   await gear.click();
   await expect(author).toHaveValue("Default Author <default@example.test>");
   await expect(date).toHaveValue(baseDate);
   await page.keyboard.press("Escape");
   await feature.click();
-  await expect(message).toHaveValue("Feature draft");
+  await expect.poll(() => fieldText(message)).toBe("Feature draft");
   await panel.getByRole("button", { name: "Commit", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_commit"))
@@ -1155,7 +1155,7 @@ test("the Commit tool window restores the draft and author options for the inclu
   const [committed] = await ipcCalls(page, "vcs_commit");
   const expectedDate = await page.evaluate((local) => new Date(local).toISOString(), featureDate);
   expect(new Date((committed!.options as { authorDate: string }).authorDate).toISOString()).toBe(expectedDate);
-  await expect(message).toHaveValue("Default draft");
+  await expect.poll(() => fieldText(message)).toBe("Default draft");
 });
 
 test("commit message history shows compact message previews above the editor", async ({ workbench: page }) => {
@@ -1181,7 +1181,8 @@ test("commit message history shows compact message previews above the editor", a
   const menu = page.getByRole("menu", { name: "Recent commit messages" });
   const row = menu.getByRole("menuitem", { name: /Update inventory.*Review settlement totals/ });
   await expect(row).toBeVisible();
-  const messageBox = (await message.boundingBox())!;
+  // The field's box: the editor's host, around its content.
+  const messageBox = (await message.locator("xpath=ancestor::div[contains(@class, 'cm-editor')]/..").boundingBox())!;
   const menuBox = (await menu.locator("..").boundingBox())!;
   const rowBox = (await row.boundingBox())!;
   expect(messageBox.y - menuBox.y - menuBox.height).toBeCloseTo(3, 0);
@@ -1193,7 +1194,7 @@ test("commit message history shows compact message previews above the editor", a
 
   await row.press("Escape");
   await expect(menu).toBeHidden();
-  await expect(message).toHaveValue("Draft");
+  await expect.poll(() => fieldText(message)).toBe("Draft");
   await history.click();
   await row.press("Home");
   await expect(row).toBeFocused();
@@ -1201,7 +1202,7 @@ test("commit message history shows compact message previews above the editor", a
   const second = menu.getByRole("menuitem", { name: /Update inventory.*Reconcile export records/ });
   await expect(second).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(message).toHaveValue("Update inventory\n\nReconcile export records");
+  await expect.poll(() => fieldText(message)).toBe("Update inventory\n\nReconcile export records");
   await expect(message).toBeFocused();
 });
 
@@ -1364,7 +1365,7 @@ test("Amend sizes the chooser for long subjects while keeping the last commit ac
   await expect(list).toBeHidden();
   await page.setViewportSize({ width: 1040, height: 700 });
   await page.keyboard.press("Meta+k");
-  await expect(panel.getByRole("textbox", { name: "Commit message" })).toHaveValue(earlier);
+  await expect.poll(() => fieldText(panel.getByRole("textbox", { name: "Commit message" }))).toBe(earlier);
 });
 
 test("Amend can select an earlier commit before protected history", async ({ workbench: page }) => {
@@ -1381,14 +1382,14 @@ test("Amend can select an earlier commit before protected history", async ({ wor
   await expect(picker.getByText("Published commit", { exact: true })).toHaveCount(0);
   await expect(picker.getByText("Before published commit", { exact: true })).toHaveCount(0);
   await earlier.click();
-  await expect(message).toHaveValue("Earlier local commit");
+  await expect.poll(() => fieldText(message)).toBe("Earlier local commit");
   await expect(panel.getByRole("treeitem", { name: /Earlier local commit 1 file/ })).toBeVisible();
   await expect(panel.getByRole("treeitem", { name: "earlier.txt", exact: true })).toBeVisible();
   await choose.click();
   await picker.getByRole("option", { name: /^Amend Last Commit/ }).click();
-  await expect(message).toHaveValue("Last local commit");
+  await expect.poll(() => fieldText(message)).toBe("Last local commit");
   await panel.getByRole("checkbox", { name: "Amend", exact: true }).uncheck();
-  await expect(message).toHaveValue("Draft");
+  await expect.poll(() => fieldText(message)).toBe("Draft");
 
   await choose.click();
   await earlier.click();
@@ -1454,7 +1455,7 @@ test("Amend filters commit subjects while loading and supports keyboard selectio
   await search.press("Escape");
   await expect(picker).toBeHidden();
   await expect(choose).toBeFocused();
-  await expect(message).toHaveValue("Draft");
+  await expect.poll(() => fieldText(message)).toBe("Draft");
 
   await choose.press("ArrowDown");
   await expect(search).toHaveValue("");
@@ -1470,7 +1471,7 @@ test("Amend filters commit subjects while loading and supports keyboard selectio
   await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
   await expect(search).toBeFocused();
   await search.press("Enter");
-  await expect(message).toHaveValue("Improve local docs");
+  await expect.poll(() => fieldText(message)).toBe("Improve local docs");
 
   await choose.press("ArrowDown");
   await expect(docs).toHaveAttribute("aria-selected", "true");
@@ -1503,7 +1504,7 @@ for (const editDraft of [false, true]) {
     await panel.getByRole("button", { name: "Choose Commit to Amend", exact: true }).click();
     await page.getByRole("option", { name: "Earlier local commit", exact: true }).click();
     const message = panel.getByRole("textbox", { name: "Commit message" });
-    await expect(message).toHaveValue("Earlier local commit");
+    await expect.poll(() => fieldText(message)).toBe("Earlier local commit");
     await panel.getByRole("button", { name: "Amend Commit", exact: true }).click();
 
     const keep = page.getByRole("button", { name: "Create Amend Commit Anyway", exact: true });
@@ -1514,7 +1515,7 @@ for (const editDraft of [false, true]) {
     await expect.poll(() => ipcCalls(page, "vcs_keep_amend_commit")).toEqual([{ repo: ROOT, commit: "prepared" }]);
     await expect(page.getByText("Amend commit created", { exact: true })).toBeVisible();
     expect(await ipcCalls(page, "vcs_commit")).toHaveLength(1);
-    await expect(message).toHaveValue(editDraft ? "New draft after conflict" : "Earlier local commit");
+    await expect.poll(() => fieldText(message)).toBe(editDraft ? "New draft after conflict" : "Earlier local commit");
     await expect(panel.getByRole("checkbox", { name: "Amend", exact: true })).not.toBeChecked();
     if (editDraft)
       await expect
