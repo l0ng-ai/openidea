@@ -1,6 +1,6 @@
 /**
  * ⌥⌘F7 Show Usages: popup list at the caret with speed search (typing
- * filters), an optional code preview and "Open in Find Window", which moves
+ * filters), an optional code preview and "Open in Find Tool Window", which moves
  * the found usages to the Find Usages tool window.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
@@ -71,7 +71,6 @@ export function setUsagesPopupPreview(preview: boolean) {
 const SIZE_KEY = "openidea.usages.popupSize.v1";
 const MIN_WIDTH = 360;
 const MIN_HEIGHT = 160;
-const MAX_CODE_WIDTH = 880;
 
 /** The size the popup was last resized to, if any (IDEA remembers Show Usages' size). */
 function loadUsagesPopupSize(): { w: number; h: number } | null {
@@ -217,10 +216,10 @@ function UsagesPopupInner() {
       const font = getComputedStyle(codeSizer.current);
       context.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
       let codeWidth = 0;
-      // Keep long code readable without shrinking the window as results arrive.
+      // IDEA caps each measured column at 500px and never shrinks a window as results arrive.
       for (const usage of all) {
-        codeWidth = Math.min(MAX_CODE_WIDTH, Math.max(codeWidth, context.measureText(usage.text.trim()).width));
-        if (codeWidth === MAX_CODE_WIDTH) break;
+        codeWidth = Math.min(500, Math.max(codeWidth, context.measureText(usage.text.trim()).width));
+        if (codeWidth === 500) break;
       }
       const caption = header.current?.firstElementChild;
       const headerStyle = header.current && getComputedStyle(header.current);
@@ -253,7 +252,7 @@ function UsagesPopupInner() {
         Math.max(codeWidth, codeMinWidth),
       ];
       columnWidths.current = measured.map((value, index) =>
-        Math.max(columnWidths.current[index]!, Math.min(index === 2 ? MAX_CODE_WIDTH : 500, value)),
+        Math.max(columnWidths.current[index]!, Math.min(500, value)),
       );
       const remainingColumnsWidth =
         columnWidths.current[1]! + columnWidths.current[2]! + 2 * (parseFloat(rowStyle?.columnGap ?? "0") || 0);
