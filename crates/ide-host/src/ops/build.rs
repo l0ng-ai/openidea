@@ -668,6 +668,11 @@ pub async fn build_sync(
         {
             bridge.configure_maven(offline, bridge_profiles.clone());
         }
+        if tool == BuildTool::Maven && model.maven.is_some() {
+            // Sources a generator wrote since the language server last heard of them.
+            let (lsp, root) = (project.lsp.clone(), project.root.clone());
+            tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
+        }
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
         if snapshots.is_empty() {

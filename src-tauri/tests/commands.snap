@@ -319,6 +319,7 @@ doc_sync_from_disk                           always             project_host bin
 docker_compose_op                            trusted            project_host bindings async
 docker_container_op                          trusted            project_host bindings async
 docker_container_stats                       trusted            project_host bindings async
+docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
@@ -474,6 +475,7 @@ lsp_inline_completion                        trusted            project_host bin
 lsp_java_move                                trusted            project_host bindings async
 lsp_java_move_destinations                   trusted            project_host bindings async
 lsp_java_source_types                        trusted            project_host bindings async
+lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
 lsp_move_to_file_targets                     trusted            project_host bindings async
@@ -567,6 +569,7 @@ plugin_catalog                               always             desktop      bin
 plugin_choose_program                        outside_restricted project_host bindings async
 plugin_color_presentations                   trusted            project_host bindings async
 plugin_commit_checks                         trusted            project_host bindings async
+plugin_console_links                         trusted            project_host bindings sync
 plugin_console_rules                         trusted            project_host bindings sync
 plugin_content_tab_action                    trusted            project_host bindings sync
 plugin_context_keys                          trusted            project_host bindings sync
