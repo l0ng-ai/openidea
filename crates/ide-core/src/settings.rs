@@ -865,19 +865,25 @@ pub enum ToolchainKind {
     /// mingw32-make and gdb from there.
     #[serde(rename = "mingw")]
     MinGw,
+    /// A Visual Studio installation: configure, build and run get the environment its
+    /// `vcvarsall.bat` sets up (Windows only).
+    #[serde(rename = "visualStudio")]
+    VisualStudio,
 }
 
 /// Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
-/// detected: from the MinGW directory, else from `PATH`.
+/// detected from the toolchain installation when it has them, else from `PATH`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Toolchain {
     pub name: String,
     pub kind: ToolchainKind,
-    /// The MinGW directory (the one holding `bin`).
+    /// The MinGW directory (the one holding `bin`), or the Visual Studio installation directory.
     pub path: String,
+    /// `vcvarsall.bat`'s architecture argument (`x64`, `x86`, `x64_arm64` …); empty is the host's.
+    pub arch: String,
     pub cmake: String,
-    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja.
+    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make, nmake or ninja.
     pub build_tool: String,
     pub c_compiler: String,
     pub cxx_compiler: String,
@@ -1915,8 +1921,9 @@ pub struct PythonSettings {
     /// Default test runner (Settings › Python › Testing): `auto` (pytest when the project uses
     /// it, else unittest), `pytest` or `unittest`.
     pub test_runner: String,
-    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
-    /// is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (yappi when the
+    /// interpreter can import it, else py-spy where it is installed and samples without root, else
+    /// cProfile), `cprofile`, `py-spy` or `yappi`.
     pub profiler: String,
     /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
     /// unless the run sets it); off: matplotlib's own window.

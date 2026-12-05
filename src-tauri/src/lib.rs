@@ -330,6 +330,9 @@ pub fn run() {
                 project.agents.unsubscribe(window.label());
             }
             window_zoom::forget(window.label());
+            if let Some(menu_state) = window.try_state::<menu::MenuState>() {
+                menu_state.disabled_by_window.lock().remove(window.label());
+            }
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
@@ -447,11 +450,21 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);
     // A keymap accelerator only draws the shortcut: its key reached the menu because the keymap declined it.
+    // Not for an item that never runs in the focused window's page (an application action chosen in a
+    // diff window), whose page has no action to decline it with.
     #[cfg(target_os = "macos")]
-    if !menu::fires_natively(&menu::spec(menu::Os::Mac), id)
-        && (macos::handling_key_press() || macos::native_modal_open())
     {
-        return;
+        let spec = menu::spec(menu::Os::Mac);
+        let key_runs = || {
+            menu::route(&spec, id)
+                .zip(windows::target_window(app))
+                .is_some_and(|(route, w)| windows::key_equivalent_runs(w.label(), &route.action))
+        };
+        if !menu::fires_natively(&spec, id)
+            && ((macos::handling_key_press() && !key_runs()) || macos::native_modal_open())
+        {
+            return;
+        }
     }
     dispatch_menu_action(app, id);
 }
@@ -479,6 +492,10 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
                 }
                 windows::MenuDestination::Close => {
                     let _ = w.close();
+                    return;
+                }
+                windows::MenuDestination::CycleWindows { forward } => {
+                    windows::cycle(app, w.label(), forward);
                     return;
                 }
             };

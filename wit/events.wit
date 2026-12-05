@@ -43,7 +43,8 @@ interface events {
     /// `watched-files-changed` (see `watch-paths`) through `other`.
     /// API 1.21 also delivers `run-started` (JSON {id, config, debug}) through `other`
     /// whenever one of this plugin's configurations starts (whether launched by the plugin
-    /// or by the user), and delivers `run-exited` for user-launched plugin configurations too.
+    /// or by the user), `run-exited` for user-launched plugin configurations, and `run-output`
+    /// (JSON {runId, configId, stream, text}) when subscribing with `run.output` in a trusted project.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes

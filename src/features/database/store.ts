@@ -2006,7 +2006,7 @@ export async function renameDatabase(id: string, database: string, sql: string):
 }
 
 /** Opens the query console of `id` with `text` appended and selected (SQL Scripts › …). */
-export async function openConsoleWith(id: string, text: string): Promise<void> {
+export async function openConsoleWith(id: string, text: string, schema?: string): Promise<void> {
   let path: string;
   try {
     path = await call(commands.dbConsolePath(id));
@@ -2014,7 +2014,7 @@ export async function openConsoleWith(id: string, text: string): Promise<void> {
     notifications().notify({ level: "error", title: "Cannot open the query console", body: message(e) });
     return;
   }
-  await openConsole(id);
+  await openConsole(id, schema);
   // The editor mounts after `openFile` resolves.
   for (let i = 0; i < 40; i++) {
     const view = editorsFor(path)[0]?.view;

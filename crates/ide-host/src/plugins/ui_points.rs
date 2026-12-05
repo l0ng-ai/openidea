@@ -131,9 +131,13 @@ const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
 const OPEN_IN_MENU: &str = "openIn";
 /// Context menu of tables/views in the Database tool window (API 1.20).
 const DATABASE_TABLE_MENU: &str = "database.table.context";
+/// Context menus of data sources, schemas/databases, and columns in the Database tool window (API 1.21).
+const DATABASE_SOURCE_MENU: &str = "database.source.context";
+const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
+const DATABASE_COLUMN_MENU: &str = "database.column.context";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
-const MENU_IDS: [&str; 15] = [
+const MENU_IDS: [&str; 18] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -148,6 +152,9 @@ const MENU_IDS: [&str; 15] = [
     SERVICES_MENUS[1],
     OPEN_IN_MENU,
     DATABASE_TABLE_MENU,
+    DATABASE_SOURCE_MENU,
+    DATABASE_SCHEMA_MENU,
+    DATABASE_COLUMN_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
 ];
 const MAX_TITLE: usize = 256;
@@ -218,6 +225,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == DATABASE_TABLE_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
+    }
+    if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
+        pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
     }
     if d.menu == OPEN_IN_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
@@ -1941,6 +1951,21 @@ mod tests {
             assert_eq!(super::menu(&pkg, decl).is_ok(), valid);
             let undeclared = toml::from_str("menu='database.table.context'\ncommand='unknown'").unwrap();
             assert!(super::menu(&pkg, undeclared).is_err());
+        }
+    }
+
+    #[test]
+    fn database_granular_menus_require_api21() {
+        use ide_extension::{Manifest, Package};
+        for location in ["database.source.context", "database.schema.context", "database.column.context"] {
+            for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+                let source = format!(
+                    "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='inspect'\ntitle='Inspect'"
+                );
+                let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+                let decl = toml::from_str(&format!("menu='{location}'\ncommand='inspect'")).unwrap();
+                assert_eq!(super::menu(&pkg, decl).is_ok(), valid, "{api}:{location}");
+            }
         }
     }
     use super::*;

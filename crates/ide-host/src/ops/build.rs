@@ -182,13 +182,51 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
     }
 }
 
+/// Applies a CMake configuration's Visual Studio toolchain, when the toolchain it names
+/// (empty = the default) is one. vcvarsall runs here, at launch time, not during detection.
+pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
+    let Some(name) = config.extras.params.get("cmakeToolchain") else { return Ok(()) };
+    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name) else { return Ok(()) };
+    if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        ide_sdk::msvc::apply_toolchain(&mut config.env, toolchain)?;
+    }
+    Ok(())
+}
+
+/// Build Project of a CMake project builds with its active profile, so with that profile's
+/// Visual Studio environment when its toolchain is one.
+fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<()> {
+    if plan.system != compile::BuildSystem::CMake {
+        return Ok(());
+    }
+    let Some(profile) =
+        ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next())
+    else {
+        return Ok(());
+    };
+    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, &profile.toolchain) else {
+        return Ok(());
+    };
+    if toolchain.kind != ide_core::settings::ToolchainKind::VisualStudio {
+        return Ok(());
+    }
+    for step in &mut plan.steps {
+        ide_sdk::msvc::apply_toolchain(&mut step.env, toolchain)?;
+    }
+    Ok(())
+}
+
 /// Build and Run use the same selected toolchain and module-local runtime discovery.
-fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) -> compile::BuildPlan {
+fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<compile::BuildPlan> {
+    if plan.system == compile::BuildSystem::CMake {
+        apply_cmake_profile_toolchain(&mut plan, root, settings)?;
+        return Ok(plan);
+    }
     let kind = match plan.system {
         compile::BuildSystem::Cargo => "cargo",
         compile::BuildSystem::Go => "go",
         compile::BuildSystem::TypeScript => "npm",
-        _ => return plan,
+        _ => return Ok(plan),
     };
     for step in &mut plan.steps {
         let mut config = ide_run::RunConfig {
@@ -215,7 +253,7 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
         step.args = config.args;
         step.env = config.env;
     }
-    plan
+    Ok(plan)
 }
 
 /// `model` building with the Maven profiles of the last sync (`-P`), as Maven runs from
@@ -403,15 +441,32 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
             _ => tools.debugger.clone(),
         }
     };
-    let search = match &tools.path {
-        Some(bin) => std::env::join_paths(
-            std::iter::once(bin.clone()).chain(std::env::split_paths(&ide_core::tool_path::search_path())),
-        )
-        .unwrap_or_else(|_| ide_core::tool_path::search_path()),
-        None => ide_core::tool_path::search_path(),
+    let system_path = ide_core::tool_path::search_path();
+    let visual_studio_path = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        let tc = toolchain.clone();
+        blocking(move || {
+            let mut env = std::collections::BTreeMap::new();
+            Ok(ide_sdk::msvc::apply_toolchain(&mut env, &tc)
+                .ok()
+                .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v)))
+        })
+        .await?
+    } else {
+        None
+    };
+    let search = match (&tools.path, visual_studio_path) {
+        (Some(bin), _) => std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path)))
+            .unwrap_or_else(|_| system_path.clone()),
+        (None, Some(path)) => std::ffi::OsString::from(path),
+        (None, None) => system_path.clone(),
+    };
+    let fallbacks = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        ide_run::cmake_toolchain::VISUAL_STUDIO_FALLBACKS
+    } else {
+        ide_run::cmake_toolchain::FALLBACKS
     };
     let mut out = ToolchainCheck::new();
-    for (key, names) in ide_run::cmake_toolchain::FALLBACKS {
+    for (key, names) in fallbacks {
         let path = chosen(key)
             .map(|p| {
                 // A bare name ("clang++") is looked up like CMake would.
@@ -427,11 +482,11 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
     Ok(out)
 }
 
-/// Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows).
+/// Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows).
 #[command(trust = always)]
 pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>> {
     blocking(|| {
-        Ok(ide_run::cmake_toolchain::detect_mingw()
+        let mut found: Vec<_> = ide_run::cmake_toolchain::detect_mingw()
             .into_iter()
             .map(|dir| {
                 let name = match dir.parent().and_then(|p| p.file_name()) {
@@ -448,7 +503,9 @@ pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>
                     ..Default::default()
                 }
             })
-            .collect())
+            .collect();
+        found.extend(ide_sdk::msvc::detect_toolchains());
+        Ok(found)
     })
     .await
 }
@@ -667,6 +724,11 @@ pub async fn build_sync(
             && let Some(bridge) = &project.kotlin_bridge
         {
             bridge.configure_maven(offline, bridge_profiles.clone());
+        }
+        if tool == BuildTool::Maven && model.maven.is_some() {
+            // Sources a generator wrote since the language server last heard of them.
+            let (lsp, root) = (project.lsp.clone(), project.root.clone());
+            tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
         }
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
@@ -1159,12 +1221,19 @@ pub(crate) fn structure_inputs(
     (ps, roots, jdk)
 }
 
-fn cmake_plan(root: &Path, kind: BuildKind, configs: &[ide_run::RunConfig], id: &str) -> IdeResult<compile::BuildPlan> {
+fn cmake_plan(
+    root: &Path,
+    kind: BuildKind,
+    configs: &[ide_run::RunConfig],
+    id: &str,
+    settings: &Settings,
+) -> IdeResult<compile::BuildPlan> {
     let commands = ide_run::cmake_build_configs(configs, id)?;
     let title = commands.last().map(|c| c.name.clone()).unwrap_or_default();
     let mut steps = Vec::new();
     for mut config in commands {
         let cwd = ide_core::project_roots::resolve(root, config.cwd.as_deref().unwrap_or(Path::new("")));
+        apply_cmake_toolchain(&mut config, settings)?;
         ide_run::prepare_cmake(&config, &cwd)?;
         if kind == BuildKind::Rebuild && config.args.first().is_some_and(|a| a == "--build") {
             config.args.insert(2, "--clean-first".into());
@@ -1247,7 +1316,7 @@ pub async fn build_run(
                     )?,
                     &root,
                     &settings,
-                );
+                )?;
                 let _ = on_event.send(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
                 let _ = on_event.send(BuildEvent::Output {
                     text: "Up to date: no changes, build skipped.\n".into(),
@@ -1275,7 +1344,7 @@ pub async fn build_run(
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
             let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id)?
+            cmake_plan(&root, kind, &configs, &id, &settings)?
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
@@ -1295,7 +1364,7 @@ pub async fn build_run(
                     )?,
                     member,
                     &settings,
-                );
+                )?;
                 match &mut combined {
                     Some(combined) => combined.steps.extend(plan.steps),
                     None => combined = Some(plan),
@@ -1316,7 +1385,7 @@ pub async fn build_run(
                 Some(&cache),
                 &token,
             ) {
-                Ok(plan) => prepare_plan(plan, &root, &settings),
+                Ok(plan) => prepare_plan(plan, &root, &settings)?,
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
@@ -1683,7 +1752,7 @@ mod build_tool_settings_tests {
         });
         let configs = [configure, build];
         for kind in [BuildKind::Build, BuildKind::Rebuild] {
-            let plan = cmake_plan(root.path(), kind, &configs, "target").unwrap();
+            let plan = cmake_plan(root.path(), kind, &configs, "target", &Settings::default()).unwrap();
             assert_eq!(plan.system, compile::BuildSystem::CMake);
             assert_eq!(plan.steps.len(), 2);
             assert_eq!(plan.steps[0].args, configs[0].args);
@@ -1740,7 +1809,8 @@ mod build_tool_settings_tests {
                 .unwrap(),
                 root,
                 &settings,
-            );
+            )
+            .unwrap();
             assert_eq!(plan.steps[0].program, program);
             assert_eq!(plan.steps[0].cwd, dir);
             if marker == "go.mod" {
