@@ -64,6 +64,7 @@ pub(super) fn build_javac_step(
     cwd: &Path,
     out_dir: &Path,
     classpath: &str,
+    encoding: &str,
     sources: &[PathBuf],
     release: Vec<String>,
     file: &Path,
@@ -73,7 +74,7 @@ pub(super) fn build_javac_step(
         .map_err(|e| IdeError::internal(format!("cannot create {} ({e})", out_dir.display())))?;
     // Raw `javac` prints `path:line: error: …`, the same form Gradle forwards.
     let mut step = BuildStep::new(javac, &[], cwd, Format::Gradle);
-    step.args.extend(["-encoding".into(), "UTF-8".into(), "-g".into()]);
+    step.args.extend(["-encoding".into(), encoding.to_owned(), "-g".into()]);
     step.args.extend(["-d".into(), out_dir.to_string_lossy().into_owned()]);
     if !classpath.is_empty() {
         step.args.extend(["-cp".into(), classpath.to_owned()]);
@@ -118,6 +119,8 @@ pub struct SingleFileTarget {
     pub pl: String,
     /// `maven.compiler.release` (or equivalent) of the module's project.
     pub java_version: Option<u32>,
+    /// `project.build.sourceEncoding` of the module's project, as the POM spells it.
+    pub source_encoding: Option<String>,
 }
 
 /// Locates the linked Maven module owning a `.java` source file.
@@ -147,7 +150,15 @@ pub fn single_file_target(root: &Path, model: &BuildModel, file: &Path) -> IdeRe
     // Test sources see the test classpath and compile into test classes.
     let test = is_test_source(&rel);
     let out_dir = module.join("target").join(if test { "test-classes" } else { "classes" });
-    Ok(SingleFileTarget { module, test, out_dir, top: top.clone(), pl, java_version: project.java_version })
+    Ok(SingleFileTarget {
+        module,
+        test,
+        out_dir,
+        top: top.clone(),
+        pl,
+        java_version: project.java_version,
+        source_encoding: project.source_encoding.clone(),
+    })
 }
 
 /// The Maven reactor target for a launch module whose source file is not known yet.
@@ -165,7 +176,15 @@ fn module_target(root: &Path, model: &BuildModel, module: &Path, test: bool) -> 
         .ok_or_else(|| IdeError::not_found("no linked Maven reactor found for module"))?;
     let pl = maven::module_selector(root, top, project).unwrap_or_default();
     let out_dir = module.join("target").join(if test { "test-classes" } else { "classes" });
-    Ok(SingleFileTarget { module, test, out_dir, top: top.clone(), pl, java_version: project.java_version })
+    Ok(SingleFileTarget {
+        module,
+        test,
+        out_dir,
+        top: top.clone(),
+        pl,
+        java_version: project.java_version,
+        source_encoding: project.source_encoding.clone(),
+    })
 }
 
 /// `javac` for the module: its `JAVA_HOME`, else `PATH`.
@@ -471,7 +490,17 @@ fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) 
 pub fn javac_step(target: &SingleFileTarget, file: &Path, classpath: &str, javac: &str) -> IdeResult<BuildStep> {
     let sources = source_roots(target);
     let release = release_args(target.java_version, java_home_major(&target.top.env));
-    build_javac_step(javac, &target.module, &target.out_dir, classpath, &sources, release, file, target.top.env.clone())
+    build_javac_step(
+        javac,
+        &target.module,
+        &target.out_dir,
+        classpath,
+        target.source_encoding.as_deref().unwrap_or("UTF-8"),
+        &sources,
+        release,
+        file,
+        target.top.env.clone(),
+    )
 }
 
 /// The module's Java source folders that exist, generated ones included; test sources see
@@ -647,8 +676,17 @@ pub fn gradle_compile_file_plan(
     }
     let javac = find_javac(&gradle.env);
     let release = release_args(cp.release.or(gradle.java_version), java_home_major(&gradle.env));
-    let step =
-        build_javac_step(&javac, &module_dir, &out_dir, &classpath, &sources, release, file, gradle.env.clone())?;
+    let step = build_javac_step(
+        &javac,
+        &module_dir,
+        &out_dir,
+        &classpath,
+        "UTF-8",
+        &sources,
+        release,
+        file,
+        gradle.env.clone(),
+    )?;
     Ok(BuildPlan { system: BuildSystem::Gradle, title: format!("Compile {name}"), steps: vec![step] })
 }
 
@@ -707,6 +745,28 @@ mod tests {
         let test = single_file_target(root, &model, &root.join("app/src/test/java/demo/MainTest.java")).unwrap();
         assert!(test.test);
         assert_eq!(test.out_dir, root.join("app/target/test-classes"));
+    }
+
+    #[test]
+    fn javac_reads_sources_in_the_encoding_of_the_module_pom() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        fixture(root);
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId>
+            <properties><project.build.sourceEncoding>ISO-8859-15</project.build.sourceEncoding></properties></project>"#,
+        );
+        let model = crate::load(root, &root.join("cache"), None);
+        let file = root.join("app/src/main/java/demo/Main.java");
+        let target = single_file_target(root, &model, &file).unwrap();
+        let step = javac_step(&target, &file, "", "javac").unwrap();
+        let at = step.args.iter().position(|a| a == "-encoding").expect("an -encoding");
+        assert_eq!(step.args[at + 1], "ISO-8859-15");
+        assert_eq!(target.source_encoding.as_deref(), Some("ISO-8859-15"));
     }
 
     #[test]

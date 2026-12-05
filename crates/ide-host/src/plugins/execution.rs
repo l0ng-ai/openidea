@@ -247,12 +247,23 @@ impl PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Option<String>, HostError> {
+        self.window_request_until(client, request, cancel, timeout, || false)
+    }
+
+    pub(super) fn window_request_until(
+        &self,
+        client: &str,
+        request: WindowRequest,
+        cancel: &CancellationToken,
+        timeout: Duration,
+        project_closed: impl Fn() -> bool,
+    ) -> Result<Option<String>, HostError> {
         let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         {
             let closed = self.shared.closed_clients.lock();
             let blocked = self.shared.prompts_blocked.lock();
-            if closed.contains(client) || blocked.contains(self.pkg.id()) {
+            if closed.contains(client) || blocked.contains(self.pkg.id()) || project_closed() {
                 return Err(HostError::Cancelled);
             }
             self.shared.prompts.lock().insert(
@@ -266,7 +277,12 @@ impl PluginApi {
         );
         let deadline = Instant::now() + timeout;
         loop {
-            match rx.recv_timeout(Duration::from_millis(20)) {
+            let answer = rx.recv_timeout(Duration::from_millis(20));
+            if project_closed() {
+                self.shared.prompts.lock().remove(&id);
+                return Err(HostError::Cancelled);
+            }
+            match answer {
                 Ok(CommandAnswer::Value(value)) => return Ok(value),
                 Ok(CommandAnswer::NotFound) => return Err(HostError::NotFound("window service unavailable".into())),
                 Ok(CommandAnswer::Failed(error)) => return Err(HostError::Failed(error)),

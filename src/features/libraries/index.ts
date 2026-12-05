@@ -8,7 +8,7 @@
  * package tarballs) are browsed through the backend's `<archive>!/<entry>` paths.
  */
 import { Channel } from "@tauri-apps/api/core";
-import { commands, type LibraryGroup, type RequestId } from "@/bindings";
+import { commands, type LibraryGroup, type LibrarySourceOrigin, type RequestId } from "@/bindings";
 import { mergeLibraryGroups } from "@/platform/libraries";
 import { isGradleBuildInput } from "@/platform/buildFiles";
 import { registerActions } from "@/platform/actions";
@@ -22,6 +22,12 @@ import {
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
+import {
+  isMaterializedJavaCandidate,
+  requestLibrarySourceOrigin,
+  sourceOriginArchiveName,
+  sourceOriginArchiveRoot,
+} from "@/platform/libraryOrigin";
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
@@ -50,6 +56,18 @@ export function openedLibraryGroup(uri: string, groups: readonly LibraryGroup[])
   const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
   const name = archive.slice(separator + 1, -1) || archive;
   return { name: archiveGroupName(uri, name), kind: "classpath", roots: [{ name, path: archive }] };
+}
+
+/** Same as `openedLibraryGroup`, for a materialized java-analyzer cache file's `sourceOrigin`. */
+export function openedOriginLibraryGroup(
+  origin: Pick<LibrarySourceOrigin, "archive" | "entry" | "binaryArchive">,
+  groups: readonly LibraryGroup[],
+): LibraryGroup | null {
+  const archive = sourceOriginArchiveRoot(origin);
+  if (!archive || groups.some((group) => group.roots.some((root) => root.path === archive))) return null;
+  const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
+  const rootName = archive.slice(separator + 1, -1) || archive;
+  return { name: sourceOriginArchiveName(origin), kind: "classpath", roots: [{ name: rootName, path: archive }] };
 }
 
 const GROUP_ICONS: Record<string, string> = {
@@ -291,10 +309,12 @@ export function activate(): () => void {
     const project = useProject.getState().project;
     if (!project || project.trusted === false || !isTauri()) return clear();
     // Another project's libraries must not show (or fill in) while this one's are discovered.
+    const previous = shownFor;
     if (shownFor !== project.root) {
       clear();
       shownFor = project.root;
     }
+    if (!previous) showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
     let collected: LibraryGroup[] = [];
     const show = (groups: LibraryGroup[]) => {
       if (id !== seq) return;
@@ -312,6 +332,7 @@ export function activate(): () => void {
         if (id !== seq) return;
         collected = settled = groups;
         show(groups);
+        showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
       })
       .catch((e: unknown) => {
         if (!isCancelled(e)) console.warn("external libraries: cannot list SDK roots", e);
@@ -320,14 +341,26 @@ export function activate(): () => void {
         if (request === current) request = undefined;
       });
   };
-  refresh();
-  const showOpenedLibrary = (path: string | null) => {
+  const showOpenedLibrary = (path: string | null, force = false) => {
     if (!path || !shownFor) return;
     const group = openedLibraryGroup(path, shownGroups);
-    if (!group) return;
-    openedGroups.push(group);
-    render(backendGroups);
+    if (group) {
+      openedGroups.push(group);
+      render(backendGroups);
+      return;
+    }
+    if (!isMaterializedJavaCandidate(path)) return;
+    const forProject = shownFor;
+    const forSeq = seq;
+    void requestLibrarySourceOrigin(path, force).then((origin) => {
+      if (!origin || shownFor !== forProject || seq !== forSeq) return;
+      const originGroup = openedOriginLibraryGroup(origin, shownGroups);
+      if (!originGroup) return;
+      openedGroups.push(originGroup);
+      render(backendGroups);
+    });
   };
+  refresh();
   const disposeGoMod = registerEditorContribution({
     id: "libraries.goModNavigation",
     extensions: goModNavigationExtension((path, version) => goModuleRoot(shownGroups, path, version), isLibraryPath),
@@ -355,6 +388,12 @@ export function activate(): () => void {
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
+  // A restored materialized library tab may open before java-analyzer becomes ready.
+  const unsubLsp = onIdeEvent("languageServer", (e) => {
+    if (e.status !== "ready") return;
+    const active = useEditorRegistry.getState().active?.ctx.path ?? null;
+    if (active && isMaterializedJavaCandidate(active)) showOpenedLibrary(active, true);
+  });
   return () => {
     seq++;
     if (request !== undefined) void commands.cancelRequest(request).catch(() => {});
@@ -363,6 +402,7 @@ export function activate(): () => void {
     unsubEditor();
     unsubFs();
     unsubRoots();
+    unsubLsp();
     disposeActions();
     disposeGoMod();
     clear();

@@ -331,16 +331,22 @@ describe("library files in java-analyzer's cache", () => {
     "/m2/bar-1.0.jar!",
     "/libs/classes",
   ];
-  type Origin = { archive: string; entry: string; binaryArchive: string | null };
+  type Origin = { archive: string; entry: string; binaryArchive: string | null; decompiled: boolean };
   const ORIGINS: Record<string, Origin> = {
     [LIST]: {
       archive: "/jdk21/lib/src.zip",
       entry: "java.base/java/util/List.java",
       binaryArchive: "/jdk21/lib/modules",
+      decompiled: false,
     },
-    [FOO]: { archive: "/m2/foo-2.0-sources.jar", entry: "org/demo/Foo.java", binaryArchive: "/m2/foo-2.0.jar" },
-    [BAR]: { archive: "/m2/bar-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null },
-    [BAZ]: { archive: "/libs/classes", entry: "org/demo/Baz.class", binaryArchive: null },
+    [FOO]: {
+      archive: "/m2/foo-2.0-sources.jar",
+      entry: "org/demo/Foo.java",
+      binaryArchive: "/m2/foo-2.0.jar",
+      decompiled: false,
+    },
+    [BAR]: { archive: "/m2/bar-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null, decompiled: true },
+    [BAZ]: { archive: "/libs/classes", entry: "org/demo/Baz.class", binaryArchive: null, decompiled: true },
   };
   let unregister = () => {};
   beforeEach(() => {

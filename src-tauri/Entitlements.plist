@@ -12,5 +12,11 @@
        framework is Apple-signed, so library validation stays enabled. -->
   <key>com.apple.security.cs.allow-dyld-environment-variables</key>
   <true/>
+  <!-- The hardened runtime blocks capture devices without these, even with the usage
+       strings in Info.plist; programs run from the IDE are attributed to the app. -->
+  <key>com.apple.security.device.camera</key>
+  <true/>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>
