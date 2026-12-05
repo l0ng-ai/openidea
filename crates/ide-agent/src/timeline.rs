@@ -366,7 +366,8 @@ fn subagent_status(state: &Value) -> Option<(AgentSubagentStatus, Option<String>
     })
 }
 
-/// Folds a tool update's content into its output, diffs and images.
+/// Replaces a tool's output, diffs and images with `content`: an update's `content` replaces the
+/// whole array, so what it leaves out is gone.
 fn merge_content(
     content: &[Value],
     output: &mut Option<String>,
@@ -398,20 +399,14 @@ fn merge_content(
             _ => {}
         }
     }
-    if !text.is_empty() {
-        // The command a call announced (`$ cmd`) stays above the result that replaces it.
-        let command = output.as_deref().and_then(|o| o.lines().next()).filter(|l| l.starts_with("$ "));
-        if let Some(command) = command.filter(|c| !text.starts_with(c)) {
-            text = format!("{command}\n{text}");
-        }
-        *output = Some(tail(text));
+    // The command a call announced (`$ cmd`) stays above the result that replaces it.
+    let command = output.as_deref().and_then(|o| o.lines().next()).filter(|l| l.starts_with("$ "));
+    if let Some(command) = command.filter(|c| !text.starts_with(c)) {
+        text = if text.is_empty() { command.to_owned() } else { format!("{command}\n{text}") };
     }
-    if !new_diffs.is_empty() {
-        *diffs = new_diffs;
-    }
-    if !new_images.is_empty() {
-        *images = new_images;
-    }
+    *output = (!text.is_empty()).then(|| tail(text));
+    *diffs = new_diffs;
+    *images = new_images;
 }
 
 /// The text of a list of content blocks, one per line.
@@ -619,6 +614,42 @@ mod tests {
         assert_eq!(locations, &vec![IpcPath("/p/a.rs".into())]);
         // Unknown calls are ignored.
         assert!(t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "zz"})).changed.is_empty());
+    }
+
+    #[test]
+    fn an_update_with_content_replaces_all_of_the_calls_content() {
+        let text = |t: &str| json!({"type": "content", "content": {"type": "text", "text": t}});
+        let update = |id: &str, content: Value| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "content": content});
+        let mut t = Timeline::default();
+        // An edit announced with its diff that fails: the error replaces the diff.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "Edit a.txt", "kind": "edit",
+            "status": "pending",
+            "content": [{"type": "diff", "path": "/p/a.txt", "oldText": "one\n", "newText": "two\nthree\n"}]}));
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "failed",
+            "content": [text("old_string not found in a.txt")]}));
+        let AgentEntry::Tool { diffs, output, .. } = &t.entries[0] else { panic!() };
+        assert!(diffs.is_empty(), "{diffs:?}");
+        assert_eq!(output.as_deref(), Some("old_string not found in a.txt"));
+        // Text replaces images, and no content clears the output.
+        let image =
+            json!({"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}});
+        t.apply(&update("e1", json!([image])));
+        t.apply(&update("e1", json!([text("done")])));
+        let AgentEntry::Tool { images, output, .. } = &t.entries[0] else { panic!() };
+        assert!(images.is_empty());
+        assert_eq!(output.as_deref(), Some("done"));
+        t.apply(&update("e1", json!([])));
+        let AgentEntry::Tool { output, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(*output, None);
+        // The command a call announced (`$ cmd`) stays above what replaces its output.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Run make", "kind": "execute",
+            "content": [text("$ make")]}));
+        t.apply(&update("r1", json!([text("building")])));
+        let AgentEntry::Tool { output, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(output.as_deref(), Some("$ make\nbuilding"));
+        t.apply(&update("r1", json!([])));
+        let AgentEntry::Tool { output, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(output.as_deref(), Some("$ make"));
     }
 
     #[test]

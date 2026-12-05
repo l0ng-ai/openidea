@@ -5032,13 +5032,21 @@ impl Task {
                 self.persist_for_epoch(epoch);
                 return;
             }
-            if let Ok(stop) = &result
-                && stop == "refusal"
-            {
+            let stopped_early = match &result {
+                Ok(stop) if stop == "refusal" => Some("The agent declined to continue."),
+                Ok(stop) if stop == "max_tokens" => {
+                    Some("The reply was cut off: the agent reached its output token limit.")
+                }
+                Ok(stop) if stop == "max_turn_requests" => {
+                    Some("The turn stopped: the agent reached its limit of model requests per turn.")
+                }
+                _ => None,
+            };
+            if let Some(message) = stopped_early {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
-                self.push_entry(AgentEntry::Error { message: "The agent declined to continue.".into() });
+                self.push_entry(AgentEntry::Error { message: message.into() });
             }
             match (next, result) {
                 (Some(queued), _) => {

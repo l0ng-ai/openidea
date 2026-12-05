@@ -494,6 +494,10 @@ impl Handler for FakeAgent {
                     self.asks_then_withdraws(&session);
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
+                if let Some(reason) = text.strip_prefix("stop with ") {
+                    self.say(&session, "Here is the fix:\n```rust\nfn parse(input: &str) -> Result<");
+                    return Ok(json!({"stopReason": reason}));
+                }
                 if text == "late option" {
                     // An option the session offers only once it runs.
                     self.update(
@@ -3199,6 +3203,31 @@ async fn an_agent_can_withdraw_its_requests() {
     shut_down(&mgr, &agent).await;
     assert_eq!(cards, [Some("Cancelled".to_owned()), Some("Cancelled".to_owned())]);
     assert_eq!(answers, [("first".to_owned(), cancelled())]);
+}
+
+/// A turn that ends at one of the agent's limits says so, as a refusal does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_stopped_by_a_limit_says_so() {
+    for (reason, message) in [
+        ("max_tokens", "The reply was cut off: the agent reached its output token limit."),
+        ("max_turn_requests", "The turn stopped: the agent reached its limit of model requests per turn."),
+        ("refusal", "The agent declined to continue."),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text(&format!("stop with {reason}")),
+                provider: "claude".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let entries = mgr.entries(&task.id, None).unwrap();
+        assert_eq!(entries.last(), Some(&AgentEntry::Error { message: message.into() }), "{reason}: {entries:?}");
+        mgr.shutdown();
+    }
 }
 
 #[test]
