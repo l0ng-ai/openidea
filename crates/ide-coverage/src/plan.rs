@@ -632,33 +632,53 @@ mod tests {
                 "org.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
             ),
         ] {
+            if name == "isolated" && (parts[0], parts[1]) < (8, 8) {
+                // Before Gradle 8.8 the script keeps reading every project, as the plain build checked.
+                continue;
+            }
             let root = base.join(name);
             for (rel, text) in [
                 ("gradle.properties", format!("org.gradle.daemon=false\n{props}")),
                 ("settings.gradle", "include 'lib'\n".to_owned()),
                 ("build.gradle", String::new()),
-                // The configuration cache stores the resolved JaCoCo agent.
-                ("lib/build.gradle", "plugins { id 'java' }\nrepositories { mavenCentral() }\n".to_owned()),
+                (
+                    "lib/build.gradle",
+                    "plugins { id 'java' }\nrepositories { mavenCentral() }\n\
+                     dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'; \
+                     testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }\n\
+                     test { useJUnitPlatform() }\n"
+                        .to_owned(),
+                ),
+                (
+                    "lib/src/main/java/l/L.java",
+                    "package l;\npublic class L { public static int one() { return 1; } }\n".to_owned(),
+                ),
+                (
+                    "lib/src/test/java/l/LTest.java",
+                    "package l;\nclass LTest { @org.junit.jupiter.api.Test void one() { L.one(); } }\n".to_owned(),
+                ),
             ] {
                 let path = root.join(rel);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, text).unwrap();
             }
-            let out = std::process::Command::new(&gradle)
-                .args(["--console=plain", "--init-script"])
-                .arg(&script)
-                .arg(":lib:test")
-                .current_dir(&root)
-                .output()
-                .unwrap();
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            if name == "isolated" && (parts[0], parts[1]) < (8, 8) {
-                // Before Gradle 8.8 the script reads every project, as it always did: Isolated Projects rejects that.
-                assert!(!out.status.success(), "{text}");
-                continue;
+            let report = root.join("lib/build/reports/jacoco/test/jacocoTestReport.xml");
+            // With Isolated Projects the configuration cache is on: a miss, then a hit.
+            for pass in if name == "isolated" { &["miss", "hit"][..] } else { &["run"][..] } {
+                let _ = std::fs::remove_file(&report);
+                let out = std::process::Command::new(&gradle)
+                    .args(["--console=plain", "--init-script"])
+                    .arg(&script)
+                    .arg(":lib:test")
+                    .current_dir(&root)
+                    .output()
+                    .unwrap();
+                let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success(), "{name} {pass}:\n{text}");
+                let xml =
+                    std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{name} {pass}: no report\n{text}"));
+                assert!(xml.contains(r#"<method name="one" desc="()I""#), "{name} {pass}: {xml}");
             }
-            assert!(out.status.success(), "{name}:\n{text}");
-            assert!(text.contains("> Task :lib:jacocoTestReport"), "{name}:\n{text}");
         }
     }
 }

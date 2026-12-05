@@ -19,6 +19,17 @@ public class Main {
 }
 "#;
 
+const TEST: &str = r#"package l;
+class LTest {
+    @org.junit.jupiter.api.Test
+    void ok() {
+        System.out.println("TEST vm=" + System.getProperty("openidea.vm"));
+    }
+}
+"#;
+
+const JUNIT: &str = "org.junit.jupiter:junit-jupiter:5.11.0";
+
 fn gradle() -> Option<PathBuf> {
     std::env::var_os("JAVA_HOME")?;
     std::env::var_os("OPENIDEA_TEST_GRADLE")
@@ -54,6 +65,17 @@ fn run(gradle: &Path, root: &Path, tasks: &[&str]) -> Result<String, String> {
     let out = Command::new(gradle).args(&args).current_dir(root).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if out.status.success() { Ok(text) } else { Err(text) }
+}
+
+/// The test-events script reported the test, with its output, from a test JVM given the VM options.
+fn assert_test_events(out: &str) {
+    for event in [
+        "##teamcity[testStarted name='ok()' className='l.LTest'",
+        "##teamcity[testStdOut name='ok()' className='l.LTest' reportName='ok()' out='TEST vm=1|n']",
+        "##teamcity[testFinished name='ok()' className='l.LTest'",
+    ] {
+        assert!(out.contains(event), "no `{event}`:\n{out}");
+    }
 }
 
 fn app_line<'a>(out: &'a str, arg: &str) -> &'a str {
@@ -108,13 +130,22 @@ fn run_debug_and_test_scripts_configure_each_project() {
                  tasks.register('bootRun', JavaExec) { mainClass = 'a.Main'; classpath = sourceSets.main.runtimeClasspath; args 'boot' }\n",
             ),
             ("app/src/main/java/a/Main.java", MAIN),
-            ("lib/build.gradle", "plugins { id 'java' }\n"),
+            (
+                "lib/build.gradle",
+                &format!(
+                    "plugins {{ id 'java' }}\nrepositories {{ mavenCentral() }}\n\
+                     dependencies {{ testImplementation '{JUNIT}'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }}\n\
+                     test {{ useJUnitPlatform() }}\n"
+                ),
+            ),
+            ("lib/src/test/java/l/LTest.java", TEST),
         ],
     );
     let out = run(&gradle, &plain, &[":app:run", ":app:bootRun", ":app:openideaRun", ":lib:test"]).unwrap();
     assert_eq!(app_line(&out, "run"), "APP run enc=ISO-8859-1 -Dopenidea.vm=1");
     assert_eq!(app_line(&out, "boot"), "APP boot enc=ISO-8859-1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
     assert_eq!(app_line(&out, "openidea"), "APP openidea enc=ISO-8859-1 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+    assert_test_events(&out);
 
     // With Isolated Projects, in the Kotlin DSL, on a configuration cache miss and then a hit.
     let isolated = base.join("isolated");
@@ -135,13 +166,20 @@ fn run_debug_and_test_scripts_configure_each_project() {
                  tasks.register<JavaExec>(\"bootRun\") { mainClass.set(\"a.Main\"); classpath = sourceSets[\"main\"].runtimeClasspath; args(\"boot\") }\n",
             ),
             ("app/src/main/java/a/Main.java", MAIN),
-            ("lib/build.gradle.kts", "plugins { java }\n"),
+            (
+                "lib/build.gradle.kts",
+                &format!(
+                    "plugins {{ java }}\nrepositories {{ mavenCentral() }}\n\
+                     dependencies {{ testImplementation(\"{JUNIT}\"); testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\") }}\n\
+                     tasks.test {{ useJUnitPlatform() }}\n"
+                ),
+            ),
+            ("lib/src/test/java/l/LTest.java", TEST),
         ],
     );
     let tasks = [":app:run", ":app:bootRun", ":app:openideaRun", ":lib:test"];
     if version(&gradle) < (8, 8) {
-        // Before Gradle 8.8 the scripts read every project, as they always did: Isolated Projects rejects that.
-        assert!(run(&gradle, &isolated, &tasks).is_err());
+        // Before Gradle 8.8 the scripts keep reading every project, as the build above checked.
         return;
     }
     for pass in ["miss", "hit"] {
@@ -150,5 +188,7 @@ fn run_debug_and_test_scripts_configure_each_project() {
         assert_eq!(app_line(&out, "run"), "APP run enc=UTF-8 -Dopenidea.vm=1");
         assert_eq!(app_line(&out, "boot"), "APP boot enc=UTF-8 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
         assert_eq!(app_line(&out, "openidea"), "APP openidea enc=UTF-8 -Dopenidea.run.token=t1 -Dopenidea.vm=1");
+        // Test tasks always run, also on a cache hit.
+        assert_test_events(&out);
     }
 }
