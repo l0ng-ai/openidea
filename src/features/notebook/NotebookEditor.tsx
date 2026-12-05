@@ -15,7 +15,6 @@ import { focusedCellEditor } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { useProject } from "@/platform/project";
 import { Button, Dialog, EmptyState, IconButton, Select, Spinner, type SelectOption } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
@@ -118,12 +117,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
 
   // Markdown cells follow the Markdown preview size, code cells and outputs the editor font, not the UI font.
   const markdownFontSize = useMarkdownPreviewFontSize();
-  const editor = useProject((s) => s.settings?.editor as { fontSize?: number; lineHeight?: number } | undefined);
-  const fontVars = {
-    "--markdown-preview-font-size": `${markdownFontSize}px`,
-    ...(editor?.fontSize ? { "--openidea-editor-font-size": `${editor.fontSize}px` } : {}),
-    ...(editor?.lineHeight ? { "--openidea-editor-line-height": `${editor.lineHeight}px` } : {}),
-  } as CSSProperties;
+  const fontVars = { "--markdown-preview-font-size": `${markdownFontSize}px` } as CSSProperties;
   const disabled = state.frozen || !state.snapshot;
   const historyDisabled = disabled || state.running;
   const options: SelectOption[] = state.environments.map((sdk) => ({

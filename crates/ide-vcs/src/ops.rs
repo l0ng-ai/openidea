@@ -177,7 +177,7 @@ pub(crate) fn commit_apply_message(
     out: &dyn Fn(String),
 ) -> IdeResult<()> {
     let mut file = tempfile::NamedTempFile::new_in(&r.git_dir)?;
-    file.write_all(message.as_bytes())?;
+    file.write_all(&crate::write::commit_message_bytes(r, message)?)?;
     let path = file.path().to_str().ok_or_else(|| IdeError::invalid("Invalid commit message file path"))?;
     let flags = crate::write::commit_metadata_flags(
         options.sign_off,
@@ -453,7 +453,7 @@ pub(crate) fn interactive_rebase(
                 ));
             }
             let file = work.join(format!("msg-{i}"));
-            std::fs::write(&file, m)?;
+            std::fs::write(&file, crate::write::commit_message_bytes(r, m)?)?;
             // After a step that was skipped or came out empty, HEAD is still the commit below.
             let mut made = format!("test \"$(git rev-parse HEAD)\" != \"$(cat {})\"", head_before(i));
             // When its target was skipped, Git melds the squash into the commit below and so

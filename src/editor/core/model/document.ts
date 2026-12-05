@@ -407,6 +407,12 @@ export class DocModel {
     } else this.applyBackendClean();
   }
 
+  /** The file was made read-only or writable outside the IDE. */
+  onBackendReadOnly(readOnly: boolean) {
+    // Library sources stay read-only, as when they open.
+    this.setReadOnly(readOnly || (!this.virtual && isLibraryPath(this.path)));
+  }
+
   private applyBackendClean() {
     const event = this.backendDirty;
     if (event && !event.dirty) this.markClean(event.version);
@@ -923,6 +929,8 @@ export class DocumentManager {
           m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
         ),
       ) ?? (() => {}),
+      this.backend.onReadOnly?.((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendReadOnly(e.readOnly))) ??
+        (() => {}),
       this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),
     );
     let prev = useEditorRegistry.getState().contributions;

@@ -666,6 +666,54 @@ fn blame_against_another_revision() {
     assert!(repo.blame(&fx.path("b.txt"), Some(text), Some("no-such-ref"), encoding_rs::UTF_8).is_err());
 }
 
+/// A staged rename (`git mv`) leaves the file's history under the name HEAD has, which status
+/// reports as `renamed_from`: Annotate, the gutter and file history read it from there.
+#[test]
+fn a_staged_rename_keeps_the_history_of_its_committed_name() {
+    let fx = Fixture::new();
+    fx.write("old.txt", "one\ntwo\nthree\n");
+    let first = fx.commit_all("first");
+    fx.write("old.txt", "one\ntwo\nthree\nfour\n");
+    let second = fx.commit_all("second");
+    fx.git(&["mv", "old.txt", "new.txt"]);
+    let edited = "one\nTWO\nthree\nfour\n";
+    fx.write("new.txt", edited);
+    fx.write("added.txt", "one\ntwo\n");
+    fx.git(&["add", "added.txt"]);
+    let repo = fx.repo();
+    let (new, utf8) = (fx.path("new.txt"), encoding_rs::UTF_8);
+    assert_eq!(status_of(&repo.status().unwrap(), "new.txt").renamed_from.as_deref(), Some("old.txt"));
+
+    let blamed: Vec<_> =
+        repo.blame(&new, None, None, utf8).unwrap().into_iter().map(|l| (l.commit, l.origin_path)).collect();
+    let old = Some(ide_core::IpcPath(fx.path("old.txt")));
+    let uncommitted = ("0".repeat(40), None);
+    assert_eq!(
+        blamed,
+        [(first.clone(), old.clone()), uncommitted, (first.clone(), old.clone()), (second.clone(), old)]
+    );
+
+    let hunks = repo.line_hunks(&new, edited, false, utf8).unwrap();
+    let hunks: Vec<_> = hunks.iter().map(|h| (h.kind, h.start, h.lines, h.old_text.as_str())).collect();
+    assert_eq!(hunks, [(HunkKind::Modified, 1, 1, "two\n")]);
+    let staging = repo.staging_line_hunks(&new, Some(&fx.path("old.txt")), edited, 1 << 20, |_, _| utf8.into());
+    assert_eq!(staging.unwrap().map(|s| s.hunks.len()), Some(1), "the staging-area gutter is given the old name");
+
+    let history = |follow| {
+        let query = LogQuery { path: Some(new.clone().into()), follow, limit: 10, ..Default::default() };
+        repo.log(&query).unwrap().into_iter().map(|c| (c.id, c.history_path)).collect::<Vec<_>>()
+    };
+    let old = Some("old.txt".to_owned());
+    assert_eq!(history(true), [(second.clone(), old.clone()), (first.clone(), old)]);
+    assert_eq!(history(false).first().map(|c| &c.0), Some(&second), "Annotate's current revision");
+
+    // A staged addition has no committed name.
+    let added = fx.path("added.txt");
+    let hunks = repo.line_hunks(&added, "one\ntwo\n", false, utf8).unwrap();
+    assert_eq!(hunks.iter().map(|h| (h.kind, h.start, h.lines)).collect::<Vec<_>>(), [(HunkKind::Added, 0, 2)]);
+    assert!(repo.blame(&added, None, None, utf8).unwrap().iter().all(|l| l.author == "Not Committed Yet"));
+}
+
 #[test]
 fn log_filters_pagination_and_refs() {
     let fx = Fixture::new();
@@ -3503,6 +3551,51 @@ fn a_case_only_directory_rename_keeps_status_and_head_content() {
     let st = repo.status().unwrap();
     assert_eq!(status_of(&st, "src/financial/table/index.vue").staged, Some(ChangeKind::Modified));
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "src/financial/table/index.vue");
+}
+
+/// Finder and the other macOS file APIs write names decomposed (NFD), while Git there stores them
+/// precomposed (`core.precomposeUnicode`, which `git init` turns on). The tree and editors name a
+/// file as the disk does, and that name must reach the file's Git state.
+#[test]
+fn decomposed_file_names_keep_status_history_and_rollback() {
+    let fx = Fixture::new();
+    let (committed, edited) = ("one\ntwo\nthree\n", "one\nTWO\nthree\n");
+    let names = [
+        "cafe\u{301}.txt",
+        "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.md",
+        "\u{304b}\u{3099}\u{3063}\u{3053}\u{3046}.md",
+        "Re\u{301}sume\u{301}/notes.txt",
+    ];
+    for name in names {
+        fx.write(name, committed);
+    }
+    let commit = fx.commit_all("base");
+    for name in names {
+        fx.write(name, edited);
+    }
+    fx.write("ne\u{301}w.txt", "new\n");
+    let repo = fx.repo();
+    let utf8 = encoding_rs::UTF_8;
+
+    let status = repo.status().unwrap();
+    for name in names {
+        let path = fx.path(name);
+        let entry = status.iter().find(|f| f.path.0 == path);
+        assert_eq!(entry.and_then(|f| f.unstaged), Some(ChangeKind::Modified), "{name}: {status:#?}");
+        let hunks = repo.line_hunks(&path, edited, false, utf8).unwrap();
+        let hunks: Vec<_> = hunks.iter().map(|h| (h.kind, h.start, h.lines)).collect();
+        assert_eq!(hunks, [(HunkKind::Modified, 1, 1)], "{name}");
+        assert_eq!(repo.file_at(&path, None, utf8).unwrap().as_deref(), Some(committed), "{name}");
+        assert!(repo.diff_entry_at(&path, "HEAD").unwrap().is_some(), "{name}");
+        let blamed: Vec<_> = repo.blame(&path, None, None, utf8).unwrap().into_iter().map(|l| l.commit).collect();
+        assert_eq!(blamed, [commit.clone(), "0".repeat(40), commit.clone()], "{name}");
+    }
+    let untracked = fx.path("ne\u{301}w.txt");
+    assert!(status.iter().any(|f| f.path.0 == untracked && f.unstaged == Some(ChangeKind::Untracked)), "{status:#?}");
+
+    // Not taken for an untracked file and deleted: Rollback restores the committed text.
+    repo.discard(&[fx.path(names[0])]).unwrap();
+    assert_eq!(fx.read(names[0]), committed);
 }
 
 #[test]

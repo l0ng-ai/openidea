@@ -838,6 +838,7 @@ function TwoPaneDiff({
         readOnly: !editable,
         findBar: true,
         lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
+        path: att?.path ?? path,
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
