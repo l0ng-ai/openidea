@@ -10394,16 +10394,21 @@ async fn java_attach_sources_replaces_stub_and_replays_after_restart() {
     assert_eq!(server.requested(ATTACH).len(), 1);
     assert_eq!(h.mgr.java_source_attachments().get(&jar), Some(&sources));
 
-    // Restarting java-analyzer replays remembered attachments automatically.
+    // Restarting java-analyzer replays remembered attachments before announcing Ready.
+    let replayed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let replayed_c = replayed.clone();
+    h.mgr.set_java_sources_replayed_hook(Box::new(move || {
+        replayed_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    attached.store(false, std::sync::atomic::Ordering::Release);
     let sid = h.mgr.servers()[0].id;
     h.mgr.restart(sid).await.unwrap();
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while server.requested(ATTACH).len() < 2 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
     assert_eq!(server.requested(ATTACH).len(), 2);
     assert_eq!(server.requested(ATTACH)[1], json!({ "archive": uri_of(&jar), "sources": uri_of(&sources) }));
+    assert_eq!(replayed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let after = h.mgr.java_source_origin(&cached).await.unwrap().unwrap();
+    assert!(!after.decompiled);
     h.mgr.shutdown_all().await;
 }
 

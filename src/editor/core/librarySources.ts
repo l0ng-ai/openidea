@@ -4,6 +4,7 @@ import { registerActions } from "@/platform/actions";
 import { choosePath } from "@/platform/choosePath";
 import { call, commands, isCancelled, nextRequestId, onIdeEvent, type RequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import {
   getLibrarySourceOrigin,
@@ -55,7 +56,7 @@ async function retrieve(path: string, choose: boolean) {
         useSourceState.setState({ [path]: { message: "Sources not found" } });
         return;
       }
-      if (location.path === path) {
+      if (ipcPath(location.path) === ipcPath(path)) {
         // java-analyzer rewrites stub files for the jar in place: reload open buffers and refresh origins.
         const others = invalidateLibrarySourceOriginsForJar(jar, path);
         const open = new Set(editor.openPaths?.() ?? []);

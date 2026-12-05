@@ -115,15 +115,15 @@ function ensureListeners() {
     inFlight.clear();
     useLibrarySourceOrigins.setState((s) => ({ byPath: {}, version: s.version + 1 }));
   });
-  // Restored tabs may be queried before java-analyzer finishes starting: drop cached misses once
-  // a server becomes ready so hooks re-query and show the stub banner / labels.
+  // Restored tabs may be queried before java-analyzer finishes starting, or cached as decompiled
+  // before a restart replays custom source attachments: drop those entries once a server is ready.
   onIdeEvent("languageServer", (e) => {
     if (e.status !== "ready") return;
     const prev = useLibrarySourceOrigins.getState().byPath;
     let dropped = false;
     const next: Record<string, LibrarySourceOrigin | null | undefined> = {};
     for (const [k, v] of Object.entries(prev)) {
-      if (v === null) dropped = true;
+      if (v === null || v?.decompiled) dropped = true;
       else if (v !== undefined) next[k] = v;
     }
     if (dropped) {

@@ -341,7 +341,7 @@ export function activate(): () => void {
         if (request === current) request = undefined;
       });
   };
-  const showOpenedLibrary = (path: string | null) => {
+  const showOpenedLibrary = (path: string | null, force = false) => {
     if (!path || !shownFor) return;
     const group = openedLibraryGroup(path, shownGroups);
     if (group) {
@@ -352,7 +352,7 @@ export function activate(): () => void {
     if (!isMaterializedJavaCandidate(path)) return;
     const forProject = shownFor;
     const forSeq = seq;
-    void requestLibrarySourceOrigin(path).then((origin) => {
+    void requestLibrarySourceOrigin(path, force).then((origin) => {
       if (!origin || shownFor !== forProject || seq !== forSeq) return;
       const originGroup = openedOriginLibraryGroup(origin, shownGroups);
       if (!originGroup) return;
@@ -388,6 +388,12 @@ export function activate(): () => void {
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
+  // A restored materialized library tab may open before java-analyzer becomes ready.
+  const unsubLsp = onIdeEvent("languageServer", (e) => {
+    if (e.status !== "ready") return;
+    const active = useEditorRegistry.getState().active?.ctx.path ?? null;
+    if (active && isMaterializedJavaCandidate(active)) showOpenedLibrary(active, true);
+  });
   return () => {
     seq++;
     if (request !== undefined) void commands.cancelRequest(request).catch(() => {});
@@ -396,6 +402,7 @@ export function activate(): () => void {
     unsubEditor();
     unsubFs();
     unsubRoots();
+    unsubLsp();
     disposeActions();
     disposeGoMod();
     clear();

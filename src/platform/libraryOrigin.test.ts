@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emitLocalIdeEvent } from "./ipc";
 import { classFileBreakpointReason } from "./classFiles";
 import {
   invalidateLibrarySourceOriginsForJar,
@@ -7,6 +8,7 @@ import {
   isJavaAnalyzerStubCachePath,
   javaAnalyzerCacheFallbackPackage,
   materializedLibraryContainer,
+  requestLibrarySourceOrigin,
   resetLibrarySourceOrigins,
   sourceOriginArchiveName,
   sourceOriginArchiveRoot,
@@ -136,5 +138,28 @@ describe("java-analyzer cache paths and stub breakpoint guard", () => {
     expect(useLibrarySourceOrigins.getState().byPath[stubPath]).toBeUndefined();
     expect(useLibrarySourceOrigins.getState().byPath[siblingStub]).toBeUndefined();
     expect(useLibrarySourceOrigins.getState().byPath[srcPath]).toBeDefined();
+  });
+
+  it("drops cached misses and decompiled entries when a language server becomes ready", async () => {
+    await requestLibrarySourceOrigin(stubPath);
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [stubPath]: { archive: "/m2/demo-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null, decompiled: true },
+        [siblingStub]: null,
+        [srcPath]: {
+          archive: "/jdk/lib/src.zip",
+          entry: "java.base/java/util/ArrayList.java",
+          binaryArchive: "/jdk/lib/modules",
+          decompiled: false,
+        },
+      },
+      version: 1,
+    });
+    emitLocalIdeEvent({ type: "languageServer", server: 1, name: "java-analyzer", status: "ready", message: null });
+    const state = useLibrarySourceOrigins.getState();
+    expect(state.byPath[stubPath]).toBeUndefined();
+    expect(state.byPath[siblingStub]).toBeUndefined();
+    expect(state.byPath[srcPath]).toBeDefined();
+    expect(state.version).toBe(2);
   });
 });

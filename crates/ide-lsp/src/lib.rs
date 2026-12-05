@@ -338,6 +338,8 @@ pub struct LspManager {
     razor: razor::State,
     /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
     attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
+    /// Called on a blocking worker when replayed Java source attachments rewrote stubs on disk.
+    java_sources_replayed_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Fetched virtual documents kept before the cache is reset.
@@ -654,6 +656,7 @@ impl LspManager {
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
             attached_java_sources: Mutex::new(HashMap::new()),
+            java_sources_replayed_hook: RwLock::new(None),
         })
     }
 
@@ -1228,6 +1231,7 @@ impl LspManager {
         }
 
         self.refresh_external_project(&server, &run).await;
+        self.replay_java_source_attachments(&server, &run).await;
 
         // Publish readiness and (re)open attached documents atomically w.r.t. did_change.
         let mut reopened = Vec::new();
@@ -1264,7 +1268,6 @@ impl LspManager {
         self.check_vue_navigation(&server).await;
         server.refresh_busy_status(&self.sink);
         server.announce_ready(generation);
-        self.replay_java_source_attachments(&server, &run);
         self.spawn_supervisor(server, generation, peer);
     }
 
@@ -4858,6 +4861,12 @@ impl LspManager {
 
     pub fn set_apply_edit_hook(&self, hook: Box<dyn Fn(WorkspaceEdit) -> bool + Send + Sync>) {
         *self.apply_edit_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Called on a blocking worker after remembered `java-analyzer/attachSources` bindings are
+    /// replayed on server startup, so open buffers reload any stubs rewritten on disk.
+    pub fn set_java_sources_replayed_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.java_sources_replayed_hook.write() = Some(Arc::from(hook));
     }
 
     /// Emits every server's current diagnostics again: a UI that (re)loaded

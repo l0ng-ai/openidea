@@ -128,17 +128,20 @@ impl LspManager {
         let Some((_, _, origin)) = self.raw_java_source_origin(path).await? else {
             return Ok(None);
         };
-        let file = |u: &str| {
-            uri::uri_to_path(u).map(|p| dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned()).ok_or_else(
-                || IdeError::new(ErrorKind::Protocol, format!("{SOURCE_ORIGIN}: expected a file URI, got {u}")),
-            )
+        let parse_uri = |u: &str| {
+            uri::uri_to_path(u).ok_or_else(|| {
+                IdeError::new(ErrorKind::Protocol, format!("{SOURCE_ORIGIN}: expected a file URI, got {u}"))
+            })
         };
-        Ok(Some(LibrarySourceOrigin {
-            archive: file(&origin.archive)?,
-            entry: origin.entry,
-            binary_archive: origin.binary_archive.as_deref().map(file).transpose()?,
-            decompiled: origin.decompiled,
-        }))
+        let archive = parse_uri(&origin.archive)?;
+        let binary_archive = origin.binary_archive.as_deref().map(parse_uri).transpose()?;
+        let (archive, binary_archive) = tokio::task::spawn_blocking(move || {
+            let norm = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned();
+            (norm(archive), binary_archive.map(norm))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?;
+        Ok(Some(LibrarySourceOrigin { archive, entry: origin.entry, binary_archive, decompiled: origin.decompiled }))
     }
 
     /// Replaces the remembered `java-analyzer/attachSources` bindings (loaded from project cache).
@@ -151,8 +154,9 @@ impl LspManager {
         self.attached_java_sources.lock().clone()
     }
 
-    /// Re-attaches remembered custom source archives after a java-analyzer restart.
-    pub(crate) fn replay_java_source_attachments(&self, server: &Arc<Server>, run: &Running) {
+    /// Re-attaches remembered custom source archives before a java-analyzer instance is announced
+    /// ready, and notifies the replay hook when any stubs may have been rewritten on disk.
+    pub(crate) async fn replay_java_source_attachments(&self, server: &Arc<Server>, run: &Running) {
         if run.caps.read().raw["experimental"][ATTACH_SOURCES] != true {
             return;
         }
@@ -161,27 +165,25 @@ impl LspManager {
         if entries.is_empty() {
             return;
         }
-        let weak = self.me.clone();
-        let server = server.clone();
-        let run = run.clone();
-        self.runtime.spawn(async move {
-            let Some(me) = weak.upgrade() else { return };
-            let target = Target::new(server, run);
-            for (archive, sources) in entries {
-                if !sources.is_file() {
-                    continue;
-                }
-                let params = json!({
-                    "archive": uri::path_to_uri_string(&archive),
-                    "sources": uri::path_to_uri_string(&sources),
-                });
-                if let Err(e) =
-                    me.call::<_, AttachSourcesResult>(&target, ATTACH_SOURCES, params, None, REQUEST_TIMEOUT).await
-                {
-                    tracing::debug!(server = target.server.name, "{ATTACH_SOURCES} replay: {e}");
-                }
+        let target = Target::new(server.clone(), run.clone());
+        let mut replayed = false;
+        for (archive, sources) in entries {
+            if !tokio::fs::metadata(&sources).await.is_ok_and(|m| m.is_file()) {
+                continue;
             }
-        });
+            let params = json!({
+                "archive": uri::path_to_uri_string(&archive),
+                "sources": uri::path_to_uri_string(&sources),
+            });
+            match self.call::<_, AttachSourcesResult>(&target, ATTACH_SOURCES, params, None, REQUEST_TIMEOUT).await {
+                Ok(result) => replayed |= result.attached,
+                Err(e) => tracing::debug!(server = target.server.name, "{ATTACH_SOURCES} replay: {e}"),
+            }
+        }
+        let hook = replayed.then(|| self.java_sources_replayed_hook.read().clone()).flatten();
+        if let Some(hook) = hook {
+            let _ = tokio::task::spawn_blocking(move || hook()).await;
+        }
     }
 
     /// Attaches `sources` (or a local `-sources.jar` when `None`) to the jar behind a cached
