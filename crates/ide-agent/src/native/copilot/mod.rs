@@ -471,38 +471,6 @@ fn apply_skills(params: &Value, req: &mut Value) {
     }
 }
 
-/// Applies `_meta.openidea.memory` to Copilot's `session.create` / `session.resume` payload:
-/// gates `store_memory` when auto-memory is `ReadOnly` or `Off`, disables custom instructions
-/// when all workspace/user instructions are muted, and appends shared OpenIDEA memories.
-fn apply_memory(params: &Value, req: &mut Value) {
-    let Some(mem) = params.pointer("/_meta/openidea/memory") else {
-        return;
-    };
-    if mem.get("copilotExcludeStoreMemory").and_then(Value::as_bool) == Some(true) {
-        let mut excluded: Vec<String> = req
-            .get("excludedTools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        if !excluded.iter().any(|t| t == "store_memory") {
-            excluded.push("store_memory".into());
-        }
-        req["excludedTools"] = json!(excluded);
-    }
-    if mem.get("copilotDisableCustomInstructions").and_then(Value::as_bool) == Some(true) {
-        req["customInstructions"] = json!(false);
-    }
-    if let Some(sys) = mem.get("copilotSystemMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        req["systemMessage"] = json!({
-            "mode": "append",
-            "content": sys,
-        });
-    }
-}
-
 fn invalid(message: impl Into<String>) -> ResponseError {
     error(codes::INVALID_PARAMS, message)
 }
@@ -630,7 +598,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let created = self.call("session.create", req).await?;
         let session_id = created
@@ -701,7 +668,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let resumed = self.call("session.resume", req).await?;
         let actual_id = resumed.get("sessionId").and_then(Value::as_str).unwrap_or(session_id).to_owned();

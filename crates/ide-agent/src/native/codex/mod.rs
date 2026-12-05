@@ -385,18 +385,25 @@ fn apply_thread_config(params: &Value, request: &mut Value) {
     if let Some(mem) = params.pointer("/_meta/openidea/memory")
         && let Some(map) = config.as_object_mut()
     {
+        let use_m = mem.get("codexUseMemories").and_then(Value::as_bool);
+        let gen_m = mem.get("codexGenerateMemories").and_then(Value::as_bool);
         let mut mem_cfg = serde_json::Map::new();
-        if let Some(use_m) = mem.get("codexUseMemories").and_then(Value::as_bool) {
-            mem_cfg.insert("use_memories".into(), json!(use_m));
+        if let Some(v) = use_m {
+            mem_cfg.insert("use_memories".into(), json!(v));
         }
-        if let Some(gen_m) = mem.get("codexGenerateMemories").and_then(Value::as_bool) {
-            mem_cfg.insert("generate_memories".into(), json!(gen_m));
+        if let Some(v) = gen_m {
+            mem_cfg.insert("generate_memories".into(), json!(v));
         }
         if !mem_cfg.is_empty() {
             map.insert("memories".into(), Value::Object(mem_cfg));
         }
-        if let Some(dev) = mem.get("codexDeveloperInstructions").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            map.insert("developer_instructions".into(), json!(dev));
+        // Codex's `memories` feature flag defaults to `false`; turn it on whenever the user
+        // explicitly asks to read or generate memories.
+        if use_m == Some(true) || gen_m == Some(true) {
+            let features = map.entry("features".to_owned()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(f) = features.as_object_mut() {
+                f.insert("memories".into(), json!(true));
+            }
         }
     }
     if !config.as_object().is_some_and(|m| m.is_empty()) {

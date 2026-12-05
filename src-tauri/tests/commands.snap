@@ -55,7 +55,6 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
-agent_memory_set_mode                        always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async

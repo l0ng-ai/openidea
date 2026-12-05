@@ -111,8 +111,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
       handlers.agent_memory_list = () => ({
         entries: [],
         providers: [],
-        autoMemory: "inherit",
-        autoMemoryOrigin: "none",
+        workspaceTrusted: true,
       });
       handlers.mcp_list = () => ({ servers: [], external: [] });
       handlers.vcs_branch_info = () => ({ head: "main" });
