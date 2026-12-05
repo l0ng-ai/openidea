@@ -9,6 +9,7 @@ pub use crate::editor_settings::*;
 pub use crate::inspection_settings::*;
 pub use crate::proxy_settings::{ProxyKind, ProxyMode, ProxySettings};
 pub use crate::remote_settings::*;
+pub use crate::web_server_settings::*;
 pub use crate::workflow_settings::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -84,6 +85,8 @@ pub struct Settings {
     pub database: DatabaseSettings,
     /// Settings › Settings Sync (global only, never synced itself).
     pub settings_sync: SettingsSyncSettings,
+    /// Settings › Web Server (global only): `openidea-server --web` sign-in.
+    pub web_server: WebServerSettings,
     /// Plugin settings (`[contributes.settings]`): plugin id → its values by key.
     #[specta(type = BTreeMap<String, BTreeMap<String, specta_typescript::Unknown>>)]
     pub plugins: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
@@ -971,6 +974,7 @@ impl Default for Settings {
             file_colors: FileColorSettings::default(),
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
+            web_server: WebServerSettings::default(),
             plugins: BTreeMap::new(),
         }
     }

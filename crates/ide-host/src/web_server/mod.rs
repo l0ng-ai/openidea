@@ -32,7 +32,7 @@ use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
@@ -64,6 +64,21 @@ pub struct WebServerConfig {
     pub trust_project: bool,
     /// Optional bearer/cookie authentication token; `None` disables authentication.
     pub auth_token: Option<String>,
+    /// Sign-in credentials for the login form (settings › Web Server).
+    pub credentials: WebCredentials,
+}
+
+/// Username/password accepted by the web login form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl Default for WebCredentials {
+    fn default() -> Self {
+        Self { username: "user".into(), password: "user".into() }
+    }
 }
 
 /// Handle to a running web server instance (useful for tests and graceful shutdown).
@@ -215,6 +230,8 @@ struct ServerState {
     web_dir: PathBuf,
     base_path: Option<String>,
     auth_token: Option<String>,
+    credentials: WebCredentials,
+    login_attempts: LoginAttempts,
     instance: String,
 }
 
@@ -299,6 +316,8 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         web_dir,
         base_path: config.base_path.as_deref().and_then(normalize_base_path),
         auth_token: config.auth_token,
+        credentials: config.credentials,
+        login_attempts: LoginAttempts::default(),
         instance: generate_token()[..16].to_owned(),
     });
 
@@ -462,6 +481,39 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Fixed-window failed-login throttle: 5 failures inside a 60s window lock
+/// logins out until the window elapses. In-memory only, per process.
+#[derive(Default)]
+struct LoginAttempts {
+    window_start: Mutex<Option<Instant>>,
+    failures: Mutex<u32>,
+}
+
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_MAX_FAILURES: u32 = 5;
+
+impl LoginAttempts {
+    fn locked(&self) -> bool {
+        let start = *self.window_start.lock();
+        if let Some(s) = start
+            && s.elapsed() < LOGIN_FAILURE_WINDOW
+            && *self.failures.lock() >= LOGIN_MAX_FAILURES
+        {
+            return true;
+        }
+        false
+    }
+
+    fn record_failure(&self) {
+        let mut start = self.window_start.lock();
+        if start.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
+            *start = Some(Instant::now());
+            *self.failures.lock() = 0;
+        }
+        *self.failures.lock() += 1;
+    }
+}
+
 fn query_param(query: Option<&str>, key: &str) -> Option<String> {
     for pair in query?.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -559,11 +611,17 @@ fn cookie_scope_path(raw_path: &str) -> String {
     out
 }
 
+/// 30-day sliding window: the session cookie is re-issued on activity, so a
+/// browser in use never has to sign in again.
+const SESSION_MAX_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 fn auth_cookie_header(req: &Request<Incoming>, raw_path: &str, token: &str) -> HeaderValue {
-    let path = cookie_scope_path(raw_path);
     let secure = if is_https_request(req) { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!("{AUTH_COOKIE_NAME}={token}; Path={path}; HttpOnly; SameSite=Lax{secure}"))
-        .unwrap_or_else(|_| HeaderValue::from_static(""))
+    let path = cookie_scope_path(raw_path);
+    HeaderValue::from_str(&format!(
+        "{AUTH_COOKIE_NAME}={token}; Path={path}; Max-Age={SESSION_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax{secure}"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
 fn normalize_authority(raw: &str, default_port: Option<&str>) -> String {
@@ -715,30 +773,50 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
     let Some(expected) = state.auth_token.as_deref() else {
         return text_response(StatusCode::OK, "application/json", r#"{"ok":true}"#);
     };
+    if state.login_attempts.locked() {
+        return text_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "application/json",
+            r#"{"error":"too many attempts, try again shortly"}"#,
+        );
+    }
     let cookie_hdr = auth_cookie_header(&req, raw_path, expected);
     let body = match req.into_body().collect().await {
         Ok(b) => b.to_bytes(),
         Err(_) => return text_response(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "Bad Request"),
     };
-    let supplied = serde_json::from_slice::<Value>(&body)
-        .ok()
+    let json = serde_json::from_slice::<Value>(&body).ok();
+    let form_text = if json.is_none() { std::str::from_utf8(&body).ok().map(str::to_owned) } else { None };
+    let token = json
+        .as_ref()
         .and_then(|v| v.get("token").and_then(Value::as_str).map(str::to_owned))
-        .or_else(|| {
-            let text = std::str::from_utf8(&body).ok()?;
-            query_param(Some(text), "token")
-        });
-    if let Some(token) = supplied
-        && constant_time_eq(&token, expected)
-    {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::SET_COOKIE, cookie_hdr)
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .body(Full::new(Bytes::from_static(br#"{"ok":true}"#)))
-            .unwrap();
+        .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "token")));
+    let username = json
+        .as_ref()
+        .and_then(|v| v.get("username").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "username")));
+    let password = json
+        .as_ref()
+        .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "password")));
+    let valid = if let Some(token) = token {
+        constant_time_eq(&token, expected)
+    } else if let (Some(user), Some(pass)) = (username, password) {
+        constant_time_eq(&user, &state.credentials.username) && constant_time_eq(&pass, &state.credentials.password)
+    } else {
+        false
+    };
+    if !valid {
+        state.login_attempts.record_failure();
+        return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"invalid credentials"}"#);
     }
-    text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"invalid token"}"#)
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::SET_COOKIE, cookie_hdr)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Full::new(Bytes::from_static(br#"{"ok":true}"#)))
+        .unwrap()
 }
 
 fn login_page_response() -> Response<Full<Bytes>> {
@@ -761,22 +839,24 @@ fn login_page_response() -> Response<Full<Bytes>> {
 <body>
 <form id="f">
   <h1>OpenIDEA Web</h1>
-  <p>Enter the server access token to continue.</p>
-  <input id="t" name="token" type="password" placeholder="Access token" autocomplete="current-password" autofocus required />
-  <button type="submit">Connect</button>
+  <p>Sign in to continue to the IDE.</p>
+  <input id="u" name="username" type="text" placeholder="Username" autocomplete="username" autofocus required />
+  <input id="p" name="password" type="password" placeholder="Password" autocomplete="current-password" required />
+  <button type="submit">Sign In</button>
   <div id="err" role="alert"></div>
 </form>
 <script>
 document.getElementById("f").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const token = document.getElementById("t").value.trim();
+  const username = document.getElementById("u").value;
+  const password = document.getElementById("p").value;
   const res = await fetch(new URL("api/auth", location.href), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ username, password }),
   });
   if (res.ok) location.reload();
-  else document.getElementById("err").textContent = "Invalid token";
+  else document.getElementById("err").textContent = res.status === 429 ? "Too many attempts, wait a minute" : "Invalid username or password";
 });
 </script>
 </body>
@@ -1355,6 +1435,7 @@ mod tests {
                 project: Some(project_dir.clone()),
                 trust_project: true,
                 auth_token: None,
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
@@ -1480,6 +1561,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("secret-token-123".into()),
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
@@ -1502,6 +1584,117 @@ mod tests {
         let (status, _, html) = http_get(server.addr, "/", &[("Authorization", "Bearer secret-token-123")]).await;
         assert_eq!(status, 200);
         assert!(html.contains(WEB_META_TAG));
+
+        server.shutdown().await;
+    }
+
+    async fn http_post(addr: SocketAddr, path: &str, body: &str) -> (u16, HashMap<String, String>, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let (head, resp_body) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.split("\r\n");
+        let status: u16 = lines.next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            }
+        }
+        (status, headers, resp_body.to_owned())
+    }
+
+    #[tokio::test]
+    async fn username_password_login_issues_session_cookie() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: WebCredentials { username: "user".into(), password: "user".into() },
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // Unauthenticated entry shows the sign-in form.
+        let (status, _, html) = http_get(server.addr, "/", &[]).await;
+        assert_eq!(status, 401);
+        assert!(html.contains("name=\"username\""));
+
+        // Wrong password is rejected.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"nope"}"#).await;
+        assert_eq!(status, 401);
+
+        // Correct credentials issue the token as a long-lived HttpOnly cookie.
+        let (status, headers, body) =
+            http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 200, "body={body}");
+        let cookie = headers.get("set-cookie").unwrap();
+        assert!(cookie.contains("openidea_token=server-token"), "cookie={cookie}");
+        assert!(cookie.contains("Max-Age="), "cookie={cookie}");
+        assert!(cookie.contains("HttpOnly"), "cookie={cookie}");
+
+        // The cookie alone authorizes the entry page.
+        let (status, _, html) = http_get(server.addr, "/", &[("Cookie", "openidea_token=server-token")]).await;
+        assert_eq!(status, 200);
+        assert!(html.contains(WEB_META_TAG));
+
+        // The legacy token POST still works.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"token":"server-token"}"#).await;
+        assert_eq!(status, 200);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_logins_are_throttled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: WebCredentials::default(),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        for _ in 0..LOGIN_MAX_FAILURES {
+            let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+            assert_eq!(status, 401);
+        }
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 429);
 
         server.shutdown().await;
     }
@@ -1529,6 +1722,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
@@ -1576,6 +1770,7 @@ mod tests {
                 project: Some(proj_dir),
                 trust_project: true,
                 auth_token: None,
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
@@ -1640,6 +1835,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
@@ -1680,6 +1876,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
@@ -1739,6 +1936,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("tok-abc".into()),
+                credentials: WebCredentials::default(),
             },
             home_dir,
         )
