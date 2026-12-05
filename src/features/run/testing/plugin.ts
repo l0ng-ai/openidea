@@ -53,9 +53,11 @@ export class PluginTestEvents {
           durationMs: event.durationMs ?? undefined,
         });
         if (event.type === "failed") {
-          out.push({ type: "output", path, line: event.message });
-          if (event.expected !== null) out.push({ type: "output", path, line: tx`Expected: ${event.expected}` });
-          if (event.actual !== null) out.push({ type: "output", path, line: tx`Actual: ${event.actual}` });
+          out.push({ type: "output", path, line: event.message, failure: true });
+          if (event.expected !== null)
+            out.push({ type: "output", path, line: tx`Expected: ${event.expected}`, failure: true });
+          if (event.actual !== null)
+            out.push({ type: "output", path, line: tx`Actual: ${event.actual}`, failure: true });
           if (event.location)
             out.push({
               type: "location",

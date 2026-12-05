@@ -290,6 +290,12 @@ pub fn restrict(cmd: &mut Command) {
     cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
 }
 
+/// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
+/// converted to UTF-8 from the encoding it names, instead of being printed in
+/// `i18n.logOutputEncoding`, which defaults to `i18n.commitEncoding`. Not for every git: `git stash`
+/// writes HEAD's subject into its own message in that encoding.
+pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
+
 /// Builds a `git` command with the environment every invocation needs.
 pub(crate) fn command(root: &Path) -> IdeResult<Command> {
     let restricted = !crate::execution_allowed();

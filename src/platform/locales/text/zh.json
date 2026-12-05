@@ -12747,5 +12747,6 @@
   "1 image": "1 张图片",
   "{imageCount} images": "{imageCount} 张图片",
   "{title} actions": "{title} 操作",
-  "{n}/{count} files": "{n}/{count} 个文件"
+  "{n}/{count} files": "{n}/{count} 个文件",
+  "… {count} lines not shown …": "… {count} 行未显示 …"
 }

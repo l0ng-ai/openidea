@@ -88,7 +88,7 @@ export function FontPicker({
           aria-describedby={`${listId}-status`}
           value={text}
           disabled={disabled}
-          placeholder={allowEmpty ? "None" : defaultFamily}
+          placeholder={defaultFamily ?? (allowEmpty ? "None" : undefined)}
           onFocus={() => {
             ensureLoaded();
             setOpen(true);

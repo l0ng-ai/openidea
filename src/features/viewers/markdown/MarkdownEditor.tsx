@@ -1545,7 +1545,10 @@ function MarkdownPreview({
     else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
     else
       void (async () => {
-        if (originLine !== null) recordPreviewLine(originLine, "select.pointer", false);
+        if (originLine !== null) {
+          if (sync && slot) editorController().recordClickedLine(slot, originLine);
+          else recordPreviewLine(originLine, "select.pointer", false);
+        }
         const docsTarget =
           isMdxPath(filePath) && rawHref.trim().startsWith("/")
             ? await resolveDocsRootDocLink(filePath, rawHref, allowedRoots)

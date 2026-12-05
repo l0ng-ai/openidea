@@ -406,9 +406,10 @@ impl Repo {
     }
 
     fn commit_author(&self, commit: &str, cancel: &CancellationToken) -> Option<(String, String)> {
+        let [c, utf8] = cli::UTF8_LOG_OUTPUT;
         let raw = cli::run_bounded(
             self.root(),
-            &["show", "-s", "--no-show-signature", "--format=%an%x00%ae%x00%aI", commit, "--"],
+            &[c, utf8, "show", "-s", "--no-show-signature", "--format=%an%x00%ae%x00%aI", commit, "--"],
             cancel,
             64 << 10,
         )

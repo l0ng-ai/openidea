@@ -384,11 +384,12 @@ pub fn sync_maven(
     cancel: &CancellationToken,
     progress: &dyn Fn(SyncProgress),
 ) -> IdeResult<()> {
-    let mut model = maven::load_with_linked_jdk(
+    let activation =
+        maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
+    let mut model = maven::load_with_activation(
         root,
         maven::default_local_repo(),
-        &options.maven_settings.profiles(&options.profiles),
-        options.jdk_version,
+        &activation,
         &options.maven_settings.linked_projects,
     );
     maven::UnlinkedProjects::from_model(&model, &options.maven_settings).filter(&mut model);

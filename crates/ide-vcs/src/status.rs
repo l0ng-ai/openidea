@@ -94,7 +94,7 @@ fn collect(
     map: BTreeMap<String, Entry>,
     conflicts: HashSet<String>,
 ) -> Vec<FileStatus> {
-    let mut disk = r.gix().is_ok_and(|repo| crate::repo::ignores_case(&repo)).then(DiskSpelling::default);
+    let mut disk = r.gix().ok().and_then(|repo| DiskSpelling::new(&repo));
     map.into_iter()
         .filter(|(_, e)| e.staged.is_some() || e.unstaged.is_some())
         // Ignored names mean "the IDE treats these as nonexistent": hide their tracked
@@ -107,11 +107,8 @@ fn collect(
                 e.renamed_from = None;
                 e.unstaged = Some(ChangeKind::Conflicted);
             }
-            // Untracked paths come from the disk already; tracked ones are the index's spelling.
-            let path = match disk.as_mut() {
-                Some(disk) if e.unstaged != Some(ChangeKind::Untracked) => disk.spell(r.root(), &rel),
-                _ => None,
-            };
+            let untracked = e.unstaged == Some(ChangeKind::Untracked);
+            let path = disk.as_mut().and_then(|disk| disk.spell(r.root(), &rel, untracked));
             FileStatus {
                 path: r.abs_path(path.as_deref().unwrap_or(&rel)).into(),
                 rel_path: rel,
@@ -123,17 +120,36 @@ fn collect(
         .collect()
 }
 
-/// Spells repository paths the way a case-insensitive disk does, so that the tree, tabs and
-/// editors (which use the disk's names) find a tracked file's status after a case-only rename.
-#[derive(Default)]
+/// Spells repository paths the way the disk does, so that the tree, tabs and editors (which use
+/// the disk's names) find a file's status: after a case-only rename on a disk that ignores case,
+/// and for names Git precomposes that the disk holds decomposed.
 struct DiskSpelling {
-    /// Directory → its entries' names by ASCII-lowercased name.
+    ignore_case: bool,
+    precompose: bool,
+    /// Directory → its entries' names by the key Git matches them with.
     dirs: HashMap<PathBuf, HashMap<String, String>>,
 }
 
 impl DiskSpelling {
-    /// `rel` as spelled on disk, `None` when it already is (or isn't there).
-    fn spell(&mut self, root: &Path, rel: &str) -> Option<String> {
+    fn new(repo: &gix::Repository) -> Option<Self> {
+        let ignore_case = crate::repo::ignores_case(repo);
+        let precompose = crate::repo::precomposes_unicode(repo);
+        (ignore_case || precompose).then(|| Self { ignore_case, precompose, dirs: HashMap::new() })
+    }
+
+    /// `rel` as spelled on disk, `None` when it already is (or isn't there). Git spells tracked
+    /// paths as the index does, and untracked ones as the disk does but precomposed.
+    fn spell(&mut self, root: &Path, rel: &str, untracked: bool) -> Option<String> {
+        let (ignore_case, precompose) = (self.ignore_case, self.precompose);
+        let case_may_differ = ignore_case && !untracked;
+        let composition_may_differ = precompose && !rel.is_ascii();
+        if !case_may_differ && !composition_may_differ {
+            return None;
+        }
+        let key = |name: &str| {
+            let name = if precompose { gix::utils::str::precompose(name.into()) } else { name.into() };
+            if ignore_case { name.to_ascii_lowercase() } else { name.into_owned() }
+        };
         let mut dir = root.to_path_buf();
         let mut parts: Vec<String> = Vec::new();
         let mut changed = false;
@@ -145,10 +161,10 @@ impl DiskSpelling {
                     .flatten()
                     .flatten()
                     .filter_map(|e| e.file_name().into_string().ok())
-                    .map(|name| (name.to_ascii_lowercase(), name))
+                    .map(|name| (key(&name), name))
                     .collect()
             });
-            let Some(name) = names.get(&part.to_ascii_lowercase()).cloned() else {
+            let Some(name) = names.get(&key(part)).cloned() else {
                 parts.push(part.to_owned());
                 break;
             };
@@ -162,6 +178,11 @@ impl DiskSpelling {
 }
 
 type Entries = (BTreeMap<String, Entry>, HashSet<String>);
+
+/// How a staged deletion and addition pair up into the rename status reports as `renamed_from`.
+pub(crate) fn staged_renames() -> gix::status::tree_index::TrackRenames {
+    gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites::default())
+}
 
 /// Stat checks for a work tree on a network share: mtime and size only.
 ///
@@ -204,7 +225,7 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
         .untracked_files(gix::status::UntrackedFiles::Files)
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
-        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites::default()));
+        .tree_index_track_renames(staged_renames());
     let mut iter = platform.into_iter(Vec::<gix::bstr::BString>::new()).map_err(gx)?;
     for item in iter.by_ref() {
         let item = item.map_err(gx)?;

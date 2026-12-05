@@ -253,6 +253,33 @@ describe("rerunFailedConfig", () => {
     ).toEqual(["test", "--tests", "com.a.FooTest.add"]);
   });
 
+  it("jvm: reruns a Kotlin or Spock test named with parentheses by its whole name", async () => {
+    const paths = [
+      ["a.ParserTest", "parse (empty input)"],
+      ["a.ParserTest", "add(int, int)"],
+      ["a.ParserTest", "check", "[1] a (b)"],
+    ];
+    expect((await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), paths))!.args).toEqual([
+      "test",
+      "--tests",
+      "a.ParserTest.parse (empty input)",
+      "--tests",
+      "a.ParserTest.add",
+      "--tests",
+      "a.ParserTest.check",
+    ]);
+    expect((await rerunFailedConfig(cfg("maven", "mvn", ["test"]), paths))!.args.slice(0, 2)).toEqual([
+      "test",
+      "-Dtest=a.ParserTest#parse (empty input)+add+check",
+    ]);
+    const runner = cfg("application", "java", ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.X"]);
+    expect((await rerunFailedConfig(runner, paths))!.args.slice(4)).toEqual([
+      "a.ParserTest#parse (empty input)",
+      "a.ParserTest#add",
+      "a.ParserTest#check",
+    ]);
+  });
+
   it("maven: a rerun replaces the previous selection and lets modules without the tests pass", async () => {
     const narrowed = cfg("maven", "./mvnw", [
       "test",
