@@ -138,7 +138,7 @@ class Swatch extends GutterMarker {
  * usages resolving to a color, in source order and without overlaps (a `color-mix()` swatch covers
  * the `var()` references inside it).
  */
-export function lineSwatches(state: EditorState, pos: number, language: string): SwatchSpec[] {
+export function lineSwatches(state: EditorState, pos: number, language: string, max = MAX_SWATCHES): SwatchSpec[] {
   const line = state.doc.lineAt(pos);
   if (line.length > MAX_LINE) return [];
   const matches = findColors(line.text, language, isColorName);
@@ -174,7 +174,7 @@ export function lineSwatches(state: EditorState, pos: number, language: string):
   specs.sort((a, b) => a.from - b.from);
   const merged: SwatchSpec[] = [];
   for (const s of specs) if (!merged.length || merged[merged.length - 1]!.to <= s.from) merged.push(s);
-  return merged.slice(0, MAX_SWATCHES);
+  return merged.slice(0, max);
 }
 
 export function limitSwatches<T>(
