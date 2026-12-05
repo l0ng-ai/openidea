@@ -3217,12 +3217,15 @@ async fn confirmed_error(h: &Harness, name: &str, args: Value) -> String {
 async fn database_connections_are_listed_without_urls_hosts_or_credentials() {
     let h = Harness::new();
     sqlite_fixture(&h).await;
-    assert!(!h.host.project("main").unwrap().is_trusted(), "a read-only tool answers in Restricted Mode");
+    assert!(!h.host.project("main").unwrap().is_trusted(), "the metadata tools need a trusted project");
+    let refused = h.error("list_database_connections", json!({})).await;
+    assert!(refused.contains("Restricted Mode"), "{refused}");
+    h.trust().await;
     let raw = h.call("list_database_connections", json!({})).await;
     let listed: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(
         listed["connections"],
-        json!([{ "id": "db", "name": "Test DB", "driver": "sqlite", "database": "", "readOnly": false }])
+        json!([{ "id": "db", "name": "Test DB", "driver": "sqlite", "database": "", "readOnly": false, "global": false }])
     );
     for key in ["url", "host", "user", "password"] {
         assert!(!raw.contains(&format!("\"{key}\"")), "`{key}` in {raw}");
@@ -3246,10 +3249,43 @@ async fn database_connections_are_listed_without_urls_hosts_or_credentials() {
     }
 }
 
+/// Global data sources are stored app-wide and listed in every project; the list marks them.
 #[tokio::test(flavor = "multi_thread")]
-async fn database_schemas_and_objects_are_listed_for_an_untrusted_project() {
+async fn global_data_sources_are_listed_with_a_global_flag() {
     let h = Harness::new();
     sqlite_fixture(&h).await;
+    ide_db::source::save_global(
+        &h.host.data_dir,
+        &[DataSource {
+            id: "shared".into(),
+            name: "Shared".into(),
+            driver: DbDriver::Sqlite,
+            file: Some(h.root.join("data.sqlite").into()),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    h.trust().await;
+    let listed: Value = serde_json::from_str(&h.call("list_database_connections", json!({})).await).unwrap();
+    let connections = listed["connections"].as_array().unwrap();
+    let project = connections.iter().find(|c| c["id"] == "db").expect("the project source");
+    assert_eq!(project["global"], false, "{listed}");
+    let global = connections.iter().find(|c| c["id"] == "shared").expect("the global source");
+    assert_eq!(global["global"], true, "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_schemas_and_objects_are_listed_in_a_trusted_project() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    for (name, args) in [
+        ("list_database_schemas", json!({"connectionId": "db"})),
+        ("list_schema_objects", json!({"connectionId": "db", "schema": "main"})),
+    ] {
+        let refused = h.error(name, args).await;
+        assert!(refused.contains("Restricted Mode"), "{name}: {refused}");
+    }
+    h.trust().await;
     let schemas = h.json("list_database_schemas", json!({"connectionId": "db"})).await;
     assert_eq!(schemas["connectionId"], "db");
     assert_eq!(schemas["schemas"], json!(["main"]));
@@ -3265,9 +3301,11 @@ async fn database_schemas_and_objects_are_listed_for_an_untrusted_project() {
 async fn database_object_description_reads_columns_indexes_and_foreign_keys() {
     let h = Harness::new();
     sqlite_fixture(&h).await;
-    let described = h
-        .json("get_database_object_description", json!({"connectionId": "db", "schema": "main", "objectName": "users"}))
-        .await;
+    let args = json!({"connectionId": "db", "schema": "main", "objectName": "users"});
+    let refused = h.error("get_database_object_description", args.clone()).await;
+    assert!(refused.contains("Restricted Mode"), "{refused}");
+    h.trust().await;
+    let described = h.json("get_database_object_description", args).await;
     assert_eq!(
         (&described["connectionId"], &described["schema"], &described["objectName"]),
         (&json!("db"), &json!("main"), &json!("users"))
@@ -3300,6 +3338,16 @@ async fn execute_sql_query_is_a_write_tool_that_needs_trust() {
         assert!(untrusted.iter().any(|t| t.name == name && t.read_only), "{name} is a read tool");
     }
     assert!(untrusted.iter().all(|t| t.name != "execute_sql_query"), "a write tool is hidden until trust");
+    // The metadata tools are still listed, but their calls need trust too, not only the write tool.
+    for (name, args) in [
+        ("list_database_connections", json!({})),
+        ("list_database_schemas", json!({"connectionId": "db"})),
+        ("list_schema_objects", json!({"connectionId": "db", "schema": "main"})),
+        ("get_database_object_description", json!({"connectionId": "db", "schema": "main", "objectName": "users"})),
+    ] {
+        let message = h.error(name, args).await;
+        assert!(message.contains("Restricted Mode"), "{name}: {message}");
+    }
     // Calling it directly is refused too, not only hidden from the list.
     let refused = Registry::new(h.host.clone()).call(
         &h.root,
@@ -3456,6 +3504,7 @@ async fn execute_sql_query_can_be_denied_without_changing_the_database() {
 async fn database_tools_refuse_plugin_and_ambiguous_connection_ids() {
     let h = Harness::new();
     sqlite_fixture(&h).await;
+    h.trust().await;
     let file: ide_core::IpcPath = h.root.join("data.sqlite").into();
     let plugin = |id: &str| DataSource {
         id: id.into(),
@@ -3518,11 +3567,11 @@ async fn database_tool_errors_hide_the_user_host_and_url() {
             assert!(!text.contains(secret), "`{secret}` in {text}");
         }
     };
+    h.trust().await;
     let listed = h.call("list_database_connections", json!({})).await;
     assert_hidden(&listed);
     let schemas = h.error("list_database_schemas", json!({"connectionId": "remote"})).await;
     assert_hidden(&schemas);
-    h.trust().await;
     h.host.mcp_requests.set_ready("main", true);
     let query = confirmed_error(&h, "execute_sql_query", json!({"connectionId": "remote", "sql": "SELECT 1"})).await;
     assert_hidden(&query);
