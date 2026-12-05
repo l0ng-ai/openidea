@@ -1654,7 +1654,7 @@ export const commands = {
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
 	/**  Gutter markers of plugin `line-markers` providers for an open document. */
-	pluginLineMarkers: (doc: DocId) => typedError<LineMarkerInfo[], IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
+	pluginLineMarkers: (doc: DocId) => typedError<LineMarkers, IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
 	/**  Links a development plugin folder (`openidea-plugin link` does the same from a terminal). */
 	pluginLink: (path: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_link", { path })),
 	/**
@@ -12791,6 +12791,16 @@ export type LineMarkerInfo = {
 	tooltip: string,
 	/**  Opened on click. */
 	target: Location | null,
+};
+
+/**  The answer of the `line-markers` providers for a document. */
+export type LineMarkers = {
+	markers: LineMarkerInfo[],
+	/**
+	 *  Plugins whose call ran past the edit-path budget and was dropped: they gave no answer,
+	 *  so the editor keeps the markers it shows from them.
+	 */
+	late: string[],
 };
 
 export type LineMatch = {
