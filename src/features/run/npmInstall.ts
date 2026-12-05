@@ -417,6 +417,7 @@ export function registerNpmInstall(): () => void {
       {
         id: "npm.install",
         title: "Install npm Dependencies",
+        icon: "project-node",
         category: "Run",
         when: "projectOpen",
         run: ({ arg }) => installForActive(arg).catch(notifyInstallFailure),

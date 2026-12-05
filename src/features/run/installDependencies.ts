@@ -163,6 +163,7 @@ export function registerInstallDependencies(): () => void {
       {
         id: "python.installDependencies",
         title: "Install Python Dependencies",
+        icon: "project-python",
         category: "Run",
         keywords: ["pip install", "uv sync", "poetry install", "requirements"],
         when: "projectOpen",

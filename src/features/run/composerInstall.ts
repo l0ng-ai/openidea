@@ -122,6 +122,7 @@ export function registerComposerInstall(): () => void {
       {
         id: "php.composerInstall",
         title: "Composer Install",
+        icon: "project-php",
         category: "PHP",
         when: "projectOpen",
         run: async ({ arg }) => {

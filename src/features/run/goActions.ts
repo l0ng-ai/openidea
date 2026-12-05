@@ -15,7 +15,7 @@ import { loadConfigs, startRun, useRun } from "./store";
 export type GoModuleOperation = "tidy" | "download" | "sync" | "use";
 const ACTIONS = {
   tidy: { id: "go.mod.tidy", title: "Go Mod Tidy" },
-  download: { id: "go.mod.download", title: "Download Go Modules" },
+  download: { id: "go.mod.download", title: "Download Go Modules", icon: "project-go" },
   sync: { id: "go.work.sync", title: "Sync Go Workspace" },
   use: { id: "go.work.use", title: "Add Directory to Go Workspace…" },
 } as const;
