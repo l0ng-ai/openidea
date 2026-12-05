@@ -9,7 +9,7 @@ import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
 import { withDocument } from "@/editor/lsp/files";
 import { IpcError } from "@/platform/ipc";
-import { libraryEntryPaths } from "@/platform/virtualDocs";
+import { isVirtualUri, libraryEntryPaths, sourceOriginEntryPaths } from "@/platform/virtualDocs";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { tx, txPart } from "@/platform/i18n";
 import { notifications, toolWindowService } from "@/workbench/contributions";
@@ -156,6 +156,7 @@ interface ProjectTreeState {
   listings: ReadonlyMap<string, readonly FileEntry[]>;
   slowListings: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
+  individualFolders: ReadonlySet<string>;
   selected: ReadonlySet<string>;
   lead: string | null;
   options: ViewOptions;
@@ -224,6 +225,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   listings: new Map(),
   slowListings: new Set(),
   expanded: new Set(),
+  individualFolders: new Set(),
   selected: new Set(),
   lead: null,
   options: storedOptions(),
@@ -262,6 +264,7 @@ let memo: {
   projectTypes: ProjectTreeState["projectTypes"];
   listings: ProjectTreeState["listings"];
   options: ViewOptions;
+  individualFolders: ProjectTreeState["individualFolders"];
   editing: Editing | null;
   mode: ViewMode;
   files: readonly string[] | null;
@@ -283,7 +286,7 @@ const filesOf = (s: ProjectTreeState) =>
 function treeOptions(s: ProjectTreeState): TreeOptions {
   if (s.mode === "unity" && s.unity && s.root) return { ...s.options, compact: false, unityRoot: s.root };
   if (s.mode === "unreal" && s.unreal && s.root) return { ...s.options, compact: false, unrealRoot: s.root };
-  return s.options;
+  return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
 }
 
 function selectNativeModel(s: ProjectTreeState): TreeModel {
@@ -298,6 +301,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.projectTypes === s.projectTypes &&
     memo.listings === s.listings &&
     memo.options === s.options &&
+    memo.individualFolders === s.individualFolders &&
     memo.editing === s.editing &&
     memo.mode === s.mode &&
     memo.files === files &&
@@ -340,7 +344,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         EMPTY_MODEL,
         contributed.filter((r) => r.scope === "scratches"),
         s.listings,
-        s.options,
+        options,
         placeholder,
       );
     else if (files)
@@ -384,6 +388,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     projectTypes: s.projectTypes,
     listings: s.listings,
     options: s.options,
+    individualFolders: s.individualFolders,
     editing: s.editing,
     mode: s.mode,
     files,
@@ -483,6 +488,7 @@ export function initProjectTree(
   unity: UnityProjectInfo | null = null,
   unreal: UnrealProjectInfo | null = null,
 ) {
+  originSeq++;
   cancelExpansion();
   generation++;
   inflight.clear();
@@ -522,6 +528,7 @@ export function initProjectTree(
     listings: new Map(),
     slowListings: new Set(),
     expanded: initialExpanded(root, mode, members),
+    individualFolders: new Set(),
     selected: new Set(),
     lead: null,
     editing: null,
@@ -837,6 +844,17 @@ export function setChangedFiles(paths: readonly string[]) {
 export function setExpanded(expanded: ReadonlySet<string>) {
   cancelExpansion();
   set({ expanded });
+  persistExpanded();
+}
+
+export function showIndividualFolders(node: ProjectNode) {
+  const { expanded, individualFolders } = get();
+  const ancestorKeys = node.chain.slice(0, -1).map((path) => keyLike(node.key, path));
+  cancelExpansion();
+  set({
+    expanded: new Set([...expanded, ...ancestorKeys]),
+    individualFolders: new Set([...individualFolders, ...node.chain]),
+  });
   persistExpanded();
 }
 
@@ -1321,6 +1339,10 @@ export function dropOutlines(paths: readonly string[]) {
 // Reveal / expand
 
 let revealSeq = 0;
+/** Bumped by every reveal and project change, so a late `sourceOrigin` answer for an earlier file is dropped. */
+let originSeq = 0;
+
+type SourceOrigin = { archive: string; entry: string; binaryArchive: string | null };
 
 function excludedInFolder(path: string, folder: { path?: string; excludeNames?: readonly string[] }): boolean {
   if (!folder.excludeNames?.length || !folder.path || path === folder.path) return false;
@@ -1331,7 +1353,10 @@ function excludedInFolder(path: string, folder: { path?: string; excludeNames?: 
   return !!first && folder.excludeNames.some((n) => n.toLowerCase() === first);
 }
 
-function resolveRevealTarget(requested: string): { path: string; root: string; beforeProject?: boolean } | null {
+function resolveRevealTarget(
+  requested: string,
+  origin?: SourceOrigin,
+): { path: string; root: string; beforeProject?: boolean } | null {
   const state = get();
   const project = state.root;
   if (!project) return null;
@@ -1358,7 +1383,8 @@ function resolveRevealTarget(requested: string): { path: string; root: string; b
     return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
-  for (const p of [requested, ...libraryEntryPaths(requested, archives)]) {
+  const candidates = origin ? sourceOriginEntryPaths(origin) : [requested, ...libraryEntryPaths(requested, archives)];
+  for (const p of candidates) {
     const target = rootOf(p);
     if (target) return { path: p, ...target };
   }
@@ -1372,8 +1398,28 @@ export function canRevealInProjectTree(requested: string): boolean {
 
 /** Expands the ancestors of `path` (and `path` itself when `expand` is true) and selects it once visible. */
 export function revealPath(requested: string, focus = false, explain = false, expand = false) {
+  const seq = ++originSeq;
   const resolved = resolveRevealTarget(requested);
-  if (!resolved) return false;
+  if (!resolved) {
+    // java-analyzer opens library classes as files in its cache; it tells which archive entry they came from.
+    if (!isVirtualUri(requested) && requested.endsWith(".java"))
+      void call(commands.lspLibrarySourceOrigin(requested))
+        .then((origin) => {
+          const target = origin && seq === originSeq ? resolveRevealTarget(requested, origin) : null;
+          if (target) revealTarget(target, focus, explain, expand);
+        })
+        .catch(() => {});
+    return false;
+  }
+  return revealTarget(resolved, focus, explain, expand);
+}
+
+function revealTarget(
+  resolved: { path: string; root: string; beforeProject?: boolean },
+  focus: boolean,
+  explain: boolean,
+  expand: boolean,
+) {
   const { path, root, beforeProject } = resolved;
   const { expanded } = get();
   const project = get().root!;

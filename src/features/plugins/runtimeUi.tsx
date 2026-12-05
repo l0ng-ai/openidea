@@ -35,7 +35,7 @@ import { useRef, useState } from "react";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
-import { setPluginConsoleRules } from "./consoleRules";
+import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -49,7 +49,13 @@ import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import { notifications, maybeCommitService, maybeEditorService, registerStatusItem } from "@/workbench/contributions";
+import {
+  notifications,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  registerStatusItem,
+} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
 import { confirm } from "@/workbench/messages";
@@ -704,6 +710,16 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);
       return true;
+    case "openDatabaseConsole":
+      if (e.sql) void maybeDatabaseService()?.openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
+      else void maybeDatabaseService()?.openConsole(e.sourceId, e.schema ?? undefined);
+      return true;
+    case "openDatabaseTable":
+      maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "consoleLinksChanged":
+      setPluginConsoleLinks(e.pluginId, e.rules);
+      return true;
     case "editorOpen": {
       const r = e.selection;
       void maybeEditorService()?.openFile(e.path, {
@@ -937,12 +953,8 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
     let answer: CommandAnswer;
     try {
       const { project, opening } = useProject.getState();
-      const inWorkbench = r.location === "editor" || r.location === "sidebar";
-      if (inWorkbench && (opening || r.project !== project?.root)) throw new Error(tx("Could not open comparison"));
-      await openRevisionComparison(r.comparison, r.location);
-      const current = useProject.getState();
-      if (inWorkbench && (current.opening || current.project !== project))
-        throw new Error(tx("Could not open comparison"));
+      if (opening || r.project !== project?.root) throw new Error(tx("Could not open comparison"));
+      openRevisionComparison(r.comparison);
       answer = { kind: "value", value: null };
     } catch (error) {
       answer = { kind: "failed", value: String(error) };

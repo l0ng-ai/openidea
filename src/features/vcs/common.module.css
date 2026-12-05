@@ -961,34 +961,6 @@
   color: var(--vcs-deleted);
   font-variant-numeric: tabular-nums;
 }
-.revisionComparisonEditor {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  container-type: inline-size;
-}
-.revisionComparisonEditor .comparison {
-  flex: 1;
-  flex-direction: row;
-  height: auto;
-  min-height: 0;
-  padding: var(--space-2);
-  gap: var(--space-2);
-}
-.revisionComparisonEditor .comparisonTree {
-  min-height: 0;
-}
-.revisionComparisonEditor .error {
-  padding: var(--space-3);
-  overflow-wrap: anywhere;
-}
-@container (max-width: 560px) {
-  .revisionComparisonEditor .comparison {
-    flex-direction: column;
-  }
-}
 @media (max-width: 760px) {
   .comparisonWithDiff {
     flex-direction: column;

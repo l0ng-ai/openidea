@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.23.0";
+pub const ENGINE_VERSION: &str = "1.21.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -169,6 +169,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "document-changed",
     "websocket-ready",
     "run-started",
+    "run-output",
     "run-exited",
     "terminal-exited",
     "content-tab-action",
@@ -430,8 +431,14 @@ impl Manifest {
             if matches!(cap, Capability::DatabaseSchema) {
                 self.needs_api(&format!("capability `{cap}`"), 20)?;
             }
+            if matches!(cap, Capability::DatabaseQuery) {
+                self.needs_api(&format!("capability `{cap}`"), 21)?;
+            }
             if matches!(cap, Capability::Agents) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
+            }
+            if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
+                self.needs_api(&format!("capability `{cap}`"), 21)?;
             }
             if matches!(cap, Capability::NetSetting { .. }) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
@@ -476,7 +483,7 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 18)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "run-started") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output")) {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
             if !seen.insert(event) {

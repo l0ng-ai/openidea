@@ -13,7 +13,7 @@ import {
   type DocumentAttachment,
   type TextEditorHandle,
 } from "@/editor/api";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, type GotoKind } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
@@ -27,7 +27,7 @@ import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
-import { docOf, reportLspError } from "./lsp";
+import { alsoInDiff, docOf, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
 import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
@@ -281,6 +281,11 @@ function editorAction(
   return { id, title, category, when: EDITOR_WHEN, run: withEditor(run), ...extra };
 }
 
+const gotoAction = (id: string, title: string, kind: GotoKind, extra?: Partial<Action>) => {
+  const run = (v: EditorView) => gotoTargets(v, kind);
+  return alsoInDiff(editorAction(id, title, "Navigate", run, extra), run);
+};
+
 /**
  * Whether saving a `language` file formats it: Format on save, or Run on save of an external
  * formatter. dprint's covers any language its configuration does (the backend decides).
@@ -468,21 +473,9 @@ export function registerLspActions(): () => void {
       when: "projectOpen",
       run: inFile(optimizeImports),
     },
-    editorAction(
-      "navigate.declaration",
-      "Go to Declaration or Usages",
-      "Navigate",
-      (v) => gotoTargets(v, "definition"),
-      {
-        keywords: ["definition"],
-      },
-    ),
-    editorAction("navigate.implementation", "Go to Implementation(s)", "Navigate", (v) =>
-      gotoTargets(v, "implementation"),
-    ),
-    editorAction("navigate.typeDeclaration", "Go to Type Declaration", "Navigate", (v) =>
-      gotoTargets(v, "typeDefinition"),
-    ),
+    gotoAction("navigate.declaration", "Go to Declaration or Usages", "definition", { keywords: ["definition"] }),
+    gotoAction("navigate.implementation", "Go to Implementation(s)", "implementation"),
+    gotoAction("navigate.typeDeclaration", "Go to Type Declaration", "typeDefinition"),
     editorAction("navigate.sourceDefinition", "Go to Source Definition", "Navigate", gotoSourceDefinition, {
       when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
       keywords: ["implementation", "javascript", "node_modules", "d.ts"],

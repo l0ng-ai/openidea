@@ -276,7 +276,7 @@ export interface LanguagesValid {
     previewLayout: MarkdownPreviewLayout;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
-    /** How single newlines inside a paragraph are rendered in the Markdown preview. */
+    /** How single newlines inside a paragraph are rendered in Markdown previews and notebook Markdown cells. */
     softLineBreaks: MarkdownSoftLineBreaks;
     /** Whether `.mdx` previews ask before running JSX, run automatically in trusted projects, or stay disabled. */
     mdxExecution: MdxExecutionPolicy;
@@ -327,7 +327,7 @@ export type FolderListKey =
 export const PYTHON_TEST_RUNNERS = ["auto", "pytest", "unittest"] as const;
 export type PythonTestRunner = (typeof PYTHON_TEST_RUNNERS)[number];
 
-export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy"] as const;
+export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy", "yappi"] as const;
 export type PythonProfiler = (typeof PYTHON_PROFILERS)[number];
 
 export const DEFAULT_LANGUAGES: LanguagesValid = {

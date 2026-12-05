@@ -2580,17 +2580,7 @@ impl Repo {
     /// Files that differ between revisions `from` and `to`.
     pub fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {
         let _scope = self.execution_scope();
-        ops::diff_revisions(self, from, to, None)
-    }
-    /// Files that differ between two revisions, with cancellation of the Git read.
-    pub fn diff_revisions_cancellable(
-        &self,
-        from: &str,
-        to: &str,
-        cancel: &CancellationToken,
-    ) -> IdeResult<Vec<ChangedFile>> {
-        let _scope = self.execution_scope();
-        ops::diff_revisions(self, from, to, Some(cancel))
+        ops::diff_revisions(self, from, to)
     }
     /// Added and deleted lines between `from` and `to`. `paths` limits the diff to those
     /// repository-relative paths (both names of a rename); empty diffs every file.

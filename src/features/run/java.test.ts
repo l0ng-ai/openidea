@@ -736,6 +736,17 @@ describe("temporary configurations", () => {
     expect(useRun.getState().temporary).toEqual([]);
   });
 
+  it("leave the selected configuration alone when the run asks not to select (Maven / Gradle tool windows)", () => {
+    useRun.setState({ selectedId: "maven:spring-boot:run" });
+    const goal = cfg({ id: "maven:clean", kind: "maven", command: "./mvnw", args: ["clean"], cwd: "/p" });
+    adoptTemporary(goal, false);
+    expect(useRun.getState().selectedId).toBe("maven:spring-boot:run");
+    expect(useRun.getState().temporary).toEqual([goal.id]);
+    // The default still selects: editor-context runs rely on it.
+    const app = adoptTemporary(applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java"));
+    expect(useRun.getState().selectedId).toBe(app.id);
+  });
+
   it("reuse a configuration of the same main class and module, whatever its id", () => {
     const own = (module: string) =>
       cfg({

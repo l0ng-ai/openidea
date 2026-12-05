@@ -3,6 +3,7 @@ import {
   groupWorktrees,
   isCurrentWorktree,
   worktreeContainsProject,
+  newWorktreeLocation,
   worktreeLocation,
   worktreeMoveTarget,
   worktreePath,
@@ -123,4 +124,35 @@ it.each([
 ])("suggests a worktree next to %s", (root, parent, target) => {
   expect(worktreeLocation(root)).toBe(parent);
   expect(worktreePath(parent, "app-feature")).toBe(target);
+});
+
+describe("newWorktreeLocation", () => {
+  it("puts the worktree next to a project that is the repository", () => {
+    expect(newWorktreeLocation("/src/app", "/src/app")).toBe("/src");
+  });
+
+  it("leaves a project folder that holds the repository", () => {
+    expect(newWorktreeLocation("/git/all", "/git/all/kubernetes")).toBe("/git");
+  });
+
+  it("leaves the repository when the project is one of its folders", () => {
+    expect(newWorktreeLocation("/src/app/web", "/src/app")).toBe("/src");
+  });
+
+  it("leaves content roots that contain the candidate", () => {
+    expect(newWorktreeLocation("/git/all/app", "/git/all/app", ["/git/all"])).toBe("/git");
+  });
+
+  it("starts from the project for a worktree window of another checkout", () => {
+    expect(newWorktreeLocation("/wt/app-fix", "/src/app")).toBe("/wt");
+  });
+
+  it("falls back to next to the repository when nothing above is outside the project", () => {
+    expect(newWorktreeLocation("/", "/app")).toBe("/");
+    expect(newWorktreeLocation("/git/all", "/git/all/app", ["/"])).toBe("/git/all");
+  });
+
+  it("uses the repository without a project", () => {
+    expect(newWorktreeLocation(null, "C:\\src\\app")).toBe("C:\\src");
+  });
 });

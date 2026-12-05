@@ -1279,7 +1279,7 @@ fn dotnet() -> Vec<Sdk> {
 }
 
 /// `10.0.401 [/usr/local/share/dotnet/sdk]` lines, oldest first, as SDKs newest first.
-fn dotnet_sdks(list: &str) -> Vec<Sdk> {
+pub(crate) fn dotnet_sdks(list: &str) -> Vec<Sdk> {
     list.lines()
         .filter_map(|line| {
             let (version, root) = line.trim().split_once(" [")?;

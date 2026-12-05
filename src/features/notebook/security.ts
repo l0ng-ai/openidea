@@ -239,13 +239,15 @@ export function staticOutputDocument(html: string, palette?: OutputPalette): str
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${OUTPUT_CSP}"><style>body{margin:8px;font:13px system-ui,sans-serif;color:${fg};background:${bg};color-scheme:${scheme};overflow-wrap:anywhere}table{border-collapse:collapse;max-width:100%}th,td{padding:4px 8px;border:1px solid ${border};text-align:left}th{background:${headerBg}}pre{white-space:pre-wrap}img{max-width:100%;height:auto}</style></head><body>${root.innerHTML}</body></html>`;
 }
 
-const markdown = new Marked({ gfm: true }).use(mathExtension());
+const markdown = new Marked({ gfm: true, breaks: false }).use(mathExtension());
+const markdownBreaks = new Marked({ gfm: true, breaks: true }).use(mathExtension());
 /**
  * Sanitized Markdown with inert links; link clicks are handled by the editor and
  * `attachment:` images are left for `resolveMarkdownAttachments`.
  */
-export function markdownRoot(source: string): HTMLElement {
-  const root = htmlRoot(markdown.parse(source, { async: false }) as string, true);
+export function markdownRoot(source: string, options?: { breaks?: boolean }): HTMLElement {
+  const parser = options?.breaks ? markdownBreaks : markdown;
+  const root = htmlRoot(parser.parse(source, { async: false }) as string, true);
   renderMath(root);
   for (const link of root.querySelectorAll("a[href]")) {
     const href = link.getAttribute("href")!;

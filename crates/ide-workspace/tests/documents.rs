@@ -2314,3 +2314,37 @@ fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
     assert!(f.docs.autosave(id).unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
 }
+
+#[test]
+fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
+    let f = fixture();
+    let src = f.root.join("app/src");
+    fs::create_dir_all(&src).unwrap();
+    let latin = ide_vfs::encode("Größe = \"€\"", "iso-8859-15", false).unwrap();
+    let (clean, dirty, chosen, outside) =
+        (src.join("A.java"), src.join("B.java"), src.join("C.java"), f.root.join("D.java"));
+    for path in [&clean, &dirty, &chosen, &outside] {
+        fs::write(path, &latin).unwrap();
+    }
+    let a = f.docs.open(&clean).unwrap();
+    let b = f.docs.open(&dirty).unwrap();
+    f.docs.replace_all(b.id, "edited").unwrap();
+    let c = f.docs.open(&chosen).unwrap();
+    f.docs.set_encoding(c.id, "windows-1252", true).unwrap();
+    let d = f.docs.open(&outside).unwrap();
+    assert_ne!(a.encoding, "iso-8859-15");
+
+    f.docs.set_pom_encodings(vec![(src.clone(), "iso-8859-15".into())]);
+    let s = f.docs.snapshot(a.id).unwrap();
+    assert_eq!((s.text.as_str(), s.encoding.as_str(), s.dirty), ("Größe = \"€\"", "iso-8859-15", false));
+    assert!(f.events.lock().iter().any(
+        |e| matches!(e, IdeEvent::DocEncoding { doc, encoding, .. } if *doc == a.id && encoding == "iso-8859-15")
+    ));
+    assert_eq!(f.docs.snapshot(b.id).unwrap().text, "edited", "unsaved changes stay");
+    assert_eq!(f.docs.snapshot(c.id).unwrap().encoding, "windows-1252", "a chosen encoding stays");
+    assert_eq!(f.docs.snapshot(d.id).unwrap().encoding, d.encoding, "outside the module");
+
+    // The POM no longer names it: back to what the file is detected as.
+    f.docs.set_pom_encodings(Vec::new());
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
+}

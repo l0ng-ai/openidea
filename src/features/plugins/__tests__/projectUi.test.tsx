@@ -129,58 +129,37 @@ it("acknowledges database connection only after the normal project action succee
   );
 });
 
-it.each(["window", "editor", "sidebar"] as const)("answers after a %s comparison opens", async (location) => {
-  const project = "/work";
-  useProject.setState({ project: location === "window" ? null : ({ root: project } as never) });
-  let finish!: () => void;
-  const open = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
-  dispose = provideRevisionComparisonService(open);
-  const answerCommand = vi.fn().mockResolvedValue(true);
-  setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
-  const comparison = {
-    repository: "/work/repo",
-    left: "1".repeat(40),
-    right: "2".repeat(40),
-    leftLabel: "Merge base",
-    rightLabel: null,
-  };
-  handleRuntimeEvent({
-    type: "windowRequest",
-    pluginId: "p",
-    requestId: "compare",
-    request: { kind: "revisionComparison", comparison, location, project },
-  });
-  await waitFor(() => expect(open).toHaveBeenCalledWith(comparison, location));
-  expect(answerCommand).not.toHaveBeenCalled();
-  finish();
-  await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("compare", { kind: "value", value: null }));
-
-  open.mockRejectedValueOnce(new Error("repository closed"));
-  handleRuntimeEvent({
-    type: "windowRequest",
-    pluginId: "p",
-    requestId: "failed-compare",
-    request: { kind: "revisionComparison", comparison, location, project },
-  });
-  await waitFor(() =>
-    expect(answerCommand).toHaveBeenCalledWith("failed-compare", {
-      kind: "failed",
-      value: "Error: repository closed",
-    }),
-  );
-});
-
-const sharedComparison = {
-  repository: "/work/shared",
+const comparison = {
+  repository: "/work/repo",
   left: "1".repeat(40),
   right: "2".repeat(40),
-  leftLabel: null,
+  leftLabel: "Merge base",
   rightLabel: null,
 };
 
-it.each(["editor", "sidebar"] as const)("rejects a %s comparison from a different project", async (location) => {
+it("answers once the comparison is open in the requesting project", async () => {
+  useProject.setState({ project: { root: "/work" } as never });
+  const open = vi.fn();
+  dispose = provideRevisionComparisonService(open);
+  const answerCommand = vi.fn().mockResolvedValue(true);
+  setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
+  const request = { kind: "revisionComparison", comparison, project: "/work" } as const;
+  handleRuntimeEvent({ type: "windowRequest", pluginId: "p", requestId: "compare", request });
+  await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("compare", { kind: "value", value: null }));
+  expect(open).toHaveBeenCalledExactlyOnceWith(comparison);
+
+  open.mockImplementationOnce(() => {
+    throw new Error("repository closed");
+  });
+  handleRuntimeEvent({ type: "windowRequest", pluginId: "p", requestId: "failed-compare", request });
+  await waitFor(() =>
+    expect(answerCommand).toHaveBeenCalledWith("failed-compare", { kind: "failed", value: "Error: repository closed" }),
+  );
+});
+
+it("rejects a comparison for a project the window no longer shows", async () => {
   useProject.setState({ project: { root: "/work/second" } as never });
-  const open = vi.fn().mockResolvedValue(undefined);
+  const open = vi.fn();
   dispose = provideRevisionComparisonService(open);
   const answerCommand = vi.fn().mockResolvedValue(undefined);
   setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
@@ -188,12 +167,7 @@ it.each(["editor", "sidebar"] as const)("rejects a %s comparison from a differen
     type: "windowRequest",
     pluginId: "p",
     requestId: "late-comparison",
-    request: {
-      kind: "revisionComparison",
-      location,
-      project: "/work/first",
-      comparison: sharedComparison,
-    },
+    request: { kind: "revisionComparison", project: "/work/first", comparison },
   });
   await waitFor(() =>
     expect(answerCommand).toHaveBeenCalledWith("late-comparison", { kind: "failed", value: expect.any(String) }),
@@ -201,26 +175,11 @@ it.each(["editor", "sidebar"] as const)("rejects a %s comparison from a differen
   expect(open).not.toHaveBeenCalled();
 });
 
-it("opens a legacy comparison request with no location or project in a window", async () => {
-  useProject.setState({ project: { root: "/work" } as never });
-  const open = vi.fn().mockResolvedValue(undefined);
-  dispose = provideRevisionComparisonService(open);
-  const answerCommand = vi.fn().mockResolvedValue(true);
-  setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
-  handleRuntimeEvent({
-    type: "windowRequest",
-    pluginId: "p",
-    requestId: "legacy-comparison",
-    request: { kind: "revisionComparison", comparison: sharedComparison } as never,
-  });
-  await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("legacy-comparison", { kind: "value", value: null }));
-  expect(open).toHaveBeenCalledExactlyOnceWith(sharedComparison, "window");
-});
-
 it("handles a closed window when trying to send a failed revision comparison answer", async () => {
-  const project = "/work";
-  useProject.setState({ project: { root: project } as never });
-  dispose = provideRevisionComparisonService(vi.fn().mockRejectedValue(new Error("project closed")));
+  useProject.setState({ project: { root: "/work" } as never });
+  dispose = provideRevisionComparisonService(() => {
+    throw new Error("project closed");
+  });
   const answerCommand = vi.fn().mockRejectedValue(new Error("project no longer trusted"));
   setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
   const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -229,12 +188,7 @@ it("handles a closed window when trying to send a failed revision comparison ans
       type: "windowRequest",
       pluginId: "p",
       requestId: "close-during-comparison",
-      request: {
-        kind: "revisionComparison",
-        location: "editor",
-        project,
-        comparison: sharedComparison,
-      },
+      request: { kind: "revisionComparison", project: "/work", comparison },
     });
     await waitFor(() => expect(warned).toHaveBeenCalled());
     expect(answerCommand).toHaveBeenCalledExactlyOnceWith("close-during-comparison", {

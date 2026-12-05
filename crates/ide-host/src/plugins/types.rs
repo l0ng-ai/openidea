@@ -4,8 +4,8 @@ use super::theme::ThemeDef;
 use ide_extension::package::PluginIcon;
 use ide_extension::{CapabilityInfo, ContributionInfo, UiContribution};
 pub use ide_plugin::{
-    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt,
-    RevisionComparisonLocation, StatusItem, WorkbenchEvent,
+    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, StatusItem,
+    WorkbenchEvent,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -277,6 +277,15 @@ pub enum PluginEvent {
     /// Complete replacement of one plugin's console highlight rules (empty: none).
     #[serde(rename_all = "camelCase")]
     ConsoleRulesChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleRule> },
+    /// Open or focus the IDE's native database Query Console in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseConsole { plugin_id: String, source_id: String, sql: Option<String>, schema: Option<String> },
+    /// Open the IDE's native table data grid in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
+    /// Complete replacement of one plugin's clickable console link rules (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ConsoleLinksChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleLinkRule> },
     /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
     #[serde(rename_all = "camelCase")]
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
@@ -587,12 +596,8 @@ pub enum WindowRequest {
     DatabaseConnect { id: String },
     /// Open and acknowledge validation by the shared content editor.
     ContentTab { tab: ide_plugin::ContentTab },
-    /// Open the native whole-repository comparison in this window.
-    RevisionComparison {
-        comparison: ide_plugin::RevisionComparison,
-        location: RevisionComparisonLocation,
-        project: String,
-    },
+    /// Open the native comparison of two commits in this window's Compare tool window.
+    RevisionComparison { comparison: ide_plugin::RevisionComparison, project: String },
     #[serde(rename_all = "camelCase")]
     Run { operation: String, config: Box<ide_run::RunConfig>, debug: bool },
     #[serde(rename_all = "camelCase")]

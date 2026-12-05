@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { EmptyState, Icon, T, Tree, fileIconName, lazyComponent } from "@/ui";
+import { Icon, Tree, fileIconName, lazyComponent } from "@/ui";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -30,36 +30,32 @@ export function ComparisonTree<F>({
   tree,
   current,
   onSelect,
-  onPreview,
-  onJumpToSource,
   diffFor,
   renderFileIcon,
   renderDetails,
   ariaLabel,
+  autoFocus,
   openOnActivate = false,
   getColor,
   onOpen,
   inlineDiff = true,
-  previewPlaceholder = false,
   openDiff = defaultOpenDiff,
   onShowDiff,
 }: {
   tree: FileTreeNode<F>[];
   current: F | null;
   onSelect: (entry: F | null) => void;
-  onPreview?: (file: F) => void;
-  onJumpToSource?: (file: F) => void;
   diffFor: (entry: F) => DiffData | null;
   renderFileIcon?: (file: F) => ReactNode;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
   ariaLabel: string;
+  /** The comparison window's initial focus. */
+  autoFocus?: boolean;
   openOnActivate?: boolean;
   getColor?: (entry: F) => string | undefined;
   onOpen?: () => void;
   /** Show the selected file's diff beside the tree; off where there is no room (a sidebar). */
   inlineDiff?: boolean;
-  /** Reserve the diff pane before a file is selected. */
-  previewPlaceholder?: boolean;
   /** With `openOnActivate`: where a double-clicked file's diff opens (default: an editor tab). */
   openDiff?: (diff: DiffData) => void;
   /**
@@ -94,9 +90,8 @@ export function ComparisonTree<F>({
   const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
   const data = inlineDiff && current && diffFor(current);
   const input = data ? diffInput(data) : null;
-  const hasPreview = inlineDiff && (input || previewPlaceholder);
   return (
-    <div ref={root} className={`${styles.comparison} ${hasPreview ? styles.comparisonWithDiff : ""}`}>
+    <div ref={root} className={`${styles.comparison} ${input ? styles.comparisonWithDiff : ""}`}>
       <Tree<FileTreeNode<F>>
         roots={tree}
         getKey={(n) => n.key}
@@ -106,17 +101,10 @@ export function ComparisonTree<F>({
         expanded={expanded ?? new Set(dirKeys(tree))}
         onExpandedChange={setExpanded}
         selected={selected}
-        onSelectionChange={(sel, lead, reason) => {
+        onSelectionChange={(sel, lead) => {
           setSelected(sel);
           onSelect(lead?.file ?? lead?.directory ?? null);
-          if (!reason && lead?.file != null) onPreview?.(lead.file);
         }}
-        onJumpToSource={
-          onJumpToSource &&
-          ((node) => {
-            if (node.file != null) onJumpToSource(node.file);
-          })
-        }
         onActivate={(n) => {
           const entry = n.file ?? n.directory;
           if (!entry) return;
@@ -128,6 +116,7 @@ export function ComparisonTree<F>({
           }
         }}
         aria-label={ariaLabel}
+        autoFocus={autoFocus}
         className={styles.comparisonTree}
         renderNode={(n) => (
           <span className={styles.fileRow} style={{ flex: 1, padding: 0 }}>
@@ -139,15 +128,9 @@ export function ComparisonTree<F>({
           </span>
         )}
       />
-      {hasPreview && (
+      {input && (
         <div className={styles.comparisonDiff}>
-          {input ? (
-            <DiffEditor key={input.key} input={input} />
-          ) : (
-            <EmptyState>
-              <T>Select a file to preview its changes</T>
-            </EmptyState>
-          )}
+          <DiffEditor key={input.key} input={input} />
         </div>
       )}
     </div>

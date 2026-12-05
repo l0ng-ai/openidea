@@ -373,7 +373,7 @@ pub fn structure_compile_file_plan(
 
     let (level, env, javac) = structure_compiler(root, ps, jdk, language_level);
     let release = single::release_args(level, jdk.map(|j| j.major));
-    let step = single::build_javac_step(&javac, root, out_dir, &cp, &src_roots, release, file, env)?;
+    let step = single::build_javac_step(&javac, root, out_dir, &cp, "UTF-8", &src_roots, release, file, env)?;
     Ok(BuildPlan { system: BuildSystem::Javac, title: format!("Compile {name}"), steps: vec![step] })
 }
 

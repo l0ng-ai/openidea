@@ -769,6 +769,12 @@ pub struct AgentProvider {
     /// The built-in command can be owned by a global npm package.
     #[serde(default)]
     pub can_check_cli_update: bool,
+    /// The built-in agent this one is an instance of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// A built-in agent, of which another instance can be added.
+    #[serde(default)]
+    pub can_duplicate: bool,
     /// Environment variables it starts with (from its agent file).
     pub env: BTreeMap<String, String>,
     /// Settings (models, modes…) the agent offered last time it ran; empty before its first session.
@@ -1876,13 +1882,16 @@ pub struct McpProbeResult {
     pub error: Option<String>,
 }
 
-/// Payload for creating a custom ACP agent (always the ACP driver); the id
-/// becomes the `<config>/agents/<id>.toml` file name.
+/// Payload for creating a custom ACP agent, or an instance of built-in `base` (which
+/// launches as its base does when `command` is empty); the id becomes the
+/// `<config>/agents/<id>.toml` file name.
 #[derive(Clone, Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomAgentInput {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub base: Option<String>,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,

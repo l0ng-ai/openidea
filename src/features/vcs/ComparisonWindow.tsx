@@ -195,7 +195,6 @@ export function ComparisonWindow() {
               from={launch.from}
               to={launch.to}
               scope={launch.scope ?? undefined}
-              repo={launch.repo ?? undefined}
               native
               onCaption={showCaption}
               onShowDiff={showDiff}

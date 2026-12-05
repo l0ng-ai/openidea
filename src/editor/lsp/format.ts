@@ -9,7 +9,7 @@ import { createElement } from "react";
 import styles from "./format.module.css";
 import { indentUnit } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
-import type { EditorState, Text } from "@codemirror/state";
+import type { EditorState, Text, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ExternalFormatter } from "@/bindings";
 import { commands, IpcError } from "@/platform/ipc";
@@ -274,8 +274,27 @@ function applyFormatChanges(
   }
   const annotations = [isolateHistory.of("full")];
   if ("context" in target) target.edit(changes, "format.reformat", annotations);
-  else target.dispatch({ changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
+  else dispatchKeepingCaretRow(target, { changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
   return { applied: true, changes: changes.length, lines: formattedLines(doc, changes) };
+}
+
+/**
+ * Dispatches an edit so the primary caret stays at the same height in the viewport.
+ * Formatting adds and removes lines above the caret, and CodeMirror keeps `scrollTop`,
+ * which would move the caret on screen (a caret halfway down must stay halfway down).
+ */
+function dispatchKeepingCaretRow(view: EditorView, spec: TransactionSpec): void {
+  const before = view.state.selection.main;
+  const row = view.coordsAtPos(before.head, before.assoc || 1)?.top ?? null;
+  // How far below the top of its line block the caret is drawn (a soft-wrapped line has several rows).
+  const inBlock = row === null ? 0 : row - view.lineBlockAt(before.head).top + view.scrollDOM.scrollTop;
+  view.dispatch(spec);
+  if (row === null) return;
+  const after = view.state.selection.main;
+  const moved = view.coordsAtPos(after.head, after.assoc || 1)?.top ?? null;
+  if (moved !== null) view.scrollDOM.scrollTop += moved - row;
+  // The caret's row is no longer drawn (formatting moved it out of the viewport): restore its line block.
+  else view.scrollDOM.scrollTop = view.lineBlockAt(after.head).top - (row - inBlock);
 }
 
 /** Whether `after` has a non-blank line at column 0 where all of `before` was indented. */

@@ -68,6 +68,7 @@ export async function runUpdateBuild(build: RunConfig): Promise<void> {
   upsertTask({ id: taskId, title: build.name, message: null, fraction: null, done: false, cancel });
   try {
     const session = await startRun(build, undefined, undefined, {
+      noDevice: true,
       onLine: (text) => {
         errors.add(text);
         const progress = buildProgressLine(text);

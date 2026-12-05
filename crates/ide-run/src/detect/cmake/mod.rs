@@ -209,6 +209,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     for config in &mut out[start..] {
         config.env = profile.env.clone();
         config.extras.params.insert("cmakeProfile".into(), profile.name.clone());
+        config.extras.params.insert("cmakeToolchain".into(), profile.toolchain.clone());
         // The toolchain's own cmake (and the ctest next to it).
         if let Some(cmake) = &profile.cmake_program {
             match config.command.as_str() {
@@ -258,6 +259,7 @@ pub(crate) fn refresh_saved(saved: &mut RunConfig, detected: &RunConfig) {
     for key in [
         "buildDir",
         "cmakeProfile",
+        "cmakeToolchain",
         NEEDS_CONFIGURE,
         "cmakeTargetKind",
         "cmakeSources",
@@ -619,6 +621,17 @@ mod tests {
         }
         let test = configs.iter().find(|c| c.command == "ctest").unwrap();
         assert!(build_configs(&configs, &test.id).is_err());
+    }
+
+    #[test]
+    fn configurations_carry_the_profile_toolchain_for_launch() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = CMakeProfile { toolchain: "Visual Studio 2022".into(), ..Default::default() };
+        let mut configs = Vec::new();
+        detect(root.path(), Some(std::slice::from_ref(&profile)), &mut configs);
+        assert!(!configs.is_empty());
+        assert!(configs.iter().all(|c| c.extras.params.get("cmakeToolchain") == Some(&profile.toolchain)));
     }
 
     #[test]

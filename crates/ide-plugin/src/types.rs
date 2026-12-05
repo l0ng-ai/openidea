@@ -64,14 +64,6 @@ pub struct RevisionComparison {
     pub right_label: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum RevisionComparisonLocation {
-    Window,
-    Editor,
-    Sidebar,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectViewNodeKind {
@@ -168,6 +160,20 @@ pub struct ConsoleRule {
     pub enabled: bool,
 }
 
+/// A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleLinkRule {
+    pub pattern: String,
+    pub ignore_case: bool,
+    pub command: String,
+    pub argument: Option<String>,
+    pub tooltip: Option<String>,
+    pub foreground: Option<String>,
+    pub styles: Vec<String>,
+    pub enabled: bool,
+}
+
 /// An entry of a plugin's `pick` or `pick-many`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -215,6 +221,7 @@ pub enum EventKind {
     SettingsChanged,
     InputModeChanged,
     RunStarted,
+    RunOutput,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -236,13 +243,14 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
         Self::RunStarted,
+        Self::RunOutput,
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
@@ -268,6 +276,7 @@ impl EventKind {
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
             Self::RunStarted => "run-started",
+            Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -295,6 +304,7 @@ impl EventKind {
     pub fn capability(self) -> Option<ide_extension::Capability> {
         match self {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
+            Self::RunOutput => Some(ide_extension::Capability::RunOutput),
             Self::Scheduled
             | Self::RunStarted
             | Self::RunExited
@@ -420,6 +430,30 @@ pub struct WebSocketBatch {
     pub closed: bool,
 }
 
+/// A completion item paired with its optional opaque `resolve` token (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginCompletionItemRef {
+    pub item: CompletionItem,
+    pub data: Option<String>,
+}
+
+/// Completion list returned by `completion-resolve-provider` (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginResolvableCompletionList {
+    pub items: Vec<PluginCompletionItemRef>,
+    pub incomplete: bool,
+}
+
+/// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutputEvent {
+    pub run_id: String,
+    pub config_id: Option<String>,
+    pub stream: String,
+    pub text: String,
+}
+
 /// A workbench event delivered to plugins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
@@ -427,6 +461,7 @@ pub enum WorkbenchEvent {
     DocumentChanged(DocumentChanged),
     WebsocketReady(WebsocketReady),
     RunStarted(crate::RunStarted),
+    RunOutput(RunOutputEvent),
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
@@ -458,6 +493,7 @@ impl WorkbenchEvent {
             Self::DocumentChanged(_) => EventKind::DocumentChanged,
             Self::WebsocketReady(_) => EventKind::WebsocketReady,
             Self::RunStarted(_) => EventKind::RunStarted,
+            Self::RunOutput(_) => EventKind::RunOutput,
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
@@ -869,6 +905,14 @@ pub struct SemanticToken {
 pub struct PluginHover {
     pub markdown: String,
     pub range: Option<ide_core::Range>,
+}
+
+/// Target range and optional placeholder returned by `rename-provider.prepare-rename` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRenameResult {
+    pub range: ide_core::Range,
+    pub placeholder: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1362,4 +1406,38 @@ pub struct PluginDatabaseTableSchema {
     pub columns: Vec<PluginDatabaseColumn>,
     pub indexes: Vec<PluginDatabaseIndex>,
     pub foreign_keys: Vec<PluginDatabaseForeignKey>,
+}
+/// Non-secret identity of an already-connected project data source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConnectedDataSource {
+    pub source_id: String,
+    pub name: String,
+    pub driver: String,
+    pub database: Option<String>,
+}
+/// Summary of a table or view in a connected schema (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseTableSummary {
+    pub name: String,
+    pub kind: String,
+    pub comment: Option<String>,
+}
+/// Column metadata of a query result (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseQueryColumn {
+    pub name: String,
+    pub type_name: String,
+}
+/// Bounded result of executing a SQL statement on a connected source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseQueryResult {
+    pub columns: Vec<PluginDatabaseQueryColumn>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub affected: Option<u64>,
+    pub has_more: bool,
+    pub elapsed_ms: u64,
 }

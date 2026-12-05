@@ -766,35 +766,20 @@ pub(crate) fn parse_numstat_z(text: &str) -> Vec<FileLineStats> {
 }
 
 /// Files that differ between two revisions (Update Project's "N files updated").
-pub(crate) fn diff_revisions(
-    r: &Repo,
-    from: &str,
-    to: &str,
-    cancel: Option<&CancellationToken>,
-) -> IdeResult<Vec<ChangedFile>> {
+pub(crate) fn diff_revisions(r: &Repo, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {
     check_commits(&[from.to_string(), to.to_string()])?;
-    let args = ["diff", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to, "--"];
-    let out = match cancel {
-        Some(cancel) => cli::run_cancellable(r.root(), &args, cancel)?,
-        None => run(r.root(), &args, None)?,
-    };
+    let out = run(r.root(), &["diff", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to, "--"], None)?;
     let mut files = parse_raw_diff(&out.stdout_str());
     if files.iter().any(|(_, link)| *link) {
         let repo = r.gix()?;
         let (old_tree, new_tree) = (crate::repo::tree_of(&repo, from)?, crate::repo::tree_of(&repo, to)?);
         for (file, link) in &mut files {
-            if cancel.is_some_and(CancellationToken::is_cancelled) {
-                return Err(IdeError::cancelled());
-            }
             if *link {
                 // A deleted link is described as it was at `from`.
                 let tree = if file.kind == ChangeKind::Deleted { old_tree.as_ref() } else { new_tree.as_ref() };
                 file.link = tree.and_then(|t| crate::repo::link_target(&repo, t, &file.path));
             }
         }
-    }
-    if cancel.is_some_and(CancellationToken::is_cancelled) {
-        return Err(IdeError::cancelled());
     }
     Ok(files.into_iter().map(|(file, _)| file).collect())
 }

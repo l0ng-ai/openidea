@@ -344,6 +344,10 @@ pub struct LanguageInfo {
     #[serde(default)]
     #[specta(optional)]
     pub debuggable: bool,
+    /// The configured debug adapter (`[debugger] adapter`), offered for run configurations.
+    #[serde(default)]
+    #[specta(optional)]
+    pub debug_adapter: Option<String>,
     /// Names of the configured language servers (Settings › Inspections).
     #[serde(default)]
     #[specta(optional)]
@@ -377,6 +381,7 @@ impl From<&LanguageConfig> for LanguageInfo {
             block_comment: c.block_comment.clone(),
             indent: c.indent,
             debuggable: c.debugger.is_some(),
+            debug_adapter: c.debugger.as_ref().map(|d| d.adapter.clone()),
             language_servers: c.language_servers.iter().map(|s| s.name.clone()).collect(),
             filenames: c.filenames.clone(),
             first_line: c.first_line.clone(),

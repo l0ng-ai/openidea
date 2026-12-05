@@ -17,14 +17,7 @@ import type { StagingRange } from "./stagingRange";
 
 type GitDiffSide =
   /** File content at a git revision (`HEAD`, `:0` = index, a commit id, `<id>^`). */
-  | {
-      type: "rev";
-      rev: string;
-      path?: string;
-      label?: string;
-      repo?: string | null;
-      svn?: { repo: string; path: string };
-    }
+  | { type: "rev"; rev: string; path?: string; label?: string; svn?: { repo: string; path: string } }
   /** The working file (unsaved editor buffer included). */
   | { type: "worktree"; label?: string; labelDetail?: string };
 
@@ -114,9 +107,7 @@ export function oneSided(data: Pick<DiffData, "left" | "right">): boolean {
 export function sideKey(s: DiffSide): string {
   switch (s.type) {
     case "rev":
-      if (s.svn) return `svn:${s.rev}:${s.svn.repo}:${s.svn.path}`;
-      if (s.repo) return `repo-rev:${JSON.stringify([s.repo, s.rev, s.path ?? ""])}`;
-      return `rev:${s.rev}:${s.path ?? ""}`;
+      return s.svn ? `svn:${s.rev}:${s.svn.repo}:${s.svn.path}` : `rev:${s.rev}:${s.path ?? ""}`;
     case "worktree":
       return "wt";
     case "file":
@@ -397,15 +388,9 @@ export function revisionChangeDiffData(change: RevisionChange, root = currentRep
 
 export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
-    case "rev": {
+    case "rev":
       if (side.svn) return call(commands.svnRepositoryFileAt(side.svn.repo, side.svn.path, side.rev));
-      const file = side.path ?? path;
-      return call(
-        side.repo
-          ? commands.vcsComparisonFileAt(side.repo, file, side.rev, "text")
-          : commands.vcsFileAt(file, side.rev),
-      );
-    }
+      return call(commands.vcsFileAt(side.path ?? path, side.rev));
     case "worktree": {
       const text = await readWorkingText(path);
       // A working copy's folder (a row for its properties) has no text on disk: its side is
@@ -435,14 +420,9 @@ export async function loadSide(path: string, side: DiffSide): Promise<string> {
  */
 export async function loadSideMode(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
-    case "rev": {
+    case "rev":
       if (side.svn) return null;
-      const file = side.path ?? path;
-      const mode = side.repo
-        ? commands.vcsComparisonFileAt(side.repo, file, side.rev, "mode")
-        : commands.vcsFileMode(file, side.rev);
-      return call(mode).catch(() => null);
-    }
+      return call(commands.vcsFileMode(side.path ?? path, side.rev)).catch(() => null);
     case "worktree":
       return call(commands.vcsFileMode(path, "WT")).catch(() => null);
     default:

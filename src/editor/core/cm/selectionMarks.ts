@@ -47,6 +47,12 @@ const theme = EditorView.baseTheme({
   "&.cm-focused .cm-openidea-selected": {
     "--openidea-selected-bg": "var(--editor-selection, var(--bg-editor-selection))",
   },
+  // A find match's own foreground goes with its fill (dark text on yellow): over the selection's
+  // fill, selected text takes the selection foreground, or the editor's when the scheme sets none.
+  ".cm-openidea-findMatch .cm-openidea-selected": {
+    color: "var(--fg-editor-selection, var(--fg-editor))",
+    WebkitTextFillColor: "var(--fg-editor-selection, var(--fg-editor))",
+  },
   // Leave the 1px frame painted by `inlineFramedModern` visible around selected text inside it.
   "@supports (height: 1lh)": {
     ":is(.cm-openidea-findMatch-current, .cm-lsp-inplace-primary) .cm-openidea-selected": {

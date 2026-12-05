@@ -231,6 +231,11 @@ export const dotnetTestType: RunConfigTypeContribution = {
       const boundary = extra.indexOf("--");
       extra.splice(boundary < 0 ? extra.length : boundary, 0, ...selection);
     }
+    // Run with Coverage: VSTest options go before `--` (RunSettings), testing-platform ones at the end.
+    if (p.coverageArgs) {
+      const boundary = !p.runner || p.runner === "vstest" ? extra.indexOf("--") : -1;
+      extra.splice(boundary < 0 ? extra.length : boundary, 0, ...(JSON.parse(p.coverageArgs) as string[]));
+    }
     return {
       ...line,
       args: [...line.args, ...(p.runner === "mtp-legacy" && extra[0] !== "--" ? ["--"] : []), ...extra],

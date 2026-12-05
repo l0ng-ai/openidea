@@ -2,7 +2,7 @@
 
 use super::api::PluginApi;
 use super::ui_points::{GIT_BRANCH_CONTEXT_MENU, GIT_BRANCHES_POPUP_MENU, MENUS};
-use super::{PluginHost, RevisionComparisonLocation, WindowRequest};
+use super::{PluginHost, WindowRequest};
 use ide_core::{CancellationToken, IdeError, IdeResult, ipc_path::to_ipc};
 use ide_plugin::{GitActionBranch, GitActionContext, HostError, Invocation, RevisionComparison};
 use ide_vcs::{Repo, Repos};
@@ -87,26 +87,21 @@ impl PluginApi {
         &self,
         invocation: &Invocation,
         comparison: RevisionComparison,
-        location: RevisionComparisonLocation,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<(), HostError> {
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("window project".into()))?;
         let client = invocation.client.as_deref().ok_or_else(|| HostError::NotFound("invoking window".into()))?;
         let (root, repos, closed) = workspace.git_comparison_project(client)?;
-        if location != RevisionComparisonLocation::Window && invocation.workspace_root.as_deref() != Some(&root) {
+        // The window has opened another project since the plugin was invoked.
+        if invocation.workspace_root.as_deref() != Some(&root) {
             return Err(HostError::Cancelled);
         }
         let comparison = validated_comparison(comparison, &repos)?;
-        let request = WindowRequest::RevisionComparison { comparison, location, project: to_ipc(&root) };
-        match location {
-            RevisionComparisonLocation::Window => self.window_request(client, request, cancel, timeout),
-            RevisionComparisonLocation::Editor | RevisionComparisonLocation::Sidebar => {
-                self.window_request_until(client, request, cancel, timeout, || {
-                    closed.is_cancelled() || workspace.project_of(client).as_deref() != Some(&root)
-                })
-            }
-        }
+        let request = WindowRequest::RevisionComparison { comparison, project: to_ipc(&root) };
+        self.window_request_until(client, request, cancel, timeout, || {
+            closed.is_cancelled() || workspace.project_of(client).as_deref() != Some(&root)
+        })
         .map(|_| ())
     }
 }
@@ -124,7 +119,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn git_comparison_routes_the_requested_location_to_the_invoking_window() {
+    async fn git_comparison_opens_in_the_invoking_window() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("project");
         std::fs::create_dir(&root).unwrap();
@@ -183,23 +178,13 @@ mod tests {
             left_label: Some("Base".into()),
             right_label: None,
         };
-        for (location, answer) in [
-            (RevisionComparisonLocation::Window, CommandAnswer::Value(None)),
-            (RevisionComparisonLocation::Editor, CommandAnswer::Failed("editor unavailable".into())),
-            (RevisionComparisonLocation::Sidebar, CommandAnswer::Value(None)),
-        ] {
+        for answer in [CommandAnswer::Value(None), CommandAnswer::Failed("compare tool unavailable".into())] {
             std::thread::scope(|scope| {
                 let request = comparison.clone();
                 let api = &api;
                 let invocation = &invocation;
                 let result = scope.spawn(move || {
-                    api.open_git_comparison(
-                        invocation,
-                        request,
-                        location,
-                        &CancellationToken::new(),
-                        Duration::from_secs(10),
-                    )
+                    api.open_git_comparison(invocation, request, &CancellationToken::new(), Duration::from_secs(10))
                 });
                 let (client, id, request) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
                 assert_eq!(client.as_deref(), Some("main"));
@@ -211,7 +196,6 @@ mod tests {
                             left: left.clone(),
                             ..comparison.clone()
                         },
-                        location,
                         project: to_ipc(&project.root),
                     },
                 );
@@ -225,55 +209,36 @@ mod tests {
                 assert_eq!(result.join().unwrap(), expected);
             });
         }
+        // The window has switched projects since the plugin was invoked.
         let stale_invocation = Invocation { workspace_root: Some(temp.path().join("previous")), ..invocation.clone() };
-        for location in [RevisionComparisonLocation::Editor, RevisionComparisonLocation::Sidebar] {
-            assert!(matches!(
-                api.open_git_comparison(
-                    &stale_invocation,
-                    comparison.clone(),
-                    location,
-                    &CancellationToken::new(),
-                    Duration::ZERO,
-                ),
-                Err(HostError::Cancelled)
-            ));
-            assert!(rx.try_recv().is_err());
-        }
+        assert!(matches!(
+            api.open_git_comparison(&stale_invocation, comparison.clone(), &CancellationToken::new(), Duration::ZERO),
+            Err(HostError::Cancelled)
+        ));
+        assert!(rx.try_recv().is_err());
+        // Closing the project ends a request the window has not answered yet.
         std::thread::scope(|scope| {
-            let mut pending = Vec::new();
-            for location in [RevisionComparisonLocation::Editor, RevisionComparisonLocation::Sidebar] {
-                let (api, invocation, comparison) = (&api, &invocation, &comparison);
-                let waiting = scope.spawn(move || {
-                    api.open_git_comparison(
-                        invocation,
-                        comparison.clone(),
-                        location,
-                        &CancellationToken::new(),
-                        Duration::from_secs(30),
-                    )
-                });
-                let (_, id, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-                pending.push((id, waiting));
-            }
+            let (api, invocation, comparison) = (&api, &invocation, &comparison);
+            let waiting = scope.spawn(move || {
+                api.open_git_comparison(
+                    invocation,
+                    comparison.clone(),
+                    &CancellationToken::new(),
+                    Duration::from_secs(30),
+                )
+            });
+            let (_, id, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
             host.close_project("main");
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            for (id, waiting) in pending {
-                while !waiting.is_finished() && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                assert!(waiting.is_finished());
-                assert_eq!(waiting.join().unwrap(), Err(HostError::Cancelled));
-                assert!(!plugins.answer_command("main", &id, CommandAnswer::Value(None)));
+            while !waiting.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
             }
+            assert!(waiting.is_finished());
+            assert_eq!(waiting.join().unwrap(), Err(HostError::Cancelled));
+            assert!(!plugins.answer_command("main", &id, CommandAnswer::Value(None)));
         });
         assert!(matches!(
-            api.open_git_comparison(
-                &invocation,
-                comparison,
-                RevisionComparisonLocation::Editor,
-                &CancellationToken::new(),
-                Duration::ZERO,
-            ),
+            api.open_git_comparison(&invocation, comparison, &CancellationToken::new(), Duration::ZERO),
             Err(HostError::NotFound(_))
         ));
         assert!(rx.try_recv().is_err());

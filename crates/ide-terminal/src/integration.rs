@@ -147,6 +147,8 @@ const FISH_INIT: &str = concat!(
 /// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
 const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }"#;
 
+const POWERSHELL_ARGS: [&str; 5] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT];
+
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
 /// release, two checkouts on one machine) never rewrite each other's files under a starting shell.
@@ -188,7 +190,9 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         if !args.is_empty() {
             return false;
         }
-        args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL_INIT.into()]);
+        // Process-scope Bypass, so npm.ps1 and other script shims run under the default
+        // Restricted policy; a Group Policy setting still takes precedence.
+        args.extend(POWERSHELL_ARGS.map(Into::into));
         return true;
     }
     // Windows: Git Bash and MSYS2's bash read the same script. Its process tree can't tell
@@ -287,7 +291,7 @@ mod tests {
             let mut env = BTreeMap::new();
             assert_eq!(apply(shell, &mut args, &mut env), cfg!(windows));
             if cfg!(windows) {
-                assert_eq!(args, ["-NoExit", "-Command", POWERSHELL_INIT]);
+                assert_eq!(args, ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT]);
             } else {
                 assert!(args.is_empty());
             }
