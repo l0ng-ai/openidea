@@ -443,10 +443,14 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
     };
     let system_path = ide_core::tool_path::search_path();
     let visual_studio_path = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
-        let mut env = std::collections::BTreeMap::new();
-        ide_sdk::msvc::apply_toolchain(&mut env, &toolchain)
-            .ok()
-            .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, value)| value))
+        let tc = toolchain.clone();
+        blocking(move || {
+            let mut env = std::collections::BTreeMap::new();
+            Ok(ide_sdk::msvc::apply_toolchain(&mut env, &tc)
+                .ok()
+                .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v)))
+        })
+        .await?
     } else {
         None
     };

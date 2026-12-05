@@ -13,6 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 const MARKER: &str = "__OPENIDEA_VCVARSALL__";
+/// `cmd.exe` drops inherited env vars over 8191 UTF-16 code units and truncates `set` lines
+/// over the same limit; `vcvarsall.bat` adds ~1.5-2.5 KB to `PATH`, so swap in a short system
+/// `PATH` with a sentinel whenever the host `PATH` leaves less headroom.
+const MAX_CMD_PATH_UNITS: usize = 4096;
+const PATH_SENTINEL: &str = "__OPENIDEA_ORIG_PATH__";
 
 /// Installed Visual Studio editions and Build Tools with the C++ x86/x64 tools, newest first.
 pub(crate) fn detect() -> Vec<Sdk> {
@@ -74,7 +79,7 @@ fn default_arch() -> &'static str {
 /// [`MARKER`]. The script's own messages go to stderr, to explain a failure.
 fn script(vcvarsall: &Path, arch: &str) -> IdeResult<String> {
     let path = vcvarsall.to_string_lossy();
-    if path.contains(['"', '%']) {
+    if path.contains(['"', '%', '\r', '\n']) {
         return Err(IdeError::invalid(format!("Unsupported Visual Studio path: {path}")));
     }
     if arch.is_empty() || !arch.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -143,7 +148,11 @@ fn environment(installation: &Path, arch: &str) -> IdeResult<Captured> {
     if let Some(found) = cache.get(&key) {
         return Ok(found.clone());
     }
-    let (success, stdout, stderr) = run(&script(&bat, arch)?)?;
+    let (original_path, placeholder) = compacted_path(
+        std::env::var("PATH").ok(),
+        &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()),
+    );
+    let (success, stdout, stderr) = run(&script(&bat, arch)?, placeholder.as_deref())?;
     let failed = |what: &str| {
         let detail = decode(&stderr);
         let detail = detail.trim();
@@ -157,15 +166,55 @@ fn environment(installation: &Path, arch: &str) -> IdeResult<Captured> {
     if !success {
         return Err(failed("failed"));
     }
-    let captured = Arc::new(
-        changed_variables(&decode(&stdout)).ok_or_else(|| failed("set up no MSVC environment (no INCLUDE or LIB)"))?,
-    );
+    let mut vars =
+        changed_variables(&decode(&stdout)).ok_or_else(|| failed("set up no MSVC environment (no INCLUDE or LIB)"))?;
+    if let (Some(original), Some(placeholder)) = (original_path.as_deref(), placeholder.as_deref()) {
+        restore_path(&mut vars, placeholder, original);
+    }
+    let captured = Arc::new(vars);
     cache.insert(key, captured.clone());
     Ok(captured)
 }
 
+/// If `original` is too long for `cmd.exe` + `vcvarsall.bat`, returns `(Some(original), Some(short_path))`
+/// containing only standard Windows system directories and [`PATH_SENTINEL`] so `vcvarsall.bat` can
+/// run `reg.exe` / `findstr.exe` / PowerShell without exceeding the 8191-character cmd limit.
+fn compacted_path(original: Option<String>, system_root: &str) -> (Option<String>, Option<String>) {
+    let Some(original) = original else { return (None, None) };
+    if original.encode_utf16().count() <= MAX_CMD_PATH_UNITS {
+        return (None, None);
+    }
+    let root = system_root.trim_end_matches(['\\', '/']);
+    let placeholder =
+        format!(r"{root}\System32;{root};{root}\System32\Wbem;{root}\System32\WindowsPowerShell\v1.0\;{PATH_SENTINEL}");
+    (Some(original), Some(placeholder))
+}
+
+/// Substitutes `original` back in place of `placeholder` inside `PATH` (and any helper var
+/// such as `__VSCMD_PREINIT_PATH` that `vcvarsall.bat` copied from `PATH`).
+fn restore_path(vars: &mut BTreeMap<String, String>, placeholder: &str, original: &str) {
+    let mut restored_path = false;
+    for (name, value) in vars.iter_mut() {
+        let is_path = name.eq_ignore_ascii_case("PATH");
+        if value.contains(placeholder) {
+            *value = value.replacen(placeholder, original, 1);
+            restored_path |= is_path;
+        } else if value.contains(PATH_SENTINEL) {
+            *value = value.replacen(PATH_SENTINEL, original, 1);
+            restored_path |= is_path;
+        } else if is_path && !original.is_empty() {
+            if !value.is_empty() && !value.ends_with(';') {
+                value.push(';');
+            }
+            value.push_str(original);
+            restored_path = true;
+        }
+    }
+    let _ = restored_path;
+}
+
 #[cfg(windows)]
-fn run(script: &str) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
+fn run(script: &str, path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -177,6 +226,9 @@ fn run(script: &str) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     cmd.args(["/d", "/u", "/s", "/c"]).raw_arg(script);
     // Its telemetry upload would outlive cmd and hold the pipes open.
     cmd.env("VSCMD_SKIP_SENDTELEMETRY", "1");
+    if let Some(path) = path_override {
+        cmd.env("PATH", path);
+    }
     let mut child = ide_core::process::prepare(&mut cmd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -234,7 +286,7 @@ fn run(script: &str) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
 }
 
 #[cfg(not(windows))]
-fn run(_script: &str) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
+fn run(_script: &str, _path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     Err(IdeError::unavailable("Visual Studio toolchains are only available on Windows"))
 }
 
@@ -327,6 +379,30 @@ mod tests {
             assert!(script(bat, arch).is_err(), "{arch:?}");
         }
         assert!(script(Path::new(r"C:\100%\vcvarsall.bat"), "x64").is_err());
+        assert!(script(Path::new("C:\\VS\ncalc\\vcvarsall.bat"), "x64").is_err());
+        assert!(script(Path::new("C:\\VS\rcalc\\vcvarsall.bat"), "x64").is_err());
+    }
+
+    #[test]
+    fn long_host_path_is_compacted_for_cmd_and_restored_after_vcvarsall() {
+        assert_eq!(compacted_path(Some(r"C:\Windows\System32;C:\Tools".into()), r"C:\Windows"), (None, None));
+        let long = (0..300).map(|i| format!(r"C:\Tools\dir_{i:04}")).collect::<Vec<_>>().join(";");
+        assert!(long.encode_utf16().count() > MAX_CMD_PATH_UNITS);
+        let (orig, placeholder) = compacted_path(Some(long.clone()), r"C:\Windows");
+        let orig = orig.unwrap();
+        let placeholder = placeholder.unwrap();
+        assert_eq!(orig, long);
+        assert!(placeholder.encode_utf16().count() < 200);
+        assert!(placeholder.contains(r"C:\Windows\System32"));
+        let mut vars: BTreeMap<String, String> = [
+            ("Path".into(), format!(r"C:\VS\bin;{placeholder};C:\VS\cmake")),
+            ("__VSCMD_PREINIT_PATH".into(), placeholder.clone()),
+        ]
+        .into_iter()
+        .collect();
+        restore_path(&mut vars, &placeholder, &orig);
+        assert_eq!(vars["Path"], format!(r"C:\VS\bin;{orig};C:\VS\cmake"));
+        assert_eq!(vars["__VSCMD_PREINIT_PATH"], orig);
     }
 
     #[test]
