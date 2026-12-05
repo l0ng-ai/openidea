@@ -158,6 +158,7 @@ struct State {
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
     revealed_views: Vec<String>,
+    view_badges: BTreeMap<String, String>,
     opened_settings: Vec<Option<String>>,
     opened_permissions: usize,
     opened_as_text: Vec<String>,
@@ -721,6 +722,11 @@ impl MockHost {
     /// Views brought forward with [`crate::host::reveal_view`], in order.
     pub fn revealed_views(&self) -> Vec<String> {
         self.state.borrow().revealed_views.clone()
+    }
+
+    /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
+    pub fn view_badges(&self) -> BTreeMap<String, String> {
+        self.state.borrow().view_badges.clone()
     }
 
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
@@ -1573,6 +1579,44 @@ pub mod current {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         with(|s| s.revealed_views.push(view.to_owned()));
+        Ok(())
+    }
+
+    pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+        let normalized = match badge {
+            None => None,
+            Some(raw) => {
+                if raw.chars().count() > 4 {
+                    return Err(Error::Invalid("view badge is limited to 4 characters".into()));
+                }
+                if raw.chars().any(char::is_control) {
+                    return Err(Error::Invalid("view badge must not contain control characters".into()));
+                }
+                let text = raw.trim();
+                if text.is_empty() {
+                    None
+                } else if text.bytes().all(|b| b.is_ascii_digit()) {
+                    let count: u32 = text.parse().unwrap_or(u32::MAX);
+                    if count == 0 {
+                        None
+                    } else if count > 99 {
+                        Some("99+".to_owned())
+                    } else {
+                        Some(count.to_string())
+                    }
+                } else {
+                    Some(text.to_owned())
+                }
+            }
+        };
+        with(|s| match normalized {
+            Some(value) => {
+                s.view_badges.insert(view.to_owned(), value);
+            }
+            None => {
+                s.view_badges.remove(view);
+            }
+        });
         Ok(())
     }
 

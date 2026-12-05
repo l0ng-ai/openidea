@@ -68,7 +68,7 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
-import { bumpView, deliverViewMessage } from "./views/viewStore";
+import { bumpView, clearViewBadges, deliverViewMessage, replaceViewBadges, setViewBadge } from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -84,6 +84,8 @@ export const usePluginStatusItems = create<{ items: Map<ItemKey, { pluginId: str
 
 let statusRevision = 0;
 let statusRequest = 0;
+let viewBadgesRevision = 0;
+let viewBadgesRequest = 0;
 const globalStatus = new Map<ItemKey, { pluginId: string; item: StatusItem }>();
 const windowStatus = new Map<ItemKey, { pluginId: string; item: StatusItem }>();
 
@@ -260,6 +262,7 @@ function projectStatusItems(): () => void {
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
   ];
   refreshStatusItems();
+  refreshViewBadges();
   refreshContextKeys();
   return () => {
     unsubscribe.forEach((u) => u());
@@ -288,6 +291,22 @@ function refreshStatusItems() {
       windowStatus.clear();
       usePluginStatusItems.setState({ items: new Map() });
       items.forEach((i) => setStatusItem(i.pluginId, i.id, i.item, i.window));
+    })
+    .catch(() => {});
+}
+
+function refreshViewBadges() {
+  const request = ++viewBadgesRequest;
+  const revision = viewBadgesRevision;
+  void pluginsBackend()
+    .viewBadges()
+    .then((items) => {
+      if (request !== viewBadgesRequest) return;
+      if (revision !== viewBadgesRevision) {
+        refreshViewBadges();
+        return;
+      }
+      replaceViewBadges(items);
     })
     .catch(() => {});
 }
@@ -885,6 +904,10 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "revealView":
       if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
       return true;
+    case "viewBadgeChanged":
+      viewBadgesRevision++;
+      setViewBadge(e.pluginId, e.view, e.badge);
+      return true;
     case "openSettings":
       openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
       return true;
@@ -925,11 +948,14 @@ function refreshOnProjectChange(): () => void {
   return useProject.subscribe((s, prev) => {
     if (s.project === prev.project) return;
     statusRevision++;
+    viewBadgesRevision++;
     globalStatus.clear();
     windowStatus.clear();
     usePluginStatusItems.setState({ items: new Map() });
+    clearViewBadges();
     refreshEventKinds();
     refreshStatusItems();
+    refreshViewBadges();
     refreshContextKeys();
   });
 }

@@ -17,6 +17,7 @@ agent_automation_snapshot                    always             project_host bin
 agent_base_text                              trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
+agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
@@ -639,6 +640,7 @@ plugin_terminal_session_spawn                trusted            project_host bin
 plugin_uninstall                             outside_restricted desktop      bindings async
 plugin_unlink                                trusted            desktop      bindings async
 plugin_unpack_package                        always             desktop      bindings async
+plugin_view_badges                           trusted            project_host bindings sync
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
 plugin_web_page                              outside_restricted desktop      bindings sync

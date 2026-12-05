@@ -2518,6 +2518,33 @@ impl StoreData {
     }
 }
 
+/// Validates and normalizes a plugin view stripe badge (API 1.21).
+/// Text is limited to 4 characters with no control characters; `None`, `""`,
+/// whitespace-only, or `"0"` clears the badge; numeric strings above 99 render as `"99+"`.
+pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = badge else {
+        return Ok(None);
+    };
+    if raw.chars().count() > 4 {
+        return Err("view badge is limited to 4 characters".into());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("view badge must not contain control characters".into());
+    }
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        let count: u32 = text.parse().unwrap_or(u32::MAX);
+        if count == 0 {
+            return Ok(None);
+        }
+        return Ok(Some(if count > 99 { "99+".to_owned() } else { count.to_string() }));
+    }
+    Ok(Some(text.to_owned()))
+}
+
 impl views::Host for StoreData {
     fn open_terminal_session(&mut self, key: String, title: String, cmd: process::Command) -> Fallible<String> {
         self.open_keyed_terminal(key, title, cmd, None)
@@ -2603,6 +2630,18 @@ impl views::Host for StoreData {
         }
         let client = self.invocation.client.clone();
         Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64)).map_err(to_wit))
+    }
+
+    fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.set-badge", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let badge = match normalize_view_badge(badge.as_deref()) {
+            Ok(badge) => badge,
+            Err(msg) => return Ok(Err(wit::Error::Invalid(msg))),
+        };
+        let client = self.invocation.client.clone();
+        Ok(self.host.set_view_badge(client.as_deref(), &view, badge).map_err(to_wit))
     }
 
     fn post_message(&mut self, view: String, message: String) -> Fallible<()> {
