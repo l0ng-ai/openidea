@@ -6,7 +6,6 @@
 import type { AgentTask } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
-import { openProjectInWindow } from "@/features/app/windows";
 
 /** The task's worktree root, when opening it as a window makes sense. */
 export const worktreeRootOf = (task: AgentTask): string | null =>
@@ -17,6 +16,7 @@ export async function openTaskInWorktreeWindow(task: AgentTask): Promise<void> {
   const root = worktreeRootOf(task);
   if (!root) return;
   try {
+    const { openProjectInWindow } = await import("@/features/app/windows");
     await openProjectInWindow(root, true, [], task.id);
   } catch (e) {
     notifications().notify({
