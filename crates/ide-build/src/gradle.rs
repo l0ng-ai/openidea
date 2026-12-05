@@ -59,7 +59,8 @@ fn isolated_projects(dir: &Path, user_home: Option<&Path>) -> bool {
 /// it from `gradle.lifecycle` instead of reading the project from the root. `BuildFeatures` (8.5+) is
 /// only injected, so a class compiled at run time reads it.
 pub(crate) const ISOLATED_PROJECTS_SCRIPT: &str = r#"def isolated = false
-if (GradleVersion.current() >= GradleVersion.version('8.8')) {
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
     def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
         abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
             @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
@@ -68,7 +69,7 @@ if (GradleVersion.current() >= GradleVersion.version('8.8')) {
         }''')
     gradle.pluginManager.apply(features)
     isolated = gradle.plugins.getPlugin(features).active
-}
+} catch (Throwable ignored) {}
 "#;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]

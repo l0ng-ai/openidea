@@ -179,7 +179,8 @@ def register = {{ p ->
     if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaTomcatArtifact', artifact)
     else p.tasks.create('openideaTomcatArtifact', artifact)
 }}
-if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path}) register(p) }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path}) p.afterEvaluate {{ register(p) }} }}
 else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
                 crate::gradle::ISOLATED_PROJECTS_SCRIPT,
@@ -287,8 +288,9 @@ mod tests {
         let base = dunce::canonicalize(tmp.path()).unwrap();
         let builds = crate::gradle::write_test_builds(
             &base,
-            "plugins { id 'war' }\n",
-            "plugins { war }\n",
+            // The build realizes tasks early and applies the WAR plugin in `afterEvaluate`.
+            "plugins { id 'java' }\ntasks.all {}\nafterEvaluate { apply plugin: 'war' }\n",
+            "plugins { java }\ntasks.all {}\nafterEvaluate { apply(plugin = \"war\") }\n",
             &[("src/main/webapp/index.html", "war")],
         );
         for (root, isolated) in builds {

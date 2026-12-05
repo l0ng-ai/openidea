@@ -62,7 +62,8 @@ def register = {{ p ->
     if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaUpdateResources', update)
     else p.tasks.create('openideaUpdateResources', update)
 }}
-if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path}) register(p) }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path}) p.afterEvaluate {{ register(p) }} }}
 else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
                 crate::gradle::ISOLATED_PROJECTS_SCRIPT,
@@ -217,8 +218,9 @@ mod tests {
         let base = dunce::canonicalize(tmp.path()).unwrap();
         let builds = crate::gradle::write_test_builds(
             &base,
-            "plugins { id 'java' }\n",
-            "plugins { java }\n",
+            // The build realizes tasks early and moves the resources in `afterEvaluate`.
+            "plugins { id 'java' }\ntasks.all {}\nafterEvaluate { sourceSets.main.output.resourcesDir = file('build/custom') }\n",
+            "plugins { java }\ntasks.all {}\nafterEvaluate { sourceSets[\"main\"].output.setResourcesDir(file(\"build/custom\")) }\n",
             &[("src/main/resources/static/index.html", "after")],
         );
         for (root, isolated) in builds {
@@ -235,6 +237,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{pass}:\n{e}"));
                 assert_eq!(out.contains("Reusing configuration cache."), *pass == "hit", "{out}");
                 let dir = fs::read_to_string(cache.join("resource-output.txt")).unwrap();
+                assert_eq!(Path::new(&dir), root.join("app/build/custom"));
                 assert_eq!(fs::read_to_string(Path::new(&dir).join("static/index.html")).unwrap(), "after");
             }
         }
