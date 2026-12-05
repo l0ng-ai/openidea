@@ -54,6 +54,15 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     maxDirtyWorktrees: 5,
   },
   swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+  statusBar: {
+    show: true,
+    onlyWhenActive: false,
+    scope: "current",
+  },
+  placement: {
+    topMenu: "left-before-project",
+    panel: "left",
+  },
 };
 
 function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -64,6 +73,14 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     automations: {
       ...DEFAULT_AGENT_SETTINGS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    statusBar: {
+      ...AGENT_SETTINGS_DEFAULTS.statusBar,
+      ...Object.fromEntries(Object.entries(s?.statusBar ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    placement: {
+      ...AGENT_SETTINGS_DEFAULTS.placement,
+      ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }

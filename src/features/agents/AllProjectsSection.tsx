@@ -13,13 +13,10 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Channel } from "@tauri-apps/api/core";
-import type { AgentEvent, AgentTask } from "@/bindings";
+import type { AgentTask } from "@/bindings";
 import { Badge, Icon, Spinner, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { windowLabel } from "@/platform/auxWindow";
-import { call, commands, isTauri } from "@/platform/ipc";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { useToolWindowShown } from "@/workbench/contributions";
 import { branchLabel, providerIcon, taskDisplayTitle, taskStatusLabel } from "./model";
@@ -27,81 +24,9 @@ import { basename } from "@/platform/project";
 import { attentionRank, compareSwitcherTasks, dedupeTasks, type SwitcherTask } from "./taskSwitcher/taskSwitcherModel";
 import { useAgents } from "./store";
 import { TaskStatusMark } from "./TaskStatusMark";
-import { allAgentTasks } from "./taskSwitcher/switcherStore";
+import { mirrorTasks, planProgressById, useCrossTasksSubscription } from "./crossTasks";
 import { jumpToTask } from "./taskSwitcher/jump";
 import styles from "./Agents.module.css";
-
-/** How often the cross-project snapshot refreshes while the tool window is visible. */
-const REFRESH_MS = 5000;
-
-/** Project roots whose `unsubscribed` arrived: their tasks stopped being live. */
-const deadRoots = new Set<string>();
-
-/** The cross-project task mirror the live channel fills, shared by this section's rows. */
-const crossTasks = new Map<string, AgentTask>();
-const listeners = new Set<() => void>();
-
-function notifyCrossTasks() {
-  for (const l of listeners) l();
-}
-
-/** Test/reset hook: empties the cross-project mirror and plan progress. */
-export function clearCrossTasksMirror() {
-  crossTasks.clear();
-  planProgress.clear();
-  deadRoots.clear();
-  subscribed = false;
-}
-/** A plan entry per task, from the live channel (its latest `plan` timeline entry). */
-export type PlanProgress = { done: number; total: number };
-const planProgress = new Map<string, PlanProgress>();
-const planProgressOf = (items: ReadonlyArray<{ status: string }>): PlanProgress => ({
-  done: items.filter((i) => i.status === "completed").length,
-  total: items.length,
-});
-
-/** Subscribes once per window to every project's agent events; defensive while the command lands. */
-let subscribed = false;
-async function subscribeAll(): Promise<boolean> {
-  const subscribeAllCommand = (
-    commands as { agentSubscribeAll?: (subscriber: string, onEvent: Channel<AgentEvent>) => Promise<unknown> }
-  ).agentSubscribeAll;
-  if (typeof subscribeAllCommand !== "function" || !isTauri()) return false;
-  const channel = new Channel<AgentEvent>();
-  channel.onmessage = (event) => {
-    // The two additive variants may be absent from the bindings snapshot; read them loosely.
-    const type = (event as { type?: string }).type;
-    if (type === "task") {
-      const task = (event as { task: AgentTask }).task;
-      const root = task.projectRoot ?? task.cwd ?? "";
-      if (!deadRoots.has(root)) {
-        crossTasks.set(task.id, task);
-        notifyCrossTasks();
-      }
-    } else if (type === "removed") {
-      // Removal has no root attached; the next snapshot sweep drops it from the mirror.
-    } else if (type === "unsubscribed") {
-      const root = (event as { root?: string }).root;
-      if (root) deadRoots.add(root);
-    } else if (type === "subscribed") {
-      const root = (event as { root?: string }).root;
-      if (root) deadRoots.delete(root);
-    } else if (type === "entry") {
-      // The plan entry replaces in place on every update; keep only the progress counts.
-      const { task, entry } = event as { task: string; entry: { type?: string; items?: { status: string }[] } };
-      if (entry?.type === "plan" && Array.isArray(entry.items)) {
-        planProgress.set(task, planProgressOf(entry.items));
-        notifyCrossTasks();
-      }
-    }
-  };
-  try {
-    await call(subscribeAllCommand(windowLabel(), channel) as never);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Decorates the merged task list with where each task lives, like the switcher: the local
@@ -135,59 +60,9 @@ export function AllProjectsSection() {
   const tasks = useAgents((s) => s.tasks);
   const unread = useAgents((s) => s.unread);
   const tabs = useWindowGroup((s) => s.tabs);
-  const [remote, setRemote] = useState<readonly AgentTask[]>([]);
   const [focusedIndex, setFocusedIndex] = useState(-1);
-  const [mirrorVersion, setMirrorVersion] = useState(0);
-
-  // The live channel updates a module-local store; subscribe to its notifications so the
-  // rows re-render, whether the task snapshot list changed or only a plan entry did.
-  useEffect(() => {
-    const notify = () => setMirrorVersion((v) => v + 1);
-    listeners.add(notify);
-    return () => {
-      listeners.delete(notify);
-    };
-  }, []);
-
-  // Live subscription: remote task updates apply in place. One per window; the backend
-  // detaches it when the window closes, so no unsubscribe is needed.
-  useEffect(() => {
-    if (!shown || subscribed) return;
-    subscribed = true;
-    void subscribeAll()
-      .then((ok) => {
-        if (!ok) subscribed = false;
-      })
-      .catch(() => {
-        subscribed = false;
-      });
-  }, [shown]);
-
-  const refresh = () => {
-    // The snapshot sweep stays even with the live channel: it catches removals and
-    // projects whose manager this window never adopted.
-    void allAgentTasks()
-      .then((all) => {
-        crossTasks.clear();
-        for (const t of all) crossTasks.set(t.id, t);
-        notifyCrossTasks();
-        setRemote(all);
-      })
-      .catch(() => {});
-  };
-
-  // Snapshot on show and on window focus, then every few seconds while visible.
-  useEffect(() => {
-    if (!shown) return;
-    refresh();
-    const onFocus = () => refresh();
-    window.addEventListener("focus", onFocus);
-    const timer = window.setInterval(refresh, REFRESH_MS);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.clearInterval(timer);
-    };
-  }, [shown]);
+  // The mirror stays live (channel + snapshot sweep) only while the panel is shown.
+  const mirrorVersion = useCrossTasksSubscription(shown);
 
   const windowRoots = useMemo(
     () => new Map(tabs.filter((tab) => tab.root).map((tab) => [tab.root as string, tab.label] as const)),
@@ -195,18 +70,18 @@ export function AllProjectsSection() {
   );
   const rows = useMemo(() => {
     void mirrorVersion; // re-renders when the live channel updates the module-local mirror
+    const mirrored = mirrorTasks();
     const localIds = new Set(tasks.keys());
-    const mirrored = [...crossTasks.values()];
     const all = decorateSwitcherTasks(
       [...tasks.values()],
-      [...mirrored, ...remote.filter((t) => !crossTasks.has(t.id) && !localIds.has(t.id))],
+      mirrored.filter((t) => !localIds.has(t.id)),
       root,
       windowRoots,
       unread,
     );
     return all.filter((row) => row.task.status !== "archived").sort(compareSwitcherTasks);
     // `mirrorVersion` re-renders on the live channel's notifications.
-  }, [tasks, remote, root, windowRoots, unread, mirrorVersion]);
+  }, [tasks, root, windowRoots, unread, mirrorVersion]);
 
   // This window's project first, then the others alphabetically; only projects with tasks.
   const groups = useMemo(() => {
@@ -306,7 +181,7 @@ function PanelRow({ row, focused, onFocus }: { row: SwitcherTask; focused: boole
   const usage = current.usage;
   const usagePercent = usage && usage.size > 0 ? Math.min(100, Math.round((usage.used / usage.size) * 100)) : null;
   const subagents = workingSubagentCount(current.background ?? []);
-  const plan = planProgress.get(task.id);
+  const plan = planProgressById(task.id);
   const planShown = plan && plan.total > 0 && plan.done < plan.total;
   return (
     <button

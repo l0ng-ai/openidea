@@ -6,7 +6,8 @@ import { taskActions } from "./taskActions";
 import { useAgents } from "./store";
 import { useProject } from "@/platform/project";
 import { useWindowGroup } from "@/platform/windowGroups";
-import { AllProjectsSection, decorateSwitcherTasks, clearCrossTasksMirror } from "./AllProjectsSection";
+import { AllProjectsSection, decorateSwitcherTasks } from "./AllProjectsSection";
+import { clearCrossTasksMirror } from "./crossTasks";
 import * as jumpModule from "./taskSwitcher/jump";
 import type { ProjectInfo } from "@/bindings";
 

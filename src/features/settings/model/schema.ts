@@ -449,6 +449,25 @@ function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm
   return { machines, memberModels, memberEfforts };
 }
 
+function agentStatusBarSettings(v: unknown): Required<Required<AgentSettings>["statusBar"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.statusBar;
+  return {
+    show: bool(a.show, d.show ?? true),
+    onlyWhenActive: bool(a.onlyWhenActive, d.onlyWhenActive ?? false),
+    scope: oneOf(a.scope, ["current", "all"] as const, d.scope ?? "current"),
+  };
+}
+
+function agentPlacementSettings(v: unknown): Required<Required<AgentSettings>["placement"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.placement;
+  return {
+    topMenu: oneOf(a.topMenu, ["left-before-project", "current"] as const, d.topMenu ?? "left-before-project"),
+    panel: oneOf(a.panel, ["left", "current"] as const, d.panel ?? "left"),
+  };
+}
+
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const num = (v: unknown, d: number, { min, max }: { min: number; max: number }, int = false) => {
@@ -633,6 +652,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
       swarm: agentSwarmSettings(agents.swarm),
+      statusBar: agentStatusBarSettings(agents.statusBar),
+      placement: agentPlacementSettings(agents.placement),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
