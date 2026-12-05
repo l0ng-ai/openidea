@@ -286,20 +286,21 @@ API 1.5 新增 `Project::notify(level, title, body, actions)`：只在该项目�
 或声明 `activation = ["on-event:file-saved"]` 让第一个事件唤醒插件，然后在
 `Plugin::handle_events(events, ctx)` 中批量处理（WIT `events.wit`，导出 `event-handler`）。
 
-| 类型                    | 权限           | 触发时机                                                        |
-| ----------------------- | -------------- | --------------------------------------------------------------- |
-| `file-opened`           | `events`       | 文件在编辑器中打开                                              |
-| `file-saved`            | `events`       | 文件写入磁盘之后                                                |
-| `file-closed`           | `events`       | API 1.4：编辑器关闭（JSON 路径字符串）                          |
-| `files-changed`         | `events`       | API 1.3：打开项目中防抖后的新建 / 修改 / 删除路径               |
-| `editor-focused`        | `events`       | 获得焦点的编辑器变化                                            |
-| `vcs-changed`           | `events`       | 仓库状态变化（提交、检出、拉取等）                              |
-| `settings-changed`      | `events`       | API 1.4：插件中发生变化的设置键                                 |
-| `action-performed`      | `events.input` | 执行了 IDE 动作：id、标题、来源、快捷键                         |
-| `input-mode-changed`    | `events.input` | API 1.4：当前编辑器的 Vim 模式变化                              |
-| `watched-files-changed` | `events`       | API 1.18：用 `host::watch_paths` 监听的路径有变化               |
-| `scheduled`             | 无             | `on-schedule:<secs>` 的周期到了                                 |
-| `timer`                 | 无             | API 1.21：`host::schedule` 设的定时器到点（`Event::Timer(id)`） |
+| 类型                    | 权限           | 触发时机                                                                                                          |
+| ----------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `file-opened`           | `events`       | 文件在编辑器中打开                                                                                                |
+| `file-saved`            | `events`       | 文件写入磁盘之后                                                                                                  |
+| `file-closed`           | `events`       | API 1.4：编辑器关闭（JSON 路径字符串）                                                                            |
+| `files-changed`         | `events`       | API 1.3：打开项目中防抖后的新建 / 修改 / 删除路径                                                                 |
+| `editor-focused`        | `events`       | 获得焦点的编辑器变化                                                                                              |
+| `vcs-changed`           | `events`       | 仓库状态变化（提交、检出、拉取等）                                                                                |
+| `settings-changed`      | `events`       | API 1.4：插件中发生变化的设置键                                                                                   |
+| `action-performed`      | `events.input` | 执行了 IDE 动作：id、标题、来源、快捷键                                                                           |
+| `input-mode-changed`    | `events.input` | API 1.4：当前编辑器的 Vim 模式变化                                                                                |
+| `watched-files-changed` | `events`       | API 1.18：用 `host::watch_paths` 监听的路径有变化                                                                 |
+| `project-tree-expanded` | `events`       | API 1.21：项目视图中展开的文件夹（绝对路径的 JSON 数组，经 `Event::Other`）；插件订阅时会先收到一次已展开的文件夹 |
+| `scheduled`             | 无             | `on-schedule:<secs>` 的周期到了                                                                                   |
+| `timer`                 | 无             | API 1.21：`host::schedule` 设的定时器到点（`Event::Timer(id)`）                                                   |
 
 事件按窗口分批送达，旧的在前。空闲的插件会先攒 2 秒再被唤醒。`host::subscribe_paths(kind, &["config/*.yaml"])`
 （API 1.3）可以按项目相对通配符过滤 `file-opened`、`file-saved` 和 `files-changed`。
