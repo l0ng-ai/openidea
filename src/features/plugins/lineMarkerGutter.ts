@@ -35,6 +35,8 @@ export function markerIcon(icon: string | null): string {
 
 interface Placed {
   markers: LineMarkerInfo[];
+  /** Every marker answered here, the ones `markers` drops as duplicates too: a late plugin keeps its own. */
+  answered: LineMarkerInfo[];
   icon: string;
   pos: number;
 }
@@ -78,9 +80,10 @@ export function placeMarkers(doc: Text, markers: readonly LineMarkerInfo[]): Pla
     const key = `${marker.line}:${icon}`;
     let group = groups.get(key);
     if (!group) {
-      group = { placed: { markers: [], icon, pos: doc.line(marker.line + 1).from }, seen: new Set() };
+      group = { placed: { markers: [], answered: [], icon, pos: doc.line(marker.line + 1).from }, seen: new Set() };
       groups.set(key, group);
     }
+    group.placed.answered.push(marker);
     const target = targetKey(marker);
     if (!group.seen.has(target)) {
       group.seen.add(target);
@@ -88,6 +91,15 @@ export function placeMarkers(doc: Text, markers: readonly LineMarkerInfo[]): Pla
     }
   }
   return [...groups.values()].map(({ placed }) => placed);
+}
+
+/** The shown markers of the `plugins`, on the lines they have moved to. */
+function shownMarkers(doc: Text, shown: readonly Placed[], plugins: ReadonlySet<string>): LineMarkerInfo[] {
+  return shown.flatMap((placed) =>
+    placed.answered
+      .filter((marker) => plugins.has(marker.pluginId))
+      .map((marker) => ({ ...marker, line: doc.lineAt(placed.pos).number - 1 })),
+  );
 }
 
 class PluginMarker extends GutterMarker {
@@ -147,11 +159,11 @@ class MarkersPlugin {
   private async run(ticket: number) {
     const text = this.view.state.doc;
     try {
-      const markers = await commands.pluginLineMarkers(this.doc);
+      const answer = await commands.pluginLineMarkers(this.doc);
       if (!this.refresh.current(ticket) || this.view.state.doc !== text || !this.view.dom.isConnected) return;
-      if (markers.status !== "ok") return;
+      if (answer.status !== "ok") return;
       const resolved = await Promise.all(
-        markers.data.map(async (marker) => ({
+        answer.data.markers.map(async (marker) => ({
           ...marker,
           icon: await resolveMarkerIcon(marker.pluginId, marker.icon),
         })),
@@ -160,8 +172,12 @@ class MarkersPlugin {
       this.skipped = !this.view.dom.isConnected;
       if (this.skipped) return;
       this.refresh.show(ticket);
-      const placed = placeMarkers(text, resolved);
-      if (!placed.length && !this.view.state.field(markersField).length) return;
+      // A call cut by the edit-path budget is no answer: that plugin's shown markers stay until
+      // the next edit or plugin event asks it again.
+      const late = new Set(answer.data.late);
+      const shown = this.view.state.field(markersField);
+      const placed = placeMarkers(text, late.size ? [...resolved, ...shownMarkers(text, shown, late)] : resolved);
+      if (!placed.length && !shown.length) return;
       this.view.dispatch({ effects: setMarkers.of(placed) });
     } catch (e) {
       console.debug("[plugin line markers]", e);
