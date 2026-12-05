@@ -1228,7 +1228,13 @@ pub(crate) fn write_test_builds(
              org.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n"
                 .to_owned(),
         ),
-        (isolated.join("settings.gradle.kts"), "rootProject.name = \"isolated\"\ninclude(\"app\")\n".to_owned()),
+        (
+            isolated.join("settings.gradle.kts"),
+            "rootProject.name = \"isolated\"\ninclude(\"app\")\nincludeBuild(\"inc\")\n".to_owned(),
+        ),
+        // An included build with a project at the same path, whose tasks are realized early.
+        (isolated.join("inc/settings.gradle.kts"), "rootProject.name = \"inc\"\ninclude(\"app\")\n".to_owned()),
+        (isolated.join("inc/app/build.gradle.kts"), "plugins { java }\ntasks.all {}\n".to_owned()),
         (isolated.join("app/build.gradle.kts"), kotlin.to_owned()),
     ];
     for (rel, text) in files {

@@ -62,8 +62,9 @@ def register = {{ p ->
     if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaUpdateResources', update)
     else p.tasks.create('openideaUpdateResources', update)
 }}
-// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`.
-if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path}) p.afterEvaluate {{ register(p) }} }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`; init scripts also
+// run in included builds, which may have a project at the same path.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path} && p.gradle.parent == null) p.afterEvaluate {{ register(p) }} }}
 else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
                 crate::gradle::ISOLATED_PROJECTS_SCRIPT,
