@@ -1083,10 +1083,7 @@ export function smartTypeCompletion(view: EditorView): boolean {
 /** Show suggestions as you type: sources only answer explicit requests when it is off. */
 function gated(source: CompletionSource): CompletionSource {
   return (ctx) => {
-    if (ctx.view) {
-      if (ctx.explicit) explicitLookups.add(ctx.view);
-      else explicitLookups.delete(ctx.view);
-    }
+    if (ctx.explicit && ctx.view) explicitLookups.add(ctx.view);
     if (ctx.state.field(smartLookup, false) && source !== claimingLspSource) return null;
     const only = exclusiveSource(ctx);
     if (only) return source === contributedSource ? only(ctx) : null;
@@ -1183,6 +1180,7 @@ const lookupTracker = ViewPlugin.fromClass(
       const view = this.view;
       if (status === null) {
         focusedLookups.delete(view);
+        explicitLookups.delete(view);
         resetLookupDocs();
         if (explicitPending.has(view)) {
           explicitPending.delete(view);
