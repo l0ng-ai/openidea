@@ -102,6 +102,13 @@ describe("providerIcon", () => {
 
   it("falls back to the generic agents icon", () => {
     expect(providerIcon("my-agent")).toBe("toolwindow-agents");
+    expect(providerIcon("my-agent", null)).toBe("toolwindow-agents");
+  });
+
+  it("shows a copy of a built-in agent with the logo of the agent it copies", () => {
+    expect(providerIcon("claude-work", "claude")).toBe("agent-claude");
+    expect(providerIcon("copilot-2", "copilot")).toBe("agent-copilot");
+    expect(providerIcon("claude-acp-2", "claude-acp")).toBe("agent-claude");
   });
 });
 

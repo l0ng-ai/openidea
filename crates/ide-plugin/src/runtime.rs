@@ -4,8 +4,9 @@
 //! themselves are in `wit_host`.
 
 use crate::types::{
-    CodeAction, CommitDraft, CommitProblem, CompletionItem, FileOperation, InlineSuggestion, LineMarker, Location,
-    PluginHover, PluginInlayHint, ProviderDocument, SemanticToken,
+    CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
+    LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
+    PrepareRenameResult, ProviderDocument, SemanticToken, SymbolInfo,
 };
 use crate::types::{
     EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
@@ -17,9 +18,11 @@ use crate::types::{
     ViewEvent, ViewField, ViewListItem, ViewTable, ViewTreeItem, Viewport,
 };
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
+use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
+use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
 use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
 use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
 use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::run_target_validation as wit_rtv;
@@ -100,6 +103,71 @@ pub trait HostApi: Send + Sync {
     ) -> Result<crate::PluginDatabaseTableSchema, HostError> {
         Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
     }
+    /// Lists already-connected project sources; database.schema was checked (API 1.21).
+    fn database_connected_sources(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+    ) -> Result<Vec<crate::PluginConnectedDataSource>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists schemas of an already-connected project source; database.schema was checked (API 1.21).
+    fn database_list_schemas(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<String>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists tables and views in a schema of a connected project source; database.schema was checked (API 1.21).
+    fn database_list_tables(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _schema: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<crate::PluginDatabaseTableSummary>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Executes SQL against an already-connected project source; database.query was checked (API 1.21).
+    #[allow(clippy::too_many_arguments)]
+    fn database_execute_query(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _sql: &str,
+        _max_rows: Option<u32>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginDatabaseQueryResult, HostError> {
+        Err(HostError::Invalid("Database query execution is unavailable on this host".into()))
+    }
+    /// Opens the IDE's native Query Console for `source_id` in the invoking window (API 1.21).
+    fn database_open_console(
+        &self,
+        _root: &Path,
+        _client: &str,
+        _source_id: &str,
+        _sql: Option<&str>,
+        _schema: Option<&str>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("Database console opening is unavailable on this host".into()))
+    }
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    fn database_open_table_data(
+        &self,
+        _root: &Path,
+        _client: &str,
+        _table: &crate::PluginDatabaseTableRef,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("Database table grid opening is unavailable on this host".into()))
+    }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.
@@ -131,6 +199,72 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError>;
+    /// Read-only semantic definition query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_definition(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only semantic type-definition query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_type_definition(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only semantic implementations query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_implementations(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only bounded references query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_references(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _limit: usize,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only hover/type signature Markdown via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_hover_info(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Option<String>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only document outline symbols via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_document_symbols(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<SymbolInfo>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
     /// The flat dependency graph of the Maven / Gradle builds of the project at `root`
     /// (of the module `module` only, when given), as the IDE last resolved it; never runs
     /// a build tool.
@@ -357,6 +491,10 @@ pub trait HostApi: Send + Sync {
     fn window_status_item(&self, client: &str, id: &str, item: Option<StatusItem>) -> Result<(), HostError>;
     /// Replaces the plugin's console highlight rules (API 1.12); empty removes them.
     fn console_rules(&self, rules: Vec<crate::ConsoleRule>) -> Result<(), HostError>;
+    /// Replaces the plugin's clickable console link rules (API 1.21); empty removes them.
+    fn console_links(&self, _rules: Vec<ConsoleLinkRule>) -> Result<(), HostError> {
+        Err(HostError::Invalid("Console link rules are unavailable on this host".into()))
+    }
     /// Sets (`Some`, validated JSON text) or removes the plugin's context key,
     /// for window `client` (every window if `None`).
     fn set_context(&self, client: Option<&str>, key: &str, value: Option<String>) -> Result<(), HostError>;
@@ -1014,6 +1152,8 @@ struct Exports {
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
     completion_list: Option<wit_cl::Guest>,
+    completion_resolve: Option<wit_cr::Guest>,
+    rename: Option<wit_rename::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
@@ -1038,6 +1178,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         }),
         WorkbenchEvent::RunStarted(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "run-started".into(),
+            data: serde_json::to_string(&value).unwrap(),
+        }),
+        WorkbenchEvent::RunOutput(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "run-output".into(),
             data: serde_json::to_string(&value).unwrap(),
         }),
         WorkbenchEvent::RunExited(value) => wit_events::Event::Other(wit_types::Extension {
@@ -1181,6 +1325,8 @@ impl Runtime {
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
+        let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
         let exec_indices = wit_exec::GuestIndices::new(&pre).ok();
@@ -1262,6 +1408,9 @@ impl Runtime {
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
             completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let completion_resolve =
+            completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1290,6 +1439,8 @@ impl Runtime {
                 search,
                 hover_actions,
                 completion_list,
+                completion_resolve,
+                rename,
                 run_configurations,
                 launch_configurations,
                 execution_configurations,
@@ -1722,6 +1873,126 @@ impl Runtime {
         Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
     }
 
+    /// Completion items carrying opaque `resolve` tokens (`completion-resolve-provider`, API 1.21),
+    /// falling back to `provide_completion_list` with `data: None`.
+    pub fn provide_completion_resolve_list(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        trigger: Option<&str>,
+        timeout: Duration,
+    ) -> Result<PluginResolvableCompletionList, CallError> {
+        if self.exports.completion_resolve.is_some() {
+            let d = wit_cr::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let list = self.call(Invocation::default(), timeout, |exports, store| {
+                exports.completion_resolve.as_ref().expect("checked").call_completion(
+                    store,
+                    &d,
+                    pos_to_wit(at),
+                    trigger,
+                )
+            })?;
+            let items = list
+                .items
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .map(|r| PluginCompletionItemRef {
+                    item: CompletionItem {
+                        label: clip(r.item.label, MAX_TITLE),
+                        detail: r.item.detail.map(|d| clip(d, MAX_TITLE)),
+                        kind: r.item.kind.map(|k| clip(k, 32)),
+                        insert_text: clip(r.item.insert_text, 64 << 10),
+                        snippet: r.item.snippet,
+                        replace: r.item.replace.map(range_from_wit),
+                        sort_text: r.item.sort_text.map(|t| clip(t, 64)),
+                        filter_text: r.item.filter_text.map(|t| clip(t, MAX_TITLE)),
+                        documentation: r.item.documentation.map(|d| clip(d, 16 << 10)),
+                        additional_edits: r
+                            .item
+                            .additional_edits
+                            .into_iter()
+                            .take(MAX_ADDITIONAL_EDITS)
+                            .map(edit_from_wit)
+                            .collect(),
+                    },
+                    data: r.data.map(|d| clip(d, 64 << 10)),
+                })
+                .collect();
+            return Ok(PluginResolvableCompletionList { items, incomplete: list.incomplete });
+        }
+        let (items, incomplete) = self.provide_completion_list(doc, at, trigger, timeout)?;
+        Ok(PluginResolvableCompletionList {
+            items: items.into_iter().map(|item| PluginCompletionItemRef { item, data: None }).collect(),
+            incomplete,
+        })
+    }
+
+    /// Resolves details/edits of a completion item previously listed with `data` (API 1.21).
+    pub fn resolve_completion_item(
+        &mut self,
+        doc: &ProviderDocument,
+        item_ref: &PluginCompletionItemRef,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<CompletionItem, CallError> {
+        if self.exports.completion_resolve.is_none() {
+            return Err(CallError::missing_export("completion-resolve-provider"));
+        }
+        let d = wit_cr::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let req = wit_cr::CompletionItemRef {
+            item: wit_cr::CompletionItem {
+                label: item_ref.item.label.clone(),
+                detail: item_ref.item.detail.clone(),
+                kind: item_ref.item.kind.clone(),
+                insert_text: item_ref.item.insert_text.clone(),
+                snippet: item_ref.item.snippet,
+                replace: item_ref.item.replace.map(range_to_wit),
+                sort_text: item_ref.item.sort_text.clone(),
+                filter_text: item_ref.item.filter_text.clone(),
+                documentation: item_ref.item.documentation.clone(),
+                additional_edits: item_ref
+                    .item
+                    .additional_edits
+                    .iter()
+                    .map(|e| wit_types::TextEdit { range: range_to_wit(e.range), text: e.new_text.clone() })
+                    .collect(),
+            },
+            data: item_ref.data.clone(),
+        };
+        let resolved = self.call(invocation, timeout, |exports, store| {
+            exports.completion_resolve.as_ref().expect("checked").call_resolve(store, &d, &req)
+        })?;
+        resolved
+            .map(|i| CompletionItem {
+                label: clip(i.label, MAX_TITLE),
+                detail: i.detail.map(|d| clip(d, MAX_TITLE)),
+                kind: i.kind.map(|k| clip(k, 32)),
+                insert_text: clip(i.insert_text, 64 << 10),
+                snippet: i.snippet,
+                replace: i.replace.map(range_from_wit),
+                sort_text: i.sort_text.map(|t| clip(t, 64)),
+                filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
+                documentation: i.documentation.map(|d| clip(d, 16 << 10)),
+                additional_edits: i
+                    .additional_edits
+                    .into_iter()
+                    .take(MAX_ADDITIONAL_EDITS)
+                    .map(edit_from_wit)
+                    .collect(),
+            })
+            .map_err(|e| CallError::Guest(e.into()))
+    }
+
     pub fn provide_inline_completion(
         &mut self,
         doc: &ProviderDocument,
@@ -1849,6 +2120,63 @@ impl Runtime {
                 modifiers: t.modifiers.into_iter().take(MAX_TOKEN_MODIFIERS).map(|m| clip(m, 32)).collect(),
             })
             .collect())
+    }
+
+    /// Checks whether `at` can be renamed by this plugin (`rename-provider`, API 1.21).
+    pub fn provide_prepare_rename(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<PrepareRenameResult>, CallError> {
+        if self.exports.rename.is_none() {
+            return Err(CallError::missing_export("rename-provider"));
+        }
+        let d = wit_rename::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let res = self.call(invocation, timeout, |exports, store| {
+            exports.rename.as_ref().expect("checked").call_prepare_rename(store, &d, pos_to_wit(at))
+        })?;
+        Ok(res.map(|r| PrepareRenameResult {
+            range: range_from_wit(r.range),
+            placeholder: r.placeholder.map(|p| clip(p, MAX_TITLE)),
+        }))
+    }
+
+    /// Computes workspace rename edits for the symbol at `at` (`rename-provider`, API 1.21).
+    pub fn provide_rename(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Vec<(PathBuf, Vec<ide_core::TextEdit>)>, CallError> {
+        if self.exports.rename.is_none() {
+            return Err(CallError::missing_export("rename-provider"));
+        }
+        let d = wit_rename::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let res = self.call(invocation, timeout, |exports, store| {
+            exports.rename.as_ref().expect("checked").call_rename(store, &d, pos_to_wit(at), new_name)
+        })?;
+        res.map(|files| {
+            files
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .map(|f| (PathBuf::from(f.path), f.edits.into_iter().map(edit_from_wit).collect()))
+                .collect()
+        })
+        .map_err(|e| CallError::Guest(e.into()))
     }
 
     pub fn provide_diagnostics(

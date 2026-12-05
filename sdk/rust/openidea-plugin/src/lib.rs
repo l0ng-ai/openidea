@@ -62,6 +62,8 @@ pub mod views;
 
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
+pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};
+pub use providers::{PrepareRename, RenameProvider};
 pub use types::*;
 
 #[cfg(target_arch = "wasm32")]
@@ -115,6 +117,38 @@ pub mod completion_list_bindings {
         pub_export_macro: true,
         export_macro_name: "__export_completion_list_world",
         default_bindings_module: "openidea_plugin::completion_list_bindings",
+        with: {
+            "openidea:plugin/types@1.21.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `completion-resolve-provider` export (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod completion_resolve_bindings {
+    wit_bindgen::generate!({
+        world: "completion-resolve-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_completion_resolve_world",
+        default_bindings_module: "openidea_plugin::completion_resolve_bindings",
+        with: {
+            "openidea:plugin/types@1.21.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `rename-provider` export (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod rename_bindings {
+    wit_bindgen::generate!({
+        world: "rename-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_rename_world",
+        default_bindings_module: "openidea_plugin::rename_bindings",
         with: {
             "openidea:plugin/types@1.21.0": crate::bindings::openidea::plugin::types,
         },
@@ -380,6 +414,13 @@ macro_rules! __optional_exports {
     (completion_list, $plugin:ty, $component:ident) => {
         $crate::__completion_list_exports!($plugin, $component);
     };
+    (completion_resolve, $plugin:ty, $component:ident) => {
+        $crate::__completion_resolve_exports!($plugin, $component);
+    };
+
+    (rename, $plugin:ty, $component:ident) => {
+        $crate::__rename_exports!($plugin, $component);
+    };
     (search, $plugin:ty, $component:ident) => { $crate::__search_exports!($plugin, $component); };
     (endpoints, $plugin:ty, $component:ident) => {
         $crate::__endpoints_exports!($plugin, $component);
@@ -457,6 +498,75 @@ macro_rules! __completion_list_exports {
             $crate::completion_list_bindings::__export_completion_list_world!(
                 $component with_types_in $crate::completion_list_bindings
             );
+        }
+    };
+}
+
+/// Internal glue for `register_plugin!(T, completion_resolve)` (API 1.21).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __completion_resolve_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Guest
+            for $component
+        {
+            fn completion(
+                doc: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+                trigger: ::core::option::Option<::std::string::String>,
+            ) -> $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
+            {
+                $crate::__rt::completion_resolve_list::<$plugin>(doc, at, trigger)
+            }
+
+            fn resolve(
+                doc: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+                item: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItemRef,
+            ) -> ::core::result::Result<
+                $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItem,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::resolve_completion_item::<$plugin>(doc, item)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_complresolve() {
+            $crate::completion_resolve_bindings::__export_completion_resolve_world!(
+                $component with_types_in $crate::completion_resolve_bindings
+            );
+        }
+    };
+}
+
+/// Internal glue for `register_plugin!(T, rename)` (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __rename_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::rename_bindings::exports::openidea::plugin::rename_provider::Guest for $component {
+            fn prepare_rename(
+                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult>
+            {
+                $crate::__rt::prepare_rename::<$plugin>(doc, at)
+            }
+
+            fn rename(
+                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+                new_name: ::std::string::String,
+            ) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::rename::<$plugin>(doc, at, new_name)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_rename() {
+            $crate::rename_bindings::__export_rename_world!($component with_types_in $crate::rename_bindings);
         }
     };
 }
@@ -945,6 +1055,113 @@ pub mod __rt {
             items: list.items.into_iter().map(|i| completion_item!(cl, i)).collect(),
             incomplete: list.incomplete,
         }
+    }
+
+    pub fn completion_resolve_list<T: Plugin + p::CompletionResolveProvider + Default>(
+        d: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+        pos: b::types::Position,
+        trigger: Option<String>,
+    ) -> crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
+    {
+        use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        let list = with::<T, _>(|x| x.completion(&d, at(pos), trigger.as_deref()));
+        cr::ResolvableCompletionList {
+            items: list
+                .items
+                .into_iter()
+                .map(|r| cr::CompletionItemRef { item: completion_item!(cr, r.item), data: r.data })
+                .collect(),
+            incomplete: list.incomplete,
+        }
+    }
+
+    pub fn resolve_completion_item<T: Plugin + p::CompletionResolveProvider + Default>(
+        d: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+        r: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItemRef,
+    ) -> Result<
+        crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItem,
+        b::types::Error,
+    > {
+        use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        let kind = r.item.kind.as_deref().and_then(|k| match k {
+            "text" => Some(p::CompletionKind::Text),
+            "method" => Some(p::CompletionKind::Method),
+            "function" => Some(p::CompletionKind::Function),
+            "constructor" => Some(p::CompletionKind::Constructor),
+            "field" => Some(p::CompletionKind::Field),
+            "variable" => Some(p::CompletionKind::Variable),
+            "class" => Some(p::CompletionKind::Class),
+            "interface" => Some(p::CompletionKind::Interface),
+            "module" => Some(p::CompletionKind::Module),
+            "property" => Some(p::CompletionKind::Property),
+            "unit" => Some(p::CompletionKind::Unit),
+            "value" => Some(p::CompletionKind::Value),
+            "enum" => Some(p::CompletionKind::Enum),
+            "keyword" => Some(p::CompletionKind::Keyword),
+            "snippet" => Some(p::CompletionKind::Snippet),
+            "color" => Some(p::CompletionKind::Color),
+            "file" => Some(p::CompletionKind::File),
+            "reference" => Some(p::CompletionKind::Reference),
+            "folder" => Some(p::CompletionKind::Folder),
+            "enum-member" => Some(p::CompletionKind::EnumMember),
+            "constant" => Some(p::CompletionKind::Constant),
+            "struct" => Some(p::CompletionKind::Struct),
+            "event" => Some(p::CompletionKind::Event),
+            "operator" => Some(p::CompletionKind::Operator),
+            "type-parameter" => Some(p::CompletionKind::TypeParameter),
+            _ => None,
+        });
+        let req = p::ResolvableCompletionItem {
+            item: p::CompletionItem {
+                label: r.item.label,
+                detail: r.item.detail,
+                kind,
+                insert_text: r.item.insert_text,
+                snippet: r.item.snippet,
+                replace: r.item.replace.map(crate::host::__range_from),
+                sort_text: r.item.sort_text,
+                filter_text: r.item.filter_text,
+                documentation: r.item.documentation,
+                additional_edits: r
+                    .item
+                    .additional_edits
+                    .into_iter()
+                    .map(|e| crate::TextEdit { range: crate::host::__range_from(e.range), text: e.text })
+                    .collect(),
+            },
+            data: r.data,
+        };
+        with::<T, _>(|x| x.resolve(&d, req)).map(|i| completion_item!(cr, i)).map_err(error_out)
+    }
+
+    pub fn prepare_rename<T: Plugin + p::RenameProvider + Default>(
+        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        pos: b::types::Position,
+    ) -> Option<crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult> {
+        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.prepare_rename(&d, at(pos)))
+            .map(|r| wr::PrepareRenameResult { range: crate::host::__range_to(r.range), placeholder: r.placeholder })
+    }
+
+    pub fn rename<T: Plugin + p::RenameProvider + Default>(
+        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        pos: b::types::Position,
+        new_name: String,
+    ) -> Result<Vec<crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>, b::types::Error>
+    {
+        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.rename(&d, at(pos), &new_name))
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|(path, edits)| wr::FileEdit { path, edits: edits.into_iter().map(edit_out).collect() })
+                    .collect()
+            })
+            .map_err(error_out)
     }
 
     pub fn inline_completion<T: Plugin + p::Providers + Default>(

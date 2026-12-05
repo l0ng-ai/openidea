@@ -1,11 +1,12 @@
 """Runs a script, module (-m) or code (-c) under a profiler for the IDE's Profile action.
 
-Usage: python python_profile.py (cprofile | yappi) <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
+Usage: python python_profile.py (cprofile | yappi | memray) <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
 
 Runs the target as `python <target>` would (it is `__main__` until the process exits, its
-exit code is kept) and writes <out>/profile.pstats when it ends, also when Stop interrupts
-it (KeyboardInterrupt). yappi (wall clock, so a coroutine's time includes its awaits, every
-thread) also writes <out>/thread-<id>.pstats per thread and <out>/threads.json.
+exit code is kept) and writes <out>/profile.pstats (cprofile, yappi) or <out>/memray.bin when
+it ends, also when Stop interrupts it (KeyboardInterrupt). yappi (wall clock, so a coroutine's
+time includes its awaits, every thread) also writes <out>/thread-<id>.pstats per thread and
+<out>/threads.json.
 `--stop`: where Stop cannot interrupt the process itself (Windows), its stop command opens
 this named pipe (a FIFO elsewhere); the profile is then saved and the run interrupted.
 """
@@ -185,13 +186,22 @@ def finish_threads():
         pass
 
 
+def memray_allocations(out):
+    import memray
+
+    # Without it memray sees pymalloc's arenas, and charges small objects to whoever opened the
+    # arena, even after that code freed its own.
+    tracker = memray.Tracker(os.path.join(out, "memray.bin"), trace_python_allocators=True)
+    return tracker.__enter__, lambda: tracker.__exit__(None, None, None)
+
+
 def main():
     args = sys.argv[1:]
     profiler, out, target = args[0], args[1], args[2:]
     stop_file = None
     if target[:1] == ["--stop"]:
         stop_file, target = target[1], target[2:]
-    start, save = {"cprofile": cprofile, "yappi": yappi_profiler}[profiler](out)
+    start, save = {"cprofile": cprofile, "yappi": yappi_profiler, "memray": memray_allocations}[profiler](out)
     save = Once(save)
     if stop_file:
         # The watcher blocks before profiling starts, so it stays out of the profile.

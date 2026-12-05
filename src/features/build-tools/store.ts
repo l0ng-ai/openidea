@@ -148,10 +148,15 @@ export const PROFILE_RELOAD_DELAY_MS = 800;
 let profileReload: ReturnType<typeof setTimeout> | undefined;
 const profileRoots = new Set<string | null>();
 
-export function setProfile(profile: string | MavenProfile, checked: boolean) {
+export function setProfile(profile: string | MavenProfile, checked: boolean | undefined) {
   const id = typeof profile === "string" ? profile : profileKey(profile);
   const projectRoot = typeof profile === "string" ? null : (profile.projectRoot ?? null);
-  updateSettings((s) => ({ ...s, maven: { ...s.maven, profiles: { ...s.maven.profiles, [id]: checked } } }));
+  updateSettings((s) => {
+    const profiles = { ...s.maven.profiles };
+    if (checked === undefined) delete profiles[id];
+    else profiles[id] = checked;
+    return { ...s, maven: { ...s.maven, profiles } };
+  });
   // The Java language server and Build Project resolve the project with the profiles of the
   // last sync, so a new choice reloads it (IDEA re-imports on a profile change too).
   scheduleMavenReload(projectRoot);

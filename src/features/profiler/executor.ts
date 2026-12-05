@@ -7,7 +7,7 @@ import {
   type ExecutorLaunch,
   type RunExecutorContribution,
 } from "@/workbench/contributions";
-import { allocationProfilerSupports, profilerSupports, treeNotice } from "./model";
+import { allocationProfilerSupports, liveObjectProfilerSupports, profilerSupports, treeNotice } from "./model";
 import { addSnapshot } from "./store";
 import { tx } from "@/platform/i18n";
 
@@ -146,14 +146,14 @@ const EXECUTORS: Record<
     label: (name) => tx`Profile '${name}' Allocations`,
     action: "run.profileAllocations",
     order: 21,
-    supports: allocationProfilerSupports,
+    supports: (c) => allocationProfilerSupports(c),
   },
   liveObjects: {
     id: "profilerLiveObjects",
     label: (name) => tx`Profile '${name}' Live Objects`,
     action: "run.profileLiveObjects",
     order: 22,
-    supports: allocationProfilerSupports,
+    supports: liveObjectProfilerSupports,
   },
 };
 

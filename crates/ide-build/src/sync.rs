@@ -89,34 +89,39 @@ const MODEL_INIT_SCRIPT: &str = include_str!("gradle-model.gradle");
 const MAVEN_CACHE: &str = "maven.json";
 const MAVEN_CACHE_VERSION: u32 = 1;
 
-/// `dependency:tree` of a plugin version whose `-Dverbose` lists the occurrences Maven
-/// omitted (conflicts, duplicates): verbose output was dropped in 3.0 and is back since 3.2.
-/// Offline, it is used only when an earlier sync downloaded it; otherwise the newest version
-/// in the local repository is.
-const DEPENDENCY_TREE: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree";
-const DEPENDENCY_TREE_JAR: &str =
-    "org/apache/maven/plugins/maven-dependency-plugin/3.8.1/maven-dependency-plugin-3.8.1.jar";
-
 /// The goals that read the effective POM into `effective` and the verbose dependency trees;
-/// `repo` is the local repository the build resolves from. Both goals name their plugin by
-/// coordinates: offline, a prefix resolves only from group metadata the repository may lack.
-/// Offline without a cached 3.x `maven-help-plugin`, `effective-pom` is skipped so `mvn -o`
-/// still resolves the dependency tree instead of failing to download the help plugin.
-fn maven_sync_goals(effective: &Path, offline: bool, repo: Option<&Path>) -> Vec<String> {
-    let pinned = !offline || repo.is_some_and(|repo| repo.join(DEPENDENCY_TREE_JAR).is_file());
+/// `repo` is the local repository the build resolves from and `maven` the version of the Maven
+/// that runs them, when known. Both goals name their plugin by coordinates: offline, a prefix
+/// resolves only from group metadata the repository may lack. The tree uses a pinned
+/// `maven-dependency-plugin` whose `-Dverbose` lists the occurrences Maven omitted (conflicts,
+/// duplicates; dropped in 3.0, back since 3.2), the newest that `maven` can load; offline it is
+/// used only when an earlier sync downloaded it, otherwise the newest compatible version in the
+/// local repository is. Offline without a cached compatible 3.x `maven-help-plugin`,
+/// `effective-pom` is skipped so `mvn -o` still resolves the dependency tree instead of failing
+/// to download the help plugin.
+fn maven_sync_goals(
+    effective: &Path,
+    offline: bool,
+    repo: Option<&Path>,
+    maven: Option<maven::MavenVersion>,
+) -> Vec<String> {
+    let version = maven::pinned_plugin("maven-dependency-plugin", maven);
+    let jar =
+        format!("org/apache/maven/plugins/maven-dependency-plugin/{version}/maven-dependency-plugin-{version}.jar");
+    let pinned = !offline || repo.is_some_and(|repo| repo.join(jar).is_file());
     let tree = if pinned {
-        DEPENDENCY_TREE.to_owned()
+        format!("org.apache.maven.plugins:maven-dependency-plugin:{version}:tree")
     } else {
-        repo.and_then(|repo| maven::newest_local_plugin(repo, "maven-dependency-plugin", 2)).map_or_else(
+        repo.and_then(|repo| maven::newest_local_plugin(repo, "maven-dependency-plugin", 2, maven)).map_or_else(
             || "dependency:tree".to_owned(),
             |v| format!("org.apache.maven.plugins:maven-dependency-plugin:{v}:tree"),
         )
     };
     let has_help =
-        !offline || repo.is_some_and(|repo| maven::newest_local_plugin(repo, "maven-help-plugin", 3).is_some());
+        !offline || repo.is_some_and(|repo| maven::newest_local_plugin(repo, "maven-help-plugin", 3, maven).is_some());
     let mut goals = Vec::with_capacity(4);
     if has_help {
-        goals.push(maven::plugin_goal("help:effective-pom", repo));
+        goals.push(maven::plugin_goal("help:effective-pom", repo, maven));
         goals.push(format!("-Doutput={}", effective.to_string_lossy()));
     }
     goals.push(tree);
@@ -414,9 +419,9 @@ pub fn sync_maven(
         if !options.profiles.is_empty() {
             args.push(format!("-P{}", options.profiles.join(",")));
         }
-        args.extend(maven_sync_goals(&effective, options.offline, repo.as_deref()));
-        progress(SyncProgress { message: format!("Reading {}", top.display_name), fraction: None });
         let command = options.maven_command.as_deref().unwrap_or(&top.command);
+        args.extend(maven_sync_goals(&effective, options.offline, repo.as_deref(), maven::maven_version(command)));
+        progress(SyncProgress { message: format!("Reading {}", top.display_name), fraction: None });
         let out = run(command, &args, &root.join(&top.dir), &options.env, cancel, |line| {
             if let Some((name, i, total)) = maven_building(line) {
                 let fraction = (i.saturating_sub(1) as f32 / total.max(1) as f32).min(1.0);
@@ -959,15 +964,19 @@ mod tests {
         assert!(!save_maven_offline(&tmp.path().join("other"), false).unwrap(), "online is the default");
     }
 
+    const DEPENDENCY_TREE: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree";
+    const DEPENDENCY_TREE_JAR: &str =
+        "org/apache/maven/plugins/maven-dependency-plugin/3.8.1/maven-dependency-plugin-3.8.1.jar";
+
     #[test]
     fn sync_reads_verbose_trees_with_a_pinned_plugin_unless_offline_without_it() {
         let tmp = tempfile::tempdir().unwrap();
         let help = "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom";
-        let online = maven_sync_goals(Path::new("e.xml"), false, Some(tmp.path()));
+        let online = maven_sync_goals(Path::new("e.xml"), false, Some(tmp.path()), None);
         assert_eq!(online, [help, "-Doutput=e.xml", DEPENDENCY_TREE, "-Dverbose"]);
         // Offline with neither plugin cached: `effective-pom` is skipped so `mvn -o` does not fail
         // on an uncached `maven-help-plugin`, and the tree falls back to the project's own version.
-        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()));
+        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None);
         assert_eq!(offline, ["dependency:tree", "-Dverbose"]);
         // #5757 / #5844: offline, plugins in the local repository are named by their coordinates,
         // since the prefix needs group metadata a repository filled from a private mirror may lack;
@@ -978,21 +987,37 @@ mod tests {
             std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
             std::fs::write(&jar, "").unwrap();
         }
-        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()));
+        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None);
         assert_eq!(offline, ["org.apache.maven.plugins:maven-dependency-plugin:3.6.1:tree", "-Dverbose"]);
         let help_jar = tmp.path().join("org/apache/maven/plugins/maven-help-plugin/3.4.0/maven-help-plugin-3.4.0.jar");
         std::fs::create_dir_all(help_jar.parent().unwrap()).unwrap();
         std::fs::write(&help_jar, "").unwrap();
         // A version folder without its jar (only the POM was fetched) doesn't count.
         std::fs::create_dir_all(tmp.path().join("org/apache/maven/plugins/maven-help-plugin/3.10.0")).unwrap();
-        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()));
+        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None);
         assert_eq!(offline[0], "org.apache.maven.plugins:maven-help-plugin:3.4.0:effective-pom");
         assert_eq!(offline[2], "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:tree");
         // Downloaded by an online sync: offline keeps using it, the project's version may be missing.
         let jar = tmp.path().join(DEPENDENCY_TREE_JAR);
         std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
         std::fs::write(&jar, "").unwrap();
-        assert_eq!(maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()))[2], DEPENDENCY_TREE);
+        assert_eq!(maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None)[2], DEPENDENCY_TREE);
+    }
+
+    /// #8114: an old Maven gets plugin versions it can load, also for the verbose tree.
+    #[test]
+    fn sync_goals_follow_the_maven_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let goals = maven_sync_goals(Path::new("e.xml"), false, Some(tmp.path()), Some((3, 3, 9)));
+        assert_eq!(
+            goals,
+            [
+                "org.apache.maven.plugins:maven-help-plugin:3.3.0:effective-pom",
+                "-Doutput=e.xml",
+                "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:tree",
+                "-Dverbose",
+            ]
+        );
     }
 
     #[test]

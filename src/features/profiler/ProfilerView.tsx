@@ -56,6 +56,8 @@ function profileSummary(profile: Profile, tx: ReturnType<typeof useTx>): string 
   const total = profile.total ?? 0;
   if (profile.mode === "allocations") {
     const size = formatWeight(total, profile.unit);
+    // memray reports what was allocated when memory use was highest, not everything the run allocated.
+    if (profile.profiler === "memray") return `memray · ${tx`${size} at peak memory`}`;
     return `${profile.profiler} · ${tx`${size} allocated`}`;
   }
   if (profile.mode === "liveObjects") {

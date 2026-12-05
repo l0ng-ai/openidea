@@ -41,8 +41,8 @@ import {
   type AutomationsBackend,
 } from "./automationsModel";
 import { useAgentSettings } from "./agentSettings";
-import { AUTOMATIONS_PAGE, providerIcon } from "./model";
-import { openTask, useAgents } from "./store";
+import { AUTOMATIONS_PAGE } from "./model";
+import { agentIcon, openTask, useAgents } from "./store";
 import styles from "./Automations.module.css";
 
 const STARTER_TEMPLATES = [
@@ -587,7 +587,7 @@ export function AutomationsEditor({
                           isAutomationActivelyScheduled(auto) ? tx("Active") : auto.enabled ? tx("Idle") : tx("Paused")
                         }
                       />
-                      <Icon name={providerIcon(auto.provider)} size={16} label={providerName(auto.provider)} />
+                      <Icon name={agentIcon(auto.provider, providers)} size={16} label={providerName(auto.provider)} />
                     </div>
                     <div className={styles.rowContent}>
                       <div className={styles.rowTop}>

@@ -27,6 +27,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
   const tx = useTx();
   const { info } = request;
   const python = request.language === "python";
+  const constructor = !python && info.isConstructor;
   const [modifier, setModifier] = useState(info.modifier);
   const [returnType, setReturnType] = useState(info.returnType);
   const [methodName, setMethodName] = useState(info.methodName);
@@ -159,7 +160,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
               />
             </label>
           )}
-          {!python && (
+          {!python && !constructor && (
             <label className={styles.field}>
               <T>Return type:</T>
               <Input className={styles.code} mono value={returnType} onChange={(e) => setReturnType(e.target.value)} />
@@ -172,6 +173,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
               mono
               data-autofocus
               autoSelect
+              readOnly={constructor}
               value={methodName}
               onChange={(e) => setMethodName(e.target.value)}
             />
@@ -265,7 +267,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
             </table>
           </div>
         </div>
-        {!python && (
+        {!python && info.delegateSupported !== false && (
           <Checkbox checked={delegate} onChange={setDelegate} label={<T>Delegate via overloading method</T>} />
         )}
         <div className={styles.field}>

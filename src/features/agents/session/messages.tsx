@@ -255,10 +255,11 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
   const [recovering, setRecovering] = useState(false);
   const text = useAgentErrorText(message);
   const providerCanSignIn = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.canSignIn ?? false);
+  const providerBase = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.base ?? task.provider);
   const entries = useAgents((s) => s.entries.get(task.id));
   const canSignIn = isTauri() && providerCanSignIn && isSignInErrorMessage(message);
   const locked =
-    task.provider === "codex" &&
+    providerBase === "codex" &&
     task.status === "failed" &&
     task.error === message &&
     message.includes("already has an active writer");

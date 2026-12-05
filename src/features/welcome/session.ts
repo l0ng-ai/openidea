@@ -7,7 +7,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { create } from "zustand";
 import { commands, isCancelled, isTauri, type Settings } from "@/platform/ipc";
 import { closeProject, openProject, startupLaunchHandled, useProject } from "@/platform/project";
-import { connectRemote, projectLocation, resolveRemoteLocation, useRemoteProgress } from "@/platform/remote";
+import {
+  cancelRemoteConnect,
+  connectRemote,
+  onRemoteConnectCancel,
+  projectLocation,
+  resolveRemoteLocation,
+} from "@/platform/remote";
 import { notifications } from "@/workbench/contributions";
 
 const SESSION_KEY = "openidea.session.openProject";
@@ -84,6 +90,14 @@ export function lastSessionProject(): string | null {
 let attempted = false;
 let reopenEpoch = 0;
 
+onRemoteConnectCancel(() => {
+  if (!useSession.getState().reopening) return;
+  reopenEpoch++;
+  write(SESSION_KEY, null);
+  windowProject(null);
+  useSession.setState({ reopening: null });
+});
+
 /** Cancels an in-flight startup project reopen or remote connection and returns to the Welcome screen. */
 export function cancelReopen() {
   reopenEpoch++;
@@ -91,11 +105,7 @@ export function cancelReopen() {
   windowProject(null);
   useSession.setState({ reopening: null });
   // A local open can't be interrupted; `reopen` closes it again once it finishes.
-  if (useRemoteProgress.getState().location) {
-    useRemoteProgress.setState({ progress: null, location: null });
-    useProject.setState({ opening: false, openingPath: null });
-    if (isTauri()) void commands.remoteDisconnect().catch(() => {});
-  }
+  cancelRemoteConnect();
 }
 
 /** On startup: reopens the project that was open at exit. Robust against a missing folder. */

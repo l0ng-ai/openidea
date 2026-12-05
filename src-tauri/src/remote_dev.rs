@@ -225,6 +225,11 @@ impl Connections {
         true
     }
 
+    /// Invalidates an in-flight connect attempt without dropping an already-active connection.
+    pub fn cancel(&self, window: &str) {
+        self.bump(window);
+    }
+
     pub fn disconnect(&self, window: &str) {
         // Invalidate an attempt that has not published yet, or it would put the
         // connection back after this disconnect.
@@ -837,7 +842,6 @@ pub async fn remote_connect(
     if !server_path(&root) {
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
-    let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
     let connection = Arc::new(Connection {
         peer,
         stopping: AtomicBool::new(false),
@@ -868,6 +872,7 @@ pub async fn remote_connect(
         connection.forwards.lock().clear();
         return Err(IdeError::cancelled());
     }
+    let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
     state.host.close_project(&label);
     state.host.mcp_reports.set_remote(&label, std::path::PathBuf::from(&connection.root));
     crate::window_groups::notify_changed(window.app_handle());
@@ -1343,6 +1348,14 @@ pub async fn remote_stop_forwarding(
     Ok(())
 }
 
+/// Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn remote_cancel_connect(window: Window, state: State<'_, AppState>) {
+    state.remote_dev.cancel(AppState::owner_window(window.label()));
+}
+
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1758,6 +1771,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_connect_attempt_keeps_an_existing_connection() {
+        let connections = Connections::default();
+        let active_attempt = connections.begin("main");
+        let active = Arc::new(connected(RemoteTarget::Ssh { config: "a".into() }, "/srv/a"));
+        assert!(connections.publish("main", active_attempt, active.clone()));
+
+        let replacement_attempt = connections.begin("main");
+        connections.cancel("main");
+        assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
+
+        let replacement = Arc::new(connected(RemoteTarget::Ssh { config: "b".into() }, "/srv/b"));
+        assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
+        assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
+
+        active.peer.kill();
+        replacement.peer.kill();
+    }
+
+    #[tokio::test]
     async fn the_server_does_not_decide_trust_for_commands_run_here() {
         let tmp = tempfile::tempdir().unwrap();
         let trust = ide_host::trust::TrustStore::load(&tmp.path().join("config"), &tmp.path().join("data"));
@@ -1821,6 +1853,7 @@ mod tests {
 
 ide_command::desktop_domain!(
     remote_bootstrap_list,
+    remote_cancel_connect,
     remote_connect,
     remote_current,
     remote_devcontainer_check_requirements,

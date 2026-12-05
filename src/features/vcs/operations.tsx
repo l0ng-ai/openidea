@@ -22,7 +22,6 @@ import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolb
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
-import { windowBackgroundHex } from "@/workbench/theme";
 import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } from "./diffInput";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import { KIND_COLOR, fileCount } from "./model";
@@ -59,7 +58,7 @@ import styles from "./common.module.css";
 import resetStyles from "./ResetDialog.module.css";
 import tagStyles from "./TagDialog.module.css";
 import { ComparisonTree, chainedDiff } from "./ComparisonTree";
-import { showWorktreeComparison } from "./compareTool";
+import { showComparisonTab, showWorktreeComparison } from "./compareTool";
 import { buildFileTree, type FileTreeNode } from "./fileTree";
 import { filesUnder, getFilesFromRevision, type RevisionFile } from "./logChanges";
 import { tx, txPart } from "@/platform/i18n";
@@ -1072,10 +1071,9 @@ function showComparison(from: Revision, to: Revision | null, scope?: ScopedCompa
     openDialog((close) => <ChangesBetweenDialog from={from} to={to} scope={scope} repo={repo} onClose={close} />);
     return;
   }
-  const comparison = { from, to, scope: scope ?? null, repo };
-  void call(commands.windowOpenComparison(comparison, windowBackgroundHex())).catch((error) =>
-    notifications().notify({ level: "error", title: "Could not open comparison", body: String(error) }),
-  );
+  // A closable tab of the Compare tool window (IDEA routes these through
+  // CompareWithLocalDialog.showChanges / GitShowDiffWithBranchPanel.showAsTab).
+  showComparisonTab(from, to, scope, repo);
 }
 
 export interface Revision {
@@ -1083,7 +1081,7 @@ export interface Revision {
   label: string;
 }
 
-interface ScopedComparison {
+export interface ScopedComparison {
   paths: string[];
   repositories: string[] | null;
 }
@@ -1359,6 +1357,8 @@ export function ChangesBetweenDialog({
           renderFileIcon={listOnly && !to ? renderWorktreeFileIcon : undefined}
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
           ariaLabel="Changed files"
+          // In its own window the tree is where keyboard focus starts.
+          autoFocus={native}
           inlineDiff={!listOnly}
           openOnActivate={listOnly}
           onShowDiff={showFileDiff}

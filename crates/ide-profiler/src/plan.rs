@@ -8,7 +8,12 @@ use std::process::Command;
 
 const ASYNC_PROFILER_HOME: &str = "https://github.com/async-profiler/async-profiler/releases";
 const YAPPI_HOME: &str = "https://github.com/sumerc/yappi";
+const MEMRAY_HOME: &str = "https://github.com/bloomberg/memray";
 const PY_SPY_HOME: &str = "https://github.com/benfred/py-spy";
+/// Starts `-c` code that imports memray without the working directory on `sys.path`: a project's
+/// own `memray.py` or `csv.py` must not stand in for the installed modules.
+pub(crate) const WITHOUT_CWD: &str =
+    "import os, sys; sys.path[:] = [p for p in sys.path if p not in ('', os.getcwd())]; ";
 const PYTHON_LAUNCHER: &str = include_str!("python_profile.py");
 
 fn s(v: &str) -> String {
@@ -41,7 +46,7 @@ fn append_env(config: &mut RunConfig, key: &str, value: &str) {
 
 /// How to run `config` under a profiler. `out` is an existing empty directory for the
 /// profile; `python_profiler` is the `languages.python.profiler` setting. Probes tools:
-/// call from a blocking thread. Allocation modes exist for JVM programs only.
+/// call from a blocking thread. Allocations: JVM and Python programs; live objects: JVM only.
 pub fn prepare(
     root: &Path,
     config: &RunConfig,
@@ -52,7 +57,11 @@ pub fn prepare(
     let dir = wrap::run_dir(root, config);
     let program = program_name(&config.command);
     if mode != ProfileMode::Cpu && program != "java" {
-        return unsupported("Allocation profiling is available for JVM applications.");
+        let py = wrap::python_command(config).filter(|_| mode == ProfileMode::Allocations && config.kind != "native");
+        return match py {
+            Some(py) => memray(config, &dir, out, py),
+            None => unsupported("Allocation profiling is available for JVM and Python programs."),
+        };
     }
     match program.as_str() {
         "node" | "npx" | "tsx" | "ts-node" | "npm" | "pnpm" | "yarn" => node(root, config, out),
@@ -188,6 +197,57 @@ fn missing_python_tool(tool: &str, homepage: &str, dir: &Path, py: &wrap::Python
         message: format!("Profiling Python with {tool} needs {tool}."),
         install,
         homepage: Some(homepage.into()),
+    }
+}
+
+/// Runs the program with memray tracking its allocations, through the same launcher as cProfile.
+fn memray(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -> ProfilePrepared {
+    if cfg!(windows) {
+        return unsupported("Python allocation profiling needs memray, which does not run on Windows.");
+    }
+    if py.target.is_empty() {
+        return unsupported("Profiling needs a Python script or module to run.");
+    }
+    if config.extras.target.is_some() {
+        return unsupported("Python allocation profiling runs on this machine only, not on a run target.");
+    }
+    // memray allows one tracker per process, and pytest-memray would start a second one.
+    if py.target.iter().any(|a| a == "--memray") {
+        return unsupported("Remove --memray from the pytest arguments to profile allocations.");
+    }
+    let with =
+        |extra: &[&str]| -> Vec<String> { py.interpreter.iter().cloned().chain(extra.iter().map(|e| s(e))).collect() };
+    if !wrap::probe(&with(&["-E", "-c", &format!("{WITHOUT_CWD}import memray")]), dir, config) {
+        let mut argv = match py.manager.as_deref() {
+            Some("uv") => vec![s("uv"), s("add"), s("--dev"), s("memray")],
+            Some("poetry") => vec![s("poetry"), s("add"), s("--group"), s("dev"), s("memray")],
+            Some("pdm") => vec![s("pdm"), s("add"), s("-d"), s("memray")],
+            _ => with(&["-m", "pip", "install", "memray"]),
+        };
+        let command = argv.remove(0);
+        return ProfilePrepared::MissingTool {
+            tool: s("memray"),
+            message: s("Profiling Python allocations needs memray in the project's interpreter."),
+            install: Some(ProfilerInstall { command, args: argv, cwd: Some(dir.to_path_buf().into()) }),
+            homepage: Some(MEMRAY_HOME.into()),
+        };
+    }
+    // The report is read later by this process, whose PATH may lack `uv` or the interpreter.
+    let search = wrap::search_path_in(config, dir);
+    let mut interpreter = py.interpreter.clone();
+    if let Some(program) = interpreter.first_mut()
+        && Path::new(program.as_str()).components().count() == 1
+        && let Some(found) = ide_core::process::find_executable(program, &search)
+    {
+        *program = path(&found);
+    }
+    let mut env = config.env.clone();
+    env.entry(s("PATH")).or_insert_with(|| search.to_string_lossy().into_owned());
+    let spec =
+        ProfileSpec::Memray { python: interpreter, dir: out.to_path_buf().into(), root: dir.to_path_buf().into(), env };
+    match python_launcher(config, dir, out, py, "memray", "memray") {
+        ProfilePrepared::Ready { profiler, launch, .. } => ProfilePrepared::Ready { profiler, launch, spec },
+        other => other,
     }
 }
 
@@ -528,6 +588,42 @@ mod tests {
         // `-c` code is what runs, not an interpreter option.
         let code = launch(cfg("python", "python3", &["-u", "-c", "print(1)", "x"]));
         assert_eq!(code.args, [v(&["-u"]), profiled, v(&["-c", "print(1)", "x"])].concat());
+    }
+
+    #[test]
+    fn python_allocations_use_memray() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = |c: &RunConfig, mode| prepare(dir.path(), c, dir.path(), mode, "auto");
+        let missing = dir.path().join("venv/bin/python").to_string_lossy().into_owned();
+        let c = cfg("python", &missing, &["main.py"]);
+        assert!(matches!(plan(&c, ProfileMode::LiveObjects), ProfilePrepared::Unsupported { .. }));
+        assert!(matches!(
+            plan(&cfg("node", "node", &["a.js"]), ProfileMode::Allocations),
+            ProfilePrepared::Unsupported { .. }
+        ));
+        match plan(&c, ProfileMode::Allocations) {
+            ProfilePrepared::Unsupported { reason } if cfg!(windows) => assert!(reason.contains("Windows"), "{reason}"),
+            // No such interpreter: it cannot import memray, so the notice offers pip.
+            ProfilePrepared::MissingTool { tool, install: Some(i), .. } => {
+                assert_eq!((tool.as_str(), i.command.as_str()), ("memray", missing.as_str()));
+                assert_eq!(i.args, ["-m", "pip", "install", "memray"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        if cfg!(windows) {
+            return;
+        }
+        // A run target, or pytest-memray already tracking: refused before anything is probed.
+        let mut remote = c.clone();
+        remote.extras.target = Some("ssh:prod".into());
+        assert!(matches!(plan(&remote, ProfileMode::Allocations), ProfilePrepared::Unsupported { .. }));
+        let tracked = cfg("pytest", "pytest", &["--memray", "tests"]);
+        assert!(matches!(plan(&tracked, ProfileMode::Allocations), ProfilePrepared::Unsupported { .. }));
+        // No script to run.
+        assert!(matches!(
+            plan(&cfg("python", "python3", &[]), ProfileMode::Allocations),
+            ProfilePrepared::Unsupported { .. }
+        ));
     }
 
     fn v(args: &[&str]) -> Vec<String> {

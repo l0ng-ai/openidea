@@ -585,6 +585,16 @@ pub struct MethodSignature {
     pub method_name: String,
     pub parameters: Vec<SignatureParameter>,
     pub exceptions: Vec<SignatureException>,
+    /// A constructor has no return type; the dialog hides that field.
+    #[serde(default)]
+    pub is_constructor: bool,
+    /// jdtls can keep the old signature as a delegating overload; java-analyzer cannot.
+    #[serde(default = "default_true")]
+    pub delegate_supported: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A member Extract Interface can declare in the new interface.
@@ -608,6 +618,18 @@ pub struct ExtractInterfaceInfo {
     pub class_name: String,
     pub members: Vec<InterfaceMember>,
     pub packages: Vec<String>,
+}
+
+/// The archive entry a library file in java-analyzer's cache was extracted or generated from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceOrigin {
+    /// The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub.
+    pub archive: String,
+    /// The path inside `archive`, with the module directory in a JDK 9+ `src.zip`.
+    pub entry: String,
+    /// The class jar when `archive` is a sources jar.
+    pub binary_archive: Option<String>,
 }
 
 /// A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when

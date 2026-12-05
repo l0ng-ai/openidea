@@ -933,6 +933,35 @@ fn outline_more_languages() {
         ",
     );
     check_outline(
+        "odin",
+        concat!(
+            "package demo\n",
+            "import \"core:fmt\"\n",
+            "Vec :: struct {\n    x, y: f32,\n}\n",
+            "Shape :: enum {\n    Circle,\n    Square = 2,\n}\n",
+            "Value :: union {\n    int,\n    f32,\n}\n",
+            "MAX :: 10\n",
+            "counter: int\n",
+            "@(private)\n",
+            "length :: proc(v: Vec) -> f32 {\n    helper :: proc() {}\n    return v.x\n}\n",
+            "add :: proc{add_int, add_f32}\n",
+        ),
+        "
+        Struct Vec
+          Field x
+          Field y
+        Enum Shape
+          EnumMember Circle
+          EnumMember Square
+        Struct Value
+        Constant MAX
+        Variable counter
+        Function length
+          Function helper
+        Function add
+        ",
+    );
+    check_outline(
         "elixir",
         "defmodule Foo.Bar do\n  def go(a), do: a\n  defp priv(b) do\n    b\n  end\n  defmacro m(x), do: x\nend\n",
         "

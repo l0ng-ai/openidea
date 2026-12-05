@@ -9,7 +9,7 @@ import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
 import { withDocument } from "@/editor/lsp/files";
 import { IpcError } from "@/platform/ipc";
-import { libraryEntryPaths } from "@/platform/virtualDocs";
+import { isVirtualUri, libraryEntryPaths, sourceOriginEntryPaths } from "@/platform/virtualDocs";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { tx, txPart } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
@@ -447,6 +447,7 @@ export function initProjectTree(
   unity: UnityProjectInfo | null = null,
   unreal: UnrealProjectInfo | null = null,
 ) {
+  originSeq++;
   cancelExpansion();
   generation++;
   inflight.clear();
@@ -1093,6 +1094,10 @@ export function dropOutlines(paths: readonly string[]) {
 // Reveal / expand
 
 let revealSeq = 0;
+/** Bumped by every reveal and project change, so a late `sourceOrigin` answer for an earlier file is dropped. */
+let originSeq = 0;
+
+type SourceOrigin = { archive: string; entry: string; binaryArchive: string | null };
 
 function excludedInFolder(path: string, folder: { path?: string; excludeNames?: readonly string[] }): boolean {
   if (!folder.excludeNames?.length || !folder.path || path === folder.path) return false;
@@ -1103,7 +1108,10 @@ function excludedInFolder(path: string, folder: { path?: string; excludeNames?: 
   return !!first && folder.excludeNames.some((n) => n.toLowerCase() === first);
 }
 
-function resolveRevealTarget(requested: string): { path: string; root: string; beforeProject?: boolean } | null {
+function resolveRevealTarget(
+  requested: string,
+  origin?: SourceOrigin,
+): { path: string; root: string; beforeProject?: boolean } | null {
   const state = get();
   const project = state.root;
   if (!project) return null;
@@ -1130,7 +1138,8 @@ function resolveRevealTarget(requested: string): { path: string; root: string; b
     return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
-  for (const p of [requested, ...libraryEntryPaths(requested, archives)]) {
+  const candidates = origin ? sourceOriginEntryPaths(origin) : [requested, ...libraryEntryPaths(requested, archives)];
+  for (const p of candidates) {
     const target = rootOf(p);
     if (target) return { path: p, ...target };
   }
@@ -1144,8 +1153,28 @@ export function canRevealInProjectTree(requested: string): boolean {
 
 /** Expands the ancestors of `path` (and `path` itself when `expand` is true) and selects it once visible. */
 export function revealPath(requested: string, focus = false, explain = false, expand = false) {
+  const seq = ++originSeq;
   const resolved = resolveRevealTarget(requested);
-  if (!resolved) return false;
+  if (!resolved) {
+    // java-analyzer opens library classes as files in its cache; it tells which archive entry they came from.
+    if (!isVirtualUri(requested) && requested.endsWith(".java"))
+      void call(commands.lspLibrarySourceOrigin(requested))
+        .then((origin) => {
+          const target = origin && seq === originSeq ? resolveRevealTarget(requested, origin) : null;
+          if (target) revealTarget(target, focus, explain, expand);
+        })
+        .catch(() => {});
+    return false;
+  }
+  return revealTarget(resolved, focus, explain, expand);
+}
+
+function revealTarget(
+  resolved: { path: string; root: string; beforeProject?: boolean },
+  focus: boolean,
+  explain: boolean,
+  expand: boolean,
+) {
   const { path, root, beforeProject } = resolved;
   const { expanded } = get();
   const project = get().root!;

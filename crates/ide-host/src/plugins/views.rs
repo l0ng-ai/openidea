@@ -61,8 +61,9 @@ pub async fn plugin_view_render(
 }
 
 /// A user action in a plugin view or custom editor (`doc`, `editor`: as for rendering).
+/// Clone-source pages live in projectless Get from VCS windows; Restricted Mode still runs no plugin code.
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn plugin_view_event(
     host: &crate::Host,
     plugins: &Arc<PluginHost>,

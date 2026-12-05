@@ -303,6 +303,14 @@ function pushedBranch(op: RemoteOp) {
   return null;
 }
 
+/**
+ * A new channel for each command, all passing their lines to `onLine`: a channel ends with
+ * the command it was given to, so the next repository's output would never arrive on it.
+ */
+function channelFor(onLine: (line: string) => void): () => Channel<string> {
+  return () => new Channel<string>(onLine);
+}
+
 /** Runs one group under the same progress and cancellation, retaining each failed repository's error. */
 export async function runRemoteRound<Op extends RemoteOp>(
   targets: readonly RemoteTarget<Op>[],
@@ -341,14 +349,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
     sticky: true,
     actions: [{ label: "Cancel", run: cancelRemote }],
   });
-  const channel = new Channel<string>();
   let lastLine = "";
-  channel.onmessage = (line) => {
+  const output = channelFor((line) => {
     logConsole("out", line);
     const text = line.trim();
     if (text && text !== "Done") lastLine = text;
     task(text || null, progressFraction(text), false);
-  };
+  });
   const shelfBatch = startShelfBatch(
     targets.map((target) => target.repo),
     isUpdate(first),
@@ -473,8 +480,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
         if (cancelRequested || useProject.getState().project !== project) break;
         const remoteOp =
           op.op === "fetchRemote" || (op.op === "fetch" && !op.background) ? { ...op, report: true } : op;
-        // oxlint-disable-next-line no-await-in-loop -- remote commands share one request/channel and run in repository order
-        const report = await call(commands.vcsRemote(repo, request, remoteOp, channel, shelfBatch.id));
+        // oxlint-disable-next-line no-await-in-loop -- remote commands share one request and run in repository order
+        const report = await call(commands.vcsRemote(repo, request, remoteOp, output(), shelfBatch.id));
         if (report && "remotes" in report) {
           hasFetchReport = true;
           const errors = report.remotes.flatMap((result) => {
@@ -697,11 +704,10 @@ export async function runBranchUpdates(
     sticky: true,
     actions: [{ label: "Cancel", run: cancelRemote }],
   });
-  const channel = new Channel<string>();
-  channel.onmessage = (line) => {
+  const output = channelFor((line) => {
     logConsole("out", line);
     task(line.trim() || null, false);
-  };
+  });
   const results: RepoBranchUpdate[] = [];
   try {
     const incoming = cancelIncomingCheck();
@@ -710,8 +716,8 @@ export async function runBranchUpdates(
       if (cancelled || useProject.getState().project !== project) break;
       logConsole("cmd", `git update ${names.join(" ")}${repo && branches.size > 1 ? ` (${repoName(repo)})` : ""}`);
       try {
-        // oxlint-disable-next-line no-await-in-loop -- branch updates share one request/channel and cancellation, so repositories run in turn
-        const updates = await call(commands.vcsUpdateBranches(repo, request, [...names], channel, null));
+        // oxlint-disable-next-line no-await-in-loop -- branch updates share one request and cancellation, so repositories run in turn
+        const updates = await call(commands.vcsUpdateBranches(repo, request, [...names], output(), null));
         results.push(...updates.map((u) => ({ ...u, repo })));
       } catch (error) {
         if (isCancelled(error)) throw error;
