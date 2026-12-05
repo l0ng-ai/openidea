@@ -6,10 +6,26 @@ import groovy.json.JsonSlurper
 import org.gradle.util.GradleVersion
 
 def lazyTasks = GradleVersion.current() >= GradleVersion.version('4.9')
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
 
 // Gradle 7.0 and older give a build JVM with its own `org.gradle.jvmargs` the command line's
 // `-D` values only once the settings load, after init scripts run: read them in project actions (#4093).
-allprojects { p ->
+eachProject { p ->
     // An identity path (`:lib:core` for a project of an included build); none: not a delegated run.
     def id = { try { p.identityPath.toString() } catch (ignored) { p.path } }
     if (id() != System.getProperty('openidea.run.project')) return
