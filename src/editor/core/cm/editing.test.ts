@@ -155,6 +155,70 @@ describe("join lines", () => {
   });
 });
 
+describe("join lines after an end-of-line comment", async () => {
+  const load = async (name: string) => (await loadSupport(languages.find((l) => l.name === name)!))!;
+  const [ts, python, sql, lua, ruby] = await Promise.all([
+    load("TypeScript"),
+    load("Python"),
+    load("SQL"),
+    load("Lua"),
+    load("Ruby"),
+  ]);
+  // Ruby's block comment comes from its language definition, as in the editor.
+  const rubyDefinition = commentTokens({
+    id: "ruby",
+    name: "Ruby",
+    extensions: ["rb"],
+    uiMode: "Ruby",
+    lineComment: "#",
+    blockComment: ["=begin", "=end"],
+    indent: null,
+  });
+  const joined = (text: string, ext: Extension) => {
+    const v = make(text, ext);
+    joinLines(v);
+    return show(v);
+  };
+
+  it.each([
+    ["Java", java(), "  |int a = 1; // first\n  int b = 2;", "  int a = 1; /* first */| int b = 2;"],
+    ["TypeScript", ts, "|const a = 1; // first\nconst b = 2;", "const a = 1; /* first */| const b = 2;"],
+    ["SQL", sql, "|select 1; -- first\nselect 2;", "select 1; /* first */| select 2;"],
+  ])("%s: the comment becomes a block comment and the joined line stays code", (_name, ext, text, expected) => {
+    expect(joined(text, ext)).toBe(expected);
+  });
+
+  it.each([
+    ["Python", python, "|x = 1  # first\ny = 2", "x = 1| y = 2  # first"],
+    ["Ruby", [ruby, rubyDefinition], "|x = 1 # first\ny = 2", "x = 1| y = 2 # first"],
+    // Its mode's block comment closes with `]]--`, which would start a line comment.
+    ["Lua", lua, "|x = 1 -- first\ny = 2", "x = 1| y = 2 -- first"],
+  ])("%s: without a block comment that fits in a line, the comment moves to the end", (_name, ext, text, expected) => {
+    expect(joined(text, ext)).toBe(expected);
+  });
+
+  it("does the same for a line that is only a comment", () => {
+    expect(joined("  |// note\n  int b = 2;", java())).toBe("  /* note */| int b = 2;");
+    expect(joined("|# note\nx = 1", python)).toBe("|x = 1 # note");
+  });
+
+  it("keeps comment tokens in the text from ending the block comment early", () => {
+    expect(joined("|a(); // x */ y /* z\nb();", ts)).toBe("a(); /* x * / y / * z */| b();");
+  });
+
+  it("still merges a line comment into the comment above it", () => {
+    expect(joined("|a(); // one\n// two", ts)).toBe("a(); // one| two");
+  });
+
+  it("handles every comment of a selection", () => {
+    expect(joined("[a(); // one\nb(); // two\nc();]", ts)).toBe("[a(); /* one */ b(); /* two */ c();]");
+    expect(joined("[b(); // two\n// three\nc();]", ts)).toBe("[b(); /* two */ /* three */ c();]");
+    expect(joined("[x = 1  # one\ny = 2  # two\nz = 3]", python)).toBe("[x = 1 y = 2 z = 3  # one  # two]");
+    // The last line's own comment stays where it is; the moved ones follow it.
+    expect(joined("[x = 1  # one\ny = 2  # two]", python)).toBe("[x = 1 y = 2  # two  # one]");
+  });
+});
+
 describe("duplicate entire lines", () => {
   it("copies the whole lines a selection touches below them and selects the copy", () => {
     const v = make("a[b\nc]d\ne");
