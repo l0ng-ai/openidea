@@ -25,7 +25,7 @@ import {
   useLocalChanges,
   useProjectViewRoots,
 } from "@/workbench/contributions";
-import { registerProjectActions } from "./actions";
+import { registerPluginPaneActions, registerProjectActions } from "./actions";
 import { clearLibraryProbeCache } from "./addLibrary";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
@@ -51,6 +51,7 @@ import {
   setOpenFiles,
   setScopeFiles,
   setViewMode,
+  startProjectViewPanes,
   useProjectTree,
 } from "./store";
 
@@ -328,6 +329,8 @@ export function activate(): () => void {
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),
+    registerPluginPaneActions(),
+    startProjectViewPanes(),
     // Edit › Undo while the Project view has focus.
     registerUndoHandler(
       (command, focused) =>

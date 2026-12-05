@@ -41,3 +41,33 @@ it("hides stripe counts immediately and restores the current count when enabled"
   act(() => useCount.setState({ count: 0 }));
   expect(button).not.toHaveTextContent("0");
 });
+
+it("caps numeric counts above 99 and renders short string badges while respecting showToolWindowBadges", () => {
+  const useBadgeValue = create<{ value: number | string | null }>(() => ({ value: 150 }));
+  render(
+    <ToolWindowStripe
+      side="left"
+      visible={useToolWindowLayout.getState().visible}
+      windows={[
+        {
+          id: "plugin.demo.findings",
+          title: "Findings",
+          icon: "warning",
+          anchor: "left",
+          component: () => null,
+          useBadge: () => useBadgeValue((s) => s.value),
+        },
+      ]}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "Findings" });
+  expect(button).toHaveTextContent("99+");
+  act(() => useBadgeValue.setState({ value: "!" }));
+  expect(button).toHaveTextContent("!");
+  act(() => useProject.setState({ settings: { appearance: { showToolWindowBadges: false } } }));
+  expect(button).not.toHaveTextContent("!");
+  act(() => useProject.setState({ settings: { appearance: { showToolWindowBadges: true } } }));
+  expect(button).toHaveTextContent("!");
+  act(() => useBadgeValue.setState({ value: "" }));
+  expect(button).not.toHaveTextContent("!");
+});

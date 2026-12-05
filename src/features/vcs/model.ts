@@ -214,9 +214,9 @@ export function commitWebUrl(remoteUrl: string, sha: string): string | null {
 export type HostingKind = "github" | "gitlab" | "bitbucket";
 
 /**
- * The hosting service of a remote, by its host: GitHub (and GitHub Enterprise, Gitee, which share
- * its URLs), Bitbucket, and GitLab for gitlab.* and any other host, as self-managed GitLab is the
- * usual company server. Null for remotes with no web page (local paths).
+ * The hosting service of a remote, by its host: GitHub (and GitHub Enterprise, Gitee, GitCode,
+ * which share its URLs), Bitbucket, and GitLab for gitlab.* and any other host, as self-managed
+ * GitLab is the usual company server. Null for remotes with no web page (local paths).
  */
 export function remoteHosting(url: string): { name: string; kind: HostingKind } | null {
   const base = remoteWebUrl(url);
@@ -224,6 +224,7 @@ export function remoteHosting(url: string): { name: string; kind: HostingKind } 
   const host = new URL(base).hostname.toLowerCase();
   if (host === "github.com" || host.includes("github")) return { name: "GitHub", kind: "github" };
   if (host === "gitee.com") return { name: "Gitee", kind: "github" };
+  if (host === "gitcode.com") return { name: "GitCode", kind: "github" };
   if (host === "bitbucket.org") return { name: "Bitbucket", kind: "bitbucket" };
   if (host.includes("gitlab")) return { name: "GitLab", kind: "gitlab" };
   return { name: host, kind: "gitlab" };

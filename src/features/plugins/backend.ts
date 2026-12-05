@@ -33,6 +33,7 @@ import type {
   PluginSecretState,
   PluginsSnapshot,
   PluginStatusItem,
+  PluginViewBadge,
   ServiceTab,
   UiContribution,
   View,
@@ -45,6 +46,8 @@ import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import type { GitActionContext } from "@/workbench/gitActions";
+import type { ProjectViewNativeNode, ProjectViewProjectionNode } from "@/workbench/projectViewPanes";
 import { editorContext } from "./editorContext";
 
 export interface PluginsBackend {
@@ -91,16 +94,32 @@ export interface PluginsBackend {
     /** Aborting rejects the call and cancels that backend request. */
     signal?: AbortSignal,
   ): Promise<string | null>;
+  runGitCommand(
+    pluginId: string,
+    commandId: string,
+    context: GitActionContext,
+    editor: PluginEditor | null,
+  ): Promise<string | null>;
   /** Run Anything entries of the plugin declaring `prefix`, for the field's text (API 1.18). */
   runAnythingSuggest(pluginId: string, prefix: string, text: string): Promise<RunAnythingItem[]>;
   /** Runs a Run Anything line starting with the plugin's `prefix` (API 1.18): whether it claimed it. */
   runAnythingRun(pluginId: string, prefix: string, line: string): Promise<boolean>;
+  projectViewModify(
+    pluginId: string,
+    viewId: string,
+    parent: ProjectViewNativeNode,
+    children: ProjectViewNativeNode[],
+    settings: string,
+    signal: AbortSignal,
+  ): Promise<ProjectViewProjectionNode[] | null>;
   /** Workbench events plugins subscribed to (see `eventKinds`). */
   postEvents(events: WorkbenchEvent[]): Promise<void>;
   /** Kinds of workbench events plugins want; re-fetch on `subscriptionsChanged`. */
   eventKinds(): Promise<EventKind[]>;
   /** Plugin status bar items (later changes arrive as `statusItemChanged`). */
   statusItems(): Promise<PluginStatusItem[]>;
+  /** Active stripe badges of plugin views in this window (later changes arrive as `viewBadgeChanged`). */
+  viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
@@ -260,7 +279,20 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   reload: (id) => call(commands.pluginReload(id)),
   runAnythingSuggest: (pluginId, prefix, text) => call(commands.pluginRunAnythingSuggest(pluginId, prefix, text)),
+  runGitCommand: (pluginId, commandId, context, editor) =>
+    call(commands.pluginRunGitCommand(pluginId, commandId, context, editor)),
   runAnythingRun: (pluginId, prefix, line) => call(commands.pluginRunAnythingRun(pluginId, prefix, line)),
+  projectViewModify: async (pluginId, viewId, parent, children, settings, signal) => {
+    signal.throwIfAborted();
+    const request = nextRequestId();
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginProjectViewModify(pluginId, viewId, parent, children, settings, request));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   runCommand: async (pluginId, commandId, arg, editor, paths, settingsScope, commandChain, signal) => {
     signal?.throwIfAborted();
     const request = signal ? nextRequestId() : null;
@@ -301,6 +333,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   eventKinds: () => commands.pluginEventKinds(),
   statusItems: () => commands.pluginStatusItems(),
+  viewBadges: () => commands.pluginViewBadges(),
   contextKeys: () => commands.pluginContextKeys(),
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
@@ -726,7 +759,9 @@ export function createMemoryPluginsBackend(
     },
     reload: async (id) => find(id),
     runAnythingSuggest: async () => [],
+    runGitCommand: async () => null,
     runAnythingRun: async () => false,
+    projectViewModify: async () => null,
     runCommand: async (pluginId, commandId) => {
       const p = find(pluginId);
       if (p.status !== "active" && p.status !== "inactive")
@@ -751,6 +786,7 @@ export function createMemoryPluginsBackend(
     postEvents: async () => {},
     eventKinds: async () => [],
     statusItems: async () => [],
+    viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
     answerPrompt: async () => {},

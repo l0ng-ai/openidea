@@ -1,20 +1,21 @@
 /**
- * Per-session memory picker for the New Task and Session composers: shows cross-session
- * Auto-Memory control plus discovered instruction files, path-scoped rules, and learned
- * memory notes, lets the user override them for this session only, reset overrides, or
- * jump to Settings › Agents › Memory.
+ * Per-session memory inspector & auto-memory override for New Task, Session, and Automation
+ * composers: shows the instruction files, path-scoped rules, and learned auto-memory notes
+ * natively loaded by the selected agent (with one-click open), plus a per-session Auto-Memory
+ * selector only for native drivers that enforce it (Claude Code, Codex).
  */
 import { useMemo } from "react";
 import type { AgentMemoryCatalog, AgentMemoryOverrides, AutoMemoryMode } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { Select, T } from "@/ui";
+import { editorService } from "@/workbench/contributions";
 import { MEMORY_PAGE } from "./model";
 import {
   MEMORY_SOURCE_GROUPS,
-  memoryGroupTitle,
+  autoMemoryModeLabel,
   defaultMemoryBackend,
+  memoryGroupTitle,
   nextAutoMemoryOverride,
-  nextMemoryEntryOverrides,
   refreshMemoryCatalog,
   resolveSessionMemory,
   useMemoryCatalog,
@@ -26,10 +27,10 @@ import {
 import {
   PickerEmpty,
   PickerGroupLabel,
+  PickerInlineLink,
   PickerPill,
   PickerRow,
   PickerSessionPill,
-  PickerToggle,
   SessionPicker,
 } from "./SessionPicker";
 import styles from "./MemoryPage.module.css";
@@ -43,17 +44,11 @@ export interface MemoryPickerProps {
   openRequest?: number;
   hideTrigger?: boolean;
   backend?: MemoryBackend;
+  onOpenFile?: (filePath: string) => void;
   testData?: {
     catalog: AgentMemoryCatalog;
   };
 }
-
-const AUTO_MEMORY_OPTIONS: ReadonlyArray<{ value: AutoMemoryMode; label: string }> = [
-  { value: "inherit", label: "Inherit" },
-  { value: "readWrite", label: "Read & Write" },
-  { value: "readOnly", label: "Read Only" },
-  { value: "off", label: "Off" },
-];
 
 export function MemoryPicker({
   provider,
@@ -64,6 +59,7 @@ export function MemoryPicker({
   openRequest = 0,
   hideTrigger = false,
   backend = defaultMemoryBackend,
+  onOpenFile,
   testData,
 }: MemoryPickerProps) {
   const tx = useTx();
@@ -73,61 +69,77 @@ export function MemoryPicker({
 
   const resolved = useMemo(() => resolveSessionMemory(catalog, provider, overrides), [catalog, provider, overrides]);
 
-  const handleToggleItem = (item: Pick<SessionMemoryItem, "id" | "defaultMode">, nextEnabled: boolean) => {
-    onChange(nextMemoryEntryOverrides(overrides, item, nextEnabled));
+  const handleAutoMemory = (nextMode: AutoMemoryMode) => {
+    onChange(nextAutoMemoryOverride(resolved.defaultAutoMemory, nextMode));
   };
 
-  const handleAutoMemory = (nextMode: AutoMemoryMode) => {
-    onChange(nextAutoMemoryOverride(overrides, resolved.defaultAutoMemory, nextMode));
+  const openFile = (filePath: string, close: () => void) => {
+    close();
+    if (onOpenFile) {
+      onOpenFile(filePath);
+    } else {
+      void editorService().openFile(filePath, { focus: true });
+    }
   };
+
+  const footerLead = resolved.supportsSessionAutoControl ? (
+    busy ? (
+      <T>Changes apply on the next message.</T>
+    ) : (
+      <T>Auto-memory override applies to this session only.</T>
+    )
+  ) : (
+    <T>Instruction files are loaded directly by this agent.</T>
+  );
 
   return (
     <SessionPicker
       icon="history"
       brand="Memory"
       triggerTitles={{
-        plain: tx("Memory ({active}/{total} active)"),
-        withOverrides: tx("Memory ({active}/{total} active · {overrides} session overrides)"),
+        plain: tx("Memory ({total} files)"),
+        withOverrides: tx("Memory ({total} files · auto-memory overridden)"),
       }}
       triggerAriaLabel={tx("Memory")}
       popupTitle={tx("Session Memory")}
       settingsTitle={tx("Memory…")}
       settingsPage={MEMORY_PAGE}
-      counts={{ active: resolved.activeCount, total: resolved.totalCount, overrides: resolved.overrideCount }}
+      counts={{ active: resolved.totalCount, total: resolved.totalCount, overrides: resolved.overrideCount }}
       search={{ placeholder: tx("Filter memories…"), ariaLabel: tx("Filter memories"), shown: resolved.totalCount > 5 }}
       disabled={disabled}
       busy={busy}
       openRequest={openRequest}
       hideTrigger={hideTrigger}
       refresh={testData ? undefined : () => void refreshMemoryCatalog(backend)}
-      onReset={() => onChange({ autoMemory: null, entries: {} })}
+      onReset={() => onChange({ autoMemory: null })}
+      footerLead={footerLead}
       footerNote={
         <>
-          {resolved.activeTokens > 0 && (
-            <span>{formatMessage(tx("~{tokens} tokens active"), { tokens: resolved.activeTokens })}</span>
+          {resolved.approxTokens > 0 && (
+            <span>{formatMessage(tx("~{tokens} tokens"), { tokens: resolved.approxTokens })}</span>
           )}
-          {!resolved.supportsAutoControl && (
+          {resolved.nativeConfigOnly && (
             <span>
-              <T>This agent manages its own memory. Set a file to Always in Settings to pass it to this agent.</T>
+              <T>Configure Hermes auto-memory in Settings › Agents › Rules & Memory.</T>
             </span>
           )}
         </>
       }
     >
-      {(query) => {
+      {(query, controls) => {
         const q = query.trim().toLowerCase();
         const matchesQuery = (item: SessionMemoryItem) =>
           !q ||
-          item.state.entry.title.toLowerCase().includes(q) ||
-          item.state.entry.description.toLowerCase().includes(q) ||
-          item.state.entry.path.toLowerCase().includes(q);
+          item.entry.title.toLowerCase().includes(q) ||
+          item.entry.description.toLowerCase().includes(q) ||
+          item.entry.path.toLowerCase().includes(q);
         const groups = resolved.groups
           .map((group) => ({ ...group, items: group.items.filter(matchesQuery) }))
           .filter((group) => group.items.length > 0);
 
         return (
           <>
-            {resolved.supportsAutoControl && (
+            {resolved.supportsSessionAutoControl && (
               <div className={styles.autoRow}>
                 <div className={styles.autoInfo}>
                   <span className={styles.autoTitle}>
@@ -141,7 +153,10 @@ export function MemoryPicker({
                 <Select
                   aria-label={tx("Session auto-memory mode")}
                   value={resolved.autoMemory}
-                  options={AUTO_MEMORY_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
+                  options={resolved.supportedModes.map((mode) => ({
+                    value: mode,
+                    label: autoMemoryModeLabel(mode, resolved.supportedModes, tx),
+                  }))}
                   onChange={handleAutoMemory}
                 />
               </div>
@@ -152,7 +167,7 @@ export function MemoryPicker({
                 key={group.source}
                 source={group.source}
                 items={group.items}
-                onToggle={handleToggleItem}
+                onOpen={(path) => openFile(path, controls.close)}
               />
             ))}
 
@@ -171,11 +186,11 @@ export function MemoryPicker({
 function MemoryGroupRows({
   source,
   items,
-  onToggle,
+  onOpen,
 }: {
   source: ResolvedSessionMemory["groups"][number]["source"];
   items: readonly SessionMemoryItem[];
-  onToggle: (item: SessionMemoryItem, enabled: boolean) => void;
+  onOpen: (filePath: string) => void;
 }) {
   const tx = useTx();
   const group = MEMORY_SOURCE_GROUPS[source];
@@ -183,15 +198,15 @@ function MemoryGroupRows({
     <>
       <PickerGroupLabel title={group.paths}>{memoryGroupTitle(source, tx)}</PickerGroupLabel>
       {items.map((item) => (
-        <SessionMemoryRow key={item.id} item={item} onToggle={(on) => onToggle(item, on)} />
+        <SessionMemoryRow key={item.id} item={item} onOpen={() => onOpen(item.entry.path)} />
       ))}
     </>
   );
 }
 
-function SessionMemoryRow({ item, onToggle }: { item: SessionMemoryItem; onToggle: (enabled: boolean) => void }) {
+function SessionMemoryRow({ item, onOpen }: { item: SessionMemoryItem; onOpen: () => void }) {
   const tx = useTx();
-  const { entry } = item.state;
+  const { entry } = item;
   return (
     <PickerRow
       name={entry.title}
@@ -202,23 +217,24 @@ function SessionMemoryRow({ item, onToggle }: { item: SessionMemoryItem; onToggl
               <T>Auto</T>
             </PickerPill>
           )}
-          {(entry.paths?.length ?? 0) > 0 && <PickerPill>paths</PickerPill>}
-          {item.overridden && <PickerSessionPill />}
+          {(entry.paths?.length ?? 0) > 0 && (
+            <PickerPill>
+              <T>Paths</T>
+            </PickerPill>
+          )}
         </>
       }
       sub={entry.description || undefined}
       subTitle={entry.paths?.length ? `${entry.description} · ${entry.paths.join(", ")}` : entry.description}
       controls={
-        item.locked ? (
+        item.untrusted ? (
           <PickerPill>
             <T>Untrusted workspace</T>
           </PickerPill>
         ) : (
-          <PickerToggle
-            enabled={item.mode !== "off"}
-            ariaLabel={formatMessage(tx("Enable {name} for this session"), { name: entry.title })}
-            onChange={onToggle}
-          />
+          <PickerInlineLink title={formatMessage(tx("Open {file}"), { file: entry.path })} onClick={onOpen}>
+            <T>Open</T>
+          </PickerInlineLink>
         )
       }
     />

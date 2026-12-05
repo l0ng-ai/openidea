@@ -312,20 +312,7 @@ impl Default for AgentSkillPolicy {
     }
 }
 
-/// How an agent instruction, rule, or memory entry may load (`[agents.memory.entries.<id>] mode = …`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentMemoryMode {
-    /// Load according to its native rules (always for instructions, matching files for path-scoped rules).
-    #[default]
-    Auto,
-    /// Force-load into every session regardless of path scoping.
-    Always,
-    /// Exclude from sessions where the harness supports it.
-    Off,
-}
-
-/// How an agent's automatic cross-session memory runs (`[agents.memory] autoMemory = …`).
+/// How an agent's automatic cross-session memory runs (`[agents.memory.providers.<id>]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AutoMemoryMode {
@@ -338,24 +325,6 @@ pub enum AutoMemoryMode {
     ReadOnly,
     /// Neither read nor record cross-session auto-memories.
     Off,
-}
-
-/// One memory or instruction entry's policy in Settings › Agents › Memory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AgentMemoryEntryPolicy {
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = AgentMemoryMode)]
-    pub mode: AgentMemoryMode,
-    /// Agent provider ids this entry applies to; empty means all agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
-}
-
-impl Default for AgentMemoryEntryPolicy {
-    fn default() -> Self {
-        Self { mode: AgentMemoryMode::Auto, agents: Vec::new() }
-    }
 }
 
 /// Per-provider auto-memory policy (`[agents.memory.providers.<id>]`).
@@ -371,18 +340,10 @@ pub struct AgentProviderMemoryPolicy {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentMemorySettings {
-    /// Default cross-session auto-memory policy across agents.
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = AutoMemoryMode)]
-    pub auto_memory: AutoMemoryMode,
-    /// Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`).
+    /// Per-provider cross-session auto-memory overrides (`[agents.memory.providers.<provider>]`).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentProviderMemoryPolicy>)]
     pub providers: BTreeMap<String, AgentProviderMemoryPolicy>,
-    /// Per-entry modes (`[agents.memory.entries.<id>]`).
-    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
-    #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
-    pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
 }
 
 /// One agent plugin bundle's policy in Settings › Agents › Plugins

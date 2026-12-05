@@ -80,6 +80,8 @@ fn client_capabilities() -> Value {
         "subagents": {},
         // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
         "elicitation": { "form": {} },
+        // Ghost-text next-prompt suggestions (`prompt_suggestions_update`).
+        "session": { "promptSuggestions": {} },
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
         "_meta": { "parameterizedModelPicker": true },
@@ -94,7 +96,7 @@ pub(crate) fn initialize_params(client_info: &Value) -> Value {
     json!({
         "protocolVersion": 2,
         "info": client_info,
-        "capabilities": {},
+        "capabilities": { "session": { "promptSuggestions": {} } },
         "clientCapabilities": client_capabilities(),
         "clientInfo": client_info,
     })
