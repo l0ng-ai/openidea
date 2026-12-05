@@ -276,6 +276,10 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
+        }
+        {
+            let settings = settings.clone();
             let root = root.clone();
             let detected_roots = detected_roots.clone();
             let data_dir = self.local_data_dir.clone();

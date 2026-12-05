@@ -12699,5 +12699,7 @@
   "Memory ({total} files)": "记忆（{total} 个文件）",
   "Memory ({total} files · auto-memory overridden)": "记忆（{total} 个文件 · 已覆盖自动记忆）",
   "Configure Hermes auto-memory in Settings › Agents › Rules & Memory.": "请在「设置 › 智能体 › 规则与记忆」中配置 Hermes 自动记忆。",
-  "All coding agents": "所有编程智能体"
+  "All coding agents": "所有编程智能体",
+  "Show diagnostic source and code on hover": "悬停时显示诊断来源和规则码",
+  "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.": "在编辑器悬浮提示中每条问题下方显示语言服务器和规则码。问题工具窗口始终显示。"
 }

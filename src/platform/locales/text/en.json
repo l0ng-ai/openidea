@@ -5808,5 +5808,7 @@
   "Memory ({total} files)": "Memory ({total} files)",
   "Memory ({total} files · auto-memory overridden)": "Memory ({total} files · auto-memory overridden)",
   "Configure Hermes auto-memory in Settings › Agents › Rules & Memory.": "Configure Hermes auto-memory in Settings › Agents › Rules & Memory.",
-  "All coding agents": "All coding agents"
+  "All coding agents": "All coding agents",
+  "Show diagnostic source and code on hover": "Show diagnostic source and code on hover",
+  "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.": "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them."
 }

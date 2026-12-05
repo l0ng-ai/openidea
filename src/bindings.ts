@@ -6575,6 +6575,8 @@ export type CodeEditingSettings = {
 	quickDocDelay?: number,
 	/**  Next / previous error goes to errors only (skips warnings). */
 	nextErrorErrorsOnly?: boolean,
+	/**  Show the diagnostic producer and rule code beneath each message in editor hover tooltips. */
+	showDiagnosticSourceOnHover?: boolean,
 	stickyLinesMax?: number,
 	stickyLinesDisabledLanguages?: string[],
 };
