@@ -1253,7 +1253,8 @@ impl Documents {
         })
     }
 
-    /// Copies the current buffer without changing the source; an existing target is never overwritten.
+    /// Copies the document without changing the source: an unmodified one as its file's bytes, as a
+    /// closed file is copied, one with unsaved changes as its buffer. An existing target is never overwritten.
     pub fn copy_as(&self, doc: DocId, target: &Path) -> IdeResult<bool> {
         // Keep the operation lock across the target check and write so opening cannot race the copy.
         let _operation = self.operations.lock();
@@ -1281,7 +1282,13 @@ impl Documents {
         }
         // Claims the name, so whatever exists there is refused; `write_to` would replace it.
         ide_vfs::create_file(&target)?;
-        Self::write_to(&st, &target).inspect_err(|_| {
+        // Re-encoding a clean buffer would unify mixed line endings and empty a binary file opened as text.
+        let copied = if st.dirty || st.disk_conflict || !st.path.is_file() {
+            Self::write_to(&st, &target).map(|_| ())
+        } else {
+            std::fs::copy(&st.path, &target).map(|_| ()).map_err(IdeError::from)
+        };
+        copied.inspect_err(|_| {
             let _ = std::fs::remove_file(&target);
         })?;
         Ok(true)

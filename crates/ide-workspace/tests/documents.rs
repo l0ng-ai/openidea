@@ -1570,6 +1570,33 @@ fn a_failed_save_as_leaves_no_file_behind() {
 }
 
 #[test]
+fn copying_a_clean_open_file_copies_its_bytes() {
+    let f = fixture();
+    for (name, bytes) in [
+        ("mixed.txt", b"first\r\nsecond\nthird\r\nfourth\n".to_vec()),
+        // Opened as text, which shows a binary file empty and read-only.
+        ("image.png", vec![0x89, b'P', b'N', b'G', 0, 0, 0, 13, 0xff]),
+    ] {
+        let source = f.root.join(name);
+        fs::write(&source, &bytes).unwrap();
+        let info = f.docs.open(&source).unwrap();
+        let target = f.root.join(format!("copy-{name}"));
+        assert!(f.docs.copy_as(info.id, &target).unwrap());
+        let copied = fs::read(&target).unwrap();
+        assert!(copied == bytes, "{name} copied as {:?}", String::from_utf8_lossy(&copied));
+    }
+
+    // With its file gone, the buffer is all there is to copy.
+    let source = f.root.join("gone.txt");
+    fs::write(&source, "kept in the editor\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    fs::remove_file(&source).unwrap();
+    let target = f.root.join("copy-gone.txt");
+    assert!(f.docs.copy_as(info.id, &target).unwrap());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "kept in the editor\n");
+}
+
+#[test]
 fn save_as_rejects_paths_opened_elsewhere_and_reuses_free_names() {
     let f = fixture();
     let first = f.root.join("taken.txt");
