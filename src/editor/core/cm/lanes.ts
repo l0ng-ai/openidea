@@ -74,6 +74,7 @@ class OverviewLane {
    * press on this strip stays here instead of reaching the text layer as a text drag.
    */
   private thumb: HTMLElement;
+  private lastThumbHeight = -1;
   private endThumbDrag?: () => void;
 
   constructor(private view: EditorView) {
@@ -201,15 +202,34 @@ class OverviewLane {
         const s = this.scroller;
         const thumb = scrollbarThumb(s.scrollTop, s.scrollHeight, s.clientHeight);
         // The lane starts at the top of the editor, the scrollbar at the top of the scroller.
-        const offset = s.getBoundingClientRect().top - this.dom.getBoundingClientRect().top;
+        const scrollerRect = s.getBoundingClientRect();
+        const laneRect = this.dom.getBoundingClientRect();
+        const offset = scrollerRect.top - laneRect.top;
+        const p = this.pointer;
+        const over =
+          !!p &&
+          !!thumb &&
+          !this.endThumbDrag &&
+          p.x >= laneRect.left &&
+          p.x <= laneRect.right &&
+          p.y - scrollerRect.top >= thumb.top &&
+          p.y - scrollerRect.top <= thumb.bottom;
         // The drawn thumb matches the geometry the drag maps onto, so the pointer keeps its grip.
-        return thumb && { top: thumb.top + offset, height: thumb.bottom - thumb.top };
+        return {
+          thumb: thumb && { top: thumb.top + offset, height: thumb.bottom - thumb.top },
+          over,
+          checkPassThrough: !!p && !this.endThumbDrag,
+        };
       },
-      write: (thumb) => {
+      write: ({ thumb, over, checkPassThrough }) => {
         this.thumb.style.display = thumb ? "" : "none";
+        if (checkPassThrough) this.dom.classList.toggle("cm-openidea-overview-onThumb", over);
         if (!thumb) return;
-        this.thumb.style.top = `${thumb.top}px`;
-        this.thumb.style.height = `${thumb.height}px`;
+        this.thumb.style.transform = `translateY(${thumb.top}px)`;
+        if (thumb.height !== this.lastThumbHeight) {
+          this.lastThumbHeight = thumb.height;
+          this.thumb.style.height = `${thumb.height}px`;
+        }
       },
     });
   }
@@ -244,7 +264,6 @@ class OverviewLane {
 
   private onScroll = () => {
     this.scheduleThumb();
-    if (this.pointer) this.updateThumbPassThrough();
   };
 
   /** The thumb's own press: drag it, keeping the button state inside the lane. */

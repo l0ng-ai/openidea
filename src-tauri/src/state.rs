@@ -23,6 +23,8 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
+    pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -112,11 +114,14 @@ impl AppState {
                 runtime,
                 project_environment: false,
             })
-            .with_local_database_tunnels(),
+            .with_local_desktop()
+            .with_local_database_tunnels()
+            .with_subversion(true),
         );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
+        host.automations.start(&host);
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
@@ -124,6 +129,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {
                 process_to_main,
@@ -189,9 +195,13 @@ impl AppState {
     /// Called on the event-loop thread (window destruction, the `close_project`
     /// command), so it must not wait for the project's workers to shut down.
     pub fn close_project(&self, window: &str) {
+        self.close_project_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    pub fn close_project_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
         crate::system_notifications::clear_window(window);
         self.remote_dev.disconnect(window);
-        self.host.close_project_detached(window);
+        self.host.close_project_detached_with(window, reason);
     }
 }
 

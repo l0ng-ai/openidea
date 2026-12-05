@@ -190,6 +190,7 @@ fn everything_missing_on_an_empty_system() {
 #[test]
 fn interchangeable_servers_list_their_alternatives() {
     let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs());
     let python = ["basedpyright", "pyright", "ty", "pyrefly"];
     for name in python {
@@ -203,6 +204,13 @@ fn interchangeable_servers_list_their_alternatives() {
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
     }
+    let php = ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls"];
+    for name in php {
+        assert_eq!(find(&list, name).alternatives, php);
+    }
+    let phpantom = find(&list, "phpantom");
+    assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
+    assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
     assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());
@@ -634,6 +642,52 @@ exit 1"#,
     assert!(!calls.contains("registry.npmjs.org"), "{calls}");
 }
 
+#[cfg(unix)]
+#[test]
+fn vue_installs_the_selected_release_without_replacing_other_projects() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "exit 0");
+    env.script(
+        &env.sys,
+        "npm",
+        r#"prefix=""; version=""
+for arg in "$@"; do
+  [ "$previous" = "--prefix" ] && prefix="$arg"
+  case "$arg" in
+    @vue/language-server@3.0.x) version=3.0.8;;
+    @vue/language-server@3.1.2) version=3.1.2;;
+    @vue/language-server@latest) version=3.2.0;;
+  esac
+  previous="$arg"
+done
+[ -n "$version" ] || exit 1
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/@vue/language-server"
+printf '{"version":"%s"}\n' "$version" > "$prefix/node_modules/@vue/language-server/package.json"
+printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-language-server"
+/bin/chmod +x "$prefix/node_modules/.bin/vue-language-server""#,
+    );
+    let project = env._tmp.path().join("vue-two");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+    let tools = env.tools();
+    let legacy = tools.clone().with_work_dir(Some(project));
+    let manual = legacy
+        .clone()
+        .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
+    let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let stable_info = install(&tools);
+    let legacy_info = install(&legacy);
+    let manual_info = install(&manual);
+    assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));
+    assert_eq!(legacy_info.version.as_deref(), Some("3.0.8"));
+    assert_eq!(manual_info.version.as_deref(), Some("3.1.2"));
+    let path = |release| vue::managed_command(env.root.parent().unwrap(), release);
+    assert_eq!(legacy_info.path.as_deref(), Some(path("3.0.x").as_path()));
+    assert_eq!(manual_info.path.as_deref(), Some(path("3.1.2").as_path()));
+    assert_eq!(tools.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.2.0"));
+    assert_eq!(legacy.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.0.8"));
+}
+
 /// Servers that load TypeScript as a library get one with its JS API: `@latest`
 /// is TypeScript 7 (native, no `ts.server`), which crashed vue-language-server (#25).
 /// Uninstalling one keeps the TypeScript another installed server still uses.
@@ -830,7 +884,7 @@ esac"#,
     assert!(!env.root.join("ruby-lsp").exists());
 }
 
-/// Installs of one tool name share a slot, so parallel csharp-ls tests would join each other's install.
+/// Installs of one tool name share a slot, so parallel .NET tool tests would join each other's install.
 #[cfg(unix)]
 static CSHARP_LS_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -1012,6 +1066,37 @@ exit 1"#,
     assert!(skipped);
 }
 
+#[cfg(unix)]
+#[test]
+fn prerelease_dotnet_tool_installs_with_prerelease_on_a_new_enough_sdk() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(
+        &env,
+        "10.0.404",
+        r#"/bin/mkdir -p "$5"; printf '#!/bin/sh\n' > "$5/roslyn-language-server"; /bin/chmod +x "$5/roslyn-language-server""#,
+    );
+    let info = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    assert_eq!(info.status, ToolStatus::Installed);
+    let call = fs::read_to_string(&calls).unwrap();
+    assert!(call.trim_end().ends_with("--verbosity normal --prerelease"), "{call}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_tool_on_an_older_sdk_names_the_sdk_and_an_alternative_that_runs_on_it() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(&env, "8.0.416", FAKE_TOOL_INSTALL);
+    let err = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert_eq!(
+        err.message,
+        "Roslyn (C#) needs the .NET 10 SDK or newer; found 8.0.416. Install it from https://dotnet.microsoft.com/download, or install csharp-ls, which runs on it"
+    );
+    assert!(!calls.exists(), "dotnet tool install ran");
+}
+
 #[test]
 fn kotlin_debugger_uses_existing_release_recipe_and_language_definition() {
     let spec = registry::find("kotlin-debug-adapter").unwrap();
@@ -1081,6 +1166,28 @@ fn rust_analyzer_prefers_rustup_and_installs_component() {
         })
         .unwrap();
     assert!(lines.iter().any(|line| line.contains("via rustup")));
+}
+
+#[cfg(unix)]
+#[test]
+fn rustup_checks_and_installs_the_component_for_the_projects_toolchain() {
+    let _guard = RUST_ANALYZER_INSTALL.lock();
+    let env = Env::new();
+    let project = env.sys.parent().unwrap().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1\"\n").unwrap();
+    // Both act on the toolchain `rust-toolchain.toml` selects, so they must run in the project.
+    env.script(
+        &env.sys,
+        "rustup",
+        "test -f rust-toolchain.toml && test \"$*\" = 'component add rust-analyzer' && : > added",
+    );
+    env.script(&env.sys, "rust-analyzer", "test -f added && echo 'rust-analyzer 1.100.1'");
+    let tools = env.tools().with_work_dir(Some(project.clone()));
+    assert_eq!(tools.info("rust-analyzer", &langs()).unwrap().status, ToolStatus::Missing);
+    tools.install("rust-analyzer", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("rust-analyzer", &langs()).unwrap();
+    assert_eq!((info.status, info.version.as_deref()), (ToolStatus::Installed, Some("1.100.1")));
 }
 
 #[cfg(unix)]
@@ -1459,6 +1566,15 @@ fn managed_gh_is_detected_on_tools_bin_dirs_and_available_to_http() {
 }
 
 #[test]
+fn swiftlint_is_an_installable_tool_of_swift() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tool = env.tools().info("swiftlint", &[]).unwrap();
+    assert_eq!((tool.kind, tool.status, tool.can_install), (ToolKind::Cli, ToolStatus::Missing, true));
+    assert_eq!(tool.languages, ["Swift"]);
+}
+
+#[test]
 fn an_npm_tsserver_plugin_is_installed_at_its_pinned_version_only() {
     let env = Env::new();
     let app_data = env.root.parent().unwrap();
@@ -1480,4 +1596,69 @@ fn an_npm_tsserver_plugin_is_installed_at_its_pinned_version_only() {
     fs::write(pkg.join("package.json"), r#"{"version":"0.0.1"}"#).unwrap();
     assert_eq!(status().status, ToolStatus::Missing);
     assert_eq!(managed_npm_plugin(app_data, "css-modules-kit"), None);
+}
+
+#[test]
+fn netcoredbg_is_installable_only_where_samsung_publishes_a_build() {
+    for (os, arch, no_build) in [
+        (Os::Mac, platform::Arch::Arm64, None),
+        (Os::Mac, platform::Arch::X64, Some("for Intel Macs")),
+        (Os::Linux, platform::Arch::X64, None),
+        (Os::Linux, platform::Arch::Arm64, None),
+        (Os::Windows, platform::Arch::X64, None),
+        (Os::Windows, platform::Arch::Arm64, Some("for Windows on ARM64")),
+    ] {
+        let env = Env::new();
+        // curl exists, so a platform with a build is installable.
+        let curl = env.sys.join(if os == Os::Windows { "curl.exe" } else { "curl" });
+        fs::write(&curl, "").unwrap();
+        #[cfg(unix)]
+        archive::make_executable(&curl).unwrap();
+        let path = std::env::join_paths([&env.sys]).unwrap();
+        let tools = Tools::with_paths(env.root.clone(), path, Platform { os, arch });
+        let info = tools.info("netcoredbg", &langs()).unwrap();
+        let reason = info.unavailable_reason.unwrap_or_default();
+        match no_build {
+            Some(platform) => {
+                assert!(!info.can_install, "{os:?} {arch:?}");
+                assert!(reason.contains(platform) && reason.contains("Build it from source"), "{reason}");
+                // Refused before anything is downloaded, so offline says the same.
+                let error = tools.install("netcoredbg", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+                assert_eq!(error.message, reason);
+            }
+            None => assert!(!reason.contains("netcoredbg"), "{os:?} {arch:?}: {reason}"),
+        }
+    }
+}
+
+#[test]
+fn an_intel_mac_cannot_install_an_arm64_only_release() {
+    let method = registry::find("netcoredbg").unwrap().method;
+    for (arch, buildable) in [(platform::Arch::X64, false), (platform::Arch::Arm64, true)] {
+        let env = Env::new();
+        // No curl on the fake PATH: a platform with a build asks for it, one without says so.
+        let tools = Tools::with_paths(env.root.clone(), OsString::new(), Platform { os: Os::Mac, arch });
+        let reason = tools.method_missing(method).unwrap();
+        assert_eq!(reason.contains("curl"), buildable, "{reason}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn netcoredbg_on_path_or_in_settings_is_used_without_a_prebuilt_release() {
+    let env = Env::new();
+    env.script(&env.sys, "netcoredbg", "echo");
+    let chosen = env.sys.join("netcoredbg");
+    let intel = Platform { os: Os::Mac, arch: platform::Arch::X64 };
+    let path = std::env::join_paths([&env.sys]).unwrap();
+    let info = Tools::with_paths(env.root.clone(), path, intel).info("netcoredbg", &langs()).unwrap();
+    assert_eq!(info.status, ToolStatus::OnPath);
+    assert_eq!(info.path, Some(chosen.clone().into()));
+
+    let info = Tools::with_paths(env.root.clone(), OsString::new(), intel)
+        .with_custom_paths([("netcoredbg".to_owned(), chosen.clone())].into())
+        .info("netcoredbg", &langs())
+        .unwrap();
+    assert_eq!(info.status, ToolStatus::Custom);
+    assert_eq!(info.path, Some(chosen.into()));
 }

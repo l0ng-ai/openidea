@@ -8,6 +8,7 @@
  */
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   SettingsFormContext,
@@ -23,6 +24,7 @@ import {
   Icon,
   IconButton,
   SearchField,
+  showContextMenu,
   Spinner,
   SplitGroup,
   SplitHandle,
@@ -87,6 +89,7 @@ const GROUP_DESCRIPTIONS: Record<string, string> = {
   "Languages & Frameworks": "Configure language servers, interpreters, SDKs and framework support.",
   Python: "Configure the project interpreter and its packages, every interpreter the IDE knows, and Ruff.",
   Agents: "Install coding agents and configure how they launch, chat and connect to the IDE.",
+  MCP: "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.",
   Tools: "Configure external tools, terminal, database and other integrations.",
   "Version Control": "Configure the settings related to version control used in your project",
 };
@@ -357,6 +360,12 @@ export function SettingsLayout() {
             indent={16}
             selected={current ? new Set([current.key]) : new Set()}
             onSelectionChange={(_sel, node) => node && selectPage(node.key)}
+            onContextMenu={(node, _selected, event) => {
+              if (!node) return;
+              showContextMenu(event, [
+                { label: tx("Copy Settings Path"), run: () => void executeAction("settings.copyPath", node.key) },
+              ]);
+            }}
             multiSelect={false}
             speedSearch={false}
             empty={

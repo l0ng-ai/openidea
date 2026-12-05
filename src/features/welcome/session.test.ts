@@ -132,4 +132,28 @@ describe("reopenLastProject", () => {
     await promise;
     expect(closeProject).not.toHaveBeenCalled();
   });
+
+  it("clears reopening immediately when a remote reconnect is cancelled from the workbench", async () => {
+    const { cancelRemoteConnect, useRemoteProgress } = await import("@/platform/remote");
+    localStorage.setItem("openidea.session.openProject", "ssh://box/srv/idea");
+    let rejectConnect!: (err: unknown) => void;
+    connectRemote.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectConnect = reject;
+          useRemoteProgress.setState({
+            location: "ssh://box/srv/idea",
+            progress: { stage: "connecting", fraction: null },
+          });
+        }),
+    );
+    provideStartupLaunch(Promise.resolve());
+    const promise = reopenLastProject();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useSession.getState().reopening).toBe("ssh://box/srv/idea");
+    cancelRemoteConnect();
+    expect(useSession.getState().reopening).toBeNull();
+    rejectConnect({ kind: "cancelled", message: "Remote connection cancelled" });
+    await promise;
+  });
 });

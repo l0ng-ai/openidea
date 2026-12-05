@@ -1,6 +1,7 @@
 //! Operations delegated to the git CLI (all writes, plus blame and textual diffs).
 
 use crate::TextEncoding;
+use crate::case_rename;
 use crate::cli::{self, run};
 use crate::push_report;
 use crate::repo::{gx, resolve};
@@ -287,6 +288,7 @@ fn uncommitted_lines(n: usize) -> Vec<BlameLine> {
             time_ms: now,
             summary: String::new(),
             origin_path: None,
+            origin_line: None,
         })
         .collect()
 }
@@ -355,12 +357,28 @@ pub(crate) fn restore_unstaged(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
 }
 
 pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
-    let rel = r.rel_paths(paths)?;
+    let rel = case_rename::with_both_names(r, r.rel_paths(paths)?)?;
     if r.has_head()? {
         run_paths(r, &["restore", "--staged"], &rel)
     } else {
         run_paths(r, &["rm", "--cached", "-r", "-q", "--ignore-unmatch"], &rel)
     }
+}
+
+/// IDEA: a deleted file that was only added (not yet committed) also leaves the index, rather
+/// than staying staged as added while gone from disk (`AD`).
+pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
+    let rel = r.rel_paths(paths)?;
+    let args =
+        ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--"];
+    let out = cli::run_paths(r.root(), &args, &rel)?;
+    let added: Vec<String> = out
+        .stdout_str()
+        .split('\0')
+        .filter(|path| !path.is_empty() && std::fs::symlink_metadata(r.abs_path(path)).is_err())
+        .map(str::to_owned)
+        .collect();
+    run_paths(r, &["rm", "--cached", "-q", "--ignore-unmatch"], &added)
 }
 
 pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<()> {
@@ -378,7 +396,7 @@ pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> Ide
         return crate::patch::stage_converted_patch(r, &patch, encoding);
     }
     let bytes = crate::patch::encode_text_patch(r, &patch, encoding)?;
-    run(r.root(), &["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "--recount", "-"], Some(&bytes))
+    run(r.root(), &[&crate::patch::APPLY[..], &["--cached", "--unidiff-zero", "--recount", "-"]].concat(), Some(&bytes))
         .map(|_| ())
 }
 
@@ -455,6 +473,13 @@ pub(crate) fn discard(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
             } else {
                 untracked.push(p);
             }
+        }
+    }
+    // Git leaves a file that has its content alone, so its old name would not come back.
+    for rename in case_rename::unstaged(r, paths)? {
+        let file = r.abs_path(&rename.new);
+        if tracked.contains(&rename.old) && (file.is_file() || file.is_symlink()) {
+            rename.remove_file(r)?;
         }
     }
     run_paths(r, &["restore", "--worktree"], &tracked)?;
@@ -617,7 +642,7 @@ pub(crate) fn fill_commit_index(
         let paths: Vec<PathBuf> = paths.iter().map(|p| p.0.clone()).collect();
         r.rel_paths(&paths)
     };
-    let exclude = rel_paths(&options.exclude)?;
+    let exclude = case_rename::with_both_names(r, rel_paths(&options.exclude)?)?;
     if !exclude.is_empty() {
         let args: &[&str] = if r.has_head()? {
             &["--literal-pathspecs", "reset", "-q", "HEAD", "--"]
@@ -849,7 +874,7 @@ pub(crate) fn pending_changes(
     let names = cli::run_env(r.root(), &[&base[..], &["--name-status", "-z"]].concat(), None, env)?;
     let patch = cli::run_env(
         r.root(),
-        &[&base[..], &["--patch", "--src-prefix=a/", "--dst-prefix=b/", "--full-index"]].concat(),
+        &[&base[..], &crate::patch::DIFF_FORMAT, &["--patch", "--full-index"]].concat(),
         None,
         env,
     )?;

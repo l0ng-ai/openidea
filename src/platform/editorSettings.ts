@@ -113,11 +113,16 @@ export function lineCommentStyleFor(
   };
 }
 
+export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
+
 export const EDITOR_EXTRA_DEFAULTS = {
+  maxCodeInsightFileSizeMb: 5,
   customSchemes: {} as CustomColorSchemes,
   colorOverrides: {} as Record<string, Record<string, TextAttributesOverride>>,
   /** Color Scheme › Language Defaults › Semantic highlighting (rainbow locals / parameters). */
   semanticHighlighting: false,
+  /** Color Scheme › Language Defaults › Dim inactive preprocessor code (clangd's #if branches). */
+  dimInactiveCode: true,
   /** Docstring markup format the Python editor highlights (`plain` disables tag parsing). */
   docstringFormat: "rest" as DocstringFormat,
   /** Color Scheme › Language Defaults › Rainbow brackets. */
@@ -166,6 +171,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     whitespaceTrailing: true,
     indentGuides: true,
     rainbowIndentGuides: false,
+    /** Rainbow indent guides › Fill indent levels: draw each guide as a faint filled step. */
+    rainbowIndentGuidesFill: false,
     hardWrapGuides: true,
     intentionBulb: true,
     renderDocComments: false,
@@ -223,10 +230,18 @@ export const EDITOR_EXTRA_DEFAULTS = {
     semicolonAtStatementEnd: true,
     simultaneousTagEditing: true,
     reformatOnPaste: "indentEachLine",
+    /** Advanced Settings: Copy/Cut with no selection copies the caret lines. */
+    copyLineWhenNoSelection: true,
+    /** Advanced Settings: Copy selects the lines it copied. */
+    selectCopiedLine: true,
+    /** Advanced Settings: linewise paste above the caret, at the caret, or trimmed at mid-line. */
+    linePasteMode: "above" as LinePasteMode,
     escapeOnPaste: true,
     smartIndent: true,
     insertDocStub: true,
     backspaceUnindent: "autoindent",
+    /** The styles Cycle Identifier Case goes through. */
+    cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },
   },
   codeEditing: {
     highlightUsages: true,
@@ -240,6 +255,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   inlay: {
     types: true,
+    jsTsTypes: true,
     parameters: true,
     other: true,
     closingLabels: true,
@@ -281,6 +297,13 @@ export const EDITOR_EXTRA_DEFAULTS = {
 };
 
 export type EditorExtras = typeof EDITOR_EXTRA_DEFAULTS;
+
+/** JetBrains Advanced Settings: behavior when pasting text copied linewise. */
+export type LinePasteMode = "above" | "caret" | "trim";
+export type LineClipboardOptions = Pick<
+  EditorExtras["smartKeys"],
+  "copyLineWhenNoSelection" | "selectCopiedLine" | "linePasteMode"
+>;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
@@ -337,8 +360,13 @@ export function fontWeightVars(main: unknown, bold: unknown): Record<"--fw-code"
 
 export function validateEditorExtras(raw: unknown): EditorExtras {
   const out = coerceLike(raw, EDITOR_EXTRA_DEFAULTS);
+  const limit = out.maxCodeInsightFileSizeMb;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CODE_INSIGHT_FILE_SIZE_MB) {
+    out.maxCodeInsightFileSizeMb = EDITOR_EXTRA_DEFAULTS.maxCodeInsightFileSizeMb;
+  }
   if (!["active", "all"].includes(out.general.wheelZoomScope)) out.general.wheelZoomScope = "active";
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
+  if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
   if (!DOCSTRING_FORMATS.includes(out.docstringFormat)) out.docstringFormat = "rest";
   for (const k of ["codeVisionUsagesPosition", "codeVisionAuthorPosition"] as const)

@@ -286,7 +286,12 @@ describe("data source types", () => {
       vendor: "cockroachdb",
       port: 26257,
     });
-    expect(vendorPreset(vendorById("postgres")!)).toEqual({ driver: "postgres", vendor: "", port: 5432 });
+    expect(vendorPreset(vendorById("postgres")!)).toEqual({
+      driver: "postgres",
+      vendor: "",
+      port: 5432,
+      database: "postgres",
+    });
     expect(vendorPreset(vendorById("supabase")!).ssl).toBe("require");
     expect(vendorPreset(vendorById("oracle")!)).toEqual({ driver: "oracle", vendor: "", port: 1521 });
     expect(

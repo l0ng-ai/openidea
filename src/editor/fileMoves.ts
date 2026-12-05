@@ -1,7 +1,7 @@
 /** IDEA keeps editors on files that a refactoring moves or renames: they reopen at the new paths. */
 import type { FileMove } from "@/bindings";
 import { openEditorPaths } from "@/editor/api";
-import { notifyFilesMoved, trackFileMove } from "@/platform/fileOps";
+import { movedPath, notifyFilesMoved, trackFileMove } from "@/platform/fileOps";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -13,13 +13,6 @@ export async function saveAllQuietly(editor: { saveAll(): Promise<void> }) {
   } catch {
     /* unsaved files are reported by the editor */
   }
-}
-
-/** `path` after `moves`. */
-export function movedPath(path: string, moves: readonly FileMove[]): string {
-  let p = path;
-  for (const m of moves) if (isSameOrInside(p, m.from)) p = m.to + p.slice(m.from.length);
-  return p;
 }
 
 /** Moves in the opposite direction, last first: what Undo of `moves` does. */

@@ -1,7 +1,7 @@
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, TextEdit};
 use ide_search::{
     LiteralKind, LiteralRange, ReplaceEvent, ReplaceHost, ReplaceTarget, SearchQuery, SearchScope, preserve_case,
-    preview, replace_files, replace_files_in_context, replacement_edits,
+    preview, replace_files, replace_files_in_context, replace_in_text, replacement_edits, validate_replacement,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,7 +51,11 @@ impl FakeDocs {
 }
 
 impl ReplaceHost for FakeDocs {
-    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32> {
+    fn edit_file(
+        &self,
+        path: &Path,
+        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
+    ) -> IdeResult<(u32, bool)> {
         let mut files = self.files.lock().unwrap();
         let text = files.get(path).cloned().ok_or_else(|| IdeError::not_found("no such file"))?;
         let edits = compute(&text)?;
@@ -62,7 +66,7 @@ impl ReplaceHost for FakeDocs {
         if let Some(c) = &self.cancel_after_first {
             c.cancel();
         }
-        Ok(edits.len() as u32)
+        Ok((edits.len() as u32, false))
     }
 }
 
@@ -96,6 +100,108 @@ fn regex_groups_and_escapes() {
     assert_eq!(p.after, "v=k");
 }
 
+/// Replaces through every entry point, which must agree.
+fn replace_everywhere(text: &str, pattern: &str, template: &str) -> IdeResult<String> {
+    let q = regex(pattern);
+    let docs = FakeDocs::with(&[("a", text)]);
+    let replaced =
+        replace_files(&docs, &q, template, false, &targets(&["a"]), &CancellationToken::new(), &|_| {}).map(|_| ());
+    let preview = preview(text, &q, template, false, None).map(|p| p.after);
+    let in_text = replace_in_text(text, &q, template).map(|(out, _)| out);
+    let valid = validate_replacement(&q, template);
+    assert_eq!(valid.err().map(|e| e.message).as_ref(), preview.as_ref().err().map(|e| &e.message));
+    match &preview {
+        Ok(after) => {
+            replaced.unwrap();
+            assert_eq!((&docs.text("a"), &in_text.unwrap()), (after, after), "s/{pattern}/{template}/");
+        }
+        Err(e) => {
+            assert_eq!(replaced.err().map(|e| e.message).as_ref(), Some(&e.message), "s/{pattern}/{template}/");
+            assert_eq!(in_text.err().map(|e| e.message).as_ref(), Some(&e.message), "s/{pattern}/{template}/");
+            assert_eq!(docs.text("a"), text, "s/{pattern}/{template}/");
+        }
+    }
+    preview
+}
+
+#[test]
+fn regex_templates() {
+    let ten = "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)";
+    let cases = [
+        // `$n` takes digits only while the pattern has that group.
+        ("foo.old();", r"(\w+)\.old", "$1_new", "foo_new();"),
+        ("getName()", r"get(\w+)", "fetch$1Value", "fetchNameValue()"),
+        ("a", "(a)", "$10", "a0"),
+        ("a", "(a)", "$01", "a"),
+        ("abcdefghij", ten, "$10$1$11", "jaa1"),
+        ("ab", "a(b)", "<$0>", "<ab>"),
+        ("foo.old", r"(\w+)\.old", "${1}_new", "foo_new"),
+        ("k1", r"(?P<key>\w)(?<n_1>\d)", "$n_1-$key=${key}${n_1}", "1-k=k1"),
+        // A group that took no part in the match is empty.
+        ("a", "(a)(b)?", "[$2${2}$1]", "[a]"),
+        ("a", "(?P<x>a)|(?P<y>b)", "$x|$y", "a|"),
+        ("a", "(a)", r"$$1 \$1 \\$1", r"$1 $1 \a"),
+        ("a", "(a)", r"\n\t\r\w\", "\n\t\r\\w\\"),
+        // `$` that starts no reference is text.
+        ("a", "(a)", "US$ $", "US$ $"),
+        ("a", "(a)", "${ ${} ${x.y} ${1", "${ ${} ${x.y} ${1"),
+    ];
+    for (text, pattern, template, expected) in cases {
+        assert_eq!(replace_everywhere(text, pattern, template).unwrap(), expected, "s/{pattern}/{template}/");
+    }
+}
+
+#[test]
+fn unknown_groups_are_an_invalid_replacement() {
+    let cases = [
+        ("$2", "2"),
+        ("$0$1$9x", "9"),
+        ("${2}", "2"),
+        ("${10}", "10"),
+        ("${99999999999999999999}", "99999999999999999999"),
+        ("$name", "name"),
+        ("$key_new", "key_new"),
+        ("${key_new}", "key_new"),
+        ("${1_new}", "1_new"),
+    ];
+    for (template, group) in cases {
+        // The template is checked before any match is looked for.
+        for text in ["a a", "zzz"] {
+            let err = replace_everywhere(text, "(?P<key>a)", template).unwrap_err();
+            assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput, "{template}");
+            assert_eq!(err.message, format!("Invalid replacement: the pattern has no group {group}"), "{template}");
+        }
+    }
+    let err = replace_everywhere("a", "(a)", "<$&>").unwrap_err();
+    assert_eq!(err.message, "Invalid replacement: use $0 for the whole match instead of $&");
+}
+
+#[test]
+fn an_invalid_replacement_changes_no_file() {
+    let docs = FakeDocs::with(&[("a", "foo"), ("b", "foo")]);
+    let t = targets(&["a", "b"]);
+    let events = Mutex::new(0);
+    let err = replace_files(&docs, &regex("(foo)"), "$2", false, &t, &CancellationToken::new(), &|_| {
+        *events.lock().unwrap() += 1;
+    })
+    .unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+    assert_eq!((docs.text("a").as_str(), docs.text("b").as_str()), ("foo", "foo"));
+    assert_eq!((docs.steps.lock().unwrap().len(), *events.lock().unwrap()), (0, 0));
+}
+
+#[test]
+fn literal_replacements_are_written_as_is() {
+    let template = r"$1 ${x} $& $$ \n";
+    assert_eq!(preview("foo", &query("foo"), template, false, None).unwrap().after, template);
+}
+
+#[test]
+fn preserve_case_applies_to_the_expanded_groups() {
+    let p = preview("getName GETNAME", &regex("get(name)"), "fetch$1Value", true, None).unwrap();
+    assert_eq!(p.after, "fetchNameValue FETCHNAMEVALUE");
+}
+
 #[test]
 fn preserve_case_rules() {
     assert_eq!(preserve_case("FOO", "bar"), "BAR");
@@ -125,7 +231,10 @@ fn replace_files_one_step_per_file_with_progress() {
     assert_eq!(docs.text("a"), "bar bar");
     assert_eq!(docs.text("c"), "x bar");
     assert_eq!(*docs.steps.lock().unwrap(), vec![(PathBuf::from("a"), 2), (PathBuf::from("c"), 1)]);
-    assert_eq!((summary.files, summary.replacements, summary.failed, summary.cancelled), (2, 3, 1, false));
+    assert_eq!(
+        (summary.files, summary.replacements, summary.failed, summary.unsaved, summary.cancelled),
+        (2, 3, 1, 0, false)
+    );
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
     assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, done: 1, total: 4, .. }));

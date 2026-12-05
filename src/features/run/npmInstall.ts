@@ -6,6 +6,7 @@
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { scriptPackageManager } from "./npmGutter";
@@ -167,6 +168,8 @@ const installing = new Set<string>();
 /** Root and state already notified this session. */
 const notified = new Set<string>();
 
+const configuredPackageManager = () => validateLanguages(useProject.getState().settings?.languages).node.packageManager;
+
 async function inspect(root: string) {
   const files = await listDir(root);
   const nodeModules = files.get("node_modules");
@@ -211,7 +214,7 @@ async function inspect(root: string) {
     });
   return {
     due,
-    pm: scriptPackageManager(rootPkg, [...files.keys()]),
+    pm: scriptPackageManager(rootPkg, [...files.keys()], configuredPackageManager()),
     state: JSON.stringify([due, lockAt, pkgs.map((p) => [p.path, p.signature])]),
   };
 }
@@ -264,7 +267,7 @@ function check(root: string) {
         notifications().expire?.(key);
         return;
       }
-      const seen = `${root}\n${state}`;
+      const seen = `${root}\n${pm}\n${state}`;
       if (installing.has(root) || notified.has(seen) || readStore().ignored[root] === state) return;
       notified.add(seen);
       const command = `${pm} install`;
@@ -394,7 +397,14 @@ export function registerNpmInstall(): () => void {
     }),
     onIdeEvent("projectTrustChanged", () => recheck()),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) void open();
+      if (s.project?.root !== prev.project?.root) {
+        void open();
+      } else if (
+        validateLanguages(s.settings?.languages).node.packageManager !==
+        validateLanguages(prev.settings?.languages).node.packageManager
+      ) {
+        recheck();
+      }
     }),
   ];
   return () => disposers.forEach((d) => d());

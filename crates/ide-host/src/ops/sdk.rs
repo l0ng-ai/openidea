@@ -5,14 +5,17 @@ use crate::ops::Channel;
 use ide_command::command;
 
 use ide_core::{IdeError, IdeResult, RequestId};
+use ide_sdk::dotnet::DotnetStatus;
 use ide_sdk::python::PythonPackage;
 use ide_sdk::{Sdk, SdkKind};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub mod container_php;
 pub mod container_python;
-pub use container_python::{ContainerPython, sdk_container_python, sdk_container_python_refresh};
+pub use container_php::{ContainerPhp, sdk_container_php};
+pub use container_python::{ContainerPython, sdk_container_python, sdk_container_python_refresh, sdk_wsl_pythons};
 
 /// Executables found for "run this file", and where single files are compiled to.
 #[derive(Clone, Debug, serde::Serialize, specta::Type)]
@@ -20,6 +23,8 @@ pub use container_python::{ContainerPython, sdk_container_python, sdk_container_
 pub struct LocatedTools {
     pub tools: Vec<ide_sdk::locate::LocatedTool>,
     pub compile_dir: ide_core::IpcPath,
+    /// macOS SDK for `clang -isysroot`; absent off macOS or when no SDK is installed.
+    pub macos_sysroot: Option<ide_core::IpcPath>,
 }
 
 /// An interpreter another project uses: the project root and the SDK itself.
@@ -54,6 +59,26 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
             sdks.push(sdk);
         }
         sdks
+    })
+    .await
+}
+
+/// The .NET SDK `dotnet` resolves in the project, the installed ones and the `global.json` that
+/// applies. Runs `dotnet` in the project folder, where `global.json` may name SDK folders inside it.
+#[command(trust = outside_restricted)]
+pub async fn sdk_dotnet_status(host: &Host, window: &str) -> IdeResult<DotnetStatus> {
+    host.require_trust_if_project(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || Ok(ide_sdk::dotnet::status(&root))).await
+}
+
+/// Writes `sdk.version` to the project's `global.json`, creating the file if needed.
+#[command(trust = outside_restricted)]
+pub async fn sdk_dotnet_pin(host: &Host, window: &str, version: String) -> IdeResult<()> {
+    host.require_trust_if_project(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || {
+        ide_sdk::dotnet::pin(&root, &version).map_err(|e| IdeError::invalid(format!("Cannot write global.json: {e}")))
     })
     .await
 }
@@ -204,15 +229,15 @@ pub fn sdk_php_effective(host: &Host, window: &str) -> IdeResult<Option<ide_core
 }
 
 /// The version of the PHP interpreter `php` and of the Xdebug it loads, run in `cwd` (default: the
-/// project root).
-#[command(trust = trusted)]
+/// project root). Also from Settings on the Welcome screen.
+#[command(trust = outside_restricted)]
 pub async fn sdk_php_xdebug(
     host: &Host,
     window: &str,
     php: PathBuf,
     cwd: Option<PathBuf>,
 ) -> IdeResult<ide_sdk::php::PhpXdebug> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     let cwd = cwd.or_else(|| host.project(window).ok().map(|p| p.root.clone()));
     blocking(move || ide_sdk::php::xdebug(&php, cwd.as_deref())).await
 }
@@ -349,17 +374,19 @@ pub async fn sdk_project_libraries(
 }
 
 /// Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path.
-#[command(trust = trusted)]
+/// Also from Settings on the Welcome screen (the PHP interpreter).
+#[command(trust = outside_restricted)]
 pub async fn sdk_locate_tools(
     host: &Host,
     window: &str,
     names: Vec<String>,
     near: Option<PathBuf>,
 ) -> IdeResult<LocatedTools> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     blocking_value(move || LocatedTools {
         tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
         compile_dir: ide_sdk::locate::compile_dir().into(),
+        macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
     })
     .await
 }
@@ -377,6 +404,7 @@ pub async fn sdk_python_hatch_envs(host: &Host, window: &str, request: RequestId
 
 /// Creates a Python environment and streams its output through `on_output`.
 /// With Pipenv, `install_packages` also installs the packages declared in the project's `Pipfile`.
+/// With venv / uv, `system_site_packages` lets the environment see the base interpreter's packages.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = outside_restricted)]
 pub async fn sdk_python_create_venv(
@@ -386,13 +414,14 @@ pub async fn sdk_python_create_venv(
     base: PathBuf,
     location: PathBuf,
     install_packages: bool,
+    system_site_packages: bool,
     request: RequestId,
     on_output: Channel<String>,
 ) -> IdeResult<Sdk> {
     host.require_trust_if_project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
-        ide_sdk::python::create_venv(tool, &base, &location, install_packages, &cancel, &|line| {
+        ide_sdk::python::create_venv(tool, &base, &location, install_packages, system_site_packages, &cancel, &|line| {
             let _ = on_output.send(line);
         })
     })
@@ -495,16 +524,18 @@ pub async fn sdk_python_install_requirements(
     result
 }
 
-/// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home.
-#[command(trust = trusted)]
+/// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
+/// are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
+#[command(trust = outside_restricted)]
 pub async fn sdk_jdk_at(path: String) -> IdeResult<Option<Sdk>> {
     // A macOS bundle too (Add JDK from Disk…).
     blocking_value(move || ide_sdk::java::jdk_at(std::path::Path::new(&path)).map(|j| ide_sdk::jdk_sdk(&j))).await
 }
 
 /// `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
-/// search path when `path` is empty; `None` when there is no Flutter SDK.
-#[command(trust = trusted)]
+/// search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
+/// the Welcome screen, as the SDK list.
+#[command(trust = outside_restricted)]
 pub async fn sdk_flutter_at(
     host: &Host,
     window: &str,
@@ -681,6 +712,8 @@ mod tests {
 ide_command::domain!(
     sdk:
     sdk_detect,
+    sdk_dotnet_pin,
+    sdk_dotnet_status,
     sdk_flutter_at,
     sdk_jdk_at,
     sdk_locate_tools,

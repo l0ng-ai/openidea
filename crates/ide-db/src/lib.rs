@@ -4,6 +4,7 @@
 
 pub mod catalog;
 mod clickhouse;
+mod console_session;
 mod external_tunnel;
 pub use external_tunnel::stop_external_tunnels_on_exit;
 mod jdbc;
@@ -25,14 +26,17 @@ pub mod sql;
 pub mod tools;
 mod watch;
 pub use watch::SourcesWatch;
+pub mod workspace;
+pub mod workspace_input;
 
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
-    DataSource, DbColor, DbDriver, DbExternalTunnel, DbIntrospection, DbOptions, DbProperty, DbSchemaSelection,
-    DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode, DbVisibilityChange,
+    DataSource, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
+    DbProperty, DbSchemaSelection, DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode,
+    DbVisibilityChange,
 };
 pub use sql::{CellValue, DbRowEdit, SortKey};
 
@@ -153,6 +157,15 @@ pub struct TableInfo {
     pub comment: Option<String>,
 }
 
+/// Non-secret identity of an already-connected data source target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedSourceInfo {
+    pub source_id: String,
+    pub name: String,
+    pub driver: DbDriver,
+    pub database: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbColumnInfo")]
@@ -201,7 +214,7 @@ impl DbKeyKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbTableDetails")]
 pub struct TableDetails {
@@ -213,6 +226,53 @@ pub struct TableDetails {
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
     pub triggers: Vec<TriggerInfo>,
+    /// The role owning the table (PostgreSQL); `None` where the schema owns its tables.
+    #[serde(default)]
+    #[specta(optional)]
+    pub owner: Option<String>,
+    /// The table's tablespace, the database's default one when it names none (PostgreSQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub tablespace: Option<String>,
+    /// The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
+    /// the engines without one.
+    #[serde(default)]
+    #[specta(optional)]
+    pub access_method: Option<String>,
+    /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
+    /// its TOAST table's prefixed `toast.`. `None` on the engines without any.
+    #[serde(default)]
+    #[specta(optional)]
+    pub storage_options: Option<Vec<(String, String)>>,
+    /// The partition key (`RANGE (created)`); `None` when the table isn't partitioned.
+    #[serde(default)]
+    #[specta(optional)]
+    pub partitioning: Option<String>,
+    /// Whether the table is logged, unlogged or temporary (PostgreSQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub persistence: Option<DbPersistence>,
+}
+
+/// Whether a table's changes are written to the write-ahead log, and whether it outlives the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbPersistence {
+    Permanent,
+    Unlogged,
+    Temporary,
+}
+
+impl DbPersistence {
+    /// PostgreSQL's `pg_class.relpersistence`.
+    fn from_catalog(v: &str) -> Option<Self> {
+        match v {
+            "p" => Some(Self::Permanent),
+            "u" => Some(Self::Unlogged),
+            "t" => Some(Self::Temporary),
+            _ => None,
+        }
+    }
 }
 
 /// One object privilege on a table: `grantee` may run `privilege` (`SELECT`, …), granted
@@ -330,6 +390,7 @@ pub struct DbManager {
     sessions: Mutex<HashMap<String, Session>>,
     /// Result pages read on from where the previous page stopped, not by running the statement again.
     cursors: conn::Cursors,
+    workspace_run: tokio::sync::Mutex<()>,
     /// The data sources as last read from disk, for [`DbManager::reconcile_sources`]
     /// (`None` until [`DbManager::watch_sources`]).
     on_disk: Mutex<Option<Vec<DataSource>>>,
@@ -376,6 +437,34 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
             None => Err(e),
         },
         rows => rows,
+    }
+}
+
+/// One [`sql::table_properties`] row into `details`.
+fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.owner = next();
+    details.tablespace = next();
+    details.access_method = next();
+    details.storage_options = Some(
+        next()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|o| o.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+    );
+    details.partitioning = next();
+    details.persistence = next().as_deref().and_then(DbPersistence::from_catalog);
+    // PostgreSQL's `table_properties` carries the comment as its last column, so reading it here
+    // saves the separate query `table_comment` would make on the same `pg_class` row.
+    if let Some(comment) = next() {
+        // `table_comment` this replaces yielded `NULL` or empty for no comment, so an empty
+        // comment must not become `Some("")` — the DDL would emit an empty `COMMENT ON`.
+        if !comment.is_empty() {
+            details.comment = Some(comment);
+        }
     }
 }
 
@@ -478,6 +567,13 @@ pub fn split_target(target: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn reject_duck_lake_password(password: Option<&str>) -> IdeResult<()> {
+    if password.is_some_and(|p| !p.is_empty()) {
+        return Err(IdeError::invalid("DuckLake uses a catalog file or named secret without a JDBC or SSH password"));
+    }
+    Ok(())
+}
+
 /// Says which leg failed when the database is unreachable from the SSH host.
 fn through_tunnel(e: IdeError, source: &DataSource, via: Option<&str>) -> IdeError {
     let Some(via) = via.filter(|_| e.kind == ErrorKind::Io) else { return e };
@@ -548,6 +644,7 @@ impl DbManager {
             on_disk: Mutex::default(),
             sessions: Mutex::default(),
             cursors: conn::Cursors::default(),
+            workspace_run: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -631,13 +728,16 @@ impl DbManager {
     /// Saves the data source list, preserving connections when only visibility rules change.
     /// Global ones (`global`) go to the app-wide list, the others to the project's.
     pub async fn save_sources(&self, mut sources: Vec<DataSource>) -> IdeResult<()> {
+        for source in &sources {
+            source.validate_duck_lake()?;
+        }
         if sources.iter().any(|s| s.global && s.plugin_owner.is_some()) {
             return Err(IdeError::invalid("plugin-owned data sources must stay project-scoped"));
         }
         let old = {
             let _guard = plugin::EDIT.lock();
             let old = self.sources().unwrap_or_default();
-            for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc) {
+            for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc && s.duck_lake.is_none()) {
                 // Retain the credential scope even when URL-only settings supplied the old authenticator.
                 if let Some(settings) = old.iter().find(|s| s.id == source.id).and_then(Self::non_password_snowflake) {
                     source.snowflake = Some(settings);
@@ -686,7 +786,7 @@ impl DbManager {
                             }
                         }
                         // Made global or project-level: its saved passwords move along.
-                        Some(n) if n.global != o.global => {
+                        Some(n) if n.global != o.global && n.duck_lake.is_none() && o.duck_lake.is_none() => {
                             for k in &keys {
                                 if let Some(p) = self.store_of(&o).get(k) {
                                     self.store_of(n).set(k, &p)?;
@@ -768,6 +868,9 @@ impl DbManager {
     /// the data source saves passwords (`None` forgets it).
     pub async fn set_password(&self, id: &str, password: Option<String>, save: bool) -> IdeResult<()> {
         let source = self.sources()?.into_iter().find(|s| s.id == id);
+        if source.as_ref().is_some_and(|s| s.duck_lake.is_some()) {
+            return reject_duck_lake_password(password.as_deref());
+        }
         let (store, key) = match source.as_ref() {
             Some(source) => (self.store_of(source), self.password_key(source)),
             None => (&self.saved_passwords, id.to_owned()),
@@ -778,7 +881,11 @@ impl DbManager {
     /// [`DbManager::set_password`] for the SSH password / key passphrase.
     /// A data source using an SSH configuration sets that configuration's secret.
     pub async fn set_ssh_secret(&self, id: &str, secret: Option<String>, save: bool) -> IdeResult<()> {
-        let config = self.sources()?.into_iter().find(|s| s.id == id).and_then(|s| s.ssh).map(|s| s.config);
+        let source = self.sources()?.into_iter().find(|s| s.id == id);
+        if source.as_ref().is_some_and(|s| s.duck_lake.is_some()) {
+            return reject_duck_lake_password(secret.as_deref());
+        }
+        let config = source.and_then(|s| s.ssh).map(|s| s.config);
         if let Some(c) = config.filter(|c| !c.trim().is_empty()) {
             let save = self.ssh.config(&c).map(|c| c.save_secret).unwrap_or(save);
             return self.ssh.set_secret(&c, secret, save);
@@ -823,6 +930,9 @@ impl DbManager {
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
+        if source.duck_lake.is_some() {
+            return None;
+        }
         match self
             .secret(source, self.password_key(source), source.driver != DbDriver::Sqlite && source.save_password)
             .await
@@ -931,6 +1041,10 @@ impl DbManager {
         purpose: route::RouteUse,
     ) -> IdeResult<String> {
         let source = &source.resolved()?;
+        if source.duck_lake.is_some() {
+            reject_duck_lake_password(password.as_deref())?;
+            reject_duck_lake_password(ssh_secret.as_deref())?;
+        }
         let password = match password {
             Some(p) => Some(p),
             None => self.password(source).await,
@@ -1194,15 +1308,49 @@ impl DbManager {
         }
     }
 
+    /// Lists non-secret metadata for every currently connected source target on this project/window.
+    /// Never allocates a pool, connects a source, or reads credentials.
+    pub fn connected_sources(&self) -> Vec<ConnectedSourceInfo> {
+        let connected = self.connected();
+        if connected.is_empty() {
+            return Vec::new();
+        }
+        let sources: std::collections::HashMap<String, DataSource> =
+            self.sources().unwrap_or_default().into_iter().map(|s| (s.id.clone(), s)).collect();
+        let mut out: Vec<ConnectedSourceInfo> = connected
+            .into_iter()
+            .filter_map(|source_id| {
+                let (base_id, db_suffix) = split_target(&source_id);
+                let source = sources.get(base_id)?.resolved().ok()?;
+                let database =
+                    db_suffix.map(str::to_owned).or_else(|| (!source.database.is_empty()).then_some(source.database));
+                Some(ConnectedSourceInfo { source_id, name: source.name, driver: source.driver, database })
+            })
+            .collect();
+        out.sort_by(|a, b| a.source_id.cmp(&b.source_id));
+        out
+    }
+
     /// Every schema (the Schemas tab picks the ones the tree shows); system schemas
     /// only with [`DbIntrospection::show_system`].
     pub async fn schemas(&self, id: &str) -> IdeResult<Vec<String>> {
         let system = self.source(id)?.introspection.show_system;
         let pool = self.pool(id).await?;
-        if let Pool::Snowflake(p) = &*pool {
+        Self::schemas_on(&pool, system).await
+    }
+
+    /// Read schemas using an existing connection only. Never opens a connection or prompts for credentials.
+    pub async fn connected_schemas(&self, id: &str) -> IdeResult<Vec<String>> {
+        let system = self.source(id)?.introspection.show_system;
+        let pool = self.connected_pool(id)?;
+        Self::schemas_on(&pool, system).await
+    }
+
+    async fn schemas_on(pool: &Pool, system: bool) -> IdeResult<Vec<String>> {
+        if let Pool::Snowflake(p) = pool {
             return snowflake::meta::schemas(p, system).await;
         }
-        let rows = match &*pool {
+        let rows = match pool {
             Pool::Jdbc(p) => p.metadata(&["schemas"]).await?,
             _ => pool.rows(sql::schemas(pool.driver(), system), MAX_META_ROWS).await?,
         };
@@ -1211,10 +1359,20 @@ impl DbManager {
 
     pub async fn tables(&self, id: &str, schema: &str) -> IdeResult<Vec<TableInfo>> {
         let pool = self.pool(id).await?;
-        if let Pool::Snowflake(p) = &*pool {
+        Self::tables_on(&pool, schema).await
+    }
+
+    /// Read tables using an existing connection only. Never opens a connection or prompts for credentials.
+    pub async fn connected_tables(&self, id: &str, schema: &str) -> IdeResult<Vec<TableInfo>> {
+        let pool = self.connected_pool(id)?;
+        Self::tables_on(&pool, schema).await
+    }
+
+    async fn tables_on(pool: &Pool, schema: &str) -> IdeResult<Vec<TableInfo>> {
+        if let Pool::Snowflake(p) = pool {
             return snowflake::meta::tables(p, schema).await;
         }
-        let rows = match &*pool {
+        let rows = match pool {
             Pool::Jdbc(p) => p.metadata(&["tables", schema]).await?,
             _ => pool.rows(&sql::tables(pool.driver(), schema), MAX_META_ROWS).await?,
         };
@@ -1230,6 +1388,25 @@ impl DbManager {
                 })
             })
             .collect())
+    }
+
+    /// Executes a SQL statement using an existing connection only (used by extension hosts).
+    /// Respects read-only connections and never opens a disconnected source or prompts for credentials.
+    pub async fn connected_execute(
+        &self,
+        id: &str,
+        statement: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        let pool = self.connected_pool(id)?;
+        if pool.transaction_read_only() {
+            conn::validate_pg_read_only(statement).map_err(IdeError::invalid)?;
+        }
+        if !conn::cursor_statement(statement) {
+            self.cursors.release_target(id);
+        }
+        pool.execute_from(statement, 0, max_rows, cancel).await
     }
 
     async fn duckdb_catalog_pool(&self, id: &str) -> IdeResult<Arc<Pool>> {
@@ -1249,6 +1426,25 @@ impl DbManager {
     ) -> IdeResult<TableDetails> {
         let pool = self.duckdb_catalog_pool(id).await?;
         Self::table_details_on(&pool, Some(catalog), schema, table).await
+    }
+
+    /// Read metadata using an existing connection only. A concurrent disconnect must not
+    /// cause a read-only extension request to reopen a source or prompt for credentials.
+    pub async fn connected_table_details(
+        &self,
+        id: &str,
+        catalog: Option<&str>,
+        schema: &str,
+        table: &str,
+    ) -> IdeResult<TableDetails> {
+        if catalog.is_some() {
+            let source = self.source(id)?;
+            if id != source.id || source.driver != DbDriver::Jdbc || source.vendor != "duckdb" {
+                return Err(IdeError::invalid("Catalog browsing requires a DuckDB data source"));
+            }
+        }
+        let pool = self.connected_pool(id)?;
+        Self::table_details_on(&pool, catalog, schema, table).await
     }
 
     pub async fn table_details(&self, id: &str, schema: &str, table: &str) -> IdeResult<TableDetails> {
@@ -1287,16 +1483,63 @@ impl DbManager {
             })
             .collect();
         if driver == DbDriver::Jdbc {
-            return Ok(TableDetails {
-                comment: None,
-                columns,
-                indexes: vec![],
-                foreign_keys: vec![],
-                triggers: vec![],
-            });
+            return Ok(TableDetails { columns, ..Default::default() });
         }
+        // Everything below describes the same table and none of it feeds the next, so it goes
+        // out together. Serialised, this is four round trips on the path that opens a table
+        // (`table_page_on` calls this for the primary key), which is what makes opening a table
+        // feel slow on a remote server. Five queries against a pool of four (`conn.rs`'s `MAX`),
+        // so one waits — still one round trip rather than five.
+        type Rows = Vec<Vec<Option<String>>>;
+        let keys = !matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake);
+        let (index_q, fk_q, trigger_q) = (
+            sql::indexes(driver, schema, table),
+            sql::table_foreign_keys(driver, schema, table),
+            sql::triggers(driver, schema, table),
+        );
+        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+            pool.rows(&index_q, MAX_META_ROWS),
+            async {
+                if !keys {
+                    return Ok::<Rows, IdeError>(Vec::new());
+                }
+                match pool.rows(&fk_q, MAX_META_ROWS).await {
+                    Ok(rows) => Ok(rows),
+                    Err(e) => {
+                        tracing::warn!("foreign keys: {}", e.message);
+                        Ok(Vec::new())
+                    }
+                }
+            },
+            async {
+                if !keys {
+                    return Ok::<Rows, IdeError>(Vec::new());
+                }
+                match pool.rows(&trigger_q, MAX_META_ROWS).await {
+                    Ok(rows) => Ok(rows),
+                    Err(e) => {
+                        tracing::warn!("triggers: {}", e.message);
+                        Ok(Vec::new())
+                    }
+                }
+            },
+            async {
+                // PostgreSQL reads it with the properties above; the engines without a
+                // `table_properties` query ask for it here.
+                match sql::table_comment(driver, schema, table) {
+                    Some(q) if sql::table_properties(driver, schema, table).is_none() => pool.rows(&q, 1).await,
+                    _ => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                match sql::table_properties(driver, schema, table) {
+                    Some(q) => catalog_rows(pool, &q).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+        );
         let mut indexes: Vec<IndexInfo> = Vec::new();
-        for r in pool.rows(&sql::indexes(driver, schema, table), MAX_META_ROWS).await? {
+        for r in index_rows? {
             let mut it = r.into_iter();
             let (Some(name), unique, Some(col)) = (it.next().flatten(), it.next().flatten(), it.next().flatten())
             else {
@@ -1312,11 +1555,7 @@ impl DbManager {
                 }),
             }
         }
-        let fk_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
-            Vec::new()
-        } else {
-            pool.rows(&sql::table_foreign_keys(driver, schema, table), MAX_META_ROWS).await.unwrap_or_default()
-        };
+        let fk_rows = fk_rows?;
         let mut foreign_keys = group_foreign_keys(fk_rows, &[]);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
@@ -1329,15 +1568,7 @@ impl DbManager {
                 .collect();
         }
         foreign_keys.retain(|k| k.columns.len() == k.ref_columns.len());
-        let trigger_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
-            Vec::new()
-        } else {
-            pool.rows(&sql::triggers(driver, schema, table), MAX_META_ROWS).await.unwrap_or_else(|e| {
-                tracing::warn!("triggers: {}", e.message);
-                Vec::new()
-            })
-        };
-        let triggers = trigger_rows
+        let triggers = trigger_rows?
             .into_iter()
             .filter_map(|r| {
                 let mut it = r.into_iter();
@@ -1350,17 +1581,23 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
-        let comment = match sql::table_comment(driver, schema, table) {
-            Some(q) => pool.rows(&q, 1).await.map_or_else(
-                |e| {
-                    tracing::warn!("table comment: {}", e.message);
-                    None
-                },
-                |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
-            ),
-            None => None,
-        };
-        Ok(TableDetails { comment, columns, indexes, foreign_keys, triggers })
+        let comment = comment_rows.map_or_else(
+            |e| {
+                tracing::warn!("table comment: {}", e.message);
+                None
+            },
+            |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
+        );
+        let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
+        match property_rows {
+            Ok(rows) => {
+                if let Some(row) = rows.into_iter().next() {
+                    read_table_properties(&mut details, row);
+                }
+            }
+            Err(e) => tracing::warn!("table properties: {}", e.message),
+        }
+        Ok(details)
     }
 
     /// The object privileges granted on `table`; empty, without a query, on the engines
@@ -1488,11 +1725,19 @@ impl DbManager {
         let pool = self.pool(id).await?;
         let driver = pool.driver();
         let missing = || IdeError::not_found(format!("{schema}.{name}"));
+        if let Pool::Jdbc(jdbc) = &*pool {
+            return jdbc
+                .metadata(&["tableDdl", schema, name])
+                .await?
+                .into_iter()
+                .find_map(|row| row.into_iter().next().flatten())
+                .ok_or_else(missing);
+        }
         let cells = |rows: Vec<Vec<Option<String>>>, i: usize| -> Vec<String> {
             rows.into_iter().filter_map(|r| r.into_iter().nth(i).flatten()).collect()
         };
         match driver {
-            DbDriver::Jdbc => Err(IdeError::invalid("Custom JDBC sources do not provide vendor-specific DDL")),
+            DbDriver::Jdbc => unreachable!("JDBC uses driver metadata"),
             DbDriver::Sqlite => {
                 let stmts = cells(pool.rows(&sql::sqlite_ddl(schema, name), MAX_META_ROWS).await?, 0);
                 if stmts.is_empty() {
@@ -1569,16 +1814,16 @@ impl DbManager {
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::Postgres => {
-                let rel = pool.rows(&sql::postgres_relation(schema, name), 1).await?.into_iter().next();
-                let (oid, kind, owner, comment) = match rel.as_deref() {
-                    Some([Some(oid), Some(kind), owner, comment]) => (
-                        oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?,
-                        kind.clone(),
-                        owner.clone(),
-                        comment.clone(),
-                    ),
-                    _ => return Err(missing()),
+                // Everything the script needs depends on the relation oid, so read that first and
+                // then the rest at once — five queries in flight against a pool of four, so one
+                // waits, but that is still two round trips instead of six.
+                let rel = catalog_rows(&pool, &sql::postgres_relation(schema, name)).await?.into_iter().next();
+                let Some([Some(oid), Some(kind), owner, comment, persistence, partition_key, parent @ ..]) =
+                    rel.as_deref()
+                else {
+                    return Err(missing());
                 };
+                let oid = oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?;
                 if kind == "v" || kind == "m" {
                     let def = cells(pool.rows(&format!("SELECT pg_get_viewdef({oid}, true)"), 1).await?, 0);
                     let what = if kind == "m" { "materialized view" } else { "view" };
@@ -1586,43 +1831,70 @@ impl DbManager {
                     let target = sql::qualified(driver, schema, name);
                     return Ok(format!("create {what} {target} as\n{};\n", body.trim_end().trim_end_matches(';')));
                 }
-                let columns = pool
-                    .rows(&sql::postgres_ddl_columns(oid), MAX_META_ROWS)
-                    .await?
+                let partition = match parent {
+                    [Some(parent_schema), Some(parent_table), Some(bound)] => Some(sql::DdlPartition {
+                        parent_schema: parent_schema.clone(),
+                        parent_table: parent_table.clone(),
+                        bound: bound.clone(),
+                    }),
+                    _ => None,
+                };
+                let is_partition = partition.is_some();
+                let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
+                    sql::postgres_ddl_columns(oid, is_partition),
+                    sql::postgres_ddl_constraints(oid, is_partition),
+                    sql::postgres_ddl_grants(oid),
+                    sql::postgres_ddl_indexes(oid, is_partition),
+                    sql::postgres_ddl_triggers(oid, is_partition),
+                );
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                    catalog_rows(&pool, &cols_q),
+                    pool.rows(&keys_q, MAX_META_ROWS),
+                    pool.rows(&grants_q, MAX_META_ROWS),
+                    pool.rows(&index_q, MAX_META_ROWS),
+                    catalog_rows(&pool, &trigger_q),
+                );
+                let columns = col_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
-                        Some(sql::DdlColumn {
-                            name: it.next().flatten()?,
-                            data_type: it.next().flatten().unwrap_or_default(),
-                            not_null: flag(&it.next().flatten()),
-                            default: it.next().flatten(),
-                            comment: it.next().flatten(),
-                        })
+                        let name = it.next().flatten()?;
+                        let data_type = it.next().flatten()?;
+                        let not_null = flag(&it.next().flatten());
+                        let expression = it.next().flatten();
+                        let comment = it.next().flatten().filter(|c| !c.is_empty());
+                        let identity = it.next().flatten();
+                        let generated = it.next().flatten();
+                        let value =
+                            sql::DdlColumnValue::from_catalog(identity.as_deref(), generated.as_deref(), expression);
+                        Some(sql::DdlColumn { name, data_type, not_null, value, comment })
                     })
                     .collect::<Vec<_>>();
-                let constraints = pool
-                    .rows(&sql::postgres_ddl_constraints(oid), MAX_META_ROWS)
-                    .await?
+                let constraints = key_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some((it.next().flatten()?, it.next().flatten()?))
                     })
                     .collect::<Vec<_>>();
-                let indexes = cells(pool.rows(&sql::postgres_ddl_indexes(oid), MAX_META_ROWS).await?, 0);
-                let grants = pool
-                    .rows(&sql::postgres_ddl_grants(oid), MAX_META_ROWS)
-                    .await?
+                let indexes =
+                    index_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let grants = grant_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some((it.next().flatten()?, it.next().flatten()?, flag(&it.next().flatten())))
                     })
-                    .collect();
-                let triggers = cells(pool.rows(&sql::postgres_ddl_triggers(oid), MAX_META_ROWS).await?, 0);
-                let extras = sql::DdlExtras { comment, owner, grants, triggers };
-                Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &extras))
+                    .collect::<Vec<_>>();
+                let triggers =
+                    trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let options = sql::DdlTableOptions {
+                    unlogged: persistence.as_deref() == Some("u"),
+                    partition_key: partition_key.clone(),
+                    partition,
+                };
+                let extras = sql::DdlExtras { comment: comment.clone(), owner: owner.clone(), grants, triggers };
+                Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &options, &extras))
             }
         }
     }
@@ -1904,6 +2176,8 @@ impl DbManager {
             let _ = self.run(id, &plan::oracle_plan_cleanup(&plan_id), 0, 0, cancel, None, None).await;
             return nodes;
         }
+        // SHOWPLAN is a setting of the connection that would stay on in the console's session.
+        let console = console.filter(|_| driver != DbDriver::SqlServer);
         let result = self
             .run(id, &plan::explain_statement(driver, statement), 0, MAX_META_ROWS, cancel, schema, console)
             .await?;
@@ -1951,6 +2225,7 @@ impl DbManager {
         {
             return p.execute_in_console(statement, skip, max_rows, cancel, console).await;
         }
+        let editor = console.filter(|_| !matches!(&*pool, Pool::Snowflake(_)) && !pool.transaction_read_only());
         let console = console.filter(|_| matches!(&*pool, Pool::Postgres(_)));
         let session = match console {
             Some(console) => connection.console_transactions.session(console),
@@ -1964,6 +2239,15 @@ impl DbManager {
         if !cursor || (protected && skip == 0 && paging) {
             // A cursor's open statement could keep this one waiting (a lock), and would show data from before it.
             self.cursors.release_target(id);
+        }
+        if session.is_none()
+            && let Some(editor) = editor
+            && let Some(result) = connection
+                .console_transactions
+                .execute_auto(editor, &pool, statement, skip, max_rows, cancel, schema)
+                .await?
+        {
+            return Ok(result);
         }
         if paging && session.is_none() && (skip > 0 || protected) && pool.keeps_cursors() && cursor {
             let key = conn::CursorKey::new(id, statement, schema).with_console(console);
@@ -1997,6 +2281,7 @@ impl DbManager {
                 conn.discard().await;
                 return Err(IdeError::cancelled());
             }
+            conn.release_after(statement, pool.driver()).await;
             return r;
         };
         if pool.driver() == DbDriver::Clickhouse {
@@ -2016,6 +2301,12 @@ impl DbManager {
         if manual {
             if self.source(id)?.driver == DbDriver::Clickhouse {
                 return Err(IdeError::invalid("ClickHouse manual transactions are unsupported"));
+            }
+            if self.source(id)?.driver != DbDriver::Postgres
+                && let Some(connection) = self.opened_connection(id)
+            {
+                // Their statements now run in the transaction of the whole data source.
+                connection.console_transactions.release_all_auto().await;
             }
             self.sessions.lock().entry(id.to_owned()).or_default();
         } else {
@@ -2046,7 +2337,9 @@ impl DbManager {
             return Err(IdeError::invalid("Scoped manual transactions require a PostgreSQL data source"));
         }
         if manual {
-            self.connection(id).await?.console_transactions.enable(console)
+            let connection = self.connection(id).await?;
+            connection.console_transactions.release_auto(console).await;
+            connection.console_transactions.enable(console)
         } else {
             if let Some(connection) = self.opened_connection(id) {
                 connection.console_transactions.release(console).await?;
@@ -2252,9 +2545,16 @@ mod tests {
             DataSource { url_only: true, ..source.clone() },
             DataSource { plugin_owner: Some("sample".into()), ..source.clone() },
             DataSource { driver: DbDriver::Jdbc, ..source.clone() },
+            DataSource { driver: DbDriver::Sqlite, ..source.clone() },
+            DataSource { driver: DbDriver::Snowflake, ..source.clone() },
             DataSource { ssh: Some(DbSsh { enabled: true, ..Default::default() }), ..source.clone() },
         ] {
             assert!(db.approve_external_tunnel(&bad).await.is_err());
+        }
+        // Every driver an SSH tunnel can carry can use a helper too (kubectl port-forward and the like).
+        for driver in [DbDriver::Postgres, DbDriver::Mysql, DbDriver::SqlServer, DbDriver::Clickhouse, DbDriver::Oracle]
+        {
+            assert!(db.external_config(&DataSource { driver, ..source.clone() }).is_ok(), "{driver:?}");
         }
     }
 

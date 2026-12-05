@@ -28,6 +28,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_sink(Arc::new(ide_core::NullSink)).await
+    }
+
+    async fn with_sink(sink: ide_core::SharedSink) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
@@ -40,7 +44,8 @@ impl Fixture {
         std::fs::write(root.join("file.txt"), "original\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "original"]);
-        let host = Host::new(common::host_config(&base));
+        let host =
+            Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
         host.trust.decide(&root, true, false).unwrap();
         let project = host.open_project("main", &root).unwrap();
         wait_for_repos(&project, 1).await;
@@ -278,6 +283,50 @@ async fn watcher_picks_up_a_worktree_added_below_the_project() {
     assert!(roots.contains(&linked), "watcher did not discover the worktree added below the project: {roots:?}");
 }
 
+/// `git worktree add` writes the worktree's gitfile before its gitdir's `commondir` and `HEAD`; a
+/// slow git lets the watcher rescan in between and find no repository there yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watcher_picks_up_a_worktree_whose_head_is_written_after_a_rescan() {
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = changes.clone();
+    let sink: ide_core::SharedSink = Arc::new(move |event: ide_core::IdeEvent| {
+        if matches!(event, ide_core::IdeEvent::VcsChanged { .. }) {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let f = Fixture::with_sink(sink).await;
+    // The watcher reports a batch that rescans only once the rescan is done.
+    let next_change = || {
+        let (changes, seen) = (changes.clone(), changes.load(std::sync::atomic::Ordering::SeqCst));
+        async move {
+            for _ in 0..200 {
+                if changes.load(std::sync::atomic::Ordering::SeqCst) > seen {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("the watcher reported no change");
+        }
+    };
+    let linked = f.root.join("watched");
+    let gitdir = f.root.join(".git/worktrees/watched");
+    let registered = next_change();
+    std::fs::create_dir_all(&gitdir).unwrap();
+    std::fs::write(gitdir.join("gitdir"), format!("{}\n", linked.join(".git").display())).unwrap();
+    registered.await;
+    let rescanned = next_change();
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::write(linked.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    rescanned.await;
+    assert_eq!(f.project.repos().all().len(), 1, "a gitfile without its gitdir's HEAD is no repository yet");
+    std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    // As git does: through a lock file.
+    std::fs::write(gitdir.join("HEAD.lock"), "ref: refs/heads/main\n").unwrap();
+    std::fs::rename(gitdir.join("HEAD.lock"), gitdir.join("HEAD")).unwrap();
+    wait_for_repos(&f.project, 2).await;
+    assert!(f.project.repos().roots().contains(&linked));
+}
+
 impl Fixture {
     async fn open(&self, root: &std::path::Path) {
         self.host.trust.decide(root, true, false).unwrap();
@@ -382,4 +431,169 @@ async fn tmp_alias_is_protected() {
     f.open(&linked).await;
     let alias = std::path::Path::new("/").join(linked.strip_prefix("/private").unwrap());
     f.assert_protected(&alias).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn linked_worktree_below_project_repo_is_excluded_until_unmarked_or_attached() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let workspace = base.join("workspace");
+    let repo = workspace.join("app");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        "pub fn unique_worktree_symbol() -> &'static str { \"unique_worktree_needle\" }\n",
+    )
+    .unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "initial"]);
+
+    // Linked worktree of `repo` placed below `repo` at a custom path (not `.worktrees`).
+    let nested = repo.join("topics/feature");
+    git(&repo, &["worktree", "add", "-b", "feature", nested.to_str().unwrap()]);
+    // Sibling linked worktree outside `repo`, inside the non-repo parent folder `workspace`.
+    let sibling = workspace.join("app-sibling");
+    git(&repo, &["worktree", "add", "-b", "sibling", sibling.to_str().unwrap()]);
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&repo, true, false).unwrap();
+    let project = host.open_project("main", &repo).unwrap();
+    wait_for_repos(&project, 2).await;
+    assert!(project.index.wait_idle(Duration::from_secs(10)));
+
+    let search = |include_excluded: bool| {
+        let host = &host;
+        async move {
+            let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let out = hits.clone();
+            let query = serde_json::from_value(serde_json::json!({
+                "pattern": "unique_worktree_needle",
+                "isRegex": false,
+                "caseSensitive": true,
+                "wholeWord": false,
+                "include": [],
+                "exclude": [],
+                "scope": { "kind": "project" },
+                "maxMatches": 100,
+                "includeExcluded": include_excluded
+            }))
+            .unwrap();
+            ide_host::ops::search::search_start(
+                host,
+                "main",
+                RequestId::next(),
+                query,
+                ide_host::ops::Channel::new(move |event| {
+                    if let ide_host::ops::search::SearchEvent::File { file } = event {
+                        out.lock().unwrap().push(file.rel_path);
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let mut found = hits.lock().unwrap().clone();
+            found.sort();
+            found
+        }
+    };
+
+    // Detected as excluded root; skipped in file index, symbol index, and Find in Files.
+    assert!(project.roots().excluded_globs().contains(&"/topics/feature".to_owned()));
+    let indexed_files: Vec<String> = project.index.find_files("lib.rs", 20).into_iter().map(|m| m.rel_path).collect();
+    assert_eq!(indexed_files, vec!["src/lib.rs"]);
+    let indexed_syms: Vec<String> = project
+        .index
+        .find_symbols("unique_worktree_symbol", ide_index::SymbolFilter::All, 20)
+        .into_iter()
+        .map(|m| m.rel_path)
+        .collect();
+    assert_eq!(indexed_syms, vec!["src/lib.rs"]);
+    assert_eq!(search(false).await, vec!["src/lib.rs"]);
+    assert_eq!(search(true).await, vec!["src/lib.rs", "topics/feature/src/lib.rs"]);
+
+    // Adding a worktree below `repo` via VCS command excludes it immediately; removing drops it.
+    let live_wt = repo.join("live-worktree");
+    vcs::vcs_add_worktree(&host, "main", None, live_wt.clone(), "main".into(), Some("live".into()), None, None)
+        .await
+        .unwrap();
+    assert!(project.roots().excluded_globs().contains(&"/live-worktree".to_owned()));
+    assert!(project.index.wait_idle(Duration::from_secs(10)));
+    assert_eq!(search(false).await, vec!["src/lib.rs"]);
+    vcs::vcs_remove_worktree(&host, "main", None, live_wt, false).await.unwrap();
+    assert!(!project.roots().excluded_globs().contains(&"/live-worktree".to_owned()));
+
+    // Unmarking the detected exclusion (Cancel Exclusion) opts the worktree back in.
+    ide_host::ops::project::set_settings(
+        &host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "projectStructure.unmarked",
+        r#"["topics/feature"]"#,
+    )
+    .unwrap();
+    let expected_both = vec!["src/lib.rs".to_owned(), "topics/feature/src/lib.rs".to_owned()];
+    let mut after_unmark = Vec::new();
+    for _ in 0..100 {
+        assert!(project.index.wait_idle(Duration::from_secs(10)));
+        after_unmark = project.index.find_files("lib.rs", 20).into_iter().map(|m| m.rel_path).collect();
+        after_unmark.sort();
+        if after_unmark == expected_both {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(after_unmark, expected_both);
+    assert_eq!(search(false).await, expected_both);
+
+    // Clear the unmark so the worktree is excluded again, then verify `attach_workspace` opts it back in.
+    ide_host::ops::project::set_settings(
+        &host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "projectStructure.unmarked",
+        "[]",
+    )
+    .unwrap();
+    for _ in 0..100 {
+        assert!(project.index.wait_idle(Duration::from_secs(10)));
+        if project.index.find_files("lib.rs", 20).len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(search(false).await, vec!["src/lib.rs"]);
+    host.trust.decide(&nested, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&host, "main", &nested).unwrap();
+    assert!(project.index.wait_idle(Duration::from_secs(10)));
+    let mut after_attach: Vec<String> =
+        project.index.find_files("lib.rs", 20).into_iter().map(|m| m.rel_path).collect();
+    after_attach.sort();
+    assert_eq!(after_attach, expected_both);
+    assert_eq!(search(false).await, expected_both);
+
+    // Opening the linked worktree directly as the project root indexes and searches it normally.
+    host.close_project("main");
+    host.trust.decide(&nested, true, false).unwrap();
+    let wt_project = host.open_project("main", &nested).unwrap();
+    assert!(wt_project.index.wait_idle(Duration::from_secs(10)));
+    assert!(wt_project.roots().excluded_globs().is_empty());
+    let wt_files: Vec<String> = wt_project.index.find_files("lib.rs", 20).into_iter().map(|m| m.rel_path).collect();
+    assert_eq!(wt_files, vec!["src/lib.rs"]);
+    assert_eq!(search(false).await, vec!["src/lib.rs"]);
+
+    // Opening a non-repository parent folder holding `app` and sibling `app-sibling` keeps both indexed.
+    host.close_project("main");
+    host.trust.decide(&workspace, true, false).unwrap();
+    let parent_project = host.open_project("main", &workspace).unwrap();
+    assert!(parent_project.index.wait_idle(Duration::from_secs(10)));
+    assert!(!parent_project.roots().excluded_globs().contains(&"/app-sibling".to_owned()));
+    let parent_found = search(false).await;
+    assert!(parent_found.contains(&"app/src/lib.rs".to_owned()), "{parent_found:?}");
+    assert!(parent_found.contains(&"app-sibling/src/lib.rs".to_owned()), "{parent_found:?}");
+    host.close_project("main");
 }

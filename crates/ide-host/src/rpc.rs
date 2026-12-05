@@ -364,6 +364,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::UpdateAvailable { .. } => false,
         IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } => trusted,
         IdeEvent::DbSourcesChanged
+        | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
         | IdeEvent::Direnv { .. }
@@ -375,6 +376,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::DocDiskConflict { .. }
         | IdeEvent::WorkspaceEditApplied { .. }
         | IdeEvent::DocLanguage { .. }
+        | IdeEvent::DocEncoding { .. }
         | IdeEvent::Diagnostics { .. }
         | IdeEvent::Task { .. }
         | IdeEvent::IndexState { .. }
@@ -385,6 +387,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspRefresh { .. }
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
+        | IdeEvent::LspShowDocument { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
         | IdeEvent::Debug { .. }
@@ -393,6 +396,8 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::ProjectRootsChanged { .. }
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. }
+        | IdeEvent::FileApiConfirm { .. }
+        | IdeEvent::FileApiConfirmDone { .. }
         | IdeEvent::NotebookKernel { .. } => true,
     }
 }
@@ -429,6 +434,11 @@ pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
 }
 
 impl Handler for ServerHandler {
+    fn trace_payloads(&self) -> bool {
+        // Remote invocations and channels carry credentials and interactive sign-in output.
+        false
+    }
+
     fn on_notification(&self, _method: &str, _params: Value) {}
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
@@ -498,6 +508,7 @@ mod tests {
             subject: "rm -rf".into(),
             project: "/srv/app".into(),
             detail: None,
+            background: false,
         };
         let update = ide_core::updates::UpdateInfo {
             version: "9.9.9".into(),

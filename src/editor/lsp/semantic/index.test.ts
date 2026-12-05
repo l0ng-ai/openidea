@@ -11,18 +11,36 @@ const lspSemanticTokens = vi.fn(async () => ({
   data: { data: [0, 0, 13, 0, 0], tokenTypes: ["property"], tokenModifiers: [] },
 }));
 
+const { settles } = vi.hoisted(() => ({ settles: [] as Array<() => void> }));
+
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return { ...actual, isTauri: () => true, commands: { ...actual.commands, lspSemanticTokens } };
 });
 
+vi.mock("../availability", async (orig) => {
+  const actual = await orig<typeof import("../availability")>();
+  return {
+    ...actual,
+    onServerSettled: (fn: () => void) => {
+      settles.push(fn);
+      return () => {
+        const i = settles.indexOf(fn);
+        if (i >= 0) settles.splice(i, 1);
+      };
+    },
+  };
+});
+
 const { semanticExtension } = await import("./index");
 const { lspDoc } = await import("../lsp");
+const { IpcError } = await import("@/platform/ipc");
 
 const views: EditorView[] = [];
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
   vi.clearAllMocks();
+  settles.length = 0;
   vi.useRealTimers();
 });
 
@@ -47,6 +65,13 @@ async function editor(extensions: Extension[]) {
 }
 
 describe("semantic decorations vs the syntax highlighter", () => {
+  it("skips semantic highlighting for documents above the backend's code insight limit", async () => {
+    vi.useFakeTimers();
+    const view = await editor([semanticExtension({ large: true })]);
+    expect(lspSemanticTokens).not.toHaveBeenCalled();
+    expect(view.contentDOM.querySelector(".cm-sem-property")).toBeNull();
+  });
+
   it("keeps semantic roles inside supplemental backend syntax marks", async () => {
     vi.useFakeTimers();
     const view = await editor([syntaxHighlightField, syntaxHighlighting(openideaHighlightStyle), semanticExtension()]);
@@ -73,5 +98,24 @@ describe("semantic decorations vs the syntax highlighter", () => {
       expect(lspSemanticTokens).toHaveBeenCalled();
       view.destroy();
     }
+  });
+});
+
+describe("semantic tokens after a slow server load", () => {
+  it("asks again when the server settles after a long busy spell", async () => {
+    vi.useFakeTimers();
+    // The request sent while csharp-ls was loading times out; a protocol error, not `unavailable`.
+    lspSemanticTokens.mockRejectedValueOnce(
+      new IpcError({ kind: "protocol", message: "csharp-ls: textDocument/semanticTokens/full timed out" }),
+    );
+    const view = await editor([semanticExtension()]);
+    expect(lspSemanticTokens).toHaveBeenCalledTimes(1);
+    expect(view.contentDOM.querySelector(".cm-sem-property")).toBeNull();
+    // csharp-ls sends no `workspace/semanticTokens/refresh` when the load ends;
+    // the editor learns of it through the server's long busy spell settling.
+    for (const settle of settles) settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lspSemanticTokens).toHaveBeenCalledTimes(2);
+    expect(view.contentDOM.querySelector(".cm-sem-property")).not.toBeNull();
   });
 });

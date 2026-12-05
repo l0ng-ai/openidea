@@ -9,6 +9,7 @@ import { previewExtensions } from "@/editor/core/cm/preview";
 import { attachDocument } from "@/editor/core/model/attachment";
 import { DocumentManager, useDocMeta } from "@/editor/core/model/document";
 import { EditorSlot, type SlotHost } from "@/editor/core/model/slot";
+import { useBookmarks } from "../bookmarks/store";
 
 let manager: DocumentManager;
 let backend: ReturnType<typeof createMemoryBackend>;
@@ -28,6 +29,7 @@ beforeEach(() => {
   manager.start();
   _provideDocumentAttacher((path, options) => attachDocument(manager, path, options));
   _provideCodePreview((path, editable) => previewExtensions(path, undefined, undefined, editable));
+  useBookmarks.setState({ items: [] });
 });
 afterEach(() => {
   cleanup();
@@ -40,6 +42,7 @@ afterEach(() => {
   _provideDocumentAttacher(null);
   _provideCodePreview(null);
   useDocMeta.setState({}, true);
+  useBookmarks.setState({ items: [] });
 });
 
 async function preview(container: HTMLElement): Promise<EditorView> {
@@ -88,6 +91,18 @@ describe("CodePreview", () => {
     expect(container.querySelector(".cm-content")?.textContent).toContain("val order = 1");
     expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
     expect(container.querySelector(".cm-openidea-searchResult")?.textContent).toBe("order");
+  });
+
+  it("shows bookmark markers in the gutter when requested", async () => {
+    useBookmarks.setState({
+      items: [{ path, line: 1, text: "val order = 1", created: 1, list: "default" }],
+    });
+    const { container } = render(<CodePreview path={path} line={1} highlights={[]} showBookmarkGutter />);
+    await preview(container);
+    expect(container.querySelector(".cm-openidea-bookmarkMarker")).toHaveAttribute(
+      "aria-label",
+      "Bookmark: val order = 1",
+    );
   });
 
   it("nests matches inside syntax token spans, as find matches in an editor tab", async () => {

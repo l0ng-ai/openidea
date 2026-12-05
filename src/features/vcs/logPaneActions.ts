@@ -3,9 +3,9 @@
  * linear-branch actions and the changed-files pane (toolbar and context menu).
  */
 import { create } from "zustand";
+import { gateByVcsKind } from "./vcsKind";
 import type { Branch, Commit } from "@/bindings";
-import { executeAction, registerActions } from "@/platform/actions";
-import { relativePath } from "@/platform/project";
+import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import {
   deleteBranches,
@@ -18,9 +18,12 @@ import {
 import { isFavoriteBranch } from "./branches";
 import {
   applySelectedChanges,
+  canCreatePatchFromLogChanges,
+  canOpenRepositoryVersion,
   changesArg,
   compareChangesWithLocal,
   getFromRevision,
+  historyFileChanges,
   openChangeSource,
   revertSelectedChanges,
   showChangesDiff,
@@ -29,8 +32,10 @@ import {
 } from "./logChanges";
 import { logOptions } from "./logOptions";
 import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
-import { commitKey, commitRepo } from "./multiRoot";
+import { commitKey } from "./multiRoot";
 import { dropSelectedChanges, extractSelectedChanges } from "./rebase";
+import { copyLogChangesAsPatch, showCreatePatchForLogChanges } from "./patches";
+import { openRevisionFile } from "./revisionInput";
 import { currentRepoRoot, focusRepo } from "./store";
 import { showCompareBranches, type BranchComparisonTarget, type BranchComparisonData } from "./CompareBranches";
 import { showCompareRevisions } from "./operations";
@@ -63,15 +68,7 @@ function showFocusedHistoryDiff() {
     return;
   }
 
-  const root = commitRepo(commit) ?? currentRepoRoot();
-  const targetPath = root ? relativePath(root, tab.target) : tab.target;
-  const historyPath = "historyPath" in commit && typeof commit.historyPath === "string" ? commit.historyPath : null;
-  const relevant = changes.all.filter(
-    (change) =>
-      change.path === targetPath ||
-      change.oldPath === targetPath ||
-      (historyPath !== null && (change.path === historyPath || change.oldPath === historyPath)),
-  );
+  const relevant = historyFileChanges(commit, tab.target, changes.all);
   if (relevant.length) void showChangesDiff(relevant, false, relevant);
 }
 
@@ -110,7 +107,12 @@ export function canUpdateBranch(t: BranchTarget | null): boolean {
 }
 
 export function registerLogPaneActions(): () => void {
-  return registerActions([
+  return registerActions(gateByVcsKind(logPaneActions()));
+}
+
+/** The Log pane's actions; what only Git has is gated by `gateByVcsKind`. */
+function logPaneActions(): Action[] {
+  return [
     {
       id: "vcs.log.highlightNotCherryPicked",
       title: "Not Cherry-Picked Commits",
@@ -283,6 +285,45 @@ export function registerLogPaneActions(): () => void {
       },
     },
     {
+      id: "vcs.log.changes.openRepositoryVersion",
+      title: "Open Repository Version",
+      description: "Open the selected files as they exist after the change",
+      category: "Git Log",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canOpenRepositoryVersion(changesArg(arg)),
+      run: ({ arg }) => {
+        for (const change of changesArg(arg)) {
+          if (!change.after || change.link === "dir") continue;
+          const repo = change.repo ?? currentRepoRoot();
+          if (repo) openRevisionFile(repo, change.after, change.path);
+        }
+      },
+    },
+    {
+      id: "vcs.log.changes.createPatch",
+      title: "Create Patch…",
+      category: "Git Log",
+      icon: "patch",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canCreatePatchFromLogChanges(changesArg(arg)),
+      run: ({ arg }) => showCreatePatchForLogChanges(changesArg(arg), useLogChanges.getState().commits),
+    },
+    {
+      id: "vcs.log.changes.copyPatch",
+      title: "Copy as Patch to Clipboard",
+      category: "Git Log",
+      icon: "copy",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canCreatePatchFromLogChanges(changesArg(arg)),
+      run: ({ arg }) => copyLogChangesAsPatch(changesArg(arg)),
+    },
+    {
       id: "vcs.log.changes.getFromRevision",
       title: "Get from Revision",
       category: "Git Log",
@@ -350,5 +391,5 @@ export function registerLogPaneActions(): () => void {
       toggled: () => logOptions().diffPreview,
       run: () => updateLogOptions({ diffPreview: !logOptions().diffPreview }),
     },
-  ]);
+  ];
 }

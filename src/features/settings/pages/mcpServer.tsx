@@ -1,4 +1,5 @@
 /** Built-in MCP server status and client configurations. */
+import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { commands, call, isTauri, onIdeEvent, type McpServerStatus } from "@/platform/ipc";
 import { backgroundProjectState, unloadBackgroundProject, useBackgroundProjects } from "@/platform/mcpBackground";
@@ -179,8 +180,9 @@ function BackgroundFolders() {
   const off = useBackgroundOff();
   return (
     <Row label="Folders" stacked disabled={off} hint="Served without a window.">
-      <div inert={off} className={off ? styles.off : undefined}>
+      <div inert={off} className={clsx(styles.folders, off && styles.off)}>
         <GlobListEditor
+          fullWidth
           value={paths}
           onChange={setPaths}
           placeholder="/path/to/project"
@@ -283,11 +285,12 @@ const BACKGROUND_MODE_LABELS: Record<(typeof MCP_BACKGROUND_MODES)[number], stri
 };
 const BACKGROUND_MODES = MCP_BACKGROUND_MODES.map((value) => ({ value, label: BACKGROUND_MODE_LABELS[value] }));
 
+/** Settings › Agents › MCP › IDE Server: rendered by the Agents feature, indexed for search by the registry. */
 export const MCP_SERVER_PAGE: PageSpec = {
-  id: "agents.mcpServer",
-  title: "IDE MCP Server",
-  group: "Agents",
-  order: 470,
+  id: "agents.mcp.server",
+  title: "IDE Server",
+  order: 2,
+  alignFields: true,
   keywords: [
     "mcp",
     "model context protocol",

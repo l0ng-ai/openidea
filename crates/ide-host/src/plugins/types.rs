@@ -97,9 +97,13 @@ pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub description: String,
+    #[serde(default)]
+    pub description_locales: BTreeMap<String, String>,
     pub authors: Vec<String>,
     pub homepage: Option<String>,
     pub change_notes: Option<String>,
+    #[serde(default)]
+    pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
     /// The Java agent this plugin declares, and whether it is still approved.
     pub java_agent: Option<PluginJavaAgent>,
@@ -207,9 +211,13 @@ pub struct CatalogPlugin {
     pub name: String,
     pub version: String,
     pub description: String,
+    #[serde(default)]
+    pub description_locales: BTreeMap<String, String>,
     pub authors: Vec<String>,
     pub homepage: Option<String>,
     pub change_notes: Option<String>,
+    #[serde(default)]
+    pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
     /// Package directory; install with `install_from_dir(path)`.
     pub path: ide_core::IpcPath,
@@ -269,8 +277,18 @@ pub enum PluginEvent {
     /// Complete replacement of one plugin's console highlight rules (empty: none).
     #[serde(rename_all = "camelCase")]
     ConsoleRulesChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleRule> },
-    /// Open a file in the invoking window.
-    EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range> },
+    /// Open or focus the IDE's native database Query Console in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseConsole { plugin_id: String, source_id: String, sql: Option<String>, schema: Option<String> },
+    /// Open the IDE's native table data grid in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
+    /// Complete replacement of one plugin's clickable console link rules (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ConsoleLinksChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleLinkRule> },
+    /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
+    #[serde(rename_all = "camelCase")]
+    EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
@@ -376,6 +394,10 @@ pub enum PluginEvent {
     /// Bring the tool window of the plugin's view `view` to the front.
     #[serde(rename_all = "camelCase")]
     RevealView { plugin_id: String, view: String },
+    /// Open Settings at the plugin's own page: its settings node (`page` none), the declared
+    /// sub-page `page`, or (`permissions`) Settings › Plugins with its permissions in view.
+    #[serde(rename_all = "camelCase")]
+    OpenSettings { plugin_id: String, page: Option<String>, permissions: bool },
     /// A command needs the window's Commit view: answer with
     /// `plugin_answer_commit(request_id, …)`. Closed like a prompt (`PromptClosed`).
     #[serde(rename_all = "camelCase")]
@@ -450,11 +472,19 @@ pub struct PluginEditor {
     pub path: String,
     pub language: String,
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen (0-based, inclusive); absent from older clients.
+    #[serde(default)]
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 impl PluginEditor {
     pub fn context(self) -> ide_plugin::EditorContext {
-        ide_plugin::EditorContext { path: self.path.into(), language: self.language, selections: self.selections }
+        ide_plugin::EditorContext {
+            path: self.path.into(),
+            language: self.language,
+            selections: self.selections,
+            visible_lines: self.visible_lines,
+        }
     }
 }
 
@@ -574,4 +604,11 @@ pub enum WindowRequest {
         env: BTreeMap<String, String>,
         cwd: ide_core::IpcPath,
     },
+    /// Stop an active run/debug session belonging to this plugin (API 1.21).
+    StopRun { id: String },
+    /// Create or update a saved run configuration for one of this plugin's own types (API 1.21).
+    UpsertRunConfiguration { draft: ide_plugin::RunConfigDraft },
+    /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenEditConfigurations { config_id: Option<String> },
 }

@@ -8,7 +8,14 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 }));
 
 import { useProject } from "@/platform/project";
-import { djangoTemplateBanner, isDjangoContent, noteDjangoContent, useDjangoContent } from "./djangoTemplates";
+import type { EditorDocContext } from "@/editor/api";
+import {
+  djangoContentWatcher,
+  djangoTemplateBanner,
+  isDjangoContent,
+  noteDjangoContent,
+  useDjangoContent,
+} from "./djangoTemplates";
 
 afterEach(() => {
   useDjangoContent.setState({ detected: {} });
@@ -43,6 +50,24 @@ describe("Django template detection", () => {
     });
     expect(banner()).toBeNull();
     noteDjangoContent("/p/other.html", "<p>plain</p>");
+    expect(useDjangoContent.getState().detected).toEqual({ [path]: true });
+  });
+});
+
+describe("djangoContentWatcher", () => {
+  const path = "/p/templates/a.html";
+  const watch = (patch: Partial<EditorDocContext>) => {
+    noteDjangoContent(path, "{% load static %}");
+    return djangoContentWatcher({ path, language: "html", ...patch } as EditorDocContext);
+  };
+
+  it("drops the banner when the file stops being HTML", () => {
+    expect(watch({ language: "jinja-html" })).toEqual([]);
+    expect(useDjangoContent.getState().detected).toEqual({});
+  });
+
+  it("leaves it for a virtual document of the same path", () => {
+    expect(watch({ virtual: true })).toEqual([]);
     expect(useDjangoContent.getState().detected).toEqual({ [path]: true });
   });
 });

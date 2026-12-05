@@ -89,6 +89,7 @@ const model: BuildModel = {
         dependencies: [],
         profiles: [],
         javaVersion: null,
+        sourceEncoding: null,
         command: "mvn",
         options: [],
         env: {},
@@ -322,6 +323,38 @@ it("attaches a module directory without a build file outside the project, after 
   expect(attached).toHaveBeenCalledWith("/code/B");
   expect(mocks.set).not.toHaveBeenCalled();
   expect(mocks.link).not.toHaveBeenCalled();
+});
+
+it("keeps Import Module from Existing Sources in a window with attached projects and attaches the directory", async () => {
+  const attached = vi.fn();
+  const off = registerAction({ id: "project.attachFolder", title: "Attach", run: ({ arg }) => attached(arg) });
+  act(() =>
+    useProject.setState({
+      project: { root: "/p", workspace: { version: 1, name: "p", projects: ["/p", "/code/web"] } } as ProjectInfo,
+    }),
+  );
+  setContext("workspaceOpen", true);
+  try {
+    expect(isActionEnabled(allActions().find((a) => a.id === "maven.importExternal")!)).toBe(true);
+    mocks.open.mockResolvedValue("/code/admin");
+    await act(async () => {
+      await executeAction("maven.importExternal");
+    });
+    expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "/p" }));
+    expect(attached).toHaveBeenCalledWith("/code/admin");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.set).not.toHaveBeenCalled();
+    expect(mocks.link).not.toHaveBeenCalled();
+
+    attached.mockClear();
+    mocks.open.mockResolvedValue("/code/web/src");
+    await act(async () => {
+      await executeAction("maven.importExternal");
+    });
+    expect(attached).not.toHaveBeenCalled();
+  } finally {
+    off();
+  }
 });
 
 it("doesn't offer to attach a folder where another root can't be attached (a remote window)", async () => {
@@ -680,4 +713,48 @@ it("stops suggesting a project the user unlinked", async () => {
   });
   expect(suggestsLoadingPom("a/pom.xml", useBuild.getState().settings.skippedPoms)).toBe(false);
   expect(suggestsLoadingPom("other/pom.xml", useBuild.getState().settings.skippedPoms)).toBe(true);
+});
+
+const unsynced = (root: BuildModel): BuildModel => ({
+  maven: root.maven && { ...root.maven, syncedAt: null },
+  gradle: (root.gradle ?? []).map((g) => ({ ...g, syncedAt: null })),
+});
+
+it("offers builds found only in subfolders instead of syncing them on open", async () => {
+  const nested = unsynced({ maven: model.maven, gradle: [gradleBuild("samples/kotlin")] });
+  mocks.sync.mockResolvedValue(nested);
+  act(() => useBuild.setState({ root: "/nested", model: nested }));
+  expect(mocks.sync).not.toHaveBeenCalled();
+  const offers = mocks.notify.mock.calls.map(([n]) => n as { title: string; body: string; actions: { run(): void }[] });
+  expect(offers.map((n) => [n.title, n.body])).toEqual([
+    ["Maven build scripts found", "a/pom.xml"],
+    ["Gradle build scripts found", "samples/kotlin"],
+  ]);
+  offers[0]!.actions[0]!.run();
+  await vi.waitFor(() =>
+    expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, [], null, expect.anything()),
+  );
+});
+
+it("syncs builds at the project root and builds the user linked without asking", async () => {
+  const root = unsynced({
+    maven: { ...model.maven!, projects: [{ ...model.maven!.projects[0]!, pom: "pom.xml", dir: "" }] },
+    gradle: [gradleBuild(""), gradleBuild("tools")],
+  });
+  act(() =>
+    useProject.setState({
+      project: { root: "/p" } as ProjectInfo,
+      settings: { languages: { java: { gradle: { linkedProjects: ["", "tools"] } } } },
+    }),
+  );
+  mocks.sync.mockResolvedValue(root);
+  act(() => useBuild.setState({ root: "/rooted", model: root }));
+  await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(3));
+  expect(mocks.sync.mock.calls.map((c) => [c[0], c[4]])).toEqual([
+    ["maven", null],
+    ["gradle", ""],
+    ["gradle", "tools"],
+  ]);
+  expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/found$/) }));
+  act(() => useProject.setState({ settings: null }));
 });

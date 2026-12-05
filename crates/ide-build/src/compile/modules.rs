@@ -72,15 +72,19 @@ fn affected_projects(reactor: &[&maven::MavenProject], changed: &HashSet<String>
 /// `-pl` entries of the affected modules, relative to the reactor root the step
 /// runs in, sorted so the command line does not depend on the model's project
 /// order (Maven reorders the selection into its own reactor order anyway).
-fn selection(reactor: &[&maven::MavenProject], top_dir: &str, affected: &HashSet<String>) -> String {
+fn selection(
+    root: &Path,
+    top: &maven::MavenProject,
+    reactor: &[&maven::MavenProject],
+    affected: &HashSet<String>,
+) -> String {
     let mut entries: Vec<String> = reactor
         .iter()
         .filter(|p| affected.contains(&p.dir))
-        .map(|p| {
-            Path::new(&p.dir).strip_prefix(top_dir).unwrap_or(Path::new(&p.dir)).to_string_lossy().replace('\\', "/")
-        })
+        .filter_map(|p| maven::module_selector(root, top, p))
         .collect();
     entries.sort();
+    entries.dedup();
     entries.join(",")
 }
 
@@ -130,8 +134,12 @@ pub(super) fn narrowed_maven_steps(
         if affected.len() >= reactor.len() || affected.contains(&top.dir) {
             steps.push(step(top, &[]));
         } else {
-            let pl = selection(&reactor, &top.dir, &affected);
-            steps.push(step(top, &["-pl".into(), pl, "-am".into()]));
+            let pl = selection(root, top, &reactor, &affected);
+            if pl.is_empty() {
+                steps.push(step(top, &[]));
+            } else {
+                steps.push(step(top, &["-pl".into(), pl, "-am".into()]));
+            }
         }
     }
     Ok(Some(steps))
@@ -404,5 +412,37 @@ mod tests {
         let steps = steps(&cache, root, &model).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].cwd, subdir(root, "solo"));
+    }
+
+    #[test]
+    fn sibling_reactor_narrows_with_relative_module_selectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "parent/pom.xml",
+            r#"<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../common</module><module>../app</module></modules></project>"#,
+        );
+        write(
+            root,
+            "common/pom.xml",
+            r#"<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>"#,
+        );
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>app</artifactId><dependencies><dependency><groupId>t</groupId><artifactId>common</artifactId><version>1</version></dependency></dependencies></project>"#,
+        );
+        write(root, "common/src/main/java/t/C.java", "package t; public class C {}");
+        write(root, "app/src/main/java/t/A.java", "package t; public class A {}");
+        let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let cache = root.join("cache");
+        record_module_build(&cache, root, &model, &CancellationToken::new());
+        write(root, "common/src/main/java/t/C.java", "package t; public class C { int x; }");
+        let steps = steps(&cache, root, &model).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].cwd, subdir(root, "parent"));
+        assert_eq!(pl_arg(&steps[0]), "../app,../common");
+        assert!(steps[0].args.contains(&"-am".into()));
     }
 }

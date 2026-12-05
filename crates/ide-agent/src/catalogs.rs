@@ -254,7 +254,14 @@ impl AgentCatalogs {
         }
         let unavailable = || "The agent did not report settings for the selected model".to_owned();
         let spec = shared.spec(provider).ok_or_else(unavailable)?;
-        let (_, flight) = self.request(shared, spec, false, Some(model));
+        let flight = {
+            let catalogs = self.clone();
+            let shared = shared.clone();
+            let model = model.to_owned();
+            tokio::task::spawn_blocking(move || catalogs.request(&shared, spec, false, Some(&model)).1)
+                .await
+                .map_err(|e| e.to_string())?
+        };
         if let Some(mut ready) = flight {
             while !*ready.borrow_and_update() {
                 if ready.changed().await.is_err() {
@@ -444,7 +451,22 @@ impl AgentCatalogs {
             let flight_key = key.clone();
             let task = shared.runtime.clone().spawn(async move {
                 let result = discover(&shared, spec, model.as_deref()).await;
-                coordinator.complete(&shared, flight_key, generation, model, result);
+                let current = {
+                    let shared = shared.clone();
+                    let provider_id = flight_key.2.clone();
+                    tokio::task::spawn_blocking(move || {
+                        shared
+                            .paths
+                            .provider_specs()
+                            .into_iter()
+                            .find(|spec| spec.id == provider_id)
+                            .map(|spec| LaunchContext::new(spec, &shared.paths.project_root))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                };
+                coordinator.complete(&shared, flight_key, generation, model, current, result);
                 let _ = done.send(true);
             });
             // A subscriber can re-enter and change configuration during the start event.
@@ -466,12 +488,9 @@ impl AgentCatalogs {
         key: Key,
         generation: u64,
         model: Option<String>,
+        current: Option<LaunchContext>,
         result: Result<Discovered, String>,
     ) {
-        let current = provider::load(shared.paths.custom_agents_dir.as_deref(), shared.env_secrets())
-            .into_iter()
-            .find(|spec| spec.id == key.2)
-            .map(|spec| LaunchContext::new(spec, &shared.paths.project_root));
         let mut state = self.state.lock();
         let Some(entry) = state.entries.get_mut(&key).filter(|e| e.generation == generation) else { return };
         // Configuration may have changed without another refresh request arriving.
@@ -622,8 +641,7 @@ impl crate::AgentManager {
     /// Return cached choices immediately and schedule discovery when eligible.
     pub fn refresh_models(&self, provider: &str, force: bool, model: Option<&str>) -> IdeResult<AgentModelCatalog> {
         // Settings and environment secrets can change while this window is open.
-        *self.shared.providers.write() =
-            provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets());
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
         Ok(self.shared.paths.catalogs.request(&self.shared, spec, force, model).0)
     }
@@ -631,7 +649,10 @@ impl crate::AgentManager {
     /// Probes Copilot's model catalog for a staged `account` selection (`""` = Copilot CLI
     /// default) without mutating `models.json` or broadcasting to active sessions before Apply.
     pub async fn preview_copilot_models(&self, account: &str, model: Option<&str>) -> IdeResult<AgentModelCatalog> {
-        let mut spec = provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets())
+        let mut spec = self
+            .shared
+            .paths
+            .provider_specs()
             .into_iter()
             .find(|p| p.id == "copilot")
             .ok_or_else(|| IdeError::not_found("unknown agent 'copilot'"))?;
@@ -676,7 +697,7 @@ async fn discover(
             Ok(Discovered {
                 commands: Some(config::commands_of(
                     &serde_json::json!({ "availableCommands": found.commands }),
-                    &spec.id,
+                    spec.base_id(),
                 )),
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
@@ -700,7 +721,7 @@ async fn discover(
                 Ok(found) => Ok(Discovered {
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
-                        &spec.id,
+                        spec.base_id(),
                     )),
                     config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                     levels: found

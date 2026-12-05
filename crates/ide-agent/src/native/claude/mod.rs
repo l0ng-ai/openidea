@@ -58,7 +58,7 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     let config = Config {
-        program: super::newest_install(&spec.command),
+        program: super::newest_install(spec.executable()),
         args: spec.args.clone(),
         env: spec.env.clone(),
         config_dir: cli::config_dir(&spec.env),
@@ -174,10 +174,14 @@ struct Session {
     mcp_off: Vec<String>,
     /// The staged skills folder passed as `--add-dir` (its `.claude/skills` holds the copies).
     skills_add_dir: Option<PathBuf>,
+    /// The staged memory rules folder passed as `--add-dir` (its `.claude/rules` holds shared rules).
+    memory_add_dir: Option<PathBuf>,
+    /// Load `.claude/rules` from `--add-dir` folders (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`).
+    additional_dirs_claude_md: bool,
     /// The workspace's other roots, each passed as `--add-dir`.
     additional_dirs: Vec<String>,
-    /// The staged skills' `--settings` JSON (`skillOverrides` for the native ones too).
-    skills_settings: Option<String>,
+    /// Combined `--settings` JSON (`skillOverrides`, `autoMemoryEnabled`, `claudeMdExcludes`, `instructionFiles`).
+    cli_settings: Option<String>,
     /// `_meta.openidea.ephemeral`: `--no-session-persistence`, nothing saved under `~/.claude`.
     ephemeral: bool,
     shim: Weak<Shim>,
@@ -343,6 +347,24 @@ impl Shim {
     }
 
     /// The conversation a session started with `start` begins with.
+    /// `start` (a fork's) cut after the source's first `turns` turns; `None` when the
+    /// transcript can't be read or has fewer turns.
+    fn pin_fork(&self, cwd: &Path, start: &Start, id: &str, turns: usize) -> Option<Start> {
+        let chain = match self.base_chain(cwd, start) {
+            Ok(chain) => chain,
+            Err(e) => {
+                tracing::debug!("Claude Code fork {id}: can't read the source transcript: {e}");
+                return None;
+            }
+        };
+        let refs: Vec<&Value> = chain.iter().collect();
+        Some(match (start, history::keep(&refs, turns)?) {
+            (_, None) => Start::New { id: id.to_owned() },
+            (Start::Fork { from, .. }, Some(at)) => Start::Fork { from: from.clone(), id: id.to_owned(), at: Some(at) },
+            _ => return None,
+        })
+    }
+
     fn base_chain(&self, cwd: &Path, start: &Start) -> Result<Vec<Value>, String> {
         let (id, at) = match start {
             Start::New { .. } => return Ok(Vec::new()),
@@ -371,13 +393,20 @@ impl Shim {
             }
         });
         let skills = params.pointer("/_meta/openidea/skills");
+        let memory = params.pointer("/_meta/openidea/memory");
+        let cli_settings = build_cli_settings(skills, memory);
         let session = Arc::new(Session {
             id: id.to_owned(),
             mcp_config,
             mcp_off,
             skills_add_dir: skills.and_then(|s| s.get("claudeAddDir")).and_then(Value::as_str).map(PathBuf::from),
+            memory_add_dir: memory.and_then(|m| m.get("claudeAddDir")).and_then(Value::as_str).map(PathBuf::from),
+            additional_dirs_claude_md: memory
+                .and_then(|m| m.get("claudeAdditionalDirsClaudeMd"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             additional_dirs: additional_dirs(params),
-            skills_settings: skills.and_then(|s| s.get("claudeSettings")).and_then(Value::as_str).map(str::to_owned),
+            cli_settings,
             ephemeral: params.pointer("/_meta/openidea/ephemeral").and_then(Value::as_bool).unwrap_or(false),
             shim: Arc::downgrade(self),
             st: Mutex::new(State {
@@ -498,11 +527,28 @@ impl Shim {
                     // from its transcript on disk when the task's first prompt starts it.
                     None => (Start::Fork { from: source_id.to_owned(), id: id.clone(), at: None }, Settings::default()),
                 };
+                // Pinned now: the source may go on (or be running a turn) before the fork starts.
+                let wanted = params.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64);
+                let mut kept = None;
+                let start = match wanted {
+                    Some(turns) => match self.pin_fork(&cwd, &start, &id, turns as usize) {
+                        Some(pinned) => {
+                            kept = Some(turns);
+                            pinned
+                        }
+                        None => start,
+                    },
+                    None => start,
+                };
                 self.save_pending(&id, Some(&start));
                 let session = self.add_session(&id, cwd, start, true, &params);
                 session.st.lock().settings = settings;
                 let options = session.st.lock().settings.options();
-                Ok(json!({ "sessionId": id, "configOptions": options }))
+                let mut reply = json!({ "sessionId": id, "configOptions": options });
+                if let Some(turns) = kept {
+                    reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+                }
+                Ok(reply)
             }
             "session/set_config_option" | "session/set_mode" => {
                 let session = self.session(&params)?;
@@ -728,18 +774,28 @@ impl Session {
         if let Some(dir) = &self.skills_add_dir {
             args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
         }
+        if let Some(dir) = &self.memory_add_dir
+            && self.skills_add_dir.as_ref() != Some(dir)
+        {
+            args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+        }
         for dir in &self.additional_dirs {
             args.extend(["--add-dir".to_owned(), dir.clone()]);
         }
-        if let Some(settings) = &self.skills_settings {
+        if let Some(settings) = &self.cli_settings {
             args.extend(["--settings".to_owned(), settings.clone()]);
         }
         if self.ephemeral {
             args.push("--no-session-persistence".to_owned());
         }
         args.extend(start.args());
-        let launch =
-            Launch { program: shim.config.program.clone(), args, cwd: self.cwd.clone(), env: shim.config.env.clone() };
+        let mut env = shim.config.env.clone();
+        if self.additional_dirs_claude_md
+            && !env.iter().any(|(k, _)| k == "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+        {
+            env.push(("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD".to_owned(), "1".to_owned()));
+        }
+        let launch = Launch { program: shim.config.program.clone(), args, cwd: self.cwd.clone(), env };
         let io = shim
             .cli
             .launch(&launch, shim.on_stderr.clone())
@@ -926,7 +982,7 @@ impl Session {
     fn steer(&self, prompt: Value) -> Result<(), String> {
         let uuid = new_uuid(true);
         let mut message = user_message(&prompt, &uuid, true);
-        message["priority"] = json!("now");
+        message["priority"] = json!("next");
         let mut st = self.st.lock();
         let proc = st.proc.clone().ok_or("Claude Code is not running")?;
         let turn = st.turn.as_mut().filter(|t| !t.cancelled).ok_or("no turn is running")?;
@@ -1601,6 +1657,41 @@ fn write_mcp_config(json: &str) -> std::io::Result<tempfile::TempPath> {
 /// The servers switched off for the session (`_meta.openidea.mcpServersOff`) as Claude Code
 /// permission rules that deny all of a server's tools (`mcp__<server>`), so a server of
 /// Claude Code's own configuration stays off too.
+/// Combines `skillOverrides` from `_meta.openidea.skills.claudeSettings` with memory
+/// settings (`autoMemoryEnabled`, `claudeMdExcludes`, `instructionFiles`) into one `--settings` JSON.
+fn build_cli_settings(skills: Option<&Value>, memory: Option<&Value>) -> Option<String> {
+    let mut root = skills
+        .and_then(|s| s.get("claudeSettings"))
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(raw).ok())
+        .unwrap_or_default();
+
+    if let Some(mem) = memory {
+        if let Some(auto) = mem.get("claudeAutoMemory").and_then(Value::as_bool) {
+            root.insert("autoMemoryEnabled".into(), json!(auto));
+        }
+        if let Some(excludes) = mem.get("claudeMdExcludes").and_then(Value::as_array) {
+            let clean: Vec<Value> =
+                excludes.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(|s| json!(s)).collect();
+            if !clean.is_empty() {
+                root.insert("claudeMdExcludes".into(), Value::Array(clean));
+            }
+        }
+        if let Some(inst) = mem.get("claudeInstructionFiles").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            root.insert(
+                "pluginConfigs".into(),
+                json!({
+                    "cc-plugin-agents-md@builtin": {
+                        "options": { "instructionFiles": inst }
+                    }
+                }),
+            );
+        }
+    }
+
+    (!root.is_empty()).then(|| serde_json::to_string(&Value::Object(root)).expect("settings serialize"))
+}
+
 /// The session's `additionalDirectories`: the workspace's other roots.
 fn additional_dirs(params: &Value) -> Vec<String> {
     let dirs = params.get("additionalDirectories").and_then(Value::as_array);

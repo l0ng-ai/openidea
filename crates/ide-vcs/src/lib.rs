@@ -52,7 +52,17 @@ pub struct StagingPatchEntry {
     pub side: StagingPatchSide,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The version control system holding a root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum VcsKind {
+    #[default]
+    Git,
+    Perforce,
+    Subversion,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
     /// `None` when HEAD is detached.
@@ -131,6 +141,10 @@ pub struct BlameLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub origin_path: Option<ide_core::IpcPath>,
+    /// The line's 0-based number in the attributed commit's version of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub origin_line: Option<u32>,
 }
 
 /// History for Selection: the commits that changed a block of lines, newest first.
@@ -143,6 +157,64 @@ pub struct BlockHistory {
     #[serde(default)]
     pub head: Option<String>,
     pub revisions: Vec<BlockRevision>,
+}
+
+/// The commit and line range used by every query in one selection history tab.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockHistoryAnchor {
+    pub commit: String,
+    pub lines: (u32, u32),
+}
+
+/// The revision list and its eagerly loaded diffs. `diffs` holds the first revisions
+/// (all of them for small selections or short histories); `rest` holds the headers of
+/// any remaining revisions, whose diffs load on navigation.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockHistorySummary {
+    pub anchor: Option<BlockHistoryAnchor>,
+    /// The selected lines as HEAD has them, each ending with `\n`.
+    #[serde(default)]
+    pub head: Option<String>,
+    pub diffs: Vec<BlockRevision>,
+    pub rest: Vec<BlockRevisionSummary>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockRevisionSummary {
+    pub id: String,
+    pub short_id: String,
+    pub author: String,
+    pub email: String,
+    pub time_ms: f64,
+    pub summary: String,
+    /// Line ranges `git log -L` followed in this commit, so its diff can be read starting
+    /// here instead of re-walking from the anchor; empty for diff-less commits (merges),
+    /// None when the path cannot be passed back to Git (not UTF-8).
+    pub ranges: Option<Vec<BlockSpotRange>>,
+}
+
+/// Where a selection history row's diff comes from: the line ranges `git log -L` followed
+/// in that commit, so its diff can be read starting there instead of walking down from the
+/// anchor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockRevisionSpot {
+    pub id: String,
+    /// The ranges in this commit; empty when Git shows the commit without a diff (a merge).
+    /// None when they cannot be passed back to Git (a path that is not UTF-8).
+    pub ranges: Option<Vec<BlockSpotRange>>,
+}
+
+/// Lines `start..=end` (1-based) of `path` (repository-relative) in a commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockSpotRange {
+    pub path: String,
+    pub start: u32,
+    pub end: u32,
 }
 
 /// A commit that changed the block, with the block in its first parent and in it.
@@ -873,6 +945,38 @@ pub enum ConflictSide {
     Theirs,
 }
 
+/// What is in conflict at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictKind {
+    /// The file's content: the merge editor resolves it.
+    Text,
+    /// A versioned property (Subversion's `svn:ignore`…): pick a value.
+    Property,
+    /// The item itself: edited here and deleted there, added on both sides…
+    Tree,
+}
+
+/// One conflict at a path, for the conflicts dialog: what a backend knows beyond the
+/// three versions of [`MergeVersions`]. Git reports none (its conflicts are all text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictDetail {
+    pub kind: ConflictKind,
+    /// What happened, in the version control system's terms: `local file edit, incoming
+    /// file delete upon update`.
+    pub description: String,
+    /// The property in conflict, with its local and incoming values (`None`: not set there).
+    pub property: Option<String>,
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
+    /// A tree conflict whose incoming change deletes the item.
+    pub incoming_delete: bool,
+    /// The revisions holding the incoming change's two sides, for a diff of what came in.
+    pub left: Option<String>,
+    pub right: Option<String>,
+}
+
 /// The versions of a conflicted file as the merge editor shows them.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -902,6 +1006,18 @@ pub struct Changelist {
     pub applied_commit: Option<CommitApplySource>,
 }
 
+/// A changelist a version control system keeps itself (`svn changelist`, a Perforce
+/// pending change), with its files. Id [`changelists::DEFAULT_ID`] is the default list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendChangelist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub comment: String,
+    pub files: Vec<ide_core::IpcPath>,
+}
+
 /// User change lists of a project and which list each changed file belongs to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -918,6 +1034,7 @@ mod backend;
 mod bek;
 mod blame;
 mod block_history;
+mod case_rename;
 pub mod changelists;
 mod cherry_pick_plan;
 mod cli;
@@ -953,22 +1070,25 @@ mod remotes;
 mod repo;
 pub use repo::DiffEntry;
 mod roots;
+pub mod settings_repo;
 pub use compare::{CompareResult, CompareScope, RepositoryComparison, WorkingTreeChange};
+mod lfs;
 pub mod shelf;
 mod signing;
 mod staged_text;
 mod status;
 mod submodules;
 pub use index_writes::is_own_index_write;
+pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
 mod text_encoding;
 mod write;
 
-pub use backend::Backend;
+pub use backend::{Backend, BackendProvider};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
-    GitCommandObserver, detected_git_executable, filter_overrides_from, git_version, restrict, set_askpass_env,
-    set_default_git_executable, set_git_command_observer,
+    GitCommandObserver, askpass_env, detected_git_executable, filter_overrides_from, git_version, restrict,
+    set_askpass_env, set_default_git_executable, set_git_command_observer,
 };
 pub use diff::build_partial_patch;
 pub use external_diff::{ExternalDiffSide, launch_external_diff};
@@ -987,8 +1107,8 @@ pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };
 pub use remotes::{FetchReport, Remote};
-pub use roots::{ProjectUpdateTarget, Repos};
-pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey};
+pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
+pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
 fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: bool) -> IdeResult<Vec<String>> {
@@ -1082,6 +1202,8 @@ pub struct Repo {
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
+    stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,
     log_index: std::sync::Mutex<log_index::LogIndex>,
     ref_decorations: std::sync::Mutex<ref_decorations::RefDecorations>,
@@ -1113,6 +1235,10 @@ impl Repo {
     pub fn root(&self) -> &Path {
         let _scope = self.execution_scope();
         &self.root
+    }
+    /// Whether this repository's worktree or git directory has been detected as missing/invalid.
+    pub fn is_stale(&self) -> bool {
+        self.stale.load(std::sync::atomic::Ordering::Acquire)
     }
     /// git's own folders for this worktree: its git dir and the common one (they differ for a
     /// linked worktree, whose `.git` file points into the main repository).
@@ -1298,6 +1424,44 @@ impl Repo {
         let _scope = self.execution_scope();
         block_history::block_history(self, path, current_text, lines, encoding, cancel)
     }
+    /// History for Selection summary: streams `git log -L` once, returning the initial diff
+    /// batch (or all diffs while within the inline byte budget) plus headers and spots for
+    /// any remaining revisions.
+    pub fn block_history_summary(
+        &self,
+        path: &Path,
+        current_text: Option<&str>,
+        lines: (u32, u32),
+        encoding: impl Into<TextEncoding>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<BlockHistorySummary> {
+        let _scope = self.execution_scope();
+        block_history::summary(self, path, current_text, lines, encoding.into(), cancel)
+    }
+    /// Diffs for up to four revisions starting at `index` from `anchor`.
+    pub fn block_history_revisions(
+        &self,
+        path: &Path,
+        anchor: &BlockHistoryAnchor,
+        index: u32,
+        commits: &[String],
+        encoding: impl Into<TextEncoding>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<BlockRevision>> {
+        let _scope = self.execution_scope();
+        block_history::revisions(self, path, anchor, index, commits, encoding.into(), cancel)
+    }
+    /// Diffs for up to four revisions from their spots, each read starting at its own
+    /// commit: the same diffs as [`Self::block_history_revisions`] in constant time.
+    pub fn block_history_revisions_at(
+        &self,
+        spots: &[BlockRevisionSpot],
+        encoding: impl Into<TextEncoding>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<BlockRevision>> {
+        let _scope = self.execution_scope();
+        block_history::revisions_at(self, spots, encoding.into(), cancel)
+    }
     /// Commits newest-first in topological order (children before parents).
     ///
     /// `branch` is any revision; when absent, HEAD plus all local and remote branches are
@@ -1343,7 +1507,9 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        let out = cli::run(self.root(), &["log", "--all", "--format=%an <%ae>"], None)?;
+        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
+        // covers all name variants of the same person.
+        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()
@@ -1478,6 +1644,12 @@ impl Repo {
         let _scope = self.execution_scope();
         history::commit_files(self, commit)
     }
+    /// What `commit` did to the one file `path`, as `commit_files` lists it; `None` when it left
+    /// the file as it was. Does not read the commit's other changes.
+    pub fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        let _scope = self.execution_scope();
+        history::commit_file_change(self, commit, path)
+    }
     /// Combined changes of several commits (oldest first): per file, before the first commit
     /// that touched it ↔ after the last one (IDEA's multi-commit Git Log selection).
     pub fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {
@@ -1520,7 +1692,8 @@ impl Repo {
         let rel = path.map(|p| self.rel_path(p)).transpose()?;
         let overrides = cli::filter_overrides(self.root(), cancel)?;
         let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
-        args.extend(["--literal-pathspecs", "--no-pager", "diff", "--no-ext-diff", "--no-textconv"]);
+        args.extend(["--literal-pathspecs", "--no-pager", "diff"]);
+        args.extend(patch::DIFF_FORMAT);
         args.extend_from_slice(cli::submodule_guards());
         args.extend([rev, "--"]);
         if let Some(rel) = &rel {
@@ -2611,7 +2784,7 @@ impl Repo {
         let path = path.filter(|p| !p.as_os_str().is_empty()).map(std::sync::Arc::from);
         *self.git_executable.write().unwrap_or_else(|p| p.into_inner()) = path;
     }
-    fn execution_scope(&self) -> ExecutionScope {
+    pub(crate) fn execution_scope(&self) -> ExecutionScope {
         let git = self.git_executable.read().unwrap_or_else(|p| p.into_inner()).clone();
         ExecutionScope::enter_with(self.execution_allowed.load(std::sync::atomic::Ordering::Acquire), git)
     }

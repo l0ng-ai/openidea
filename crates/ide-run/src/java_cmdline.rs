@@ -206,6 +206,37 @@ pub fn shorten(
     Ok(Some(Shortened { args: out, file, how }))
 }
 
+/// Packs `class_paths` into a temporary manifest-only pathing jar when the resulting `java`
+/// command line would exceed the platform limit. Used by debug adapters that spawn `java`
+/// directly from a `classPaths` list (such as `java-analyzer dap`) without their own
+/// `shortenCommandLine` support: a pathing jar works on every JDK, including JDK 8.
+pub fn shorten_classpath_to_jar(
+    java: &Path,
+    class_paths: &[String],
+    module_paths: &[String],
+    extra_args_len: usize,
+    cwd: &Path,
+    windows: bool,
+    temp_dir: &Path,
+) -> std::io::Result<Option<PathBuf>> {
+    if class_paths.is_empty() {
+        return Ok(None);
+    }
+    let sep = if windows { ";" } else { ":" };
+    let (cp, mp) = (class_paths.join(sep), module_paths.join(sep));
+    let reserve = extra_args_len.max(OTHER_ARGS_RESERVE);
+    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + reserve;
+    let limit = command_line_limit(windows);
+    if !(len > limit || cp.len() > limit || mp.len() > limit) {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(temp_dir)?;
+    let file = temp_file(temp_dir, "jar");
+    let entries = classpath_entries(&cp, cwd, windows);
+    write_pathing_jar(&entries, &file)?;
+    Ok(Some(file))
+}
+
 /// Where launches put their pathing jars / argfiles.
 pub fn default_temp_dir() -> PathBuf {
     std::env::temp_dir().join("openidea-classpath")
@@ -556,5 +587,27 @@ mod tests {
             std::process::Command::new(bin("java")).arg("-cp").arg(&jar).args(["p.Main", "world"]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello world");
+    }
+
+    #[test]
+    fn shorten_classpath_to_jar_packs_long_windows_jdk8_classpath() {
+        let dir = tempfile::tempdir().unwrap();
+        let java = Path::new(r"E:\software\Java\jdk1.8.0_431\bin\java.exe");
+        let short = vec![r"C:\app\target\classes".to_owned()];
+        assert!(shorten_classpath_to_jar(java, &short, &[], 0, dir.path(), true, dir.path()).unwrap().is_none());
+
+        let many: Vec<String> = (0..500)
+            .map(|i| format!(r"C:\Users\dev\.m2\repository\org\springframework\boot\dep-{i:04}\dep-{i:04}.jar"))
+            .collect();
+        let jar = shorten_classpath_to_jar(java, &many, &[], 256, dir.path(), true, dir.path())
+            .unwrap()
+            .expect("long Windows JDK 8 classpath should produce a pathing jar");
+        assert!(jar.is_file());
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&jar).unwrap()).unwrap();
+        let mut mf = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("META-INF/MANIFEST.MF").unwrap(), &mut mf).unwrap();
+        let unfolded = mf.replace("\r\n ", "");
+        assert!(unfolded.contains("dep-0000.jar"));
+        assert!(unfolded.contains("dep-0499.jar"));
     }
 }

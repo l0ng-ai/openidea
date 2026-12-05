@@ -59,6 +59,8 @@ export interface DocEntry {
   file?: string;
   /** Declaration of the documented element (Edit Source), resolved on demand. */
   source?: () => Promise<Location | null>;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface DefinitionTarget {
@@ -73,6 +75,8 @@ export interface DefinitionTarget {
 export interface ReformatOptions {
   selectionOnly: boolean;
   optimizeImports: boolean;
+  /** Rearrange entries: class members in arrangement order (whole file only). */
+  rearrange: boolean;
 }
 
 export type LspPopup =
@@ -89,6 +93,12 @@ export type LspPopup =
       entries: DocEntry[];
       index: number;
       themeClasses: string;
+    }
+  | {
+      /** Read-only file contents shown without creating an editor tab (Project Quick Preview). */
+      kind: "filePreview";
+      path: string;
+      anchor: PopupPoint;
     }
   | {
       kind: "definition";
@@ -126,6 +136,8 @@ export type LspPopup =
       hasSelection: boolean;
       /** Whether the server offers Optimize Imports for the file. */
       canOptimizeImports: boolean;
+      /** Whether Rearrange Code supports the file's language. */
+      canRearrange: boolean;
       initial: ReformatOptions;
       onRun: (options: ReformatOptions) => void;
     }
@@ -147,6 +159,8 @@ export type LspPopup =
       title: string;
       initial: string;
       note?: string;
+      /** Offers "Search in comments and strings" (Python). */
+      commentsOption?: boolean;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }
@@ -155,7 +169,10 @@ export type LspPopup =
       title: string;
       summary: WorkspaceEditSummary;
       confirmLabel: string;
-      onConfirm: () => void;
+      /** `excluded`: indexes into `textMatches` the user unchecked. */
+      onConfirm: (excluded?: ReadonlySet<number>) => void;
+      /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
+      textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */
       warnings?: string[];
       /** Individual occurrences with line previews (single-file syntax-based renames). */
@@ -200,6 +217,11 @@ export function closePopup() {
   const previous = useLspPopup.getState().popup;
   useLspPopup.setState({ popup: null });
   disposed(previous);
+}
+
+/** Dismiss Project Quick Preview without closing an unrelated editor popup. */
+export function closeFilePreview() {
+  if (useLspPopup.getState().popup?.kind === "filePreview") closePopup();
 }
 
 /** Replaces the open popup's state without remounting it (doc history, definition switching). */

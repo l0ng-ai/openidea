@@ -769,6 +769,52 @@ fn commit_files_kinds() {
     assert!(repo.commit_files("HEAD").unwrap().len() == 4);
 }
 
+/// Show Diff in the annotate gutter reads one file's change (#7169); it agrees with the commit's full list.
+#[test]
+fn commit_file_change_agrees_with_commit_files() {
+    let fx = Fixture::new();
+    let long = "a fairly long line of content\nanother line\nand a third\nand a fourth one\n";
+    fx.write("keep.txt", "k\n");
+    fx.write("mod.txt", "m\n");
+    fx.write("del.txt", "d\n");
+    fx.write("old_name.txt", long);
+    fx.write("same.txt", "s\n");
+    let root = fx.commit_all("root");
+    fx.write("mod.txt", "m2\n");
+    std::fs::remove_file(fx.path("del.txt")).unwrap();
+    fx.write("dir/added.txt", "new\n");
+    fx.write("dir/other_added.txt", "other\n");
+    fx.git(&["mv", "old_name.txt", "dir/new_name.txt"]);
+    fx.write("dir/new_name.txt", &format!("{long}and a fifth\n"));
+    let c = fx.commit_all("changes");
+    let repo = fx.repo();
+
+    for rev in [&root, &c] {
+        let files = repo.commit_files(rev).unwrap();
+        assert!(!files.is_empty());
+        for f in &files {
+            let one =
+                repo.commit_file_change(rev, &f.path).unwrap().unwrap_or_else(|| panic!("{}: {files:#?}", f.path));
+            assert_eq!((one.kind, one.old_path.as_deref()), (f.kind, f.old_path.as_deref()), "{}", f.path);
+            assert_eq!(one.path, f.path);
+        }
+    }
+    let change = |p: &str| repo.commit_file_change(&c, p).unwrap();
+    assert_eq!(change("mod.txt").unwrap().kind, ChangeKind::Modified);
+    assert_eq!(change("del.txt").unwrap().kind, ChangeKind::Deleted);
+    assert_eq!(change("dir/added.txt").unwrap().kind, ChangeKind::Added);
+    let renamed = change("dir/new_name.txt").unwrap();
+    assert_eq!((renamed.kind, renamed.old_path.as_deref()), (ChangeKind::Renamed, Some("old_name.txt")));
+    // The commit left these as they were, or they are not files of it at all.
+    for p in ["keep.txt", "same.txt", "dir", "nope.txt"] {
+        assert!(change(p).is_none(), "{p}");
+    }
+    // The old name of a rename is the commit's deletion of that path.
+    assert_eq!(change("old_name.txt").unwrap().kind, ChangeKind::Deleted);
+    // A root commit adds everything.
+    assert_eq!(repo.commit_file_change(&root, "mod.txt").unwrap().unwrap().kind, ChangeKind::Added);
+}
+
 /// Stages a symbolic link (mode 120000) to `target` without touching the working tree, so
 /// the test needs no symlink support from the file system.
 fn stage_link(fx: &Fixture, path: &str, target: &str) {
@@ -2956,6 +3002,75 @@ fn reword_keeps_local_changes_and_can_be_undone() {
     let change = repo.reword("HEAD", "third, reworded").unwrap();
     fx.git(&["commit", "-q", "--allow-empty", "-m", "later"]);
     assert!(repo.restore_head(&change.before, &change.after).is_err());
+}
+
+#[test]
+fn reword_merge_commit_at_head_preserves_parents_and_local_changes() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.write("topic.txt", "topic\n");
+    let topic = fx.commit_all("topic work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("main.txt", "main\n");
+    let main_tip = fx.commit_all("main work");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'topic'", "topic"]);
+    let merge = fx.git(&["rev-parse", "HEAD"]);
+    let merge_tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+    fx.write("main.txt", "local\n");
+    fx.write("staged.txt", "s\n");
+    fx.git(&["add", "staged.txt"]);
+
+    let repo = fx.repo();
+    let change = repo.reword(&merge, "Custom merge summary\n\nDetails").unwrap();
+    assert_eq!(change.before, merge);
+    assert_ne!(change.after, merge);
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), change.after);
+    assert_eq!(fx.git(&["log", "-1", "--format=%B", "HEAD"]), "Custom merge summary\n\nDetails");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1"]), main_tip);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), topic);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^{tree}"]), merge_tree);
+    assert_eq!(fx.read("main.txt"), "local\n");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "staged.txt");
+
+    repo.restore_head(&change.before, &change.after).unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), merge);
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD"]), "Merge branch 'topic'");
+}
+
+#[test]
+fn reword_merge_commit_with_descendants_and_later_merge_preserves_dag() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.write("topic.txt", "topic\n");
+    let topic = fx.commit_all("topic work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["checkout", "-q", "-b", "other"]);
+    fx.write("other.txt", "other\n");
+    let other = fx.commit_all("other work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("main.txt", "main\n");
+    let main_tip = fx.commit_all("main work");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'topic'", "topic"]);
+    let first_merge = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("after.txt", "after\n");
+    fx.commit_all("after merge");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'other'", "other"]);
+    let final_tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+
+    let repo = fx.repo();
+    let change = repo.reword(&first_merge, "Reworded topic merge").unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), change.after);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^{tree}"]), final_tree);
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD"]), "Merge branch 'other'");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), other, "second merge keeps side branch parent");
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD^1"]), "after merge");
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD^1^1"]), "Reworded topic merge");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1^1^1"]), main_tip);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1^1^2"]), topic);
 }
 
 #[test]

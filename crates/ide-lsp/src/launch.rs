@@ -205,13 +205,15 @@ fn reject_dead_shim(binary: PathBuf, search: &OsStr, root: &Path) -> Option<Path
     }
 }
 
-/// `~/.cargo/bin/<tool>` is usually a rustup proxy that fails when the active
+/// `~/.cargo/bin/<tool>` (Homebrew rustup: its `opt/rustup/bin`) is usually a rustup proxy that fails when the active
 /// toolchain lacks the component (common for rust-analyzer). In that case use
 /// the newest installed toolchain that ships the binary; with none, the tool is
 /// missing (an install hint, not a server that crashes on every restart).
 /// The probe runs in the project's root, where a `rust-toolchain.toml` picks the toolchain.
 fn resolve_rustup_proxy(command: &str, binary: PathBuf, root: &Path) -> Option<PathBuf> {
-    let is_proxy = binary.parent().is_some_and(|d| d.ends_with(".cargo/bin"));
+    let is_proxy = binary.parent().is_some_and(|d| {
+        d.ends_with(".cargo/bin") || ide_core::tool_path::RUSTUP_PROXY_DIRS.iter().any(|p| d == Path::new(p))
+    });
     if !is_proxy || command.contains('/') {
         return Some(binary);
     }

@@ -1,5 +1,15 @@
 import { writeClipboardText } from "@/platform/clipboard";
-import { useMemo, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import { call, commands, type RecentProject, type RecentProjectGroup } from "@/platform/ipc";
 import { revealInFileManager, showInFileManagerLabel } from "@/platform/fileManager";
@@ -8,7 +18,6 @@ import {
   HighlightedText,
   Icon,
   IconButton,
-  List,
   SearchField,
   Spinner,
   listNavigate,
@@ -26,14 +35,15 @@ import { open as openDialog } from "@/platform/dialog";
 import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "@/workbench/tabColors";
 import {
   createGroup,
-  filterRecent,
   groupNameError,
   groupOf,
   moveToGroup,
   openRecent,
+  recentRows,
   removeGroup,
   removeRecent,
   renameGroup,
+  setGroupExpanded,
   useRecent,
   type RecentMatch,
 } from "./recent";
@@ -82,38 +92,6 @@ export function ProjectBadge({
           <Icon name="remote" size={8} />
         </i>
       )}
-    </span>
-  );
-}
-
-/** Splits `pathMatch` of a remote `host:path` display string into host and path highlight indices. */
-export function splitRemoteMatch(m: Pick<RecentMatch, "remote" | "pathMatch" | "displayPath">) {
-  const { remote, pathMatch } = m;
-  if (!remote) return { hostMatch: null, locationMatch: pathMatch, locationText: m.displayPath };
-  const pathStart = remote.host.length + 1;
-  return {
-    hostMatch: pathMatch ? pathMatch.filter((i) => i < remote.host.length) : null,
-    locationMatch: pathMatch ? pathMatch.filter((i) => i >= pathStart).map((i) => i - pathStart) : null,
-    locationText: remote.path,
-  };
-}
-
-/** SSH / WSL / Dev Container host label shown on remote project rows. */
-export function RemoteHostPill({
-  remote,
-  hostMatch,
-}: {
-  remote: NonNullable<RecentMatch["remote"]>;
-  hostMatch: number[] | null;
-}) {
-  return (
-    <span className={styles.remoteHostPill} data-remote-kind={remote.kind}>
-      <Icon name="remote" size={11} />
-      <strong className={styles.remoteKind}>{remote.kindLabel}</strong>
-      <span className={styles.remoteDot} aria-hidden="true">
-        ·
-      </span>
-      <HighlightedText className={styles.remoteHostText} text={remote.host} indices={hostMatch} />
     </span>
   );
 }
@@ -226,7 +204,7 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
           label: "Open in New Window",
           icon: "folder-open",
           run: () =>
-            void call(commands.windowOpenRemote(remote.target, remote.path, true))
+            void call(commands.windowOpenRemote(remote.target, remote.path, true, false))
               .then(() => onOpened?.())
               .catch(() => undefined),
         }
@@ -284,7 +262,6 @@ function RecentRow({
 }) {
   const opening = useRecent((s) => s.opening === m.project.path);
   const when = relativeTime(m.project.openedAtMs);
-  const { hostMatch, locationMatch, locationText } = splitRemoteMatch(m);
   return (
     <div className={styles.recent} title={unavailableTitle(m.project)}>
       <ProjectBadge name={m.project.name} path={m.project.path} missing={!!m.project.missing} />
@@ -303,8 +280,7 @@ function RecentRow({
             </span>
           )}
         </span>
-        {m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
-        <HighlightedText className={styles.recentPath} text={locationText} indices={locationMatch} />
+        <HighlightedText className={styles.recentPath} text={m.displayPath} indices={m.pathMatch} />
       </span>
       {opening ? (
         <Spinner size={14} />
@@ -322,7 +298,7 @@ function RecentRow({
             onClick={(e) => {
               e.stopPropagation();
               const r = e.currentTarget.getBoundingClientRect();
-              showContextMenu({ x: r.left, y: r.bottom + 2 }, recentMenu(m.project, onOpened));
+              showContextMenu({ x: r.left, y: r.bottom + 2 }, recentMenu(m.project, onOpened, onOpened));
             }}
           />
         </>
@@ -345,14 +321,22 @@ export interface RecentListProps {
 /** Searchable, keyboard-navigable recent projects list (search field keeps focus). */
 export function RecentList({ exclude, compact, autoFocus, onOpened, className, toolbar }: RecentListProps) {
   const projects = useRecent((s) => s.projects);
+  const groups = useRecent((s) => s.groups);
   const home = useRecent((s) => s.home);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const items = useMemo(
-    () => filterRecent(exclude ? projects.filter((p) => p.path !== exclude) : projects, query, home),
-    [projects, query, home, exclude],
+  const listRef = useRef<HTMLDivElement>(null);
+  const baseId = useId();
+  const visibleProjects = useMemo(
+    () => (exclude ? projects.filter((p) => p.path !== exclude) : projects),
+    [projects, exclude],
   );
-  const current = Math.min(active, items.length - 1);
+  const items = useMemo(() => recentRows(visibleProjects, groups, query, home), [visibleProjects, groups, query, home]);
+  const current = Math.max(0, Math.min(active, items.length - 1));
+
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-recent-index="${current}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [current]);
 
   /** `e`'s modifier keys pick the window ({@link projectWindowOverride}); a plain click or Enter follows "Open project in". */
   const open = (m: RecentMatch | undefined, e: ModifierKeys) => {
@@ -360,24 +344,39 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    const row = items[current];
+    const field = e.currentTarget;
+    if (!field.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (row?.kind === "group") {
+        e.preventDefault();
+        void setGroupExpanded(row.group.name, e.key === "ArrowRight");
+        return;
+      }
+    }
     if (e.key === "Enter") {
       e.preventDefault();
-      open(items[current], e);
+      if (row?.kind === "group") void setGroupExpanded(row.group.name, !row.group.expanded);
+      else if (row?.kind === "project") open(row.m, e);
       return;
     }
     // Delete removes the selected project only when it has no text to delete: the caret is at the end
     // of the query (⌘⌫: the query is empty). Otherwise it edits the query.
-    const field = e.currentTarget;
     const atEnd = field.selectionStart === field.value.length && field.selectionEnd === field.value.length;
-    if (((e.key === "Delete" && atEnd) || (e.key === "Backspace" && e.metaKey && !field.value)) && items[current]) {
+    if (
+      ((e.key === "Delete" && atEnd) || (e.key === "Backspace" && e.metaKey && !field.value)) &&
+      row?.kind === "project"
+    ) {
       e.preventDefault();
-      void askRemoveRecent(items[current]!.project);
+      void askRemoveRecent(row.m.project, onOpened);
       return;
     }
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      const m = items[current];
       const el = e.currentTarget.getBoundingClientRect();
-      if (m) showContextMenu({ x: el.left + 20, y: el.bottom + 4 }, recentMenu(m.project, onOpened));
+      if (row?.kind === "project") {
+        showContextMenu({ x: el.left + 20, y: el.bottom + 4 }, recentMenu(row.m.project, onOpened, onOpened));
+      } else if (row?.kind === "group") {
+        showContextMenu({ x: el.left + 20, y: el.bottom + 4 }, groupMenu(row.group));
+      }
       e.preventDefault();
       return;
     }
@@ -386,6 +385,8 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
     e.preventDefault();
     setActive(next);
   };
+
+  const optionId = (i: number) => `${baseId}-r${i}`;
 
   return (
     <div className={clsx(styles.recentList, className)}>
@@ -398,6 +399,8 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
           }}
           placeholder="Search projects"
           aria-label="Search recent projects"
+          aria-controls={`${baseId}-list`}
+          aria-activedescendant={items.length ? optionId(current) : undefined}
           autoFocus={autoFocus}
           data-autofocus={autoFocus || undefined}
           onKeyDown={onKeyDown}
@@ -405,26 +408,90 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
         />
         {toolbar}
       </div>
-      <List<RecentMatch>
-        aria-label="Recent projects"
-        items={items}
-        getKey={(m) => m.project.path}
-        activeIndex={current}
-        onActiveChange={setActive}
-        focusable={false}
-        rowHeight={compact ? 40 : 48}
-        className={styles.list}
-        onActivate={(m, _i, e) => open(m, e)}
-        onContextMenu={(m, i, e: MouseEvent) => {
-          e.preventDefault();
-          setActive(i);
-          showContextMenu(e, recentMenu(m.project, onOpened));
-        }}
-        renderItem={(m, s) => <RecentRow m={m} active={s.active} compact={compact} onOpened={onOpened} />}
-        empty={
+      <div
+        ref={listRef}
+        id={`${baseId}-list`}
+        role="listbox"
+        aria-label={tx("Recent projects")}
+        tabIndex={-1}
+        className={styles.recentScroll}
+      >
+        {items.length === 0 ? (
           <span className={styles.noMatches}>{query ? tx("No matching projects") : tx("No recent projects")}</span>
-        }
-      />
+        ) : (
+          items.map((row, i) => {
+            const selected = i === current;
+            if (row.kind === "group") {
+              return (
+                <div
+                  key={`group:${row.group.name}`}
+                  id={optionId(i)}
+                  data-recent-index={i}
+                  role="option"
+                  aria-selected={selected}
+                  aria-expanded={row.group.expanded}
+                  className={clsx(styles.recentItem, styles.recentGroup, selected && styles.recentSelected)}
+                  onMouseDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.preventDefault();
+                    setActive(i);
+                  }}
+                  onClick={() => void setGroupExpanded(row.group.name, !row.group.expanded)}
+                  onContextMenu={(e: MouseEvent) => {
+                    e.preventDefault();
+                    setActive(i);
+                    showContextMenu(e, groupMenu(row.group));
+                  }}
+                >
+                  <Icon name={row.group.expanded ? "chevron-down" : "chevron-right"} size={14} />
+                  <Icon name="folder" size={14} />
+                  <span className={styles.groupName}>{row.group.name}</span>
+                  <span className={styles.groupCount}>{row.count}</span>
+                  <IconButton
+                    icon="more"
+                    title="Group actions"
+                    size="small"
+                    iconSize={14}
+                    className={styles.rowMore}
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActive(i);
+                      const r = e.currentTarget.getBoundingClientRect();
+                      showContextMenu({ x: r.left, y: r.bottom + 2 }, groupMenu(row.group));
+                    }}
+                  />
+                </div>
+              );
+            }
+            const nested = row.group !== null;
+            return (
+              <div
+                key={row.m.project.path}
+                id={optionId(i)}
+                data-recent-index={i}
+                role="option"
+                aria-selected={selected}
+                className={clsx(styles.recentItem, nested && styles.recentNested, selected && styles.recentSelected)}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.preventDefault();
+                  setActive(i);
+                }}
+                onClick={(e) => open(row.m, e)}
+                onContextMenu={(e: MouseEvent) => {
+                  e.preventDefault();
+                  setActive(i);
+                  showContextMenu(e, recentMenu(row.m.project, onOpened, onOpened));
+                }}
+              >
+                <RecentRow m={row.m} active={selected} compact={compact} onOpened={onOpened} />
+              </div>
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }

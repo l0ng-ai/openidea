@@ -20,6 +20,7 @@ import {
 import type {
   BuildKind,
   CommitSelection,
+  ConsoleLinkRule,
   ConsoleRule,
   FileMatches,
   Location,
@@ -29,7 +30,8 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
-import { getAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
+import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
@@ -146,6 +148,11 @@ export interface EditorKindContribution {
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
   /**
+   * CSS colour tinting the tab, for kinds that are not files and so have no path for
+   * `setFileDecorations` to hang a decoration on (a table shows its data source's colour).
+   */
+  tabTint?: (input: EditorInput) => string | undefined;
+  /**
    * Its tabs are saved with the editor session and reopened with the project (their
    * `data` must be plain JSON). The editor closes tabs whose target is gone itself.
    */
@@ -164,6 +171,11 @@ export interface EditorKindContribution {
    * `splitInput`, or moves the tab instead.
    */
   singleton?: boolean;
+  /**
+   * A preview tab its opener asks for is granted even with Opening Policy › Enable preview tab
+   * off, so stepping through a change set's diffs reuses one tab. Pinned or kept tabs stay.
+   */
+  reusesPreviewTab?: boolean;
   /** Fresh input opened when splitting a `singleton` tab (e.g. a new shell in the same cwd). */
   splitInput?(input: EditorInput): EditorInput | Promise<EditorInput | null> | null;
   /** Last tab showing this input closed (including split tabs and tab-limit eviction). */
@@ -232,9 +244,27 @@ export interface EditorDocumentLifecycle {
 /** Bumped by `notifyTabTitlesChanged`; tab labels whose `title(input)` changed re-render. */
 export const useEditorTabTitles = create<{ revision: number }>(() => ({ revision: 0 }));
 
+/**
+ * The newer version of each installed language server or debugger that has one, by tool name:
+ * published by features/tools, shown where servers are listed (the status bar's Language Servers).
+ */
+export const useToolUpdates = create<{ latest: Readonly<Record<string, string>> }>(() => ({ latest: {} }));
+
 /** An editor kind's tab title may have changed outside the tab state (e.g. a renamed agent task). */
 export function notifyTabTitlesChanged() {
   useEditorTabTitles.setState((s) => ({ revision: s.revision + 1 }));
+}
+
+/**
+ * Bumped by `notifyTabTintsChanged`; tabs whose kind supplies `tabTint` re-render. The tint
+ * lives in the kind's own store (a data source's colour), not in the contributions state, so
+ * nothing else would tell the tab row it changed.
+ */
+export const useEditorTabTints = create<{ revision: number }>(() => ({ revision: 0 }));
+
+/** A `tabTint` kind's colour may have changed (a data source's colour was edited). */
+export function notifyTabTintsChanged() {
+  useEditorTabTints.setState((s) => ({ revision: s.revision + 1 }));
 }
 
 /** Bumped by `notifyEditorDocumentChanged`; selectors reading `isDirty` re-run on it. */
@@ -290,6 +320,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
 }
@@ -309,6 +340,8 @@ export interface ServiceProviderContribution {
   watch?(): () => void;
   /** Toolbar buttons for a selected node of this provider. */
   actions?(item: ServiceTreeItem): ServiceItemAction[];
+  /** Inline quick-action buttons shown directly on a tree row. */
+  rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
@@ -709,6 +742,7 @@ export interface TextEditorWrapperContribution {
   /** Yields to any other wrapper matching the file (a plugin's editor for `*.diagram.svg`). */
   fallback?: boolean;
   matches(path: string): boolean;
+  matchesVirtual?(uri: string): boolean;
   component: ComponentType<{ path: string; tabId: string; children: ReactNode; actionsInTabs?: boolean }>;
   /** Layout controls in the tab strip; the wrapper supplies a floating fallback when tabs are hidden. */
   tabActions?: ComponentType<{ path: string; tabId: string }>;
@@ -734,10 +768,11 @@ export function registerTextEditorWrapper(w: TextEditorWrapperContribution): () 
 export function textEditorWrapperFor(
   wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
   path: string,
+  virtual = false,
 ): TextEditorWrapperContribution | undefined {
   let fallback: TextEditorWrapperContribution | undefined;
   for (const w of wrappers.values()) {
-    if (!w.matches(path)) continue;
+    if (!(virtual ? w.matchesVirtual?.(path) : w.matches(path))) continue;
     if (!w.fallback) return w;
     fallback ??= w;
   }
@@ -795,6 +830,8 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
+  scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
   preview?: boolean;
   /** Open to the side (split right). */
@@ -820,6 +857,8 @@ export interface OpenEditorTab {
   icon: string;
   /** Activation order this session (higher is more recent); 0 if never active. */
   lastActive: number;
+  /** Pinned in some pane. */
+  pinned?: boolean;
 }
 
 /** MIME of a dragged editor tab: the payload is `{ paneId, tabId }` as JSON. */
@@ -841,6 +880,8 @@ export interface EditorService {
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
   saveAll(opts?: { skipUntitled?: boolean }): Promise<void>;
+  /** Copies an open file's current buffer to `target`; null when `path` is not open in an editor. */
+  copyAs?(path: string, target: string): Promise<boolean | null>;
   /** Doc ids of untitled buffers with unsaved changes (they follow the window, not a project). */
   untitledDirtyDocumentIds?(): number[];
   /** Includes local edits not yet acknowledged by the backend. */
@@ -926,6 +967,8 @@ export interface NotificationService {
     actions?: Array<{ label: string; run: () => void }>;
     /** Keep the balloon until dismissed (errors are sticky by default). */
     sticky?: boolean;
+    /** Set to false when the notification provides its own dismissal preference. */
+    suppressGroupAction?: boolean;
     /** Replaces an earlier notification with the same key. */
     key?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
@@ -1069,6 +1112,18 @@ export interface CommitChanges {
   patch: string;
 }
 
+/** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
+export interface DatabaseService {
+  openConsole(sourceId: string, schema?: string): Promise<void>;
+  /** The console with `sql` filled in, not run. */
+  openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
+  openTableData(sourceId: string, schema: string, table: string, catalog?: string): void;
+}
+
+let databaseServiceImpl: DatabaseService | undefined;
+export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
+export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
 export const maybeCommitService = (): CommitService | undefined => commitServiceImpl;
@@ -1125,6 +1180,98 @@ export interface CommitCheckProvider {
 }
 
 export const useCommitCheckProviders = create<{ providers: CommitCheckProvider[] }>(() => ({ providers: [] }));
+
+/** The non-secret identity of a table or view selected in the Database tool window. */
+export interface DatabaseTableContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  kind: string;
+  driver: string;
+}
+
+/** Contributed entries of a table's context menu in the Database tool window (plugins'). */
+export type DatabaseTableMenuProvider = (tables: readonly DatabaseTableContext[]) => MenuItem[];
+
+const databaseTableMenuProviders = new Set<DatabaseTableMenuProvider>();
+
+export function registerDatabaseTableMenuProvider(provider: DatabaseTableMenuProvider): () => void {
+  databaseTableMenuProviders.add(provider);
+  return () => void databaseTableMenuProviders.delete(provider);
+}
+
+/** The contributed entries for the selected `tables`, in registration order. */
+export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
+}
+
+/** The non-secret identity of a data source selected in the Database tool window (API 1.21). */
+export interface DatabaseSourceContext {
+  sourceId: string;
+  name: string;
+  driver: string;
+  readOnly: boolean;
+}
+
+export type DatabaseSourceMenuProvider = (sources: readonly DatabaseSourceContext[]) => MenuItem[];
+const databaseSourceMenuProviders = new Set<DatabaseSourceMenuProvider>();
+
+export function registerDatabaseSourceMenuProvider(provider: DatabaseSourceMenuProvider): () => void {
+  databaseSourceMenuProviders.add(provider);
+  return () => void databaseSourceMenuProviders.delete(provider);
+}
+
+export function databaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  return [...databaseSourceMenuProviders].flatMap((provider) => provider(sources));
+}
+
+/** The non-secret identity of a database or schema node selected in the Database tool window (API 1.21). */
+export interface DatabaseSchemaContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  kind: "database" | "schema";
+  driver: string;
+}
+
+export type DatabaseSchemaMenuProvider = (schemas: readonly DatabaseSchemaContext[]) => MenuItem[];
+const databaseSchemaMenuProviders = new Set<DatabaseSchemaMenuProvider>();
+
+export function registerDatabaseSchemaMenuProvider(provider: DatabaseSchemaMenuProvider): () => void {
+  databaseSchemaMenuProviders.add(provider);
+  return () => void databaseSchemaMenuProviders.delete(provider);
+}
+
+export function databaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  return [...databaseSchemaMenuProviders].flatMap((provider) => provider(schemas));
+}
+
+/** The non-secret identity of a column node selected in the Database tool window (API 1.21). */
+export interface DatabaseColumnContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  column: string;
+  typeName: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  foreignKey: boolean;
+  driver: string;
+}
+
+export type DatabaseColumnMenuProvider = (columns: readonly DatabaseColumnContext[]) => MenuItem[];
+const databaseColumnMenuProviders = new Set<DatabaseColumnMenuProvider>();
+
+export function registerDatabaseColumnMenuProvider(provider: DatabaseColumnMenuProvider): () => void {
+  databaseColumnMenuProviders.add(provider);
+  return () => void databaseColumnMenuProviders.delete(provider);
+}
+
+export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
+}
 
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
@@ -1203,6 +1350,20 @@ export const useConsoleRules = create<{ providers: ReadonlyMap<string, readonly 
 /** Replaces the rules of one provider (a plugin id); an empty list removes them. */
 export function setConsoleRules(provider: string, rules: readonly ConsoleRule[]) {
   useConsoleRules.setState((s) => {
+    const providers = new Map(s.providers);
+    if (rules.length) providers.set(provider, rules);
+    else if (!providers.delete(provider)) return s;
+    return { providers };
+  });
+}
+
+export const useConsoleLinks = create<{ providers: ReadonlyMap<string, readonly ConsoleLinkRule[]> }>(() => ({
+  providers: new Map(),
+}));
+
+/** Replaces the clickable link rules of one provider (a plugin id); an empty list removes them (API 1.21). */
+export function setConsoleLinks(provider: string, rules: readonly ConsoleLinkRule[]) {
+  useConsoleLinks.setState((s) => {
     const providers = new Map(s.providers);
     if (rules.length) providers.set(provider, rules);
     else if (!providers.delete(provider)) return s;
@@ -1468,17 +1629,27 @@ export function searchableSettings(): Promise<SettingsSearchEntry[]> {
 // Project view roots shown below the project ("External Libraries", "Scratches").
 
 export interface ProjectViewRootEntry {
+  /** Key of a child entry whose label is not unique among its siblings. */
+  id?: string;
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
-  /** Folder whose contents the node lists (outside the project); omitted for a group of `children`. */
+  /** Folder whose contents the node lists (outside the project, or a `beforeProject` project folder); omitted for a group of `children`. */
   path?: string;
-  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */
   file?: boolean;
-  /** Child nodes of a group node (one per SDK, then its library folders). */
+  /** Child nodes of a group node (one per SDK, then its library folders), or leading virtual nodes of a folder entry (a project's Dependencies). */
   children?: readonly ProjectViewRootEntry[];
+  /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
+  excludeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
+  /** Untranslated text after `detail` (the parent folder of a same-named library root). */
+  note?: string;
+  /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
+  leaf?: boolean;
+  /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
+  menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }
@@ -1644,31 +1815,68 @@ export interface GitMenuContext {
  * per-menu groups in sync). Items are plain action rows, so unregistered actions
  * disappear and `vcsAvailable` gates enablement on its own.
  */
+/** The label of the shared version control submenu: the system of `paths`' root, else the selected root's. */
+export function vcsMenuLabel(paths?: readonly string[]): string {
+  return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
+}
+
 export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
   // Unregistered actions drop out (the project view's submenu() never shows an empty menu).
+  // So do actions the root's version control system does not have (`visibleWhen`).
+  // The system of the files the menu is for, not of the selected root (a mixed project).
+  const ctx = contextFor(some ? [...paths] : undefined);
+  const listed = (id: string): boolean => {
+    const a = getAction(id);
+    return !!a && isActionVisible(a, ctx);
+  };
   const act = (action: string, label?: string): MenuItem | null =>
-    getAction(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+    listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+  // Rows without an argument act on a repository: the one of the files, selected first.
+  const scope = some ? { context: argKeys([...paths]), before: vcsScope?.(paths) } : {};
   const action = (id: string, label?: string): MenuItem | null =>
-    getAction(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
+    listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
+  const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
+  const leadPath = paths[0] ?? "";
+  const leadName = leadPath.split(/[\\/]/).filter(Boolean).pop() ?? leadPath;
+  const leadDot = leadName.lastIndexOf(".");
+  const leadExt = leadDot > 0 && leadDot < leadName.length - 1 ? `*${leadName.slice(leadDot)}` : null;
   const ignoreSubmenu = ignore
-    ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
+    ? svn
+      ? leadPath
+        ? nonNull([
+            act("svn.ignoreName", tx`Ignore ${leadName}`),
+            ...(leadExt ? [act("svn.ignoreExtension", tx`Ignore ${leadExt}`)] : []),
+          ])
+        : []
+      : nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
     : [];
   const github = nonNull([
     action("github.pullRequests"),
     action("github.createPullRequest"),
     action("github.checkoutPullRequest"),
     action("github.openInBrowser"),
+    // The editor menu shares its selection (no argument); the others, their files.
+    editorSelection ? action("github.createGist") : act("github.createGist"),
+    action("github.shareProject"),
+    action("github.actions.show"),
   ]);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
-    ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
+    // Subversion's Update File / Update Directory, named for the selection as in IDEA.
+    act(
+      "svn.updateFiles",
+      single ? (dirs?.[0] ? "Update Directory" : "Update File") : dirs?.[0] ? "Update Directories" : "Update Files",
+    ),
+    ...(ignoreSubmenu.length
+      ? [{ label: svn ? "Ignore in Subversion (svn:ignore)" : "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem]
+      : []),
     { kind: "separator" },
-    ...(file ? ([act("vcs.annotate", "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
+    ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
@@ -1692,11 +1900,42 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("vcs.stash", "Stash Changes…"),
     action("vcs.unstash", "Unstash Changes…"),
     { kind: "separator" },
-    ...(github.length ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
+    // What only Subversion has.
+    ...(svn
+      ? [
+          action("svn.merge", "Merge From…"),
+          action("svn.updateOptions", "Update Directory…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          action("svn.switchUrl", "Switch to URL…"),
+          action("svn.compareWithBranch", "Compare with Branch…"),
+          action("svn.configureBranches", "Configure Branches…"),
+          { kind: "separator" } as MenuItem,
+          act("svn.lock", "Lock…"),
+          act("svn.unlock", "Unlock"),
+          act("svn.properties", "Properties…"),
+          act("svn.cleanup", "Cleanup"),
+          act("svn.relocate", "Relocate…"),
+          act("svn.copyUrl", "Copy URL"),
+          { kind: "separator" } as MenuItem,
+        ]
+      : []),
+    ...(github.length && !svn ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
     action("vcs.manageRemotes", "Manage Remotes…"),
     action("vcs.clone", "Get from Version Control…"),
   ];
   return items.filter((i): i is MenuItem => i !== null);
+}
+
+// Selects the repository of the given files before a repository-wide action runs from their
+// menu (a project with several repositories). Provided by features/vcs.
+let vcsScope: ((paths: readonly string[]) => (() => Promise<void>) | undefined) | undefined;
+
+export function provideVcsScope(fn: typeof vcsScope): () => void {
+  vcsScope = fn;
+  return () => {
+    if (vcsScope === fn) vcsScope = undefined;
+  };
 }
 
 // Project view selection, for actions run outside the project view (Find Action,
@@ -1838,10 +2077,11 @@ export interface RunConfigTypeField {
   key: string;
   label: string;
   /**
+   * `arguments` is a compact command-line field with a multiline editor.
    * `checkbox` values are `"true"` or absent. `output` is read-only text computed by
    * `value` (not stored), with a Copy button (e.g. the JDWP agent for the remote JVM).
    */
-  control?: "text" | "textarea" | "select" | "checkbox" | "output";
+  control?: "text" | "textarea" | "arguments" | "select" | "checkbox" | "output";
   mono?: boolean;
   /** Visible lines of a `textarea` (default 4). */
   rows?: number;
@@ -1871,6 +2111,15 @@ export interface RunConfigTypeField {
   browse?: "file" | "directory" | ((params: Readonly<Record<string, string>>) => "file" | "directory");
 }
 
+export interface RunConfigFormProps {
+  config: RunConfig;
+  all: readonly RunConfig[];
+  errors: Partial<Record<string, string>>;
+  template?: boolean;
+  onChange: (next: RunConfig) => void;
+  onFormErrors?: (errors: Record<string, string>) => void;
+}
+
 export interface RunConfigTypeContribution {
   /** Stored as `RunConfig.kind`. */
   id: string;
@@ -1882,21 +2131,47 @@ export interface RunConfigTypeContribution {
   /** Params of a new configuration (before templates apply). */
   defaults?: Readonly<Record<string, string>>;
   fields: readonly RunConfigTypeField[];
+  /** Custom form component replacing the declarative `fields` (or the entire form when `customFormLayout === "full"`). */
+  customForm?: ComponentType<RunConfigFormProps>;
+  /** `"embedded"` keeps the Run on / Modify options / common fields; `"full"` replaces everything below Name. */
+  customFormLayout?: "embedded" | "full";
   /**
    * What is launched for `params`; null when the type runs no process itself (Compound).
    * `stop`: a shell command line run on Stop before the process is signalled (`docker stop …`).
+   * `setEnv`: environment variables the params set (`FLASK_APP`); `null` removes one they set before.
    */
-  commandLine(
-    params: Readonly<Record<string, string>>,
-  ): { command: string; args: string[]; cwd?: string | null; stop?: string | null } | null;
+  commandLine(params: Readonly<Record<string, string>>): {
+    command: string;
+    args: string[];
+    cwd?: string | null;
+    stop?: string | null;
+    setEnv?: Readonly<Record<string, string | null>>;
+  } | null;
   /** Params that reproduce a configuration made elsewhere (detection, older files); null when it doesn't fit. */
   paramsFrom?(config: RunConfig): Record<string, string> | null;
   /** The type's fields set the working directory (no separate field). */
   ownsWorkingDirectory?: boolean;
+  /** The type's fields set environment variables (no separate field). */
+  ownsEnvironment?: boolean;
+  /** The type's form replaces the built-in Before launch tasks editor (API 1.21). */
+  ownsBeforeLaunch?: boolean;
+  /** Custom form may defer computing `command` until launch (`prepareLaunch`). */
+  commandOptional?: boolean;
+  /** Matches dynamic `kind: "plugin"` configurations owned by this type. */
+  matches?(config: RunConfig): boolean;
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
-  prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  prepareLaunch?(
+    config: RunConfig,
+    options?: { mode?: "run" | "debug"; report?: (text: string, kind?: "system" | "stderr") => void },
+  ): Promise<RunConfig>;
+  /**
+   * Called once the run's process ended with `code`. Docker uses it for what outlives the
+   * command line: a detached container keeps running, so its log is shown in the Services
+   * tool window instead of the finished Run console.
+   */
+  exited?(config: RunConfig, code: number | null): void;
   /**
    * Completes a configuration imported from another IDE's files (e.g. a server name resolved
    * to this machine's connection); `unmapped`: what it could not carry over, reported with the
@@ -1910,6 +2185,102 @@ export interface RunConfigTypeContribution {
   debugOnly?: boolean;
   /** `RunConfig.debugAdapter` of a new configuration. */
   debugAdapter?: string;
+}
+
+export const PLUGIN_JAVA_DEBUG_PARAM = "__pluginJavaDebug";
+export const PLUGIN_LOG_FILES_PARAM = "__pluginLogFiles";
+export const PLUGIN_DEBUG_PARAM = "__pluginDebug";
+
+export interface PluginJavaDebug {
+  host: string;
+  port?: number;
+  timeoutMs?: number;
+}
+
+export interface PluginLogFile {
+  id: string;
+  title: string;
+  path: string;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
+}
+
+export function parsePluginJavaDebug(config: Pick<RunConfig, "params">): PluginJavaDebug | null {
+  const raw = config.params?.[PLUGIN_JAVA_DEBUG_PARAM];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PluginJavaDebug>;
+    const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : "127.0.0.1";
+    if (!isLoopbackHost(host)) return null;
+    const port =
+      typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port >= 1 && parsed.port <= 65535
+        ? parsed.port
+        : undefined;
+    const timeoutMs =
+      typeof parsed.timeoutMs === "number" &&
+      Number.isInteger(parsed.timeoutMs) &&
+      parsed.timeoutMs >= 1000 &&
+      parsed.timeoutMs <= 60000
+        ? parsed.timeoutMs
+        : undefined;
+    return { host, port, timeoutMs };
+  } catch {
+    return null;
+  }
+}
+
+export function parsePluginLogFiles(config: Pick<RunConfig, "params">): PluginLogFile[] {
+  const raw = config.params?.[PLUGIN_LOG_FILES_PARAM];
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: PluginLogFile[] = [];
+    for (let i = 0; i < Math.min(parsed.length, 8); i++) {
+      const item = parsed[i] as Partial<PluginLogFile> | null;
+      if (!item || typeof item.title !== "string" || typeof item.path !== "string") continue;
+      if (!item.title.trim() || !item.path.trim()) continue;
+      out.push({
+        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `log-${i}`,
+        title: item.title,
+        path: item.path,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function stripTransientPluginParams(config: RunConfig): RunConfig {
+  const p = config.params;
+  if (!p || !(PLUGIN_JAVA_DEBUG_PARAM in p || PLUGIN_LOG_FILES_PARAM in p || PLUGIN_DEBUG_PARAM in p)) {
+    return config;
+  }
+  const rest = { ...p };
+  delete rest[PLUGIN_JAVA_DEBUG_PARAM];
+  delete rest[PLUGIN_LOG_FILES_PARAM];
+  delete rest[PLUGIN_DEBUG_PARAM];
+  return { ...config, params: rest };
+}
+
+export function pluginOwnerFromConfig(config: Pick<RunConfig, "id" | "kind">): string | null {
+  if (config.kind.startsWith("plugin:")) {
+    const rest = config.kind.slice("plugin:".length);
+    const sep = rest.indexOf(":");
+    return sep > 0 ? rest.slice(0, sep) : null;
+  }
+  if (config.kind === "plugin") {
+    const rawId = config.id.startsWith("workspace:") ? config.id.split(":").slice(2).join(":") : config.id;
+    if (!rawId.startsWith("plugin:")) return null;
+    const rest = rawId.slice("plugin:".length);
+    const sep = rest.indexOf(":");
+    return sep > 0 ? rest.slice(0, sep) : null;
+  }
+  return null;
 }
 
 export const useRunConfigTypes = create<{ types: Map<string, RunConfigTypeContribution> }>(() => ({
@@ -2099,7 +2470,19 @@ export interface RunAnythingItem {
   icon?: string;
   /** Text put in the field when the item is completed with Tab (default: label). */
   completion?: string;
+  /** Whether Enter adds the label to command history (default: true; false for actions such as opening a project). */
+  addToHistory?: boolean;
   run(): void | Promise<void>;
+}
+
+/**
+ * Where a terminal command line was typed: its shell's folder, `PATH` and Python environment
+ * (`VIRTUAL_ENV` / `CONDA_PREFIX`), as shell integration reports them at each prompt.
+ */
+export interface TerminalCommandContext {
+  /** Absolute. */
+  cwd: string;
+  env: Readonly<Record<string, string>>;
 }
 
 export interface RunAnythingProvider {
@@ -2110,13 +2493,18 @@ export interface RunAnythingProvider {
   order?: number;
   /** Matching entries for the field's text (cheap, synchronous). */
   items(query: string): RunAnythingItem[];
-  /** Runs `line` when it belongs to this provider (`mvn clean`); false leaves it to the next one. */
-  execute?(line: string): boolean | Promise<boolean>;
+  /**
+   * Runs `line` when it belongs to this provider (`mvn clean`); false leaves it to the next one.
+   * `terminal` is given for a line typed in the terminal: it runs as the shell would run it there.
+   */
+  execute?(line: string, terminal?: TerminalCommandContext): boolean | Promise<boolean>;
   /**
    * Whether `execute` runs `line` as a command this provider recognizes (cheap,
-   * synchronous): Markdown offers run icons for such lines in code blocks.
+   * synchronous): Markdown offers run icons for such lines in code blocks, and the
+   * terminal highlights them to run with the IDE. A provider that cannot run a
+   * terminal's line from its folder declines it.
    */
-  accepts?(line: string): boolean;
+  accepts?(line: string, terminal?: TerminalCommandContext): boolean;
   /**
    * For providers whose entries arrive later (a plugin's answer): `listener` is called when
    * `items` would return something new, so the open popup asks again. Returns the unsubscribe.
@@ -2240,6 +2628,8 @@ export interface DebugServiceSession {
   processId: number | null;
   /** The debuggee's HTTP port announced on its console (not the JDWP attach port), if known. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the console reported one. */
+  httpPath?: string;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;
@@ -2254,6 +2644,43 @@ export const useDebugRunSessions = create<{
   /** The whole debugger of a session (Services shows it in place); `console` replaces its Console tab. */
   View: ComponentType<{ sessionId: number; console?: ReactNode }> | null;
 }>(() => ({ sessions: [], serviceSessions: [], Console: null, View: null }));
+
+export interface DebugExtraTab {
+  id: string;
+  label: string;
+  render: () => ReactNode;
+}
+
+export interface DebugSessionExtension {
+  consoleLabel?: string;
+  consolePane?: (fallback?: ReactNode) => ReactNode;
+  extraTabs: DebugExtraTab[];
+}
+
+export type DebugSessionExtensionProvider = (
+  config: RunConfig,
+  processId: RunId | null,
+) => DebugSessionExtension | null;
+
+export const useDebugSessionExtensions = create<{
+  providers: ReadonlyMap<string, DebugSessionExtensionProvider>;
+}>(() => ({ providers: new Map() }));
+
+export function registerDebugSessionExtension(kind: string, provider: DebugSessionExtensionProvider): () => void {
+  useDebugSessionExtensions.setState((s) => {
+    const providers = new Map(s.providers);
+    providers.set(kind, provider);
+    return { providers };
+  });
+  return () => {
+    useDebugSessionExtensions.setState((s) => {
+      if (s.providers.get(kind) !== provider) return s;
+      const providers = new Map(s.providers);
+      providers.delete(kind);
+      return { providers };
+    });
+  };
+}
 
 /**
  * The Services tool window's badge: how many of its listed services are running.
@@ -2305,6 +2732,33 @@ export async function runningProcesses(): Promise<RunningProcess[]> {
     seen.add(p.name);
     return true;
   });
+}
+
+export interface RunningAgentTask {
+  id: string;
+  title: string;
+}
+
+export interface RunningAgentTasksProvider {
+  running(): RunningAgentTask[] | Promise<RunningAgentTask[]>;
+  setAutoResumeOnce(ids: string[], enabled: boolean): Promise<void>;
+}
+
+let runningAgentTasksProvider: RunningAgentTasksProvider | null = null;
+
+export function registerRunningAgentTasksProvider(p: RunningAgentTasksProvider): () => void {
+  runningAgentTasksProvider = p;
+  return () => {
+    if (runningAgentTasksProvider === p) runningAgentTasksProvider = null;
+  };
+}
+
+export async function runningAgentTasks(): Promise<RunningAgentTask[]> {
+  return (await runningAgentTasksProvider?.running()) ?? [];
+}
+
+export async function setAgentAutoResumeOnce(ids: string[], enabled: boolean): Promise<void> {
+  await runningAgentTasksProvider?.setAutoResumeOnce(ids, enabled);
 }
 
 // ---------------------------------------------------------------------------

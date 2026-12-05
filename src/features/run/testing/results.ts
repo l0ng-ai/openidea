@@ -101,6 +101,12 @@ export class TestResults {
     this.version++;
   }
 
+  /** Console Clear All: drops every node's captured output; statuses, durations and the tree stay. */
+  clearOutput() {
+    for (const n of this.byId.values()) n.output = [];
+    this.version++;
+  }
+
   /** Finds a test by a suffix of its path (pytest failure headers name `Class.test`). */
   findBySuffix(suffix: string[]): TestNode | undefined {
     let best: TestNode | undefined;
@@ -165,6 +171,9 @@ export class TestResults {
           if (n.output.length < MAX_OUTPUT_LINES) n.output.push(e.line);
           break;
         }
+        case "move":
+          this.move(e.from, e.into);
+          break;
         case "summary":
           this.summary = { ...this.summary, ...stripUndefined(e) };
           break;
@@ -188,6 +197,17 @@ export class TestResults {
     for (const n of this.byId.values()) {
       if (n.own === "running") n.own = n.children.length > 0 ? null : exitCode === 0 ? "passed" : "skipped";
     }
+  }
+
+  /** The run's total time: the runner's own summary, else the sum of the tests' times. */
+  totalDurationMs(): number | undefined {
+    if (this.summary.durationMs !== undefined) return this.summary.durationMs;
+    let sum: number | undefined;
+    for (const r of this.roots) {
+      const d = nodeDuration(r);
+      if (d !== undefined) sum = (sum ?? 0) + d;
+    }
+    return sum;
   }
 
   counts(): TestCounts {

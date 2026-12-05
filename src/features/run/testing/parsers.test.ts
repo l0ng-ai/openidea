@@ -16,6 +16,7 @@ import {
   type TestOutputParser,
 } from "./index";
 import { moveToReportedClasses } from "./jvm";
+import { failedTestPaths } from "./rerun";
 
 function results(parser: TestOutputParser, text: string) {
   const r = new TestResults();
@@ -92,17 +93,17 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
   it("builds a tree per test binary and module", () => {
     const r = results(cargoParser(), fixture);
-    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs", "tests/api.rs"]);
-    expect(leaf(r, "src/lib.rs", "tests", "adds")?.own).toBe("passed");
-    expect(leaf(r, "src/lib.rs", "tests", "slow")?.own).toBe("skipped");
-    expect(leaf(r, "tests/api.rs", "health")?.own).toBe("passed");
+    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs (app)", "tests/api.rs (api)"]);
+    expect(leaf(r, "src/lib.rs (app)", "tests", "adds")?.own).toBe("passed");
+    expect(leaf(r, "src/lib.rs (app)", "tests", "slow")?.own).toBe("skipped");
+    expect(leaf(r, "tests/api.rs (api)", "health")?.own).toBe("passed");
     expect(nodeStatus(r.roots[0]!)).toBe("failed");
     expect(nodeStatus(r.roots[1]!)).toBe("passed");
   });
 
   it("captures failure output and panic location", () => {
     const r = results(cargoParser(), fixture);
-    const failed = leaf(r, "src/lib.rs", "tests", "subtracts")!;
+    const failed = leaf(r, "src/lib.rs (app)", "tests", "subtracts")!;
     expect(failed.own).toBe("failed");
     expect(failed.location).toEqual({ path: "src/lib.rs", line: 20, col: 9, resolve: "path" });
     expect(failed.output.join("\n")).toContain("left: 1");
@@ -587,6 +588,31 @@ CalcTest > fails() FAILED
     expect(leaf(r, "demo.ParamTest", "later")?.own).toBe("skipped");
     expect(r.hasResult(["demo.CalcTest", "fails"])).toBe(true);
     expect(r.hasResult(["demo.CalcTest", "other"])).toBe(false);
+  });
+
+  it("shows each invocation of a parameterized test under its method", () => {
+    const r = results(
+      jvmParser(),
+      `##teamcity[testStarted name='accepts' className='demo.ParamTest' invocation='|[1|] a']
+##teamcity[testFinished name='accepts' className='demo.ParamTest' invocation='|[1|] a' duration='2']
+##teamcity[testStarted name='accepts' className='demo.ParamTest' invocation='|[2|] bb']
+##teamcity[testStdOut name='accepts' className='demo.ParamTest' invocation='|[2|] bb' out='checking bb|n']
+##teamcity[testFailed name='accepts' className='demo.ParamTest' invocation='|[2|] bb' message='no' details='org.opentest4j.AssertionFailedError: no|n\tat app//demo.ParamTest.accepts(ParamTest.java:12)|n']
+##teamcity[testFinished name='accepts' className='demo.ParamTest' invocation='|[2|] bb' duration='1']
+##teamcity[testStarted name='accepts(String)|[3|]' className='demo.ParamTest' invocation='|[3|] c']
+##teamcity[testFinished name='accepts(String)|[3|]' className='demo.ParamTest' invocation='|[3|] c' duration='1']
+`,
+    );
+    const method = leaf(r, "demo.ParamTest", "accepts")!;
+    expect(method.children.map((n) => n.name)).toEqual(["[1] a", "[2] bb", "[3] c"]);
+    expect(nodeStatus(method)).toBe("failed");
+    expect(leaf(r, "demo.ParamTest", "accepts", "[1] a")).toMatchObject({ own: "passed", durationMs: 2, output: [] });
+    const failed = leaf(r, "demo.ParamTest", "accepts", "[2] bb")!;
+    expect(failed.own).toBe("failed");
+    expect(failed.output.slice(0, 2)).toEqual(["checking bb", "org.opentest4j.AssertionFailedError: no"]);
+    expect(failed.location).toMatchObject({ path: "demo/ParamTest.java", line: 12 });
+    expect(leaf(r, "demo.ParamTest", "accepts", "[3] c")?.own).toBe("passed");
+    expect(failedTestPaths(r)).toEqual([["demo.ParamTest", "accepts", "[2] bb"]]);
   });
 
   it("gives a class's own output from the gradle init script to the class", () => {

@@ -14,6 +14,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
+import { imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -28,6 +29,8 @@ export interface ComposerDraft {
   text: string;
   files: FileRef[];
   images: AgentImage[];
+  /** The highest label allocated in this draft, including images removed since. */
+  imageSequence?: number;
 }
 
 export const emptyDraft = (): ComposerDraft => ({
@@ -552,7 +555,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   return {
     text: draft.text.trim(),
     files: files.map((f) => f.path),
-    images: draft.images,
+    images: imagesInPromptOrder(draft.text, draft.images),
   };
 }
 
@@ -585,6 +588,10 @@ export function atEdgeLine(text: string, caret: number, dir: -1 | 1): boolean {
 export const isContextOption = (id: string) => /^(context|context_tier|contextTier)$/.test(id);
 
 export const isFastOption = (id: string) => id === "fast";
+
+/** Whether a raw config option id belongs to the selected model rather than the provider. */
+export const isPerModelOptionId = (id: string) =>
+  /^(effort|reasoning_effort|thinking|reasoning|service_tier)$/.test(id) || isFastOption(id) || isContextOption(id);
 
 /** Whether an option's available values and default belong to the selected model rather than the provider. */
 export const isPerModelOption = (o: AgentConfigOption) =>

@@ -249,4 +249,69 @@ describe("remote resources widget and dashboard", () => {
     const disconnected = screen.getByRole("button", { name: "SSH: deng@thinkpad (disconnected)" });
     expect(disconnected.querySelector('[class*="lost"]')).not.toBeNull();
   });
+
+  it("shows dev container CPU and memory limits next to live usage in status bar pill and popover", async () => {
+    const devStatus = {
+      configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+      container: { id: "abcdef123456", name: "app-dev", state: "running", status: "Up 5 minutes", running: true },
+      limits: { cpus: 2, memoryBytes: 4 * GB, memorySwapBytes: null },
+      configuredLimits: {
+        cpus: 2,
+        memoryBytes: 4 * GB,
+        source: "devcontainerRunArgs" as const,
+        configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+      },
+      usage: {
+        cpuPerc: "25.00%",
+        memUsage: "1.2GiB / 4GiB",
+        memPerc: "30.00%",
+        netIo: "1MB / 500kB",
+        blockIo: "0B / 0B",
+        pids: "12",
+      },
+      oom: null,
+      hostRequirements: {
+        met: true,
+        configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        requirements: { cpus: 2, memoryBytes: 4 * GB, storageBytes: null },
+        environment: {
+          hostCpus: 12,
+          hostMemoryBytes: 32 * GB,
+          hostStorageAvailableBytes: 100 * GB,
+          dockerCpus: 8,
+          dockerMemoryBytes: 8 * GB,
+          dockerOs: "OrbStack",
+        },
+        shortfalls: [],
+      },
+    };
+
+    const devMetrics: HostMetrics = {
+      ...sampleMetrics,
+      cpuPercent: 25,
+      cpuCores: 2,
+      memoryUsedBytes: 1.5 * GB,
+      memoryTotalBytes: 4 * GB,
+    };
+
+    expect(compactResourceText(devMetrics, devStatus)).toBe("25% / 2 CPU · 1.5G / 4G");
+    expect(resourceTooltip(devMetrics, 12, devStatus)).toContain("CPU 25% (limit 2 CPUs)");
+    expect(resourceTooltip(devMetrics, 12, devStatus)).toContain("devcontainer.json");
+
+    render(
+      <RemoteResourcesDashboard
+        hostLabel="Dev Container: app"
+        metrics={devMetrics}
+        devContainerResources={devStatus}
+        localFolder="/Users/me/app"
+        rttMs={12}
+        history={[{ cpuPercent: 25, memoryPercent: 37.5, netBytesPerSec: 1000, diskBytesPerSec: null, rttMs: 12 }]}
+      />,
+    );
+    expect(screen.getByText("Dev Container: app")).toBeTruthy();
+    expect(screen.getByText(/Limit 2 CPUs/)).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Dev Container Limits" }).textContent).toContain("CPU: 2 CPUs");
+    expect(screen.getByRole("group", { name: "Dev Container Limits" }).textContent).toContain("Memory: 4 GB");
+    expect(screen.getByRole("button", { name: "Open Configuration" })).toBeTruthy();
+  });
 });

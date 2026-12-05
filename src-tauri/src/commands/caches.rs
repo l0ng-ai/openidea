@@ -48,7 +48,8 @@ pub struct LocalDataInfo {
     pub env_override: bool,
 }
 
-#[desktop_command(trust = trusted)]
+/// Read-only, and the welcome window shows it too: no project needed.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub fn caches_local_data_info(app: AppHandle, state: State<'_, AppState>) -> IdeResult<LocalDataInfo> {
@@ -65,8 +66,9 @@ pub fn caches_local_data_info(app: AppHandle, state: State<'_, AppState>) -> Ide
 /// Stores (`Some`) or clears (`None`, an empty string counts) the custom
 /// local-data root; with `migrate`, the current tree moves at the next start.
 /// Returns the directory that takes effect after a restart. The caller
-/// restarts the IDE (see `app_restart`).
-#[desktop_command(trust = trusted)]
+/// restarts the IDE (see `app_restart`). An app-wide setting, so it works from
+/// the welcome window too; a Restricted Mode project window can't change it.
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub fn caches_set_local_data_dir(

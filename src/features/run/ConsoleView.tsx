@@ -18,14 +18,24 @@ import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
 import { logLineColor } from "@/ui/logColors";
-import { compileConsoleRules, matchConsoleRules, styleSpans, type ConsoleRuleMatch } from "@/ui/consoleRules";
-import { useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
+import {
+  compileConsoleLinks,
+  compileConsoleRules,
+  matchConsoleLinks,
+  matchConsoleRules,
+  styleSpans,
+  type ConsoleRuleMatch,
+  type PluginConsoleLinkMatch,
+} from "@/ui/consoleRules";
+import { useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
-import { segmentLine, type SegmentMark } from "./segments";
+import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "./useConsoleSelection";
+import { useConsoleCaret } from "./useConsoleCaret";
+import { caretFromDom, type CaretPosition, type CaretRows } from "@/ui/consoleCaret";
 import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";
 import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
@@ -43,6 +53,7 @@ const Line = memo(
     line,
     marks,
     rules,
+    pluginLinks,
     cwd,
     module,
     container,
@@ -51,6 +62,7 @@ const Line = memo(
     line: ConsoleLine;
     marks?: readonly SegmentMark[];
     rules?: ConsoleRuleMatch;
+    pluginLinks: readonly PluginConsoleLinkMatch[];
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -62,11 +74,18 @@ const Line = memo(
   }) {
     // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const segments = segmentLine(spans, line.kind === "system" ? [] : findOutputLinks(line.text), marks);
-    const activate = (e: MouseEvent, link: OutputLink) => {
+    const links = line.kind === "system" ? [] : mergeSegmentLinks(findOutputLinks(line.text), pluginLinks);
+    const segments = segmentLine(spans, links, marks);
+    const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
       if (window.getSelection()?.toString()) return;
-      if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
+      if (link.kind === "plugin") {
+        const text = line.text.slice(link.start, link.end);
+        void executeAction(
+          `plugin.${link.pluginId}.${link.command}`,
+          JSON.stringify({ text, line: line.text, argument: link.argument ?? null }),
+        );
+      } else if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
       else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url);
     };
     // A blank line is an empty row: its height comes from CSS, never from a character in the text.
@@ -74,20 +93,22 @@ const Line = memo(
     return (
       <>
         {segments.map((seg, i) => {
+          const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           // A match keeps the span's colours but takes the search background (as IDEA does).
           const style = seg.mark
             ? {
-                ...spanStyle(seg.style),
+                ...spanStyle(base),
                 backgroundColor: seg.current ? CURRENT_MARK_COLOR : MARK_COLOR,
                 color: "var(--fg-search-match)",
               }
-            : spanStyle(seg.style);
+            : spanStyle(base);
           const marked = seg.mark ? { "data-find-match": "", "data-find-current": seg.current ? "" : undefined } : {};
           return seg.link ? (
             <a
               // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
               key={i}
               href={seg.link.kind === "url" ? seg.link.url : undefined}
+              title={seg.link.kind === "plugin" ? (seg.link.tooltip ?? undefined) : undefined}
               className={clsx(styles.link, seg.link.start === currentLink && styles.currentLink)}
               style={style}
               onClick={(e) => activate(e, seg.link!)}
@@ -120,6 +141,7 @@ const Line = memo(
     a.container === b.container &&
     a.marks === b.marks &&
     a.rules === b.rules &&
+    a.pluginLinks === b.pluginLinks &&
     a.currentLink === b.currentLink,
 );
 
@@ -224,6 +246,35 @@ export function foldRows(
   return rows;
 }
 
+/**
+ * The output between two caret positions over `rows`, folded lines included, joined as
+ * `ConsoleModel.text` joins them. A fold row is an empty stop before the lines it hides.
+ */
+export function selectionText(
+  lines: readonly ConsoleLine[],
+  rows: readonly DisplayRow[],
+  a: CaretPosition,
+  b: CaretPosition,
+): string {
+  const [from, to] = a.row < b.row || (a.row === b.row && a.offset <= b.offset) ? [a, b] : [b, a];
+  const at = (p: CaretPosition) => {
+    const row = rows[p.row];
+    if (row?.kind === "line") return { line: row.index, offset: p.offset };
+    if (row) return { line: row.fold.start, offset: 0 };
+    return { line: lines.length - 1, offset: lines[lines.length - 1]?.text.length ?? 0 };
+  };
+  const start = at(from);
+  const end = at(to);
+  let out = "";
+  for (let i = start.line; i <= end.line; i++) {
+    const line = lines[i];
+    if (!line) break;
+    out += line.text.slice(i === start.line ? start.offset : 0, i === end.line ? end.offset : line.text.length);
+    if (i < end.line && !line.continues) out += "\n";
+  }
+  return out;
+}
+
 /** Typed console input (IDEA: type into the console, Enter sends the line). */
 export interface ConsoleInput {
   /** Typed, not yet sent. */
@@ -285,6 +336,7 @@ export function ConsoleView({
   const patterns = useWorkflowSettings((s) => s.console.foldPatterns);
   const logColors = useWorkflowSettings((s) => s.console.logColors);
   const consoleRules = compileConsoleRules(useConsoleRules((s) => s.providers));
+  const consoleLinks = compileConsoleLinks(useConsoleLinks((s) => s.providers));
   // The Run console uses Tools › Terminal › Font (which can follow Editor › Font),
   // so the font and fallback configured there apply to process output too.
   const consoleFont = useConsoleFont();
@@ -334,7 +386,9 @@ export function ConsoleView({
     });
   const programmatic = useRef(false);
 
-  const { rangeExtractor, selecting } = useConsoleSelection(scrollRef, () => onFollowChange(false));
+  const { rangeExtractor, selecting, markKeyboardSelection, keyboardSelection } = useConsoleSelection(scrollRef, () =>
+    onFollowChange(false),
+  );
   const virtualizer = useVirtualizer({
     rangeExtractor,
     count,
@@ -372,6 +426,39 @@ export function ConsoleView({
     if (atBottom && selecting) return;
     if (atBottom !== follow) onFollowChange(atBottom);
   };
+
+  const caretRows: CaretRows = {
+    count: rows.length,
+    text: (i) => {
+      const row = rows[i];
+      return row?.kind === "line" ? (lines[row.index]?.text ?? "") : "";
+    },
+  };
+  const caret = useConsoleCaret({
+    host: scrollRef,
+    inner: innerRef,
+    rows: caretRows,
+    follow,
+    onFollowChange,
+    pageRows: () => {
+      const page = Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight);
+      return Number.isFinite(page) && page > 0 ? page : 1;
+    },
+    topRow: () => {
+      const offset = scrollRef.current?.scrollTop ?? 0;
+      const first = virtualizer.getVirtualItems().find((item) => item.start + item.size > offset);
+      return Math.min(first?.index ?? 0, Math.max(0, rows.length - 1));
+    },
+    reveal: (row, page) => {
+      programmatic.current = true;
+      // PageUp / PageDown scroll a screen with the caret, as IDEA does; other moves just show it.
+      const el = scrollRef.current;
+      if (page && el) virtualizer.scrollToOffset(Math.max(0, el.scrollTop + page * rowHeight));
+      else virtualizer.scrollToIndex(row, { align: "auto" });
+      requestAnimationFrame(() => (programmatic.current = false));
+    },
+    markKeyboardSelection,
+  });
 
   // Find (⌘F): search the whole buffer, not just the rendered rows.
   const found = useMemo(
@@ -547,8 +634,18 @@ export function ConsoleView({
       s.focusOffset === inner.childNodes.length
     );
   };
+  /** A keyboard selection keeps only its ends mounted: its text comes from the lines. */
+  const keyboardSelectionText = () => {
+    const el = scrollRef.current;
+    const s = window.getSelection();
+    if (!keyboardSelection() || !el || !s || s.isCollapsed) return null;
+    const anchor = caretFromDom(el, s.anchorNode, s.anchorOffset);
+    const focus = caretFromDom(el, s.focusNode, s.focusOffset);
+    return anchor && focus ? selectionText(lines, rows, anchor, focus) : null;
+  };
   /** The selected text; after Select All the whole buffer, including rows that are not mounted. */
-  const selectedOutput = () => (allSelected() ? model.text() : (window.getSelection()?.toString() ?? ""));
+  const selectedOutput = () =>
+    allSelected() ? model.text() : (keyboardSelectionText() ?? window.getSelection()?.toString() ?? "");
 
   /** The output line a context menu opened on; folds and the input row have none. */
   const lineAt = (target: EventTarget) => {
@@ -619,19 +716,24 @@ export function ConsoleView({
       return;
     }
     if (copySelectionOnKeyDown(e, selectedOutput)) return;
-    if (!input || e.target instanceof HTMLButtonElement) return;
+    if (e.target instanceof HTMLButtonElement) return;
+    if (caret.onKeyDown(e)) return;
+    if (!input) return;
     if (e.key === "d" && e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       input.onEof();
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
+      caret.leaveOutput();
       input.onSubmit(input.pending);
       input.onChange("");
     } else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
+      caret.leaveOutput();
       input.onChange(e.altKey ? input.pending.replace(/\S*\s*$/, "") : [...input.pending].slice(0, -1).join(""));
     } else if (e.key.length === 1 && [...e.key].length === 1 && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
+      caret.leaveOutput();
       input.onChange(input.pending + e.key);
     }
   };
@@ -648,7 +750,7 @@ export function ConsoleView({
   };
 
   const pendingInput = input && (
-    <span className={styles.userInput}>
+    <span className={styles.userInput} data-caret-skip="">
       {input.pending}
       <span className={styles.inputCaret} aria-hidden />
     </span>
@@ -731,9 +833,10 @@ export function ConsoleView({
         onKeyDown={onKeyDown}
         onCopy={(e) => {
           // Native copy (menu, macOS) would take only the mounted rows.
-          if (!allSelected()) return;
+          const text = allSelected() ? model.text() : keyboardSelectionText();
+          if (text === null) return;
           e.preventDefault();
-          e.clipboardData.setData("text/plain", model.text());
+          e.clipboardData.setData("text/plain", text);
         }}
         onPaste={onPaste}
         data-autofocus=""
@@ -747,6 +850,7 @@ export function ConsoleView({
             minWidth: softWrap ? undefined : `calc(${columns}ch + 24px)`,
           }}
         >
+          <div ref={caret.caretRef} className={styles.caret} hidden aria-hidden />
           {items.map((item) => {
             const row = rows[item.index];
             if (!row) {
@@ -780,6 +884,7 @@ export function ConsoleView({
             // A plugin's whole-line rule replaces the level colour. The level colour is the
             // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
+            const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
             const color = ruled?.line ? ruled.line.fg : logLineColor(line.text, line.kind, logColors);
             return (
               <div
@@ -794,6 +899,7 @@ export function ConsoleView({
                   line={line}
                   marks={marksByLine.get(row.index)}
                   rules={ruled}
+                  pluginLinks={pluginLinks}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}

@@ -6,6 +6,7 @@
  */
 import { isClassFile } from "./classFiles";
 import { call, commands, type VirtualDocument } from "./ipc";
+import { ipcPath } from "./paths";
 
 /** Server document URIs, including decompiled disk classes; drive letters remain paths. */
 export function isVirtualUri(s: string | null | undefined): boolean {
@@ -97,6 +98,8 @@ export function virtualContainer(uri: string): string {
   return segs.join(" › ");
 }
 
+/** Cached documents beyond this many are dropped, least recently used first. */
+const MAX_CACHED = 32;
 const cache = new Map<string, Promise<VirtualDocument>>();
 
 export function invalidateVirtualDocument(uri: string): void {
@@ -111,11 +114,14 @@ export function invalidateVirtualDocuments(): void {
 /** Contents of a virtual document (cached; failures are retried on the next call). */
 export function virtualDocument(uri: string): Promise<VirtualDocument> {
   let p = cache.get(uri);
-  if (!p) {
-    p = call(commands.lspVirtualDocument(uri));
-    p.catch(() => cache.delete(uri));
-    cache.set(uri, p);
+  if (p) {
+    cache.delete(uri);
+  } else {
+    const fetched = (p = call(commands.lspVirtualDocument(uri)));
+    p.catch(() => cache.get(uri) === fetched && cache.delete(uri));
   }
+  cache.set(uri, p);
+  if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
   return p;
 }
 
@@ -147,6 +153,22 @@ const jarCandidates = (jar: string, stem: string, archives: readonly string[]) =
   if (jar.endsWith("/rt.jar")) candidates.push(`${parentDir(jar, 3)}/src.zip!/${stem}.java`);
   return candidates;
 };
+
+/**
+ * Where a file in java-analyzer's cache lies in External Libraries, from its `sourceOrigin`.
+ * Like jdtls, a class with a binary jar (`rt.jar` on JDK 8) is its `.class` there, before the
+ * sources entry; the JDK 9+ image (`lib/modules`, `ct.sym`) is no listed root, so its module
+ * entry in `src.zip` is used.
+ */
+export function sourceOriginEntryPaths(origin: { archive: string; entry: string; binaryArchive: string | null }) {
+  const archive = ipcPath(origin.archive).replace(/\/+$/, "");
+  const entry = origin.entry.replace(/^\/+/, "");
+  // A stub of a class directory library names the directory, which the tree lists as a folder.
+  const exact = /\.(jar|zip)$/i.test(archive) ? `${archive}!/${entry}` : `${archive}/${entry}`;
+  const binary = origin.binaryArchive && ipcPath(origin.binaryArchive);
+  if (!binary || !/\.jar$/i.test(binary)) return [exact];
+  return [`${binary}!/${entry.replace(/\.[^./]*$/, "")}.class`, exact];
+}
 
 /**
  * Where a library document URI lies in the Project view's External Libraries,

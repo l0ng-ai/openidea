@@ -143,6 +143,27 @@ describe("mermaid in the markdown preview", () => {
     expect(ids.size).toBe(2);
   });
 
+  it("keeps the old SVG without rendering an edited diagram until it is released", async () => {
+    const original = preview(SEQ);
+    const previous: Node[] = [];
+    await renderMermaidIn(original, previous).done;
+    const editedSource = SEQ.replace("test", "edited");
+    const edited = preview(editedSource);
+
+    const held = renderMermaidIn(edited, previous, () => true);
+    await held.done;
+    expect(held.async).toBe(false);
+    expect(m.render).toHaveBeenCalledTimes(1);
+    expect(edited.querySelector(".mermaid-output svg text")?.textContent).toBe("sequenceDiagram");
+
+    const released = renderMermaidIn(edited, previous, () => false);
+    await released.done;
+    expect(m.render.mock.calls.map(([, source]) => source)).toEqual([
+      original.querySelector("pre code")!.textContent!.trimEnd(),
+      edited.querySelector("pre code")!.textContent!.trimEnd(),
+    ]);
+  });
+
   it("leaves a diagram it already drew in place on the next pass", async () => {
     const root = preview(SEQ);
     await renderMermaidIn(root, []).done;

@@ -15,8 +15,10 @@ import { useProject } from "@/platform/project";
 import { notifications, registerDocumentIndexSync } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
-import { invalidatePluginMarkers } from "./markerStore";
+import { invalidatePluginMarkers, settlePluginMarkers } from "./markerStore";
 import { usePlugins } from "./store";
+
+const INDEX_BATCH_SIZE = 128;
 
 export function startPluginNavigation(): () => void {
   if (!isTauri()) return () => {};
@@ -25,7 +27,8 @@ export function startPluginNavigation(): () => void {
   let running = false;
   let request: number | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending = new Set<string>();
+  const priorityPending = new Set<string>();
+  const pending = new Set<string>();
   const dirty = new Set<string>();
   /** Paths whose last index batch failed: retried on the next usages or refactoring. */
   const failed = new Set<string>();
@@ -47,6 +50,19 @@ export function startPluginNavigation(): () => void {
       body: String(error),
     });
   }
+  let reportedTruncated = false;
+  function reportTruncated(count: number, total: number) {
+    if (reportedTruncated) return;
+    reportedTruncated = true;
+    const project = useProject.getState().project;
+    const name = project?.displayName || project?.name || "";
+    notifications().notify({
+      group: "plugins",
+      level: "warning",
+      title: "Plugin navigation indexing truncated",
+      body: tx`Plugin navigation covers ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}; exclude folders to narrow it`,
+    });
+  }
   let fileExtensions = new Set<string>();
   const extensions = () => fileExtensions;
   const eligible = (path: string) => extensions().has(path.split(".").pop() ?? "");
@@ -60,7 +76,24 @@ export function startPluginNavigation(): () => void {
           (p.status === "active" || p.status === "inactive") &&
           p.contributions.some((c) => c.point === "documentIndexers"),
       );
-  const notify = () => invalidateNavigationProviders();
+  let lastNotifyAt = 0;
+  const notify = () => {
+    lastNotifyAt = Date.now();
+    invalidateNavigationProviders();
+  };
+  const takeBatch = (limit: number): string[] => {
+    const out: string[] = [];
+    for (const set of [priorityPending, pending]) {
+      for (const p of set) {
+        out.push(p);
+        set.delete(p);
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
+  };
+  const hasQueued = () => priorityPending.size > 0 || pending.size > 0;
+  const isQueued = (path: string) => priorityPending.has(path) || pending.has(path);
 
   let flushing: Promise<void> | null = null;
   function flush(): Promise<void> {
@@ -73,48 +106,57 @@ export function startPluginNavigation(): () => void {
   }
   async function runFlush() {
     timer = undefined;
-    if (running || !ready() || !pending.size) return;
+    if (running || !ready() || !hasQueued()) return;
     running = true;
     const at = generation;
-    const paths = [...pending].slice(0, 8);
-    paths.forEach((p) => pending.delete(p));
+    const paths = takeBatch(INDEX_BATCH_SIZE);
+    const batchSet = new Set(paths);
     const id = nextRequestId();
     request = id;
     try {
-      await Promise.all([...views].filter(([, p]) => paths.includes(p)).map(([v]) => whenSynced(v)));
+      const openViews = [...views].filter(([, p]) => batchSet.has(p));
+      await Promise.all(openViews.map(([v]) => whenSynced(v)));
       if (at !== generation || !ready()) return;
-      await call(commands.pluginNavigationInvalidate(paths));
       await call(commands.pluginNavigationIndex(paths, id));
       if (at === generation) {
         paths.forEach((p) => {
           failed.delete(p);
-          if (!pending.has(p)) dirty.delete(p);
+          if (!isQueued(p)) dirty.delete(p);
         });
-        notify();
+        settlePluginMarkers(paths.filter((p) => !isQueued(p)));
+        if (openViews.length > 0 || !hasQueued() || Date.now() - lastNotifyAt >= 250) notify();
       }
     } catch (error) {
       if (at === generation && isCancelled(error)) paths.forEach((p) => pending.add(p));
       else if (at === generation) {
         // Not "still updating": the batch is done, its paths just have no fresh index.
         paths.forEach((p) => {
-          if (pending.has(p)) return;
+          if (isQueued(p)) return;
           dirty.delete(p);
           failed.add(p);
         });
+        settlePluginMarkers(paths);
         report(error);
       }
     } finally {
       request = null;
       running = false;
-      if (pending.size && ready()) timer = setTimeout(() => void flush(), 20);
+      if (hasQueued() && ready()) timer = setTimeout(() => void flush(), 0);
     }
   }
   function queue(paths: string[], priority = false) {
     const matching = paths.filter(eligible);
     if (!matching.length || !ready()) return;
     invalidatePluginMarkers(matching);
-    matching.forEach((p) => dirty.add(p));
-    pending = priority ? new Set([...matching, ...pending]) : new Set([...pending, ...matching]);
+    for (const p of matching) {
+      dirty.add(p);
+      if (priority) {
+        pending.delete(p);
+        priorityPending.add(p);
+      } else if (!priorityPending.has(p)) {
+        pending.add(p);
+      }
+    }
     notify();
     clearTimeout(timer);
     timer = setTimeout(() => void flush(), priority ? 150 : 30);
@@ -142,6 +184,7 @@ export function startPluginNavigation(): () => void {
       inventory.paths.forEach((p) => known.add(p));
       queue(fresh);
       queue([...views.values()], true);
+      if (inventory.truncated) reportTruncated(inventory.paths.length, inventory.total);
     } catch (error) {
       discovered = false;
       discoveryFailed = true;
@@ -156,6 +199,7 @@ export function startPluginNavigation(): () => void {
     generation++;
     if (request !== null) void commands.cancelRequest(request);
     clearTimeout(timer);
+    priorityPending.clear();
     pending.clear();
     dirty.clear();
     failed.clear();
@@ -165,6 +209,7 @@ export function startPluginNavigation(): () => void {
     discoveryFailed = false;
     discovery = null;
     reportedError = false;
+    reportedTruncated = false;
     notify();
     if (ready())
       void call(commands.pluginNavigationInvalidate(null))
@@ -180,7 +225,7 @@ export function startPluginNavigation(): () => void {
       await discover();
       if (!eligible(path)) return;
       if (failed.size) queue([...failed]);
-      while (ready() && at === generation && (pending.size || flushing)) {
+      while (ready() && at === generation && (hasQueued() || flushing)) {
         clearTimeout(timer);
         await flush();
       }

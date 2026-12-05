@@ -614,6 +614,17 @@
 .lineRemoved {
   color: var(--vcs-deleted);
 }
+.messageDialog {
+  max-height: min(68vh, 640px);
+  overflow: auto;
+  padding: 12px 16px;
+  line-height: 1.5;
+}
+.messageDialogEntry + .messageDialogEntry {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
 .messageBox {
   height: 100%;
   overflow: auto;

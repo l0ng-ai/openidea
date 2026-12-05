@@ -24,7 +24,8 @@ import { flushChangelists } from "./changelists";
 import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { githubHttpsFailureHelp } from "./githubHttpsFailure";
+import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -138,8 +139,7 @@ export async function saveAll() {
   try {
     await saveDiffWindows();
   } catch (error) {
-    notifications().notify({
-      group: "vcs",
+    notify({
       level: "error",
       title: tx("Could not save diff"),
       body: errorMessage(error),
@@ -154,7 +154,9 @@ export async function saveAll() {
   await flushChangelists();
 }
 
-export function startShelfBatch(roots: readonly (string | null)[], enabled = true) {
+export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {
+  // Shelving around an update is Git's: a Subversion working copy's update keeps its changes.
+  const roots = targets.filter((root) => root === null || vcsKindOf(root) === "git");
   const id = enabled && roots.length > 1 ? crypto.randomUUID() : null;
   const project = useProject.getState().project;
   let finished: Promise<string | null> | undefined;
@@ -187,7 +189,11 @@ const REMOTE_TITLE: Record<RemoteOp["op"], [string, string]> = {
   unshallow: ["Fetching full Git history", "Fetch Full History"],
   pull: ["Updating project", "Update"],
   updateProjectBranch: ["Updating project", "Update"],
+  updateFiles: ["Updating files", "Update"],
   updateSubmodule: ["Updating project", "Update"],
+  pullLfs: ["Pulling LFS objects", "Pull LFS Objects"],
+  initSubmodules: ["Initializing submodules", "Initialize Submodules"],
+  syncSubmodules: ["Syncing submodule URLs", "Sync Submodule URLs"],
   resetToUpstream: ["Updating project", "Update"],
   pullFrom: ["Pulling", "Pull"],
   push: ["Pushing", "Push"],
@@ -219,6 +225,11 @@ export function cancelRemote() {
 export function allRepos(): Array<string | null> {
   const roots = useVcs.getState().roots;
   return roots.length ? roots : [null];
+}
+
+/** [`allRepos`] that are Git repositories: fetch, push and stash are Git's (a working copy has none). */
+export function gitRepos(): Array<string | null> {
+  return allRepos().filter((repo) => vcsKindOf(repo) === "git");
 }
 
 /**
@@ -292,6 +303,14 @@ function pushedBranch(op: RemoteOp) {
   return null;
 }
 
+/**
+ * A new channel for each command, all passing their lines to `onLine`: a channel ends with
+ * the command it was given to, so the next repository's output would never arrive on it.
+ */
+function channelFor(onLine: (line: string) => void): () => Channel<string> {
+  return () => new Channel<string>(onLine);
+}
+
 /** Runs one group under the same progress and cancellation, retaining each failed repository's error. */
 export async function runRemoteRound<Op extends RemoteOp>(
   targets: readonly RemoteTarget<Op>[],
@@ -330,14 +349,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
     sticky: true,
     actions: [{ label: "Cancel", run: cancelRemote }],
   });
-  const channel = new Channel<string>();
   let lastLine = "";
-  channel.onmessage = (line) => {
+  const output = channelFor((line) => {
     logConsole("out", line);
     const text = line.trim();
     if (text && text !== "Done") lastLine = text;
     task(text || null, progressFraction(text), false);
-  };
+  });
   const shelfBatch = startShelfBatch(
     targets.map((target) => target.repo),
     isUpdate(first),
@@ -349,6 +367,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
     // repositories that have nothing to pull from (detached HEAD, e.g. submodules; no upstream).
     const failures: RemoteFailure<Op>[] = [];
     const updated: UpdatedRange[] = [];
+    // Files an update of a non-Git working copy (`svn update`) changed; it has no commit range.
+    let workingCopyFiles = 0;
     const pushed: RepoPushOutcome[] = [];
     const fetched: Array<FetchRemoteResult & { destination: string }> = [];
     let hasFetchReport = false;
@@ -400,10 +420,26 @@ export async function runRemoteRound<Op extends RemoteOp>(
                   ? "pull"
                   : op.op === "updateSubmodule"
                     ? "submodule update"
-                    : op.op;
+                    : op.op === "initSubmodules"
+                      ? "submodule update --init --recursive"
+                      : op.op === "syncSubmodules"
+                        ? "submodule sync --recursive"
+                        : op.op === "pullLfs"
+                          ? "lfs pull"
+                          : op.op;
       const description = target.detail ?? name ?? detail;
-      logConsole("cmd", `git ${command}${description ? ` (${description})` : ""}`);
-      if ((op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) && targets.length > 1) {
+      // Update Project on a working copy of another system is its own update (`svn update`).
+      const kind = vcsKindOf(root);
+      const ownUpdate =
+        kind !== "git" && (op.op === "updateProjectBranch" || op.op === "pull" || op.op === "updateFiles");
+      const line = !ownUpdate ? `git ${command}` : kind === "subversion" ? "svn update" : "p4 sync";
+      logConsole("cmd", `${line}${description ? ` (${description})` : ""}`);
+      // A working copy has no branch or upstream to check.
+      if (
+        !ownUpdate &&
+        (op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) &&
+        targets.length > 1
+      ) {
         // oxlint-disable-next-line no-await-in-loop -- this check decides whether this target is skipped before the next command
         const info = await call(commands.vcsBranchInfo(repo)).catch(() => null);
         if (info && (!info.head || !info.upstream)) {
@@ -444,8 +480,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
         if (cancelRequested || useProject.getState().project !== project) break;
         const remoteOp =
           op.op === "fetchRemote" || (op.op === "fetch" && !op.background) ? { ...op, report: true } : op;
-        // oxlint-disable-next-line no-await-in-loop -- remote commands share one request/channel and run in repository order
-        const report = await call(commands.vcsRemote(repo, request, remoteOp, channel, shelfBatch.id));
+        // oxlint-disable-next-line no-await-in-loop -- remote commands share one request and run in repository order
+        const report = await call(commands.vcsRemote(repo, request, remoteOp, output(), shelfBatch.id));
         if (report && "remotes" in report) {
           hasFetchReport = true;
           const errors = report.remotes.flatMap((result) => {
@@ -456,7 +492,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
           const firstError = errors[0];
           if (firstError)
             throw new IpcError({ ...firstError, message: errors.map(({ message }) => message).join("\n") });
-        } else if (report) recordPush(root, describePush(report));
+        } else if (report && "updatedFiles" in report) workingCopyFiles += report.updatedFiles;
+        else if (report) recordPush(root, describePush(report));
         else if (isPush(op)) {
           const fallback = op.op === "pushTag" ? tx`Pushed tag ${op.tag} to ${op.remote}` : tx("Push successful");
           recordPush(root, [legacyPush ?? fallback]);
@@ -542,6 +579,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
             : first.op === "unshallow"
               ? tx("Could not fetch full Git history")
               : `${doneTitle} failed`;
+        const help = await githubHttpsFailureHelp(remaining.map(({ error }) => errorMessage(error)));
+        if (cancelRequested || useProject.getState().project !== project)
+          throw new IpcError({ kind: "cancelled", message: "cancelled" });
+        const actions = [
+          ...(partial || isFetch ? [gitConsoleNotificationAction()] : []),
+          ...(help ? [help.action] : []),
+        ];
         notify({
           level: "error",
           key: "vcs.remote",
@@ -552,12 +596,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
                 ? tx(message)
                 : message,
             )
-            .concat(pruned)
+            .concat(pruned, help ? [help.message] : [])
             .join("\n"),
-          actions: partial || isFetch ? [gitConsoleNotificationAction()] : undefined,
+          actions: actions.length ? actions : undefined,
         });
       }
-      if (!reported && isUpdate(first) && updated.length) await notifyUpdated(updated, "vcs.remote.updated");
+      if (!reported && isUpdate(first) && (updated.length || workingCopyFiles))
+        await notifyUpdated(updated, "vcs.remote.updated", workingCopyFiles);
       return failures;
     }
     if (restoreError !== null) {
@@ -567,8 +612,19 @@ export async function runRemoteRound<Op extends RemoteOp>(
     }
     lastRemoteError = null;
     if (detached === targets.length) notify({ level: "info", key: "vcs.remote", title: "Nothing to update" });
-    else if (isUpdate(first)) await notifyUpdated(updated);
-    else if (pushed.length) {
+    else if (isUpdate(first)) {
+      await notifyUpdated(updated, "vcs.remote", workingCopyFiles);
+      // An update that leaves conflicts and still succeeds (`svn update --accept postpone`; a
+      // conflicted Git pull fails instead, above) opens the conflicts as a pull does.
+      if (targets.some(({ repo }) => vcsKindOf(repo ?? primary) !== "git")) await refreshNow();
+      const roots = new Set(targets.map(({ repo }) => repo ?? primary));
+      const conflicted = new Set(
+        conflictedFiles()
+          .map((f) => repoOf(f.path))
+          .filter((root): root is string => !!root && roots.has(root) && vcsKindOf(root) !== "git"),
+      );
+      if (conflicted.size) void executeAction("vcs.resolveConflicts", { repositories: [...conflicted] });
+    } else if (pushed.length) {
       if (options.onPushResult) notifications().expire?.("vcs.remote");
       else notifyPushResults(pushed, targets.length > 1);
     } else {
@@ -648,11 +704,10 @@ export async function runBranchUpdates(
     sticky: true,
     actions: [{ label: "Cancel", run: cancelRemote }],
   });
-  const channel = new Channel<string>();
-  channel.onmessage = (line) => {
+  const output = channelFor((line) => {
     logConsole("out", line);
     task(line.trim() || null, false);
-  };
+  });
   const results: RepoBranchUpdate[] = [];
   try {
     const incoming = cancelIncomingCheck();
@@ -661,8 +716,8 @@ export async function runBranchUpdates(
       if (cancelled || useProject.getState().project !== project) break;
       logConsole("cmd", `git update ${names.join(" ")}${repo && branches.size > 1 ? ` (${repoName(repo)})` : ""}`);
       try {
-        // oxlint-disable-next-line no-await-in-loop -- branch updates share one request/channel and cancellation, so repositories run in turn
-        const updates = await call(commands.vcsUpdateBranches(repo, request, [...names], channel, null));
+        // oxlint-disable-next-line no-await-in-loop -- branch updates share one request and cancellation, so repositories run in turn
+        const updates = await call(commands.vcsUpdateBranches(repo, request, [...names], output(), null));
         results.push(...updates.map((u) => ({ ...u, repo })));
       } catch (error) {
         if (isCancelled(error)) throw error;
@@ -704,6 +759,7 @@ const isUpdate = (op: RemoteOp) =>
   op.op === "pullFrom" ||
   op.op === "resetToUpstream" ||
   op.op === "updateProjectBranch" ||
+  op.op === "updateFiles" ||
   op.op === "updateSubmodule";
 
 async function stoppedOnConflicts(): Promise<boolean> {
@@ -760,14 +816,17 @@ async function openUpdateInfo(updated: readonly UpdatedRange[]) {
   toolWindowService().show("git", true);
 }
 
-/** IDEA's Update Project result: "N files updated in M commits" with View Commits. */
-export async function notifyUpdated(updated: readonly UpdatedRange[], key = "vcs.remote") {
+/**
+ * Update Project's result: "N files updated in M commits" with View Commits, or "N files
+ * updated" for working copies of other systems (`workingCopyFiles`), which have no commit range.
+ */
+export async function notifyUpdated(updated: readonly UpdatedRange[], key = "vcs.remote", workingCopyFiles = 0) {
   const project = useProject.getState().project;
-  if (!updated.length) {
+  if (!updated.length && !workingCopyFiles) {
     notify({ level: "info", key, title: "All files are up-to-date" });
     return;
   }
-  let files = 0;
+  let files = workingCopyFiles;
   let commits = 0;
   await Promise.all(
     updated.map(async ({ repo, from, to }) => {
@@ -790,6 +849,10 @@ export async function notifyUpdated(updated: readonly UpdatedRange[], key = "vcs
     }),
   );
   if (useProject.getState().project !== project) return;
+  if (!updated.length) {
+    notify({ level: "info", key, title: `${filesText(files)} updated` });
+    return;
+  }
   notify({
     level: "info",
     key,

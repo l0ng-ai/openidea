@@ -7,7 +7,6 @@
 //! * streaming results use a `Channel<T>` argument; cancellable requests take a
 //!   UI-allocated `RequestId` and are cancelled via `cancel_request`.
 
-pub mod agent;
 pub mod android;
 pub mod app;
 pub mod caches;
@@ -42,7 +41,7 @@ use std::sync::LazyLock;
 // Desktop bodies of project-host commands (`#[command(desktop_body = …)]`), which their derived
 // adapters call.
 use app::{
-    close_project, open_project, project_current, project_trust_remove_location, project_trust_set,
+    close_project, open_project, project_current, project_roots, project_trust_remove_location, project_trust_set,
     project_workspace_member_set, project_workspace_members, settings_get, settings_removed_theme, settings_set,
 };
 use doc::doc_edit;
@@ -189,7 +188,6 @@ pub(crate) use command_paths;
 /// Every command, sorted by name: the commands in the bindings, and each command's declaration.
 fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
     let (commands, declarations) = command_paths!(@go []
-        desktop agent;
         desktop android;
         desktop app;
         desktop caches;

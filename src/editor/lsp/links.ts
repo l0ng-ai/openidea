@@ -15,6 +15,7 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { executeAction } from "@/platform/actions";
 import { editorService } from "@/workbench/contributions";
 import { lspRequest } from "./lsp";
+import { npmDependencyReference } from "./npmDependencies";
 import { rangeToOffsets } from "./positions";
 
 export type Reference =
@@ -207,6 +208,12 @@ export async function referenceAt(view: EditorView, doc: EditorDocContext, offse
   const ref = textReference(view.state.doc, offset);
   if (link?.kind !== "file") {
     if (link) return link;
+    // A dependency entry in `package.json` names its installed package — a name or a
+    // version, which the generic quoted-path guess below cannot resolve (#7665, #7734).
+    if (!doc.virtual) {
+      const npm = await npmDependencyReference(view.state.doc, offset, doc.path);
+      if (npm) return npm;
+    }
     if (!ref || doc.virtual) return ref?.kind === "url" ? ref : null;
     return resolvePath(ref, doc.path);
   }

@@ -28,11 +28,15 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn unsupported(reason: impl Into<String>) -> CoveragePrepared {
+pub(crate) fn unsupported(reason: impl Into<String>) -> CoveragePrepared {
     CoveragePrepared::Unsupported { reason: reason.into() }
 }
 
-fn missing(tool: &str, message: impl Into<String>, install: Option<(Vec<String>, &Path)>) -> CoveragePrepared {
+pub(crate) fn missing(
+    tool: &str,
+    message: impl Into<String>,
+    install: Option<(Vec<String>, &Path)>,
+) -> CoveragePrepared {
     CoveragePrepared::MissingTool {
         tool: tool.to_owned(),
         message: message.into(),
@@ -43,7 +47,7 @@ fn missing(tool: &str, message: impl Into<String>, install: Option<(Vec<String>,
     }
 }
 
-fn ready(
+pub(crate) fn ready(
     runner: &str,
     config: &RunConfig,
     command: String,
@@ -61,11 +65,15 @@ fn ready(
 /// data; it must exist (the Gradle init script is written there). Probes tools,
 /// so call it from a blocking thread.
 pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared {
+    if config.kind == "xcode-test" {
+        return xcode(root, config, out);
+    }
     let dir = wrap::run_dir(root, config);
     let program = program_name(&config.command);
     let first = config.args.first().map(String::as_str).unwrap_or_default();
     match program.as_str() {
         "cargo" => cargo(config, &dir, out),
+        "dotnet" => crate::dotnet::prepare(config, &dir, out),
         "go" if first == "test" => go(config, &dir, out),
         "go" => unsupported("Go coverage is collected by `go test`; run a test configuration with coverage."),
         "mvn" | "mvnw" => maven(config, &dir),
@@ -336,6 +344,20 @@ fn python(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -
     ready("coverage.py", &config, command, args, report)
 }
 
+/// `xcodebuild test` with coverage on, into a result bundle of its own (`xcode::prepare_test`
+/// adds it at launch).
+fn xcode(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared {
+    let mut config = config.clone();
+    if let Some(at) = config.args.iter().position(|a| a == "-enableCodeCoverage") {
+        config.args.drain(at..(at + 2).min(config.args.len()));
+    }
+    config.args.extend([s("-enableCodeCoverage"), s("YES")]);
+    let bundle = out.join("coverage.xcresult");
+    config.extras.params.insert(s(ide_run::xcode::RESULT_BUNDLE_PARAM), path(&bundle));
+    let report = CoverageReportSpec::Xccov { bundle: bundle.into(), root: root.to_path_buf().into() };
+    ready("xccov", &config, config.command.clone(), config.args.clone(), report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +555,23 @@ mod tests {
         assert!(
             matches!(report, CoverageReportSpec::SimpleCov { path, .. } if (path.as_ref() as &Path).ends_with("coverage/.resultset.json"))
         );
+    }
+
+    #[test]
+    fn xcode_tests_turn_coverage_on_into_their_own_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = cfg("xcode-test", "xcodebuild", &["test", "-scheme", "App", "-enableCodeCoverage", "NO"]);
+        let p = prepare(dir.path(), &config, dir.path());
+        let (l, report) = launch(&p);
+        assert_eq!(l.args, ["test", "-scheme", "App", "-enableCodeCoverage", "YES"]);
+        let bundle = dir.path().join("coverage.xcresult");
+        assert_eq!(l.extras.params[ide_run::xcode::RESULT_BUNDLE_PARAM], bundle.to_string_lossy());
+        assert!(matches!(report, CoverageReportSpec::Xccov { bundle: b, .. } if (b.as_ref() as &Path) == bundle));
+
+        // A trailing flag without a value is replaced too.
+        let config = cfg("xcode-test", "xcodebuild", &["test", "-enableCodeCoverage"]);
+        let p = prepare(dir.path(), &config, dir.path());
+        assert_eq!(launch(&p).0.args, ["test", "-enableCodeCoverage", "YES"]);
     }
 
     #[test]

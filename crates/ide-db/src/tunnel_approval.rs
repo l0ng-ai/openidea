@@ -1,6 +1,6 @@
 //! Only an explicit desktop action can trust a helper. The project file is portable;
 //! the authorization belongs to this machine and to the reviewed destination.
-use crate::{DataSource, DbDriver, DbExternalTunnel, DbManager, DbSslMode, local_settings::persist_local};
+use crate::{DataSource, DbExternalTunnel, DbManager, DbSslMode, local_settings::persist_local};
 use ide_core::{IdeError, IdeResult};
 use std::path::{Path, PathBuf};
 
@@ -14,9 +14,9 @@ impl DbManager {
         if !self.local_external_tunnels {
             return Err(IdeError::invalid("External database tunnels require a local desktop project"));
         }
-        if source.driver != DbDriver::Postgres || source.plugin_owner.is_some() || source.url_only {
+        if !crate::tunneled(source.driver) || source.plugin_owner.is_some() || source.url_only {
             return Err(IdeError::invalid(
-                "Use a user-managed PostgreSQL source with host and port for an external tunnel",
+                "Use a user-managed network database source with host and port for an external tunnel",
             ));
         }
         if source.ssh.as_ref().is_some_and(|ssh| ssh.enabled) {

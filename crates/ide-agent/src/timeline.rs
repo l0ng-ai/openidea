@@ -20,6 +20,8 @@ pub(crate) struct Timeline {
     cards: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
+    /// The next agent text starts an entry of its own (see [`Timeline::seal`]).
+    sealed: bool,
 }
 
 /// What a `session/update` changed in the timeline.
@@ -138,10 +140,17 @@ impl Timeline {
         out
     }
 
+    /// A prompt is being sent: text the agent sent before it (a startup notice) is not the
+    /// start of the reply, so the reply's text gets an entry of its own.
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+
     fn append_text(&mut self, thought: bool, text: &str) -> usize {
+        let sealed = std::mem::take(&mut self.sealed);
         match self.entries.last_mut() {
-            Some(AgentEntry::Agent { text: t }) if !thought => t.push_str(text),
-            Some(AgentEntry::Thought { text: t, .. }) if thought => t.push_str(text),
+            Some(AgentEntry::Agent { text: t }) if !thought && !sealed => t.push_str(text),
+            Some(AgentEntry::Thought { text: t, .. }) if thought && !sealed => t.push_str(text),
             _ => {
                 let text = text.to_owned();
                 return self.push(if thought {
@@ -523,7 +532,7 @@ mod tests {
         t.apply(&update);
         t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "preview", "status": "completed"}));
         let AgentEntry::Tool { images, output, status, .. } = &t.entries[0] else { panic!() };
-        assert_eq!(images, &vec![AgentImage { mime_type: "image/png".into(), data, name: None }]);
+        assert_eq!(images, &vec![AgentImage { mime_type: "image/png".into(), data, name: None, inline_number: None }]);
         assert!(output.as_ref().unwrap().len() < MAX_OUTPUT + 100);
         assert_eq!(*status, AgentToolStatus::Completed);
         let saved = serde_json::to_string(&t.entries[0]).unwrap();
@@ -645,6 +654,8 @@ mod tests {
             sent_ms: Some(sent),
             done_ms: None,
             steered: false,
+            recovery: None,
+            retry_attempt: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -666,6 +677,8 @@ mod tests {
             sent_ms: Some(sent),
             done_ms: None,
             steered,
+            recovery: None,
+            retry_attempt: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));

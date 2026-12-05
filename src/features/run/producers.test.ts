@@ -1,3 +1,5 @@
+import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift?raw";
+import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
@@ -10,6 +12,7 @@ import {
   produceDirectory,
   produceFile,
   produceFuzz,
+  projectJavaLauncher,
   shebang,
   shellWord,
   fileTargets,
@@ -520,6 +523,66 @@ describe("single-file producers (scratches)", () => {
     });
   });
 
+  it("SwiftPM tests: XCTest methods, @Test functions and suites run swift test --filter in the package", () => {
+    const input = (path: string, content: string, line?: number): ContextInput => ({
+      path: `${ROOT}/${path}`,
+      root: ROOT,
+      configs: [],
+      content,
+      line,
+    });
+    const xc = "fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift";
+    const st = "fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift";
+    expect(fileTargets(input(xc, swiftXCTests), swiftXCTests).map((t) => [t.kind, t.name, t.line])).toEqual([
+      ["suite", "TallyXCTests", 3],
+      ["test", "TallyXCTests.testTotalOfNothingIsZero", 4],
+      ["test", "TallyXCTests.testTotalAddsPrices", 8],
+      ["test", "TallyXCTests.testDeliberatelyFails", 13],
+    ]);
+    expect(fileTargets(input(st, swiftTesting), swiftTesting).map((t) => [t.kind, t.name, t.line])).toEqual([
+      ["suite", "TallySuite", 4],
+      ["test", "TallySuite.addsPrices", 5],
+      ["test", "TallySuite.singlePrice", 10],
+      ["test", "TallySuite.deliberatelyFails", 16],
+      ["test", "freeFunctionTest", 21],
+    ]);
+    const e = env({ swift: "6.4" });
+    const one = produceContext(input(xc, swiftXCTests, 9), e)!;
+    expect(one).toMatchObject({ name: "TallyXCTests.testTotalAddsPrices", scope: "element" });
+    expect(one.config).toMatchObject({
+      kind: "swift",
+      args: ["test", "--filter", String.raw`\.TallyXCTests/testTotalAddsPrices\b`],
+      cwd: "fixtures/swiftpm-app",
+      isTest: true,
+    });
+    expect(produceContext(input(st, swiftTesting, 4), e)!.config!.args[2]).toBe(String.raw`\.TallySuite\b`);
+    expect(produceContext(input(st, swiftTesting, 21), e)!.config!.args[2]).toBe(String.raw`\.freeFunctionTest\b`);
+    // Nested types, attributes on their own line, a package at the project root.
+    const nested = [
+      "import Testing",
+      "struct Outer {",
+      "  @Suite(.serialized)",
+      "  struct Inner {",
+      '    @Test("Each", arguments: [1, 2])',
+      "    func each(n: Int) { #expect(n > 0) }",
+      "    func helper() {}",
+      "  }",
+      "}",
+    ].join("\n");
+    expect(fileTargets(input("Tests/AppTests/N.swift", nested), nested).map((t) => t.path)).toEqual([
+      ["Outer"],
+      ["Outer", "Inner"],
+      ["Outer", "Inner", "each"],
+    ]);
+    expect(produceContext(input("Tests/AppTests/N.swift", nested, 5), e)!.config).toMatchObject({
+      args: ["test", "--filter", String.raw`\.Outer/Inner/each\b`],
+      cwd: null,
+    });
+    // Outside a test target (`Sources/`), or without a test framework import: no targets.
+    expect(fileTargets(input("Sources/App/N.swift", nested), nested)).toEqual([]);
+    expect(fileTargets(input("Tests/AppTests/N.swift", "func testX() {}"), "func testX() {}")).toEqual([]);
+  });
+
   it("Rust in a Cargo project: cargo run --bin / --example, not rustc", () => {
     const cargo = [
       cfg({ id: "cargo:run:server", kind: "cargo", command: "cargo", args: ["run", "--bin", "server"] }),
@@ -565,6 +628,26 @@ describe("single-file producers (scratches)", () => {
     expect(p.config!.args.at(-1)).toBe("demo.Hi");
   });
 
+  it("Java: a single file runs and compiles on the Project JDK, not the java on the PATH", () => {
+    const src = "public class Hi {\n  public static void main(String[] args) {}\n}";
+    // No `java` on the PATH: the Project JDK alone is enough.
+    const jdk: ToolEnv = { ...env({}, { windows: true }), java: "C:/jdk6/bin/java.exe" };
+    expect(run(scratch("Hi.java", src), jdk)).toMatchObject({ command: "C:/jdk6/bin/java.exe", args: ["Hi.java"] });
+    // The `javac` of the same JDK compiles a main class the source launcher would not pick.
+    const two = "class Parent {}\npublic class Test {\n  public static void main(String[] args) {}\n}\n";
+    const compiled = produceContext(scratch("Test.java", two), jdk)!.config!;
+    expect(compiled.command).toContain("C:/jdk6/bin/javac.exe -g");
+    expect(compiled.command).toMatch(/C:\/jdk6\/bin\/java\.exe -cp \S+ Test$/);
+    // A JDK setting is a home, its `bin`, or the launcher; relative to the project root.
+    expect(projectJavaLauncher("D:\\ProgramData\\java\\jdk-6u45", ROOT, true)).toBe(
+      "D:/ProgramData/java/jdk-6u45/bin/java.exe",
+    );
+    expect(projectJavaLauncher("/opt/jdk-17/bin", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("/opt/jdk-17/bin/java", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("tools/jdk", ROOT, false)).toBe("/work/app/tools/jdk/bin/java");
+    expect(projectJavaLauncher("  ", ROOT, false)).toBeNull();
+  });
+
   it("Java: a main class after another top-level class compiles with javac, then runs with java -cp", () => {
     const src =
       "class Parent {\n  void show() {}\n}\n\npublic class Test {\n" +
@@ -593,6 +676,10 @@ describe("single-file producers (scratches)", () => {
       command: "/bin/java",
       args: ["Hi.java"],
     });
+    // A type declared before the top-level main is a member of the implicit class, not the launch class.
+    const compact = scratch("Hi.java", "enum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n");
+    expect(run(compact)).toMatchObject({ command: "/bin/java", args: ["Hi.java"] });
+    expect(run({ ...compact, line: 2 })).toMatchObject({ command: "/bin/java", args: ["Hi.java"] });
   });
 
   it("Java: the gutter runs the main class it marks, nested ones and those of a JDK on Windows too", () => {
@@ -811,6 +898,17 @@ describe("single-file producers (scratches)", () => {
     expect(cpp.debug!.config.debugAdapter).toBe("lldb-dap");
     expect(c.debug!.config.debugAdapter).toBe("lldb-dap");
     expect(produceContext(scratch("lib.c", "int add(int a, int b);"), ALL)).toBeNull();
+  });
+
+  it("C / C++: pass the detected macOS SDK to clang so it finds the system headers", () => {
+    const sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    const mac = env({ clang: null, "clang++": null, rustc: null }, { macosSysroot: sdk });
+    const c = produceContext(scratch("a.c", "int main(void) { return 0; }"), mac)!;
+    expect(c.config!.command).toContain(`clang -g -isysroot ${sdk} -o `);
+    const cpp = produceContext(scratch("a.cpp", "int main() {}"), mac)!;
+    expect(cpp.config!.command).toContain(`clang++ -g -std=c++17 -isysroot ${sdk} -o `);
+    // The SDK is only a C/C++ compiler flag; other compiled languages keep their own flags.
+    expect(produceContext(scratch("a.rs", "fn main() {}"), mac)!.config!.command).not.toContain("-isysroot");
   });
 
   it("compiled binaries of same-named files in different directories don't collide", () => {
@@ -1502,6 +1600,35 @@ describe("CMake file context", () => {
     expect(
       produceContextChoices({ ...input, configs: [configure, native, second] }, OPTIMISTIC).map((p) => p.config?.id),
     ).toEqual([native.id, second.id]);
+  });
+  it("puts gutter tests on a test executable's sources and runs one test with its filter", () => {
+    const tests = cfg({
+      ...native,
+      id: "cmake:profile:target:unit",
+      name: "unit",
+      isTest: true,
+      testRunner: "gtest",
+      params: { cmakeSources: "test/math_test.cpp" },
+    });
+    const content = "#include <gtest/gtest.h>\n\nTEST(Math, Adds) {\n  EXPECT_EQ(2, 1 + 1);\n}\n";
+    const testInput = { ...input, path: "/p/test/math_test.cpp", configs: [configure, native, tests], content };
+    expect(fileTargets(testInput, content)).toEqual([
+      { line: 2, kind: "test", name: "Math.Adds", path: ["Math", "Adds"] },
+    ]);
+    // Not built into a test executable: no test icons.
+    expect(fileTargets({ ...testInput, configs: [configure, native] }, content)).toEqual([]);
+    const p = produceContext({ ...testInput, line: 3 }, OPTIMISTIC);
+    expect(p?.scope).toBe("element");
+    expect(p?.config).toMatchObject({
+      id: "context:target:cmake:profile:target:unit:test/math_test.cpp:Math/Adds",
+      name: "Math.Adds",
+      command: "/p/build/app",
+      args: ["--gtest_filter=Math.Adds"],
+      testRunner: "gtest",
+      isTest: true,
+    });
+    // The whole file: the executable with every test.
+    expect(produceFile({ ...testInput, line: undefined }, OPTIMISTIC)?.config).toEqual(tests);
   });
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);

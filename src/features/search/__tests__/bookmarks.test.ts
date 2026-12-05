@@ -1,7 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { _setActiveEditor, _setFocusedCellEditor, type TextEditorHandle } from "@/editor/api";
-import { caretLine } from "../index";
+import { executeAction } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
+import { provideEditorService } from "@/workbench/contributions";
+import { activate, caretLine } from "../index";
 import {
   assignMnemonic,
   bookmarkByMnemonic,
@@ -14,6 +17,7 @@ import {
   renameBookmarks,
   toggleBookmark,
   updateBookmarks,
+  useBookmarkPopups,
   useBookmarks,
   type Bookmark,
 } from "../bookmarks/store";
@@ -107,6 +111,33 @@ describe("mnemonic bookmarks", () => {
 });
 
 describe("bookmarks in a notebook", () => {
+  let dispose: (() => void) | null = null;
+  let activePathValue: string | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    loadBookmarks("/p");
+    activePathValue = null;
+    provideEditorService({
+      openFile: async () => {},
+      openInput: async () => {},
+      activePath: () => activePathValue,
+      activeCursor: () => null,
+      saveAll: async () => {},
+    });
+    useContextKeys.setState({ projectOpen: true, textEditorActive: true }, true);
+    dispose = activate() ?? null;
+  });
+
+  afterEach(() => {
+    dispose?.();
+    dispose = null;
+    useBookmarkPopups.setState({ chooser: null, list: false, editing: null, naming: null });
+    useContextKeys.setState({}, true);
+    _setFocusedCellEditor(null);
+    _setActiveEditor(null);
+  });
+
   it("read no caret line from a focused notebook cell", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -124,6 +155,93 @@ describe("bookmarks in a notebook", () => {
     } finally {
       _setFocusedCellEditor(null);
       _setActiveEditor(null);
+      cell.destroy();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("toggles a file bookmark for the notebook on navigate.toggleBookmark without touching the last text tab", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView({ doc: "const a = 1;\n", parent: host });
+    const cell = new EditorView({ doc: "x = 1\n", parent: host });
+    _setActiveEditor({
+      view,
+      ctx: { doc: 1, path: "/p/a.ts", language: "", uiMode: null, readOnly: false },
+    } as TextEditorHandle);
+    activePathValue = "/p/analysis.ipynb";
+    cell.focus();
+    _setFocusedCellEditor(cell);
+    try {
+      await executeAction("navigate.toggleBookmark");
+      expect(useBookmarks.getState().paths.map((p) => p.path)).toEqual(["/p/analysis.ipynb"]);
+      expect(useBookmarks.getState().items).toEqual([]);
+      // Toggling again removes the notebook file bookmark.
+      await executeAction("navigate.toggleBookmark");
+      expect(useBookmarks.getState().paths).toEqual([]);
+      // Mnemonic line-bookmark actions still decline rather than bookmarking the last text tab.
+      await executeAction("navigate.toggleBookmark1");
+      await executeAction("navigate.toggleBookmarkWithMnemonic");
+      expect(useBookmarks.getState().items).toEqual([]);
+      expect(useBookmarkPopups.getState().chooser).toBeNull();
+    } finally {
+      cell.destroy();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("toggles a file bookmark for the notebook on bookmarks.toggleFileBookmark", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView({ doc: "const a = 1;\n", parent: host });
+    const cell = new EditorView({ doc: "x = 1\n", parent: host });
+    _setActiveEditor({
+      view,
+      ctx: { doc: 1, path: "/p/a.ts", language: "", uiMode: null, readOnly: false },
+    } as TextEditorHandle);
+    activePathValue = "/p/analysis.ipynb";
+    cell.focus();
+    _setFocusedCellEditor(cell);
+    try {
+      await executeAction("bookmarks.toggleFileBookmark");
+      expect(useBookmarks.getState().paths.map((p) => p.path)).toEqual(["/p/analysis.ipynb"]);
+      // Moving focus out of the cell still targets the active notebook tab.
+      _setFocusedCellEditor(null);
+      await executeAction("bookmarks.toggleFileBookmark");
+      expect(useBookmarks.getState().paths).toEqual([]);
+    } finally {
+      cell.destroy();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("ignores virtual paths in a focused notebook cell and keeps text-tab line bookmarks unchanged", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView({ doc: "line one\nline two\n", parent: host });
+    const cell = new EditorView({ doc: "x = 1\n", parent: host });
+    _setActiveEditor({
+      view,
+      ctx: { doc: 1, path: "/p/a.ts", language: "", uiMode: null, readOnly: false },
+    } as TextEditorHandle);
+    activePathValue = "openidea-virtual://untitled";
+    cell.focus();
+    _setFocusedCellEditor(cell);
+    try {
+      await executeAction("navigate.toggleBookmark");
+      await executeAction("bookmarks.toggleFileBookmark");
+      expect(useBookmarks.getState().paths).toEqual([]);
+      expect(useBookmarks.getState().items).toEqual([]);
+      // Leaving the notebook cell restores normal line bookmarking on the text tab.
+      _setFocusedCellEditor(null);
+      activePathValue = "/p/a.ts";
+      await executeAction("navigate.toggleBookmark");
+      expect(useBookmarks.getState().items.map((b) => `${b.path}:${b.line}`)).toEqual(["/p/a.ts:0"]);
+      expect(useBookmarks.getState().paths).toEqual([]);
+    } finally {
       cell.destroy();
       view.destroy();
       host.remove();

@@ -18,7 +18,7 @@ import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
-import { repoName, useVcs } from "./store";
+import { repoName, useVcs, vcsKindOf } from "./store";
 
 export const isModalCommit = () => !workflowSettings().vcs.commit.nonModal;
 
@@ -36,7 +36,10 @@ export function showLocalChanges(tab: CommitTab = "changes", focus = true) {
 
 /** Commit… (⌘K): focuses the commit message of the Commit window, or opens the Commit dialog. */
 export function openCommit() {
-  if (!isModalCommit()) return showLocalChanges("changes");
+  if (!isModalCommit()) {
+    useCommit.setState((s) => ({ messageFocus: true, focusTick: s.focusTick + 1 }));
+    return showLocalChanges("changes");
+  }
   void import("./CommitDialog").then((m) => m.showCommitDialog());
 }
 
@@ -91,7 +94,9 @@ export function pushDialogNeeded(
 }
 
 /** Commit and Push checks the selected histories before skipping the Push dialog. */
-export async function pushAfterCommit(committed: readonly CommittedRepository[]) {
+export async function pushAfterCommit(all: readonly CommittedRepository[]) {
+  // A commit to another system is already on its server: only Git's commits are pushed.
+  const committed = all.filter(({ repo }) => vcsKindOf(repo) === "git");
   if (!committed.length) return;
   const git = workflowSettings().vcs.git;
   const review = () => showPushDialog({ selected: committed.map(({ repo }) => repo) });

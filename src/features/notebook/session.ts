@@ -1,9 +1,20 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { EditorState } from "@codemirror/state";
-import type { NotebookCellDoc, NotebookSnapshot, NotebookEdit, NotebookOutputEvent, Sdk, RequestId } from "@/bindings";
+import type { VirtualItem } from "@tanstack/react-virtual";
+import type {
+  JupyterServer,
+  NotebookCellDoc,
+  NotebookSnapshot,
+  NotebookEdit,
+  NotebookOutputEvent,
+  Sdk,
+  RequestId,
+} from "@/bindings";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
 import { OutputReducer } from "./outputs";
+
+let savedServers: Promise<JupyterServer[]> | null = null;
 
 export const notebookBackend = {
   open: (path: string) => call(commands.notebookOpen(path)),
@@ -25,6 +36,15 @@ export const notebookBackend = {
     output: Channel<NotebookOutputEvent>,
   ) => call(commands.notebookExecute(id, cells, python, request, output)),
   environments: () => Promise.all([call(commands.sdkDetect("python")), call(commands.sdkPythonEffective(null))]),
+  /** Saved Jupyter servers, probed over the network once for every notebook until `refresh`. */
+  servers: (refresh = false) => {
+    if (refresh || !savedServers)
+      savedServers = call(commands.jupyterServers()).catch((error: unknown) => {
+        savedServers = null;
+        throw error;
+      });
+    return savedServers;
+  },
   cancel: (request: RequestId) => commands.cancelRequest(request),
 };
 
@@ -48,6 +68,8 @@ export interface NotebookViewState {
   kernel: string;
   python: string | null;
   environments: Sdk[];
+  /** Saved Jupyter servers and their kernel specs. */
+  servers: JupyterServer[];
   pending: number;
   /** Language-server documents of the code cells, by cell id (none without a server). */
   cellDocs: ReadonlyMap<string, NotebookCellDoc>;
@@ -55,12 +77,19 @@ export interface NotebookViewState {
   reveal: CellReveal | null;
 }
 
+/** Identifies one notebook editor among those showing a session (split panes). */
+export type NotebookView = object;
+
 export interface CellReveal {
   cell: string;
   /** 0-based line, UTF-16 column within the cell. */
   selection?: { line: number; col: number };
   /** Where the cell lands in the viewport: at the top, or scrolled only as far as needed. */
   align?: "start" | "auto";
+  /** What takes focus: the cell's text (default), or the cell itself, selected without editing it. */
+  target?: "cell";
+  /** The only editor to act on it; every one when absent. */
+  view?: NotebookView;
   seq: number;
 }
 
@@ -109,6 +138,7 @@ export class NotebookSession {
     kernel: "idle",
     python: null,
     environments: [],
+    servers: [],
     pending: 0,
     cellDocs: new Map(),
     reveal: null,
@@ -143,6 +173,8 @@ export class NotebookSession {
   /** The cell whose editor holds DOM focus, tracked so history can put its caret back. */
   focusedCell: string | null = null;
   scrollTop = 0;
+  /** Measured cell heights must travel with the scroll offset when a tab remounts. */
+  measurements: VirtualItem[] = [];
   /** The last `reveal` request a cell editor carried out. */
   revealed = 0;
 
@@ -236,9 +268,27 @@ export class NotebookSession {
     return null;
   }
   /** Shows `cell` (and a location in it) in the notebook's editor. */
-  reveal(cell: string, selection?: { line: number; col: number }, align: CellReveal["align"] = "start") {
+  reveal(
+    cell: string,
+    selection?: { line: number; col: number },
+    align: CellReveal["align"] = "start",
+    options?: Pick<CellReveal, "target" | "view">,
+  ) {
     this.selectedCell = cell;
-    this.publish({ reveal: { cell, selection, align, seq: ++this.revealSeq } });
+    this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });
+  }
+  /** Claims a request for the cell it names; false once it has been carried out. */
+  takeReveal(reveal: CellReveal): boolean {
+    if (this.revealed >= reveal.seq) return false;
+    this.revealed = reveal.seq;
+    return true;
+  }
+  /** Shows a Markdown cell's source, or its rendered text. */
+  setMarkdownEditing(cell: string, editing: boolean) {
+    if (this.markdownEditing.has(cell) === editing) return;
+    if (editing) this.markdownEditing.add(cell);
+    else this.markdownEditing.delete(cell);
+    this.publish();
   }
   /**
    * Moves the caret from `cell` into the nearest cell before or after it that shows an editor
@@ -287,7 +337,10 @@ export class NotebookSession {
       .finally(() => this.publish({ loading: false }));
     return this.loading;
   }
-  async detectEnvironments() {
+  async detectEnvironments(refreshServers = false) {
+    // Saved servers answer over the network, or not at all: local interpreters do not wait.
+    // They are optional: an untrusted project or an unreachable store leaves local ones.
+    const servers = this.backend.servers(refreshServers).catch(() => []);
     try {
       const [environments, effective] = await this.backend.environments();
       if (!this.disposed) {
@@ -297,6 +350,8 @@ export class NotebookSession {
     } catch (error) {
       if (!this.disposed) this.reportOperation(error, "environment");
     }
+    const listed = await servers;
+    if (!this.disposed) this.publish({ servers: listed });
   }
   selectPython(python: string) {
     if (this.state.running || this.state.frozen) return;

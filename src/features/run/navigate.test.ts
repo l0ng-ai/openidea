@@ -184,6 +184,7 @@ function moduleProject(dir: string, artifactId: string, dependsOn: string[] = []
     })),
     profiles: [],
     javaVersion: 8,
+    sourceEncoding: null,
     command: "mvn",
     options: [],
     env: {},

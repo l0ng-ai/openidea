@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 enum Mode {
     Stdio,
+    Scheduler,
     #[cfg(unix)]
     Daemon(PathBuf, ide_host::daemon::BuildId),
 }
@@ -29,6 +30,7 @@ usage:
   openidea-server --web [options] [<project>]
   openidea-server --stdio
   openidea-server --attach <project-path>
+  openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
   openidea-server --connect <host> <port>
   openidea-server --version
@@ -233,6 +235,7 @@ fn main() {
         }
         #[cfg(not(unix))]
         [flag, _] if flag == "--attach" => Mode::Stdio,
+        _ if args.iter().any(|a| a == "--scheduler") => Mode::Scheduler,
         _ if args.iter().any(|a| a == "--stdio") => Mode::Stdio,
         _ => {
             print_usage();
@@ -292,17 +295,21 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             let peer = Arc::new(OnceLock::new());
             let sink_peer = peer.clone();
             let plugins_data = data_dir.clone();
-            let host = Arc::new(Host::new(HostConfig {
-                config_dir,
-                local_data_dir: data_dir.clone(),
-                data_dir,
-                languages,
-                syntax: Arc::default(),
-                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
-                owner: |w| w,
-                runtime: tokio::runtime::Handle::current(),
-                project_environment: true,
-            }));
+            let host = Arc::new(
+                Host::new(HostConfig {
+                    config_dir,
+                    local_data_dir: data_dir.clone(),
+                    data_dir,
+                    languages,
+                    syntax: Arc::default(),
+                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                    owner: |w| w,
+                    runtime: tokio::runtime::Handle::current(),
+                    project_environment: true,
+                })
+                // The client answers no svn prompts here: svn runs non-interactively.
+                .with_subversion(false),
+            );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
@@ -312,22 +319,84 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             shutdown_all(&host, plugins.as_ref()).await;
             0
         }
-        #[cfg(unix)]
-        Mode::Daemon(socket, build) => {
-            let peer = Arc::new(rpc::PeerSlot::default());
-            let sink_peer = peer.clone();
-            let plugins_data = data_dir.clone();
+        Mode::Scheduler => {
             let host = Arc::new(Host::new(HostConfig {
                 config_dir,
                 local_data_dir: data_dir.clone(),
                 data_dir,
                 languages,
                 syntax: Arc::default(),
-                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
             }));
+            start_mcp(&host, &base);
+            inherit_trust(&host);
+            host.automations.set_headless_worker_mode(true);
+            host.automations.start(&host);
+            tracing::info!("openidea-server {} headless scheduler started", env!("CARGO_PKG_VERSION"));
+            let mut idle_ticks = 0u32;
+            let mut check = tokio::time::interval(std::time::Duration::from_secs(5));
+            #[cfg(unix)]
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM listener");
+            loop {
+                #[cfg(unix)]
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = terminate.recv() => break,
+                    _ = check.tick() => {}
+                }
+                #[cfg(not(unix))]
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = check.tick() => {}
+                }
+                let service_enabled = ide_workspace::SettingsStore::load(&host.config_dir, None)
+                    .effective()
+                    .agents
+                    .automations
+                    .auto_start_service;
+                let running = host.automations.has_running_runs();
+                if host.automations.worker_stop_requested() || !service_enabled {
+                    if !running {
+                        tracing::info!("headless scheduler login service disabled; exiting");
+                        break;
+                    }
+                } else if host.automations.has_enabled_schedules() || running {
+                    idle_ticks = 0;
+                } else {
+                    idle_ticks += 1;
+                    if idle_ticks >= 3 {
+                        tracing::info!("no enabled automations remain; headless scheduler exiting");
+                        break;
+                    }
+                }
+            }
+            shutdown_all(&host, None).await;
+            0
+        }
+        #[cfg(unix)]
+        Mode::Daemon(socket, build) => {
+            let peer = Arc::new(rpc::PeerSlot::default());
+            let sink_peer = peer.clone();
+            let plugins_data = data_dir.clone();
+            let host = Arc::new(
+                Host::new(HostConfig {
+                    config_dir,
+                    local_data_dir: data_dir.clone(),
+                    data_dir,
+                    languages,
+                    syntax: Arc::default(),
+                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                    owner: |w| w,
+                    runtime: tokio::runtime::Handle::current(),
+                    project_environment: true,
+                })
+                // The client answers no svn prompts here: svn runs non-interactively.
+                .with_subversion(false),
+            );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);

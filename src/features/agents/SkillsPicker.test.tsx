@@ -52,6 +52,7 @@ describe("SkillsPicker", () => {
 
     const trigger = screen.getByRole("button", { name: "Skills" });
     expect(trigger).toHaveTextContent("Skills3/4");
+    expect(trigger.querySelector("svg path")).toHaveAttribute("stroke", "currentColor");
 
     fireEvent.click(trigger);
     expect(await screen.findByText("Session Skills")).toBeInTheDocument();

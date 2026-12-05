@@ -77,6 +77,10 @@ Jasmine runs get it too, selecting the failed specs with `--filter=`.
 
 Turn on **Modify options › Watch for changes** in a Jest or Vitest test configuration, or the **Rerun Automatically** toggle in the test tree toolbar, to keep the runner watching (`jest --watchAll`, `vitest watch`). After each edit the tests run again in the same tab, and each cycle's results replace the previous ones in the tree. **Stop**, turning the toggle off, or closing the tab ends the watcher. Debug, **Rerun Failed Tests** and runs of selected tests run once. A script that runs `vitest run` is started as `vitest watch` through the package manager; a script that runs more than Jest or Vitest (`jest && eslint .`, `tsc && vitest run`) runs once.
 
+### Rerun Automatically
+
+For every other test runner, turn on **Rerun Automatically** in the test tree toolbar: after a file of the project is saved (by you or by autosave), the tab's tests run again once the delay passes (3 seconds by default; **More Actions › Set AutoTest Delay** offers 1 to 10). While a saved file has a syntax error nothing runs; the save that fixes it does. A test run in progress is not stopped: it runs again when it ends. The same goes for a debug session or another run of a configuration that doesn't allow parallel runs. An automatic run saves no other file. Only saves made in the editor count, so files written by the tests, the build or other programs don't start a run. The toggle lasts as long as the tab.
+
 ## Navigate between code and tests
 
 **Navigate › Test** (`⌘⇧T` / `Ctrl+Shift+T`) jumps from a class to its tests and back, using common naming conventions (`FooTest`, `test_foo.py`, `foo.test.ts`…) and the project's source and test roots. With several matches it shows a chooser. With none, **Create New Test…** creates one from the file templates.

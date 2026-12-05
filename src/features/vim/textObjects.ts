@@ -110,8 +110,11 @@ interface VimState {
 
 let defined = false;
 
-/** Defines the motion behind `af` / `if` (once). */
-function defineFunctionTextObjects() {
+/**
+ * Defines the motion behind `af` / `if` (once). The keys are part of the built-in keymap
+ * (patches/@replit__codemirror-vim-core), so a `noremap` right-hand side reaches them too.
+ */
+export function defineFunctionTextObjects() {
   if (defined) return;
   defined = true;
   Vim.defineMotion("openideaFunction", ((
@@ -147,19 +150,4 @@ function defineFunctionTextObjects() {
     }
     return [cm.posFromIndex(r.from), cm.posFromIndex(vim.visualMode ? r.to - 1 : r.to)];
   }) as never);
-}
-
-/** Maps `af` / `if` in Operator-pending and Visual mode; again after every `mapclear`. */
-export function mapFunctionTextObjects() {
-  defineFunctionTextObjects();
-  for (const context of ["operatorPending", "visual"]) {
-    Vim._mapCommand({ keys: "af", type: "motion", motion: "openideaFunction", context } as never);
-    Vim._mapCommand({
-      keys: "if",
-      type: "motion",
-      motion: "openideaFunction",
-      motionArgs: { textObjectInner: true },
-      context,
-    } as never);
-  }
 }

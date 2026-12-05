@@ -1,13 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   gitRevisionOf,
   isVirtualUri,
   libraryArchiveRoot,
   libraryEntryPaths,
+  sourceOriginEntryPaths,
   virtualContainer,
   virtualName,
+  virtualDocument,
   virtualParent,
 } from "./virtualDocs";
+import { commands } from "./ipc";
 import { basename, dirname, relativeDir, relativePath } from "./project";
 
 const JDT =
@@ -138,6 +141,49 @@ describe("libraryEntryPaths", () => {
   });
 });
 
+describe("sourceOriginEntryPaths", () => {
+  const origin = (archive: string, entry: string, binaryArchive: string | null = null) => ({
+    archive,
+    entry,
+    binaryArchive,
+  });
+
+  it("keeps a JDK 9+ module entry in its own JDK's src.zip, not the binary image", () => {
+    expect(
+      sourceOriginEntryPaths(origin("/jdk21/lib/src.zip", "java.base/java/util/List.java", "/jdk21/lib/modules")),
+    ).toEqual(["/jdk21/lib/src.zip!/java.base/java/util/List.java"]);
+  });
+
+  it("puts the class in the reported binary jar before the sources entry, as jdtls does", () => {
+    expect(sourceOriginEntryPaths(origin("/g/s1/a-1.0-sources.jar", "org/x/Y.java", "/g/b2/a-1.0.jar"))).toEqual([
+      "/g/b2/a-1.0.jar!/org/x/Y.class",
+      "/g/s1/a-1.0-sources.jar!/org/x/Y.java",
+    ]);
+    expect(sourceOriginEntryPaths(origin("/jdk8/src.zip", "java/lang/String.java", "/jdk8/jre/lib/rt.jar"))).toEqual([
+      "/jdk8/jre/lib/rt.jar!/java/lang/String.class",
+      "/jdk8/src.zip!/java/lang/String.java",
+    ]);
+  });
+
+  it("names a generated stub's class entry in its jar", () => {
+    expect(sourceOriginEntryPaths(origin("/m2/a-1.0.jar", "org/x/Y.class"))).toEqual(["/m2/a-1.0.jar!/org/x/Y.class"]);
+  });
+
+  it("names a stub's class inside a class directory library as a file", () => {
+    expect(sourceOriginEntryPaths(origin("/p/lib/classes", "org/x/Y.class"))).toEqual(["/p/lib/classes/org/x/Y.class"]);
+    expect(sourceOriginEntryPaths(origin("C:\\p\\lib\\classes\\", "/org/x/Y.class"))).toEqual([
+      "C:/p/lib/classes/org/x/Y.class",
+    ]);
+  });
+
+  it("uses the UI's form of Windows paths", () => {
+    expect(sourceOriginEntryPaths(origin("C:\\m2\\a-sources.jar", "x/Y.java", "C:\\m2\\a.jar"))).toEqual([
+      "C:/m2/a.jar!/x/Y.class",
+      "C:/m2/a-sources.jar!/x/Y.java",
+    ]);
+  });
+});
+
 describe("Git revision URIs", () => {
   const hex = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, "0")).join("");
   const target = { repo: "/p", revision: "c74989a1b5d1a53d357a9eee0cf16c599dc6e0a7", path: "web/src/app.ts" };
@@ -149,5 +195,25 @@ describe("Git revision URIs", () => {
     expect(virtualName(uri)).toBe("app.ts");
     expect(gitRevisionOf("git-revision:zz/app.ts")).toBeNull();
     expect(gitRevisionOf("jdt://contents/x.jar/a/B.class")).toBeNull();
+  });
+});
+
+describe("virtualDocument cache", () => {
+  it("keeps the most recently used documents and fetches an evicted one again", async () => {
+    const fetch = vi
+      .spyOn(commands, "lspVirtualDocument")
+      .mockImplementation(async (uri) => ({ status: "ok", data: { uri, text: uri } }) as never);
+    const uris = Array.from({ length: 33 }, (_, i) => `jdt://contents/a${i}.class`);
+    await virtualDocument(uris[0]!);
+    // oxlint-disable-next-line no-await-in-loop -- the order of use is what the test checks
+    for (const uri of uris.slice(1, 32)) await virtualDocument(uri);
+    await virtualDocument(uris[0]!);
+    expect(fetch).toHaveBeenCalledTimes(32);
+    await virtualDocument(uris[32]!);
+    await virtualDocument(uris[0]!);
+    expect(fetch).toHaveBeenCalledTimes(33);
+    await virtualDocument(uris[1]!);
+    expect(fetch).toHaveBeenCalledTimes(34);
+    fetch.mockRestore();
   });
 });

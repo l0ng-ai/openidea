@@ -19,8 +19,9 @@ import {
   type TableCommandTarget,
 } from "./tableEditorFocus";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { projectLocation, useRemote } from "@/platform/remote";
 import {
+  editorService,
   registerEditorKind,
   registerOverlay,
   registerProjectViewRoot,
@@ -31,19 +32,21 @@ import {
   useActiveServiceView,
   setFileDecorations,
   toolWindowService,
+  notifyTabTintsChanged,
+  provideDatabaseService,
 } from "@/workbench/contributions";
 import { installCellActions } from "./cellActions";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
-import { supportsExplain } from "./model";
+import { colorVar, supportsExplain } from "./model";
 import { SQL_LANGUAGE } from "./sqlLanguage";
-import { TABLE_KIND, tableTitle } from "./tableInput";
+import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
 import { isCsvPath } from "./csv";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
 import { databaseRequest, projectRequest } from "./requests";
 import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
-import { registerDatabaseTreeActions } from "./treeActions";
+import { openTableData, registerDatabaseTreeActions } from "./treeActions";
 import {
   DB_TOOL_WINDOW,
   consoleSource,
@@ -59,6 +62,7 @@ import {
   sourceById,
   newConsole,
   openConsole,
+  openConsoleWith,
   openHistory,
   openSourceDialog,
   useDatabase,
@@ -73,7 +77,7 @@ function registerResultsDestination() {
     registerToolWindow({
       id: DB_OUTPUT_WINDOW,
       title: "Database Output",
-      icon: "db-console",
+      icon: "db-table",
       anchor: "bottom",
       stripe: "onUse",
       sessionContent: true,
@@ -83,7 +87,7 @@ function registerResultsDestination() {
   const disposeServices = registerServiceView({
     id: RESULTS_VIEW,
     title: "Database",
-    icon: "database",
+    icon: "toolwindow-database",
     order: 20,
     onUse: true,
     component: lazyComponent(() => import("./ResultsView").then((m) => m.ResultsView)),
@@ -220,7 +224,7 @@ export function activate(): () => void {
         unregisterConsolesRoot = registerProjectViewRoot({
           id: "db-consoles",
           label: tx("Database Consoles"),
-          icon: "db-folder",
+          icon: "db-consoles",
           path,
           order: 20,
           scope: "scratches",
@@ -247,10 +251,20 @@ export function activate(): () => void {
     registerDatabaseWindow(),
     registerResultsDestination(),
     registerEditorKind({
+      kind: "db-workspace",
+      singleton: true,
+      component: lazyComponent(() => import("./WorkspaceEditor").then((m) => m.WorkspaceEditor)),
+      title: () => tx("Query Workspace"),
+      icon: () => "db-consoles",
+      keepAlive: true,
+    }),
+    registerEditorKind({
       kind: TABLE_KIND,
       component: lazyComponent(() => import("./TableEditor").then((m) => m.TableEditor)),
       title: tableTitle,
       icon: () => "database",
+      // A table's tab carries its data source's colour, the way its console tab does.
+      tabTint: (input) => colorVar(sourceById((input.data as TableRef).id)?.color),
       // Switching tabs keeps the rows, filters, page and unsubmitted edits without querying again.
       keepAlive: true,
     }),
@@ -321,11 +335,16 @@ export function activate(): () => void {
         executions: {},
         dialog: null,
         newMenuOpen: false,
+        workspaceSettingsRequest: null,
       });
     }),
     useDatabase.subscribe((s, prev) => {
-      if (s.consoles !== prev.consoles || s.sources !== prev.sources)
+      if (s.consoles !== prev.consoles || s.sources !== prev.sources) {
         setFileDecorations("database", consoleDecorations(s));
+        // A table's tab tint is read from its data source, so editing that colour has to
+        // reach the tab row even though no tab state changed.
+        if (s.sources !== prev.sources) notifyTabTintsChanged();
+      }
     }),
     () => setFileDecorations("database", new Map()),
     watchConsoleSessions(),
@@ -366,6 +385,22 @@ export function activate(): () => void {
         keywords: ["data sources", "sql", "tables"],
         when: "projectOpen",
         run: () => toolWindowService().show(DB_TOOL_WINDOW, true),
+      },
+      {
+        id: "db.queryWorkspace",
+        title: "Query Workspace",
+        category: "Tools",
+        icon: "db-consoles",
+        keywords: ["cross-database", "join", "workspace"],
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const location = projectLocation(useProject.getState().project?.root);
+          if (!location) return;
+          const key = "db-workspace:" + location;
+          const current = projectRequest();
+          await editorService().openInput({ kind: "db-workspace", key }, { focus: true });
+          if (arg === "configure" && current()) useDatabase.setState({ workspaceSettingsRequest: key });
+        },
       },
       {
         id: "db.newDataSource",
@@ -547,8 +582,10 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideDatabaseService({ openConsole, openConsoleWith, openTableData });
   return () => {
     disposed = true;
+    provideDatabaseService(undefined);
     consolesRootGeneration++;
     unregisterConsolesRoot();
     disposers.reverse().forEach((d) => d());

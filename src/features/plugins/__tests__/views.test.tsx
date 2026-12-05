@@ -60,7 +60,7 @@ describe("view helpers", () => {
     const doc = frameDocument("<p>hi</p>", { dark: true, vars: {} });
     expect(doc).toContain(`content="${FRAME_CSP}"`);
     expect(FRAME_CSP).toContain("default-src 'none'");
-    expect(FRAME_CSP).not.toMatch(/https?:|connect-src/);
+    expect(FRAME_CSP).not.toMatch(/https?:|connect-src|blob:/);
     expect(doc).toContain("window.openidea = Object.freeze");
     expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<p>hi</p>"));
   });
@@ -215,6 +215,92 @@ describe("plugin menus", () => {
     expect(pluginMenuItems("editor", ["/p/a.java"])).toEqual([
       { kind: "action", action: "plugin.p.check", arg: undefined },
     ]);
+    off();
+  });
+
+  it("projects Open In entries with the file as argument", () => {
+    const off = registerAction({ id: "plugin.b.show", title: "BPMN Files", run: () => {} });
+    const plugin = { id: "b", name: "B", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [{ pluginId: "b", point: "menus", key: "openIn/show", decl: { menu: "openIn", command: "show" } }],
+      [plugin],
+    );
+    expect(pluginMenuItems("openIn", ["/p/a.bpmn"], { line: 3, column: 0 })).toEqual([
+      { kind: "action", action: "plugin.b.show", arg: { path: "/p/a.bpmn", paths: ["/p/a.bpmn"], line: 3, column: 0 } },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/a.bpmn"])).toEqual([]);
+    off();
+  });
+
+  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+    const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
+    const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "projectView.context/xml",
+          decl: {
+            menu: "projectView.context",
+            command: "gen",
+            when: "resourceExtname == .xml && !resourceIsDir && resourceSelectionCount == 1",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editorTab.context/mapper",
+          decl: {
+            menu: "editorTab.context",
+            command: "gen",
+            when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "openIn/mapper",
+          decl: {
+            menu: "openIn",
+            command: "gen",
+            when: "resourcePath == /p/mappers/UserMapper.xml",
+          },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [true])).toEqual([]);
+    expect(
+      pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml", "/p/mappers/Other.xml"], undefined, [false, false]),
+    ).toEqual([]);
+    expect(pluginMenuItems("editorTab", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    expect(pluginMenuItems("openIn", ["/p/mappers/UserMapper.xml"], { line: 1, column: 0 }, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"], line: 1, column: 0 },
+      },
+    ]);
+    expect(pluginMenuItems("openIn", ["/p/mappers/Other.xml"], { line: 1, column: 0 }, [false])).toEqual([]);
     off();
   });
 

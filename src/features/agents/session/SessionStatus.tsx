@@ -7,10 +7,10 @@ import { Icon, IconButton, showContextMenu, T } from "@/ui";
 import styles from "../Session.module.css";
 import { ContextMeter } from "./ContextMeter";
 import { formatSentAt } from "../conversation";
-import { branchLabel, hasTaskTerminal, isBusy, providerIcon, statusLabel } from "../model";
-import { useAgents } from "../store";
+import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
+import { agentIcon, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
-import { providerName, useNow } from "./shared";
+import { useNow } from "./shared";
 
 /** The task's terminal, at the end of its status line. */
 function StatusActions({ task }: { task: AgentTask }) {
@@ -39,6 +39,7 @@ export function SessionStatus({
   commits,
   effortAnnouncement,
   onOpenChanges,
+  onOpenMemory,
 }: {
   task: AgentTask;
   head: string | null;
@@ -46,8 +47,11 @@ export function SessionStatus({
   commits: readonly AgentCommit[];
   effortAnnouncement: string | null;
   onOpenChanges: () => void;
+  onOpenMemory?: () => void;
 }) {
   const tx = useTx();
+  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
+  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   const project = useProject((s) => s.project);
   const projectRoot = task.projectRoot ?? project?.root ?? null;
   const projectName = project?.workspace && projectRoot ? basename(projectRoot) : project?.name;
@@ -74,9 +78,9 @@ export function SessionStatus({
       {/* Where the task works, in one quiet line like the new-task page: project (in a workspace), branch, worktree. */}
       <span className={styles.where} title={task.cwd}>
         {/* Which agent runs the task: with several tasks side by side, this tells their answers apart. */}
-        <span className={styles.fact} title={providerName(task.provider)}>
-          <Icon name={providerIcon(task.provider)} size={13} />
-          <span className={clsx(styles.factText, styles.providerName)}>{providerName(task.provider)}</span>
+        <span className={styles.fact} title={agentName}>
+          <Icon name={icon} size={13} />
+          <span className={clsx(styles.factText, styles.providerName)}>{agentName}</span>
         </span>
         {project?.workspace && projectName && (
           <span className={styles.fact}>
@@ -142,7 +146,7 @@ export function SessionStatus({
           </span>
         )}
         <span className={styles.statusMeters}>
-          <Meters task={task} />
+          <Meters task={task} onOpenMemory={onOpenMemory} />
           {hasTaskTerminal(task, projectRoot) && <StatusActions task={task} />}
         </span>
       </span>
@@ -154,7 +158,7 @@ export function SessionStatus({
  * Compact context-window meter in the status bar; clicking it opens the unified
  * Session Info popover with cost, context breakdown, last-turn tokens and usage limits.
  */
-function Meters({ task }: { task: AgentTask }) {
+function Meters({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => void }) {
   const show = useProject((s) => s.settings?.agents);
   const busy = isBusy(task.status);
   const now = useNow(60_000);
@@ -176,6 +180,7 @@ function Meters({ task }: { task: AgentTask }) {
         cost={cost}
         turnTokens={turnTokens}
         now={now}
+        onOpenMemory={onOpenMemory}
       />
     </span>
   );

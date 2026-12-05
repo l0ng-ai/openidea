@@ -1,0 +1,26 @@
+.embedded {
+  grid-column: 1 / -1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.embedded > * {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}
+.full {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.full > * {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}

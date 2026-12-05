@@ -39,7 +39,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
-const { lensTargets, usagesLensExtension } = await import("./codeLens");
+const { lensTargets, skipInheritedLifecycleUsages, usagesLensExtension } = await import("./codeLens");
 const { foregroundStarted } = await import("./foreground");
 const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
@@ -690,5 +690,153 @@ describe("file changes on disk", () => {
     fsChanged(["/p/logo.png"]);
     await settle();
     expect(ipc.lspReferences).toHaveBeenCalledTimes(80);
+  });
+});
+
+describe("inherited Dart lifecycle usages", () => {
+  const textOf = (src: string) => EditorState.create({ doc: src }).doc;
+  const src = [
+    "class _PageState extends State<Page> {",
+    "  @override",
+    "  void initState() { super.initState(); }",
+    "",
+    "  @override",
+    "  Widget build(BuildContext context) { return const SizedBox(); }",
+    "",
+    "  @override",
+    "  void dispose() { super.dispose(); }",
+    "",
+    "  @override",
+    "  void didUpdateWidget(Page oldWidget) { super.didUpdateWidget(oldWidget); }",
+    "",
+    "  @override",
+    "  void didChangeDependencies() { super.didChangeDependencies(); }",
+    "",
+    "  Future<void> loadData() async {}",
+    "",
+    "  Widget buildHelper() { return const SizedBox(); }",
+    "",
+    "  @override Widget createState() => this;",
+    "",
+    "  @override",
+    "  String toString() => 'page';",
+    "",
+    "  @override",
+    "  int get hashCode => 1;",
+    "",
+    "  @override",
+    "  bool operator ==(Object other) => other is _PageState;",
+    "}",
+  ].join("\n");
+  const doc = textOf(src);
+  const lineOf = (snippet: string) => src.split("\n").findIndex((l) => l.includes(snippet));
+
+  it("skips Flutter @override lifecycle methods, not other Dart names", () => {
+    expect(skipInheritedLifecycleUsages("dart", "initState", doc, lineOf("void initState"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "build", doc, lineOf("Widget build(BuildContext"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "dispose", doc, lineOf("void dispose"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "didUpdateWidget", doc, lineOf("void didUpdateWidget"))).toBe(true);
+    expect(
+      skipInheritedLifecycleUsages("dart", "didChangeDependencies", doc, lineOf("void didChangeDependencies")),
+    ).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "createState", doc, lineOf("@override Widget createState"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "toString", doc, lineOf("String toString"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "hashCode", doc, lineOf("int get hashCode"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "operator ==", doc, lineOf("bool operator"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "==", doc, lineOf("bool operator"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "loadData", doc, lineOf("Future<void> loadData"))).toBe(false);
+    expect(skipInheritedLifecycleUsages("dart", "buildHelper", doc, lineOf("Widget buildHelper"))).toBe(false);
+    expect(skipInheritedLifecycleUsages("dart", "_PageState", doc, 0)).toBe(false);
+    expect(skipInheritedLifecycleUsages("rust", "build", doc, lineOf("Widget build(BuildContext"))).toBe(false);
+  });
+
+  it("does not skip a lifecycle name that is not an override", () => {
+    const plain = textOf("void dispose() {}\nWidget build() { return const SizedBox(); }");
+    expect(skipInheritedLifecycleUsages("dart", "dispose", plain, 0)).toBe(false);
+    expect(skipInheritedLifecycleUsages("dart", "build", plain, 1)).toBe(false);
+  });
+});
+
+describe("Dart Code Vision references", () => {
+  const dart = { doc: 11, path: "/p/page.dart", language: "dart", uiMode: "Dart", readOnly: false };
+  const src = [
+    "class _PageState extends State<Page> {",
+    "  @override",
+    "  void initState() {}",
+    "  @override",
+    "  Widget build(BuildContext context) { return const SizedBox(); }",
+    "  Future<void> loadData() async {}",
+    "  void refresh() {}",
+    "}",
+  ].join("\n");
+
+  it("does not query references for @override lifecycle methods", async () => {
+    ipc.docOutline.mockResolvedValue(
+      ok([
+        item("_PageState", "class", 0, [
+          item("initState", "method", 2),
+          item("build", "method", 4),
+          item("loadData", "method", 5),
+          item("refresh", "method", 6),
+        ]),
+      ]),
+    );
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: src,
+        extensions: [lspDoc.of(dart), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(ipc.lspReferences.mock.calls.map((c) => c[2])).toEqual([
+      { line: 0, col: 0 },
+      { line: 5, col: 0 },
+      { line: 6, col: 0 },
+    ]);
+    expect(titles(view)).toEqual(["2 usages", "2 usages", "2 usages"]);
+  });
+
+  it("asks Dart references one at a time", async () => {
+    const pending = deferred<ReturnType<typeof refs>>();
+    ipc.docOutline.mockResolvedValue(ok(Array.from({ length: 8 }, (_, i) => item(`f${i}`, "function", i))));
+    ipc.lspReferences.mockReturnValue(pending.promise);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: Array.from({ length: 8 }, (_, i) => `void f${i}() {}`).join("\n"),
+        extensions: [lspDoc.of(dart), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    pending.resolve(refs(1));
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(8);
+  });
+
+  it("does not start a new Dart references wave until a cancelled request has finished", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(2));
+    ipc.docOutline.mockResolvedValue(ok([item("loadData", "function", 0)]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "void loadData() {}",
+        extensions: [lspDoc.of(dart), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: "/p/b.dart", baseVersion: 1, version: 2, changes: [] });
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    first.resolve(refs(1));
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["2 usages"]);
   });
 });

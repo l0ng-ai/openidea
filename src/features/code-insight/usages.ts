@@ -139,10 +139,37 @@ export const activeUsageSearch = (s: UsagesState): UsageSearch | null =>
 
 const MAX_TABS = 8;
 
-/** Shows `search` in a new tab, or in place of the selected one unless that is pinned. */
+// ---------------------------------------------------------------------------
+// View options (persisted toggle in the tool window's ⋮ menu).
+
+const OPTIONS_KEY = "openidea.usages.view.v1";
+
+export const useUsagesOptions = create<{ preview: boolean; openInNewTab: boolean }>(() => {
+  try {
+    return {
+      preview: true,
+      openInNewTab: false,
+      ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}"),
+    };
+  } catch {
+    return { preview: true, openInNewTab: false };
+  }
+});
+
+useUsagesOptions.subscribe((s) => {
+  try {
+    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable */
+  }
+});
+
+/** Shows `search` in a new tab, or in place of the selected one unless that is pinned
+ * (or "Open Results in New Tab" is on). */
 export function openUsageTab(search: UsageSearch) {
+  const alwaysNew = useUsagesOptions.getState().openInNewTab;
   useUsages.setState((s) => {
-    const reused = s.tabs.find((t) => t.id === s.active && !t.pinned);
+    const reused = alwaysNew ? undefined : s.tabs.find((t) => t.id === s.active && !t.pinned);
     const tabs = reused ? s.tabs.map((t) => (t === reused ? search : t)) : [...s.tabs, search];
     return { tabs: tabs.slice(-MAX_TABS), active: search.id };
   });
@@ -455,7 +482,7 @@ export function dismissUsagesPopup() {
   useUsagesPopup.setState({ open: false });
 }
 
-/** How long Show Usages waits for all usages before it shows those found first. */
+/** How long Show Usages waits for all usages before it opens with those found so far. */
 const EARLY_POPUP_DELAY_MS = 300;
 /** How long the hint after Show Usages stays (and invoking it again widens its search). */
 const HINT_MS = 4000;
@@ -496,20 +523,26 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
   if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
   const request = nextRequestId();
   popupRequest = request;
-  // Opened with those found first when the rest take a while; it then stays open, even
-  // when they were all. A quick search still jumps to a single usage.
+  // Opened while the search goes on when it takes a while, with the usages found so far;
+  // once it showed some, it stays open, even when they were all. A search that ends with
+  // none or one closes a popup that showed none yet and answers with the hint or the jump.
   let early = false;
+  let shown = false;
   let found: FetchedUsages | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   // Until the popup or the answer shows (a reopened popup has its own spinner).
   const pending = !reopened && c.view ? showPendingHint(c.view, "Searching for usages…") : () => {};
   const openEarly = () => {
-    if (popupRequest !== request || !found) return;
+    if (popupRequest !== request) return;
     pending();
-    if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(), symbol: c.word });
+    if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
     early = true;
-    useUsagesPopup.setState({ ...found, loading: true, scope: widenable ? "libraries" : null });
+    shown ||= !!found;
+    const so = found ?? { groups: [], note: null };
+    // The scope searched: the chooser can have switched a widenable search back to Project Files.
+    const scope = widenable ? (libraries ? "libraries" : "project") : null;
+    useUsagesPopup.setState({ groups: so.groups, note: so.note, loading: true, scope });
   };
+  const timer = setTimeout(openEarly, EARLY_POPUP_DELAY_MS);
   const again = shortcutLabel("find.showUsages");
   try {
     const { groups, note, librariesSkipped } = await fetchUsages(
@@ -519,7 +552,6 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
         if (!usageCount(partial.groups)) return;
         found = partial;
         if (early) openEarly();
-        else timer ??= setTimeout(openEarly, EARLY_POPUP_DELAY_MS);
       },
       libraries,
     ).finally(() => {
@@ -530,11 +562,12 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     const scope = searchedScope(libraries, librariesSkipped, widenable);
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
     const total = usageCount(groups);
-    if (early || reopened || total > 1) {
-      if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(), symbol: c.word });
+    if (shown || reopened || total > 1) {
+      if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
       useUsagesPopup.setState({ groups, note, loading: false, scope });
       return;
     }
+    if (early) useUsagesPopup.setState({ open: false, loading: false });
     // As in IDEA, the hint offers to widen the search, which Show Usages does while it shows.
     const widen = scope === "project" && again !== "";
     if (widen) popupTarget.hintUntil = Date.now() + HINT_MS;
@@ -567,7 +600,8 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     else hint("Only one usage in Project Files", "info", counted);
   } catch (e) {
     if (popupRequest !== request || isCancelled(e)) return;
-    if (early || reopened) useUsagesPopup.setState({ loading: false });
+    if (early && !shown && !reopened) useUsagesPopup.setState({ open: false, loading: false });
+    else if (early || reopened) useUsagesPopup.setState({ loading: false });
     reportError(e);
   } finally {
     if (popupRequest === request) popupRequest = null;

@@ -68,7 +68,25 @@ fn to_mcp_server(scope: McpScope, name: &str, cfg: &AgentMcpServer) -> McpServer
         headers: cfg.headers.iter().map(|(k, v)| McpKeyValue { name: k.clone(), value: v.clone() }).collect(),
         agents: cfg.agents.clone(),
         unapproved: false,
+        plugin_id: None,
+        plugin_name: None,
+        registry_name: cfg.registry_name.clone(),
+        registry_url: cfg.registry_url.clone(),
     }
+}
+
+/// Merges `projected` MCP servers from enabled agent plugins behind `configured` User and
+/// Workspace servers so standalone settings entries always take precedence on name clashes.
+pub fn merge_projected_servers(mut configured: Vec<McpServer>, projected: Vec<McpServer>) -> Vec<McpServer> {
+    let existing: HashSet<String> = configured.iter().map(|s| s.name.clone()).collect();
+    // Same-named servers from different bundles are distinct rows (ids are `plugin:<bundle>:<server>`).
+    let mut seen_projected: HashSet<String> = HashSet::new();
+    for srv in projected {
+        if !existing.contains(&srv.name) && seen_projected.insert(srv.id.clone()) {
+            configured.push(srv);
+        }
+    }
+    configured
 }
 
 fn normalize_provider(id: &str) -> &str {
@@ -238,6 +256,28 @@ pub fn apply_save(
     if input.scope == McpScope::Workspace && !has_workspace {
         return Err("Open a project to configure workspace MCP servers".into());
     }
+    let existing_meta = input.id.as_deref().and_then(parse_server_id).and_then(|(prev_scope, prev_name)| {
+        let map = match prev_scope {
+            McpScope::User => &*user,
+            McpScope::Workspace => &*workspace,
+        };
+        map.get(prev_name).map(|prev| (prev.registry_name.clone(), prev.registry_url.clone()))
+    });
+    let registry_name = input
+        .registry_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing_meta.as_ref().and_then(|(rn, _)| rn.clone()));
+    let registry_url = input
+        .registry_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing_meta.and_then(|(_, ru)| ru));
+
     let cfg = match input.transport {
         McpTransport::Stdio => {
             let cmd = input.command.as_deref().map(str::trim).unwrap_or_default();
@@ -261,6 +301,8 @@ pub fn apply_save(
                 url: None,
                 headers: BTreeMap::new(),
                 agents: normalize_agents_list(input.agents),
+                registry_name,
+                registry_url,
             }
         }
         McpTransport::Http | McpTransport::Sse => {
@@ -285,6 +327,8 @@ pub fn apply_save(
                 url: Some(url.to_owned()),
                 headers,
                 agents: normalize_agents_list(input.agents),
+                registry_name,
+                registry_url,
             }
         }
     };
@@ -399,13 +443,8 @@ pub fn apply_save_json(
     Ok(saved_names)
 }
 
-const COPILOT_PLUGIN_MANIFESTS: &[&str] = &[
-    ".github/plugin/plugin.json",
-    ".plugin/plugin.json",
-    ".claude-plugin/plugin.json",
-    ".cursor-plugin/plugin.json",
-    "plugin.json",
-];
+const COPILOT_PLUGIN_MANIFESTS: &[&str] =
+    &[".github/plugin/plugin.json", ".plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json"];
 
 #[derive(Clone, PartialEq, Eq)]
 enum SourceFormat {
@@ -1007,6 +1046,8 @@ fn parse_one_server_def(obj: &serde_json::Map<String, Value>) -> Option<AgentMcp
         url,
         headers: parse_key_values_map(obj.get("headers")),
         agents,
+        registry_name: None,
+        registry_url: None,
     })
 }
 
@@ -1051,6 +1092,14 @@ fn extract_servers_from_root(root: &Value, fallback_name: Option<&str>) -> BTree
     out
 }
 
+pub(crate) fn read_external_mcp_file(path: &Path) -> BTreeMap<String, AgentMcpServer> {
+    read_external_file(path)
+}
+
+pub(crate) fn parse_mcp_value(root: &Value) -> Result<BTreeMap<String, AgentMcpServer>, String> {
+    Ok(extract_servers_from_root(root, None))
+}
+
 fn read_external_file(path: &Path) -> BTreeMap<String, AgentMcpServer> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -1088,15 +1137,7 @@ pub async fn probe_stdio_server(server: &AgentMcpServer, cwd: &Path) -> McpProbe
             env.push((k.clone(), v.clone()));
         }
     }
-    let search_path = env
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| std::ffi::OsString::from(v))
-        .or_else(|| ide_core::process::host_var_os("PATH"))
-        .unwrap_or_default();
-    let program = ide_core::process::find_executable(raw_cmd, &search_path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| raw_cmd.to_owned());
+    let program = ide_jsonrpc::resolve_spawn_program(raw_cmd, &env).to_string_lossy().into_owned();
 
     let stderr_lines = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let stderr_capture = stderr_lines.clone();
@@ -1259,6 +1300,10 @@ mod tests {
             headers: Vec::new(),
             agents: Vec::new(),
             unapproved: false,
+            plugin_id: None,
+            plugin_name: None,
+            registry_name: None,
+            registry_url: None,
         }
     }
 
@@ -1314,6 +1359,8 @@ mod tests {
                 url: None,
                 headers: Vec::new(),
                 agents: Vec::new(),
+                registry_name: None,
+                registry_url: None,
             },
         )
         .unwrap();
@@ -1334,6 +1381,8 @@ mod tests {
                 url: None,
                 headers: Vec::new(),
                 agents: Vec::new(),
+                registry_name: None,
+                registry_url: None,
             },
         )
         .unwrap();
@@ -1354,6 +1403,8 @@ mod tests {
                 url: Some("https://example.com/mcp".into()),
                 headers: vec![McpKeyValue { name: "Authorization".into(), value: "Bearer secret".into() }],
                 agents: vec!["claude".into()],
+                registry_name: None,
+                registry_url: None,
             },
         )
         .unwrap();

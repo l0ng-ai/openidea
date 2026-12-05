@@ -1,4 +1,4 @@
-//! Checks and updates only the global npm installation selected by the agent launcher.
+//! Installs built-in CLIs into IDE-owned npm prefixes and updates the npm installation selected by the launcher.
 use crate::{AgentManager, AgentSource, provider};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,14 @@ pub enum AgentCliUpdateResult {
     Error { code: String },
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum AgentCliInstallResult {
+    Installed,
+    NodeRequired,
+    Error { code: String },
+}
+
 pub(crate) fn package(id: &str) -> Option<&'static str> {
     Some(match id {
         "claude" => "@anthropic-ai/claude-code",
@@ -45,6 +53,64 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
 }
 
 impl AgentManager {
+    /// Installs the built-in CLI into an npm prefix owned by the IDE on this host.
+    pub fn cli_install(
+        &self,
+        id: &str,
+        approved_command: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<AgentCliInstallResult> {
+        use AgentCliInstallResult::*;
+        let spec = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == id);
+        let (Some(spec), Some(pkg), Some(builtin)) = (spec, package(id), provider::builtin_spec(id)) else {
+            return Err(IdeError::invalid("This agent has no built-in CLI installer"));
+        };
+        if spec.source != AgentSource::Builtin || spec.command != builtin.command {
+            return Err(IdeError::invalid("This agent has no built-in CLI installer"));
+        }
+        let prefix = self.shared.paths.cli_dir.join(id);
+        if install_command(&prefix, pkg).as_deref() != Some(approved_command) {
+            return Err(IdeError::invalid("The CLI install command changed. Reopen Agent Setup and try again."));
+        }
+        if provider::installed_with_env(spec.executable(), &spec.env) {
+            return Ok(Installed);
+        }
+        let search = ide_core::tool_path::search_path();
+        let Some(npm) = ide_core::process::find_executable("npm", &search)
+            .filter(|_| ide_core::process::find_executable("node", &search).is_some())
+        else {
+            return Ok(NodeRequired);
+        };
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let _lock = lock_prefix(&prefix)?;
+        if managed_cli(&prefix, pkg, &builtin.command).is_some() {
+            return Ok(Installed);
+        }
+        let installation = Installation::at(&prefix, pkg, &builtin.command);
+        // Only publish a CLI after npm has finished and its launcher has been verified.
+        let marker = prefix.join(INSTALLED_MARKER);
+        if marker.exists() {
+            fs::remove_file(&marker)?;
+        }
+        let spec = format!("{pkg}@latest");
+        match run_npm(&npm, &install_args(prefix.to_str().unwrap(), &spec), cancel) {
+            Err(error) if error.kind == ErrorKind::Unavailable => return Ok(Error { code: error.message }),
+            result => result?,
+        };
+        if installation.version(&installation.link, pkg, &builtin.command)?.is_none()
+            || !provider::installed_with_env(&installation.link.to_string_lossy(), &[])
+        {
+            return Err(IdeError::invalid("npm installation verification failed"));
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        fs::write(marker, [])?;
+        Ok(Installed)
+    }
+
     pub fn cli_update(
         &self,
         id: &str,
@@ -58,13 +124,51 @@ impl AgentManager {
         if spec.source != AgentSource::Builtin {
             return Ok(AgentCliUpdateResult::Unmanaged);
         }
-        let Ok(npm) = which::which("npm") else { return Ok(AgentCliUpdateResult::Unmanaged) };
+        let Some(npm) = ide_core::process::find_executable("npm", &ide_core::tool_path::search_path()) else {
+            return Ok(AgentCliUpdateResult::Unmanaged);
+        };
+        let prefix = self.shared.paths.cli_dir.join(id);
+        let managed = spec.managed_cli.is_some().then_some(prefix.as_path());
+        let _lock = if offer.is_some() { managed.map(lock_prefix).transpose()? } else { None };
         let program = spec.resolve_for_launch(&self.shared.paths.project_root).command;
-        match maintain(&npm, Path::new(&program), &builtin.command, pkg, offer, cancel) {
+        match maintain(&npm, Path::new(&program), &builtin.command, pkg, managed, offer, cancel) {
             Err(e) if e.kind == ErrorKind::Unavailable => Ok(AgentCliUpdateResult::Error { code: e.message }),
             result => result,
         }
     }
+}
+
+const INSTALLED_MARKER: &str = ".openidea-installed";
+
+fn lock_prefix(prefix: &Path) -> IdeResult<fs::File> {
+    fs::create_dir_all(prefix)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(prefix.join(".openidea-install.lock"))?;
+    lock.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => IdeError::new(ErrorKind::AlreadyExists, "CLI installation is in progress"),
+        fs::TryLockError::Error(error) => error.into(),
+    })?;
+    Ok(lock)
+}
+
+pub(crate) fn managed_cli(prefix: &Path, pkg: &str, bin: &str) -> Option<PathBuf> {
+    let link = Installation::at(prefix, pkg, bin).link;
+    (prefix.join(INSTALLED_MARKER).is_file() && provider::installed_with_env(&link.to_string_lossy(), &[]))
+        .then_some(link)
+}
+
+pub(crate) fn install_command(prefix: &Path, pkg: &str) -> Option<String> {
+    let spec = format!("{pkg}@latest");
+    let args = install_args(prefix.to_str()?, &spec);
+    Some(provider::render_shell_command(Path::new("npm"), args, cfg!(windows)))
+}
+
+fn install_args<'a>(prefix: &'a str, spec: &'a str) -> [&'a str; 7] {
+    ["install", "-g", "--prefix", prefix, "--no-audit", "--no-fund", spec]
 }
 
 struct Installation {
@@ -149,47 +253,19 @@ fn maintain(
     program: &Path,
     bin: &str,
     pkg: &str,
+    managed: Option<&Path>,
     approved: Option<&AgentCliOffer>,
     cancel: &CancellationToken,
 ) -> IdeResult<AgentCliUpdateResult> {
     use AgentCliUpdateResult::*;
-    let run = |args: &[&str]| {
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let mut cmd = Command::new(npm);
-        cmd.args(args)
-            .current_dir(npm.parent().unwrap())
-            .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
-            .env("NPM_CONFIG_LOGLEVEL", "error");
-        ide_tools::run_streamed(cmd, cancel, &|_| {}).map_err(|e| {
-            if e.kind == ErrorKind::Cancelled {
-                return e;
-            }
-            // npm diagnostics can contain private registry URLs; expose only known codes.
-            let code = e
-                .message
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .find(|w| {
-                    matches!(
-                        *w,
-                        "EACCES"
-                            | "EPERM"
-                            | "EROFS"
-                            | "ENOTFOUND"
-                            | "EAI_AGAIN"
-                            | "ETIMEDOUT"
-                            | "E404"
-                            | "E401"
-                            | "E403"
-                    )
-                })
-                .unwrap_or("npm");
-            IdeError::unavailable(code)
-        })
+    let run = |args: &[&str]| run_npm(npm, args, cancel);
+    let output;
+    let prefix = if let Some(prefix) = managed {
+        prefix
+    } else {
+        output = run(&["prefix", "-g"])?;
+        Path::new(output.trim_end())
     };
-    let output = run(&["prefix", "-g"])?;
-    let prefix = Path::new(output.trim_end());
     if !prefix.is_absolute() {
         return Err(IdeError::invalid("Invalid npm global prefix"));
     }
@@ -210,19 +286,40 @@ fn maintain(
     if approved != Some(&offer) {
         return Ok(Available(offer));
     }
-    run(&[
-        "install",
-        "-g",
-        "--prefix",
-        prefix.to_str().unwrap(),
-        "--no-audit",
-        "--no-fund",
-        &format!("{pkg}@{}", offer.latest),
-    ])?;
+    run(&install_args(prefix.to_str().unwrap(), &format!("{pkg}@{}", offer.latest)))?;
     if installation.version(program, pkg, bin)?.as_ref() != Some(&offer.latest) {
         return Err(IdeError::invalid("npm installation verification failed"));
     }
     Ok(Updated { current: offer.latest })
+}
+
+fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<String> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let mut cmd = Command::new(npm);
+    cmd.args(args)
+        .current_dir(npm.parent().unwrap())
+        .env("PATH", ide_core::tool_path::search_path())
+        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .env("NPM_CONFIG_LOGLEVEL", "error");
+    ide_tools::run_streamed(cmd, cancel, &|_| {}).map_err(|e| {
+        if e.kind == ErrorKind::Cancelled {
+            return e;
+        }
+        // npm diagnostics can contain private registry URLs; expose only known codes.
+        let code = e
+            .message
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .find(|w| {
+                matches!(
+                    *w,
+                    "EACCES" | "EPERM" | "EROFS" | "ENOTFOUND" | "EAI_AGAIN" | "ETIMEDOUT" | "E404" | "E401" | "E403"
+                )
+            })
+            .unwrap_or("npm");
+        IdeError::unavailable(code)
+    })
 }
 
 #[cfg(test)]
@@ -312,8 +409,9 @@ esac"#;
         let f = Fixture::new();
         let npm = f.npm(NPM);
         let cancel = CancellationToken::new();
-        let run =
-            |offer: Option<&AgentCliOffer>| maintain(&npm, &f.install.link, "claude", PKG, offer, &cancel).unwrap();
+        let run = |offer: Option<&AgentCliOffer>| {
+            maintain(&npm, &f.install.link, "claude", PKG, None, offer, &cancel).unwrap()
+        };
         let latest = f.root.path().join("latest");
         fs::write(&latest, r#""2.1.12""#).unwrap();
         let Available(offer) = run(None) else { panic!("expected an offer") };
@@ -349,7 +447,7 @@ esac"#;
         let npm = f.npm(NPM);
         fs::write(f.root.path().join("latest"), r#""2.1.12""#).unwrap();
         let run = |offer: Option<&AgentCliOffer>| {
-            maintain(&npm, &f.install.link, "claude", PKG, offer, &CancellationToken::new()).unwrap()
+            maintain(&npm, &f.install.link, "claude", PKG, None, offer, &CancellationToken::new()).unwrap()
         };
         let AgentCliUpdateResult::Available(offer) = run(None) else { panic!("expected an offer") };
         fs::set_permissions(&f.install.folder, fs::Permissions::from_mode(0o555)).unwrap();
@@ -375,13 +473,13 @@ esac"#,
         );
         let cancel = CancellationToken::new();
         let AgentCliUpdateResult::Available(offer) =
-            maintain(&npm, &f.install.link, "claude", PKG, None, &cancel).unwrap()
+            maintain(&npm, &f.install.link, "claude", PKG, None, None, &cancel).unwrap()
         else {
             panic!("expected an offer")
         };
         let started = f.root.path().join("started");
         std::thread::scope(|s| {
-            let op = s.spawn(|| maintain(&npm, &f.install.link, "claude", PKG, Some(&offer), &cancel));
+            let op = s.spawn(|| maintain(&npm, &f.install.link, "claude", PKG, None, Some(&offer), &cancel));
             let deadline = Instant::now() + Duration::from_secs(5);
             while !started.exists() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));

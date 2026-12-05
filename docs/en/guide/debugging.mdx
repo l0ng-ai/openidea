@@ -90,7 +90,7 @@ Method breakpoints and field watchpoints need an adapter that supports DAP funct
 
 **View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them), and set exception filters. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
 
-Breakpoints are saved per project and kept across restarts. A breakpoint the adapter could not place is shown as unverified.
+Breakpoints are saved per project and kept across restarts. A breakpoint the adapter could not place is shown as unverified; hover it in the gutter to see why. With lldb-dap or CodeLLDB that is usually code not loaded yet, or debug info that records the file under another path (a symlink, or `/tmp` for `/private/tmp`), which a `sourceMap` in the launch configuration maps back. Xcode schemes under `/private/tmp`, `/private/var` or `/private/etc` get that mapping automatically.
 
 ## Step through code
 
@@ -122,7 +122,7 @@ These commands are in the **Run** menu and on the Debug tool window toolbar.
 
 While the program is suspended:
 
-- The **Variables** view shows the variables of the selected frame. Right-click a value for **Set Value…** (`F2`), **Copy Value**, **Copy Name**, **Jump to Source** (`F4`) and **Add to Watches**.
+- The **Variables** view shows the variables of the selected frame. Right-click a value for **Set Value…** (`F2`), **Copy Value**, **Compare Value with Clipboard** (a diff of the clipboard against the full value), **Copy Name**, **Jump to Source** (`F4`) and **Add to Watches**.
 - **Watches** appear at the top of the Variables view and are re-evaluated on every stop and frame change. Add one with **Add to Watches**; remove it with **Remove Watch**, or all of them with **Remove All Watches**.
 - Hovering a variable in the editor shows its value. `⌥`-click (`Alt`-click) or **Quick Evaluate Expression** (`⌘⌥F8` / `Ctrl+Alt+F8`) evaluates the expression under the mouse or the selection.
 - Values of local variables are shown inline after the lines that use them.

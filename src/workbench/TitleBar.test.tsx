@@ -6,7 +6,9 @@ vi.mock("./WindowControls", () => ({
   ),
 }));
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { registerActions } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { commands, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
@@ -21,11 +23,12 @@ afterEach(() => {
 });
 
 describe("title bar gear menu", () => {
-  it("lists Run Anything, Settings, Plugins, quick switches, toolbar customization and Check for Updates", () => {
+  it("lists Run Anything, Project Structure, Settings, Plugins, quick switches, toolbar customization and Check for Updates", () => {
     const items = gearMenuItems("dark", "intellij-macos", ["Mine"]);
     expect(items.map((i) => ("action" in i ? i.action : "label" in i ? i.label : i.kind))).toEqual([
       "runAnything.show",
       "separator",
+      "file.projectStructure",
       "file.settings",
       "plugins.settings",
       "separator",
@@ -38,13 +41,13 @@ describe("title bar gear menu", () => {
       "app.checkForUpdates",
     ]);
     type Sub = { submenu: Array<{ label?: string; checked?: boolean; action?: string }> };
-    const theme = (items[5] as Sub).submenu;
+    const theme = (items[6] as Sub).submenu;
     expect(theme.filter((i) => i.checked).map((i) => i.label)).toEqual(["Islands Dark"]);
-    const keymap = (items[6] as Sub).submenu;
+    const keymap = (items[7] as Sub).submenu;
     expect(keymap.map((i) => i.label)).toContain("Mine");
     expect(keymap.filter((i) => i.checked).map((i) => i.label)).toEqual(["macOS"]);
     // View Mode only switches the existing modes.
-    expect((items[7] as Sub).submenu.map((i) => i.action)).toEqual([
+    expect((items[8] as Sub).submenu.map((i) => i.action)).toEqual([
       "editor.toggleZen",
       "view.toggleZenMode",
       "window.toggleFullScreen",
@@ -249,5 +252,52 @@ describe("compact window header", () => {
     document.title = "ignored";
     render(<TitleBar compact lightEdit title="notes.txt" />);
     expect(document.querySelector("header[data-titlebar='compact']")!.textContent).toBe("notes.txt");
+  });
+});
+
+describe("main toolbar action buttons", () => {
+  it("keeps editor focus on click, and takes focus when a tool window has it", async () => {
+    const savedProject = useProject.getState();
+    const focused: (Element | null)[] = [];
+    disposers.push(
+      registerActions([
+        {
+          id: "code.foldAll",
+          title: "Collapse All",
+          category: "Folding",
+          icon: "collapse-all",
+          run: () => void focused.push(document.activeElement),
+        },
+      ]),
+    );
+    useProject.setState({
+      settings: {
+        appearance: {
+          mainToolbar: { left: [], center: ["action:code.foldAll"], right: [], hidden: [] },
+        },
+      } as Settings,
+    });
+    try {
+      render(
+        <>
+          <TitleBar />
+          <textarea aria-label="Editor" />
+        </>,
+      );
+      const editor = screen.getByRole("textbox", { name: "Editor" });
+      const button = screen.getByRole("button", { name: "Collapse All" });
+      editor.focus();
+      await userEvent.click(button);
+      expect(focused).toEqual([editor]);
+      expect(editor).toHaveFocus();
+
+      // Actions gated on `!toolWindowFocus` need the click to leave the tool window.
+      setContext("toolWindowFocus", true);
+      disposers.push(() => setContext("toolWindowFocus", false));
+      await userEvent.click(button);
+      expect(button).toHaveFocus();
+    } finally {
+      useProject.setState(savedProject);
+    }
   });
 });

@@ -28,6 +28,7 @@ import {
   type BackgroundImageFill,
   type BackgroundImageValid,
   type ConcreteTheme,
+  DEFAULT_APPEARANCE_EXTRAS,
   type DateFormatValid,
   type NotificationDisplay,
   type NotificationGroupValid,
@@ -275,7 +276,13 @@ function CustomFontRow() {
       <span className={styles.fontCheck}>
         <Checkbox checked={on} onChange={setOn} label={<SearchLabel text="Use custom font:" />} />
       </span>
-      <FontPicker label="UI font" disabled={!on} value={family} onChange={setFamily} />
+      <FontPicker
+        label="UI font"
+        disabled={!on}
+        value={family}
+        onChange={setFamily}
+        defaultFamily={DEFAULT_APPEARANCE_EXTRAS.uiFontFamily}
+      />
       <div className={clsx(styles.fontSize, !on && styles.disabled)}>
         <label htmlFor={`${id}-size`}>
           <SearchLabel text="Size:" />
@@ -594,6 +601,11 @@ function ToolWindowsGrid() {
             k="appearance.rememberToolWindowSizes"
             label="Remember size for each tool window"
             hint="Off, the tool windows of one side share its size"
+          />
+          <BoundToggle
+            k="appearance.toggleToolWindowsOnShortcut"
+            label="Hide open tool windows on shortcut"
+            hint="Off, a shortcut focuses an unfocused tool window before hiding it"
           />
         </>
       }
@@ -1067,6 +1079,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Show tool window names",
               "Widescreen tool window layout",
               "Remember size for each tool window",
+              "Hide open tool windows on shortcut",
               "stripes",
             ],
             component: ToolWindowsGrid,

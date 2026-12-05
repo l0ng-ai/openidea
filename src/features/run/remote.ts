@@ -1,6 +1,6 @@
 /**
  * Run targets (Settings › Run Targets): configurations with a `target` run over
- * SSH or in a Docker / Compose container. Labels, the debug and executor guards,
+ * SSH, in a Docker / Compose container or in a WSL distribution. Labels, the debug and executor guards,
  * and the connection remedies of `runStart`.
  */
 import { withRunTarget } from "@/platform/runTargetSelection";
@@ -56,11 +56,12 @@ export function withTarget(config: RunConfig, target: string): RunConfig {
   return target || workflowSettings().run.defaultTarget ? { ...rest, target } : rest;
 }
 
-const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test"]);
+const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "celery"]);
 
 /**
- * The id of the Docker / Compose run target `config` runs in: its own target, else, for a Python
- * configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks it).
+ * The id of the Docker / Compose / WSL run target `config` runs in: its own target, else, for a
+ * Python configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks
+ * it). The paths such a run prints are looked up through `runContainerPath`.
  */
 export function containerTarget(
   config: RunConfig | null | undefined,
@@ -75,35 +76,43 @@ export function containerTarget(
     (python && interpreter.startsWith("target:") ? interpreter.slice("target:".length).trim() : null) ??
     withRunTarget(config).target;
   const target = id ? targetOf({ target: id }, targets) : undefined;
-  return target && inContainer(target) ? target.id : null;
-}
-
-/** A Python configuration on a Docker / Compose target: debugged in its container (`debugInContainer`). */
-export function containerDebuggable(
-  config: RunConfig,
-  targets: readonly RuntimeRunTarget[] = allRunTargets(),
-): boolean {
-  const target = targetOf(config, targets);
-  return !!target && inContainer(target) && config.debugAdapter === "debugpy";
+  return target && (inContainer(target) || target.kind === "wsl") ? target.id : null;
 }
 
 /**
- * Debugging on run targets isn't supported, except Python in containers: tells so
- * (offering Run) and returns true when `config` can't be debugged where it runs.
+ * A Python configuration, or a Node.js one (a Node.js configuration or a `.js` / `.ts` file run; not
+ * npm scripts, whose child processes would need js-debug's auto attach there), on an SSH, Docker
+ * or Compose target, or a PHP one in a Docker or Compose target: debugged there (`debugOnTarget`).
+ */
+export function targetDebuggable(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
+  config = withRunTarget(config);
+  const target = targetOf(config, targets);
+  if (!target) return false;
+  // Xdebug connects from the container to the debugger here; over SSH nothing forwards that way.
+  if (config.debugAdapter === "php-debug") return inContainer(target);
+  const supported = config.debugAdapter === "debugpy" || (config.debugAdapter === "js-debug" && config.kind === "node");
+  return (target.kind === "ssh" || inContainer(target)) && supported;
+}
+
+/**
+ * Debugging on run targets is supported for Python and Node.js on SSH and container targets: tells
+ * so (offering Run) and returns true when `config` can't be debugged where it runs.
  */
 export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
   config = withRunTarget(config);
-  if (!config.target || containerDebuggable(config, targets)) return false;
+  if (!config.target || targetDebuggable(config, targets)) return false;
   const target = targetName(config, targets) ?? config.target;
-  const container = targetOf(config, targets);
+  const where = targetOf(config, targets);
   notifications().notify({
     group: "run",
     level: "warning",
     key: "run.remoteDebug",
     title:
-      container && inContainer(container)
-        ? "Only Python can be debugged in containers"
-        : "Debugging on run targets is not supported",
+      where && inContainer(where)
+        ? "Only Python, Node.js and PHP can be debugged in containers"
+        : where?.kind === "ssh"
+          ? "Only Python and Node.js can be debugged on SSH run targets"
+          : "Debugging on run targets is not supported",
     body: txTemplate(
       `'${config.name}' runs on ${target}. Run it, or choose “Local machine” under “Run on” to debug it.`,
     ),
@@ -117,23 +126,28 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
 
 /**
  * Coverage and profiling read their results on this machine: tells so (offering
- * Run) and returns true when `config` runs in a container.
+ * Run) and returns true when `config` runs in a container or a WSL distribution.
  */
 export function containerExecutorBlocked(
   config: RunConfig,
   targets: readonly RuntimeRunTarget[] = allRunTargets(),
 ): boolean {
   const target = targetOf(config, targets);
-  if (!target || !inContainer(target)) return false;
+  if (!target || !(inContainer(target) || target.kind === "wsl")) return false;
   const where = target.name.trim() || target.id;
+  const wsl = target.kind === "wsl";
   notifications().notify({
     group: "run",
     level: "warning",
     key: "run.containerExecutor",
-    title: "Coverage and profiling are not supported in containers",
-    body: txTemplate(
-      `'${config.name}' runs in a container on ${where}. Run it, or choose “Local machine” under “Run on”.`,
-    ),
+    title: wsl
+      ? "Coverage and profiling are not supported on WSL"
+      : "Coverage and profiling are not supported in containers",
+    body: wsl
+      ? txTemplate(`'${config.name}' runs in WSL on ${where}. Run it, or choose “Local machine” under “Run on”.`)
+      : txTemplate(
+          `'${config.name}' runs in a container on ${where}. Run it, or choose “Local machine” under “Run on”.`,
+        ),
     actions: [
       { label: "Run", run: () => void executeAction("run.runConfig", config.id) },
       { label: "Edit Configuration…", run: () => void executeAction("run.editConfigs", config.id) },

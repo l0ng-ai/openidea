@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => {
     ok,
     runStop: vi.fn(() => ok(null)),
     debugStep: vi.fn(() => ok(null)),
+    debugStepInstruction: vi.fn(() => ok(null)),
     debugResume: vi.fn(() => ok(null)),
     debugForceStepOver: vi.fn(() => ok(null)),
     debugRunTo: vi.fn(() => ok(null)),
@@ -37,7 +38,11 @@ const ipc = vi.hoisted(() => {
       ]),
     ),
     debugScopes: vi.fn(() => ok([])),
+    debugReadMemory: vi.fn((_s: number, reference: string, offset: number, count: number) =>
+      ok({ address: reference, data: Array<number>(count).fill(offset & 0xff), unreadableBytes: 0 }),
+    ),
     debugStart: vi.fn((_launch: { extraJson: string | null }) => ok(42)),
+    debugStop: vi.fn((_session: number) => ok(null)),
     debugSetBreakpoints: vi.fn(() => ok([])),
     debugBreakpointStates: vi.fn(() => ok([])),
     sdkPhpEffective: vi.fn(() => ok<string | null>("/opt/php81/bin/php")),
@@ -65,13 +70,16 @@ vi.mock("@/editor/api", async (importOriginal) => {
   return { ...real, activeEditor: () => editor.current };
 });
 
-const opened = vi.hoisted(() => [] as Array<{ path: string; focus: boolean | undefined }>);
+const opened = vi.hoisted(
+  () => [] as Array<{ path: string; focus: boolean | undefined; scroll?: "center" | "visible" | undefined }>,
+);
 vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
   return {
     ...real,
     maybeEditorService: () => ({
-      openFile: async (path: string, o?: { focus?: boolean }) => void opened.push({ path, focus: o?.focus }),
+      openFile: async (path: string, o?: { focus?: boolean; scroll?: "center" | "visible" }) =>
+        void opened.push({ path, focus: o?.focus, ...(o?.scroll ? { scroll: o.scroll } : {}) }),
       saveAll,
     }),
   };
@@ -82,7 +90,11 @@ import { clearContext, setContext } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import type { DebugCapabilities, RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { provideNotificationService } from "@/workbench/contributions";
+import {
+  provideNotificationService,
+  provideToolWindowService,
+  type ToolWindowService,
+} from "@/workbench/contributions";
 import { registerDebugActions } from "../actions";
 import { breakpointsOf, loadBreakpoints, toggleBreakpoint, updateBreakpoint } from "../breakpoints/store";
 import {
@@ -92,13 +104,22 @@ import {
   removeAllSpecial,
   useSpecialBreakpoints,
 } from "../breakpoints/special";
-import { publishContext, updateExecutionPoint, useExecutionPoint, useDebug, type DebugSession } from "../state";
+import {
+  publishContext,
+  selectFrame,
+  updateExecutionPoint,
+  useExecutionPoint,
+  useDebug,
+  type DebugSession,
+} from "../state";
 import { useJsProfile, watchProfiledSessions } from "../js/profile";
 import { focusDebugView, blurDebugView } from "../ui/focusedView";
 import { useOverlays } from "../ui/popoverStore";
 import { forgetMemory, selectMemoryClass } from "../memory/memoryState";
 import { forgetInstances, setInstancesLead, showInstances, useInstances } from "../memory/instancesState";
 import { InstancesPane } from "../memory/InstancesPane";
+import { forgetMemoryView, useMemoryView } from "../memoryView/memoryViewState";
+import { useDisassembly } from "../disassembly/disassemblyState";
 
 const caps = (p: Partial<DebugCapabilities> = {}): DebugCapabilities => ({
   restartFrame: false,
@@ -116,6 +137,9 @@ const caps = (p: Partial<DebugCapabilities> = {}): DebugCapabilities => ({
   jsPage: false,
   liveEvaluate: false,
   streamTrace: false,
+  readMemory: false,
+  disassemble: false,
+  instructionStepping: false,
   ...p,
 });
 
@@ -197,6 +221,10 @@ describe("debugger actions (IDEA parity)", () => {
       "debug.memory.jumpToSource": undefined,
       "debug.memory.showReferrers": undefined,
       "debug.memory.closeInstances": undefined,
+      "debug.viewMemory": undefined,
+      "debug.showDisassembly": undefined,
+      "debug.stepOverInstruction": undefined,
+      "debug.stepIntoInstruction": undefined,
       "debug.toggleMethodBreakpoint": undefined,
       "debug.toggleFieldWatchpoint": undefined,
       "debug.traceStreamChain": undefined,
@@ -440,7 +468,16 @@ describe("debugger actions (IDEA parity)", () => {
     await executeAction("debug.showExecutionPoint");
     await settle();
     expect(useDebug.getState().sessions[3]!.selectedFrame).toBe(70);
-    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true });
+    // Like a step: the execution line stays where it is when it is already on screen.
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true, scroll: "visible" });
+  });
+
+  it("scrolls only when needed to the top frame, and centres any other frame", () => {
+    paused();
+    selectFrame(3, 70);
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: false, scroll: "visible" });
+    selectFrame(3, 71);
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: false, scroll: "center" });
   });
 
   it("Jump to Source and Set Value go to the focused debugger view", async () => {
@@ -456,7 +493,7 @@ describe("debugger actions (IDEA parity)", () => {
     // No view focused: the selected frame's source.
     await executeAction("debug.jumpToSource");
     await settle();
-    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true });
+    expect(opened.at(-1)).toEqual({ path: "/p/app.py", focus: true, scroll: "center" });
   });
 
   it("puts no new breakpoint on a blank line", async () => {
@@ -617,6 +654,80 @@ describe("debugger actions (IDEA parity)", () => {
   });
 });
 
+describe("View Memory", () => {
+  const notify = vi.fn();
+  const show = vi.fn();
+  beforeEach(() => {
+    provideNotificationService({ notify });
+    provideToolWindowService({ show } as unknown as ToolWindowService);
+    useMemoryView.setState({ bySession: {}, revealPending: false });
+  });
+
+  it("says when the session's debugger cannot read memory", async () => {
+    paused({ adapter: "debugpy" });
+    await executeAction("debug.viewMemory", "0x7fffffff9f69");
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "View Memory is not supported by debugpy" }));
+    expect(ipc.debugReadMemory).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("opens the Memory View at a variable's memory reference", async () => {
+    paused({ adapter: "lldb-dap", caps: caps({ readMemory: true }) });
+    await executeAction("debug.viewMemory", "0x7fffffff9f69");
+    expect(show).toHaveBeenCalledWith("debug", true);
+    expect(useMemoryView.getState().revealPending).toBe(true);
+    await settle();
+    expect(ipc.debugReadMemory).toHaveBeenCalledWith(3, "0x7fffffff9f69", -9, 256);
+    expect(useMemoryView.getState().bySession[3]).toMatchObject({ expression: "0x7fffffff9f69", start: -9 });
+    expect(notify).not.toHaveBeenCalled();
+    forgetMemoryView(3);
+  });
+});
+
+describe("Disassembly and instruction steps", () => {
+  const notify = vi.fn();
+  const show = vi.fn();
+  beforeEach(() => {
+    provideNotificationService({ notify });
+    provideToolWindowService({ show } as unknown as ToolWindowService);
+    useDisassembly.setState({ bySession: {}, revealPending: false });
+  });
+
+  it.each([
+    ["debug.stepOverInstruction", "Step Over Instruction"],
+    ["debug.stepIntoInstruction", "Step Into Instruction"],
+    ["debug.showDisassembly", "Disassembly"],
+  ])("%s says when the session's debugger cannot do it", async (id, what) => {
+    paused({ adapter: "debugpy" });
+    await executeAction(id);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: `${what} is not supported by debugpy` }));
+    expect(ipc.debugStepInstruction).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(useDebug.getState().sessions[3]?.status).toBe("paused");
+  });
+
+  it.each([
+    ["debug.stepOverInstruction", "over"],
+    ["debug.stepIntoInstruction", "into"],
+  ] as const)("%s steps the paused thread by one instruction", async (id, kind) => {
+    paused({ adapter: "gdb", caps: caps({ instructionStepping: true }) });
+    await executeAction(id);
+    await settle();
+    expect(ipc.debugStepInstruction).toHaveBeenCalledWith(3, 1, kind);
+    expect(ipc.debugStep).not.toHaveBeenCalled();
+    expect(useDebug.getState().sessions[3]).toMatchObject({ status: "running", frames: [] });
+  });
+
+  it("opens the Disassembly view at a frame of the Frames list", async () => {
+    paused({ adapter: "lldb-dap", caps: caps({ disassemble: true }) });
+    await executeAction("debug.showDisassembly", 70);
+    expect(show).toHaveBeenCalledWith("debug", true);
+    expect(useDisassembly.getState().revealPending).toBe(true);
+    expect(useDebug.getState().sessions[3]?.selectedFrame).toBe(70);
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
 describe("PHP debugging without Xdebug", () => {
   const php: RunConfig = {
     id: "php:index",
@@ -723,6 +834,88 @@ it("links an attach to the run it debugs, so the run's thread dumps go through t
   const { __openideaRun: run, ...linked } = extra(0);
   expect(run).toBe(31);
   expect(extra(1)).toEqual(linked);
+});
+
+it("listens for Xdebug before starting a PHP run in a container, then follows that run", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  ipc.debugStop.mockClear();
+  const order: string[] = [];
+  ipc.debugStart.mockImplementationOnce((_launch: { extraJson: string | null }) => {
+    order.push("listen");
+    return ipc.ok(42);
+  });
+  const listen = {
+    name: "app",
+    adapter: "php-debug",
+    port: 41777,
+    mounts: [
+      ["/var/www/html", "/p"],
+      ["/var/www/shared", "/q"],
+    ],
+  };
+  await executeAction("debug.attach", {
+    ...listen,
+    startProcess: async () => {
+      order.push("run");
+      return 31;
+    },
+  });
+  expect(order).toEqual(["listen", "run"]);
+  const launch = ipc.debugStart.mock.calls[0]![0] as unknown as { adapter: string; request: string; extraJson: string };
+  expect(launch).toMatchObject({ adapter: "php-debug", request: "launch" });
+  expect(JSON.parse(launch.extraJson)).toEqual({
+    port: 41777,
+    pathMappings: { "/var/www/html": "/p", "/var/www/shared": "/q" },
+  });
+  expect(useDebug.getState().sessions[42]?.process, "Stop ends the run too").toBe(31);
+  expect(ipc.debugStop).not.toHaveBeenCalled();
+
+  // A run that did not start leaves nothing listening.
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 43 } as never);
+  await executeAction("debug.attach", { ...listen, startProcess: async () => null });
+  expect(ipc.debugStop).toHaveBeenCalledWith(43);
+});
+
+it("starts the PHP run after installing php-debug from the missing-adapter notification", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  const notify = vi.fn();
+  provideNotificationService({ notify });
+  const install = vi.fn(async () => {});
+  const unregister = registerActions([{ id: "tools.install", title: "Install", run: () => install() }]);
+  ipc.debugStart.mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "unavailable", message: "debug adapter `php-debug` not found", data: null },
+  } as never);
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 44 } as never);
+  const startProcess = vi.fn(async () => 32);
+  await executeAction("debug.attach", { name: "app", adapter: "php-debug", port: 41778, mounts: [], startProcess });
+  expect(startProcess, "nothing listens yet").not.toHaveBeenCalled();
+  const n = notify.mock.calls.find((c) => c[0].key === "debug.start")![0];
+  n.actions[0].run();
+  await vi.waitFor(() => expect(startProcess).toHaveBeenCalledOnce());
+  expect(install).toHaveBeenCalledOnce();
+  expect(ipc.debugStart).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(useDebug.getState().sessions[44]?.process).toBe(32));
+  unregister();
+});
+
+it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {
+  useProject.setState({ project: { root: "/private/tmp/app" } as never });
+  ipc.debugStart.mockClear();
+  const attachable = {
+    pid: 42,
+    name: "App",
+    commandLine: "",
+    kind: "native",
+    adapter: "lldb-dap",
+    host: null,
+    port: null,
+  };
+  const sourceMap = [["/tmp", "/private/tmp"]];
+  await executeAction("debug.attach", { attachable, process: 5, extra: { sourceMap } });
+  expect(JSON.parse(ipc.debugStart.mock.calls[0]![0].extraJson!)).toEqual({ pid: 42, sourceMap, __openideaRun: 5 });
 });
 
 it("stops the waiting Python container if attaching fails", async () => {

@@ -4,8 +4,8 @@ description: "在数据库工具窗口中创建和管理插件自有的数据源
 ---
 
 如果插件会启动或知道某个数据库（本地开发环境、云工具、容器运行器等），可以把数据源直接加到项目的 **数据库**
-工具窗口中，省得用户手动填写连接设置。插件只能管理它自己创建的数据源：看不到用户创建的数据源、其他插件的数据源，
-也看不到任何已保存的密码。数据源创建后，用户就通过常规的 [数据库工具](/zh/guide/database) 使用它。
+工具窗口中，省得用户手动填写连接设置。`database.sources` 只能管理插件自己创建的数据源，无法读取已保存的密码。API 1.20 新增独立的
+`database.schema` 权限，用于读取已连接的项目数据源（包括用户创建的数据源）的表结构。数据源创建后，用户就通过常规的 [数据库工具](/zh/guide/database) 使用它。
 
 这就是 `database` 宿主接口（`database.wit`，API 1.4）。
 
@@ -90,3 +90,72 @@ fn run_command(&mut self, _id: &str, ctx: &Invocation, _arg: Option<&str>) -> Re
 
 [`data-tools` 测试插件](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/data-tools)
 在命令中调用了全部函数。
+
+## 表右键菜单与表结构读取（API 1.20）
+
+代码生成插件可以向 `database.table.context` 添加命令，目标包括表、视图和物化视图节点。
+多选时，`when` 条件必须对每个节点都成立；选区混有文件夹或列时不显示插件菜单。
+右键点击选区之外的表时，仅以该表为目标。
+
+```toml
+engines.openidea = "^1.20"
+
+[capabilities]
+required = ["project.read"]
+optional = ["database.schema", "project.write"]
+
+[[contributes.commands]]
+id = "generate"
+title = "生成 Mapper"
+
+[[contributes.menus]]
+menu = "database.table.context"
+command = "generate"
+when = "databaseObjectKind == table"
+```
+
+命令收到 JSON 字符串参数，`tables` 按选中顺序排列：
+
+```json
+{
+  "tables": [
+    {
+      "sourceId": "pg:inventory",
+      "catalog": null,
+      "schema": "public",
+      "table": "users",
+      "kind": "table",
+      "driver": "postgres"
+    }
+  ]
+}
+```
+
+`sourceId` 是不透明的宿主标识，调用接口时原样传回。`catalog` 用于区分支持 catalog 的表，
+例如 DuckDB 的附加数据库。菜单的局部条件键为 `databaseDriver`、`databaseObjectKind`
+（`table`、`view`、`materializedView`）、`databaseSchema`、`databaseTable` 和
+`databaseSelectionCount`。
+
+将 `tables` 反序列化为 `Vec<openidea_plugin::DatabaseTableRef>`，逐个调用
+`ctx.project().ok_or("请打开项目")?.database_table_schema(&table)`。
+Rust SDK 对应的 WIT 函数是 `database.describe-table(project, table)`。
+返回表注释，列的名称、类型、可空性、默认值、主键标记和注释，以及索引和外键引用。
+具体元数据取决于数据库驱动。写入生成文件仍需要单独的 `project.write` 权限。
+
+每次调用都需要 `database.schema` 和受信任的已打开项目；它不授予 `database.sources`，
+也不要求数据源归插件所有。数据源必须已通过数据库工具窗口连接：接口不会自动连接或请求凭据，
+不提供 SQL 执行、连接设置、密码或行数据。调用支持取消并遵守宿主 I/O 超时；不存在或不可见的表
+会返回错误，每类元数据最多 4096 项。远程项目使用项目现有的数据库子系统。
+
+## 已连接源发现与 SQL 执行（API 1.21）
+
+在 `engines.openidea = "^1.21"` 下，插件无需等待表右键菜单触发即可发现库表结构，并可在已连接数据源上执行 SQL：
+
+- 在 `database.schema`（中等风险）权限下：
+  - `project.connected_data_sources()`（`database.connected-sources`）：列出当前窗口中已连接数据源的非机密标识（`source_id`、`name`、`driver`、`database`）。
+  - `project.database_schemas(source_id)`（`database.list-schemas`）：列出已连接数据源中的 schema。
+  - `project.database_tables(source_id, schema)`（`database.list-tables`）：列出指定 schema 下的表和视图摘要（`name`、`kind`、`comment`）。
+- 在单独的高风险 `database.query` 权限下：
+  - `project.database_execute_query(source_id, sql, max_rows)`（`database.execute-query`）：在已连接数据源上执行 SQL 语句（`max_rows` 默认 `100`、限制在 `1..=1000`，单元格最多返回 `8192` UTF-16 字符，遵守 `read_only` 只读源限制、取消信号与宿主 I/O 超时）。
+
+以上接口均要求项目受信任且数据源已在当前窗口连接，绝不会隐式建连或泄露凭据。

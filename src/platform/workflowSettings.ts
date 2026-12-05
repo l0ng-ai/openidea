@@ -12,6 +12,7 @@ import type {
   StashDiffTarget,
 } from "@/bindings";
 import { call, commands } from "./ipc";
+import { usePlatform } from "./platformInfo";
 import { useProject } from "./project";
 import { DEFAULT_REMOTE, validateRemote, type RemoteSettings } from "./remoteSettings";
 
@@ -28,6 +29,8 @@ export interface IssueLinkValid {
 }
 
 export interface GitSettingsValid {
+  /** Git integration on; off, no repository is found, no git runs and the Git UI is hidden. */
+  enabled: boolean;
   annotate: { ignoreWhitespace: boolean; movement: GitAnnotateMovement };
   inlineBlame: boolean;
   inlineBlameClickable: boolean;
@@ -115,6 +118,19 @@ export interface VcsSettingsValid {
   issueNavigation: IssueLinkValid[];
   /** Directory Mappings: repository roots excluded from / added to the detected ones. */
   mappings: { excluded: string[]; added: string[] };
+  /** Settings › Version Control › Subversion (`ide-core::workflow_settings::SvnSettings`). */
+  svn: {
+    executable: string;
+    interactive: boolean;
+    useCustomConfigDir: boolean;
+    configDir: string;
+    branchConfigurations: Record<string, SvnBranchConfigValid>;
+  };
+}
+
+export interface SvnBranchConfigValid {
+  trunkUrl: string;
+  branchLocations: string[];
 }
 
 /** Mirrors `ide-core::workflow_settings::LogLevelColors` defaults. */
@@ -130,6 +146,8 @@ export interface LogLevelColorsValid {
 export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
+  /** Build an Xcode project in the background until it has a build log for code insight. */
+  xcodeIndexBuild: boolean;
 }
 
 export interface ConsoleSettingsValid {
@@ -158,7 +176,9 @@ export interface DebuggerSettingsValid {
   debugServerPage: boolean;
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
+  builtInServerPort: number;
   python: { attachSubprocess: boolean; gevent: boolean };
+  cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
 export interface RunSettingsValid {
@@ -202,11 +222,15 @@ export interface TerminalSettingsValid {
   closeOnExit: boolean;
   mouseReporting: boolean;
   copyOnSelection: boolean;
+  /** Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it. */
+  osc52Clipboard: boolean;
   pasteOnMiddleClick: boolean;
+  /** Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it). */
+  rightClickPaste: boolean;
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
   highlightHyperlinks: boolean;
-  highlightSelection: boolean;
+  runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
   cursorShape: CursorShape;
@@ -226,6 +250,8 @@ export interface TerminalSettingsValid {
 
 export interface ActionsOnSaveValid {
   optimizeImports: boolean;
+  /** Rearrange Code on save (languages that have it). */
+  rearrange: boolean;
   cleanup: boolean;
 }
 
@@ -307,6 +333,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     limitHistory: true,
     historyLimit: 1000,
     git: {
+      enabled: true,
       annotate: { ignoreWhitespace: true, movement: "none" },
       inlineBlame: false,
       inlineBlameClickable: true,
@@ -373,10 +400,12 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     shelf: { removeApplied: false },
     issueNavigation: [],
     mappings: { excluded: [], added: [] },
+    svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "", branchConfigurations: {} },
   },
   build: {
     openToolWindow: "always",
     focusToolWindow: "never",
+    xcodeIndexBuild: true,
   },
   console: {
     softWrap: false,
@@ -416,6 +445,8 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     debugServerPage: false,
     flutterHotReloadOnSave: true,
     hotSwapAfterCompile: "ask",
+    builtInServerPort: 63342,
+    cpp: { gdbExecutable: "", lldbDapExecutable: "" },
     python: { attachSubprocess: true, gevent: false },
   },
   run: {
@@ -436,11 +467,13 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     closeOnExit: true,
     mouseReporting: true,
     copyOnSelection: false,
+    osc52Clipboard: true,
     pasteOnMiddleClick: true,
+    rightClickPaste: false,
     overrideIdeShortcuts: true,
     shellIntegration: true,
     highlightHyperlinks: true,
-    highlightSelection: true,
+    runCommandsUsingIde: true,
     optionAsMeta: false,
     escapeToEditor: false,
     cursorShape: "block",
@@ -453,7 +486,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     fallbackFontFamily: "",
     columnWidth: 1,
   },
-  actionsOnSave: { optimizeImports: false, cleanup: false },
+  actionsOnSave: { optimizeImports: false, rearrange: false, cleanup: false },
   externalTools: [],
   externalDiff: { enabled: false, path: "", parameters: "%1 %2 %3" },
   agentSecurity: {
@@ -496,6 +529,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     limitHistory: bool(v.limitHistory, d.limitHistory),
     historyLimit: num(v.historyLimit, d.historyLimit, L.historyLimit, true),
     git: {
+      enabled: bool(g.enabled, d.git.enabled),
       annotate: {
         ignoreWhitespace: bool(annotate.ignoreWhitespace, d.git.annotate.ignoreWhitespace),
         movement: oneOf(annotate.movement, ["none", "withinFile", "acrossFiles"], d.git.annotate.movement),
@@ -573,6 +607,27 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       excluded: strings(obj(v.mappings).excluded, d.mappings.excluded),
       added: strings(obj(v.mappings).added, d.mappings.added),
     },
+    svn: {
+      executable: text(obj(v.svn).executable, d.svn.executable),
+      // Off by default on Windows, as the backend's default (svn asks on a hidden console there).
+      interactive: bool(obj(v.svn).interactive, usePlatform.getState().os !== "windows" && d.svn.interactive),
+      useCustomConfigDir: bool(obj(v.svn).useCustomConfigDir, d.svn.useCustomConfigDir),
+      configDir: text(obj(v.svn).configDir, d.svn.configDir),
+      branchConfigurations: Object.fromEntries(
+        Object.entries(obj(obj(v.svn).branchConfigurations))
+          .map(([k, cfg]) => {
+            const c = obj(cfg);
+            return [
+              k.trim(),
+              {
+                trunkUrl: text(c.trunkUrl, "").trim(),
+                branchLocations: strings(c.branchLocations, []).filter((s) => s.trim().length > 0),
+              },
+            ] as const;
+          })
+          .filter(([k]) => k.length > 0),
+      ),
+    },
   };
 }
 
@@ -583,6 +638,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
   return {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
+    xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
   };
 }
 
@@ -612,6 +668,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
   const d = DEFAULT_WORKFLOW.debugger;
   const v = obj(raw);
   const py = obj(v.python);
+  const cpp = obj(v.cpp);
   return {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
@@ -629,9 +686,14 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     debugServerPage: bool(v.debugServerPage, d.debugServerPage),
     flutterHotReloadOnSave: bool(v.flutterHotReloadOnSave, d.flutterHotReloadOnSave),
     hotSwapAfterCompile: oneOf(v.hotSwapAfterCompile, ["ask", "always", "never"] as const, d.hotSwapAfterCompile),
+    builtInServerPort: num(v.builtInServerPort, d.builtInServerPort, { min: 1024, max: 65535 }, true),
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+    },
+    cpp: {
+      gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),
+      lldbDapExecutable: text(cpp.lldbDapExecutable, d.cpp.lldbDapExecutable),
     },
   };
 }
@@ -679,11 +741,13 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),
+    osc52Clipboard: bool(v.osc52Clipboard, d.osc52Clipboard),
     pasteOnMiddleClick: bool(v.pasteOnMiddleClick, d.pasteOnMiddleClick),
+    rightClickPaste: bool(v.rightClickPaste, d.rightClickPaste),
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
-    highlightSelection: bool(v.highlightSelection, d.highlightSelection),
+    runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),
     cursorShape: oneOf(v.cursorShape, ["block", "underline", "bar"] as const, d.cursorShape),
@@ -701,7 +765,11 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
 export function validateActionsOnSave(raw: unknown): ActionsOnSaveValid {
   const v = obj(raw);
   const d = DEFAULT_WORKFLOW.actionsOnSave;
-  return { optimizeImports: bool(v.optimizeImports, d.optimizeImports), cleanup: bool(v.cleanup, d.cleanup) };
+  return {
+    optimizeImports: bool(v.optimizeImports, d.optimizeImports),
+    rearrange: bool(v.rearrange, d.rearrange),
+    cleanup: bool(v.cleanup, d.cleanup),
+  };
 }
 
 export function validateExternalTools(raw: unknown): ExternalToolValid[] {
@@ -802,6 +870,15 @@ export function useWorkflowSettings<T>(select: (s: WorkflowSettings) => T): T {
     }
     return select(cached);
   });
+}
+
+/**
+ * Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration
+ * is off. A project with a working copy of another system (`otherVcs`) keeps the version control menu.
+ */
+export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings(), otherVcs = false): string[] {
+  if (settings.vcs.git.enabled) return [];
+  return otherVcs ? ["vcs.cloneProject"] : ["git", "vcs.cloneProject"];
 }
 
 /** Calls `listener` whenever a section changes (deep-compared by JSON), not initially. */

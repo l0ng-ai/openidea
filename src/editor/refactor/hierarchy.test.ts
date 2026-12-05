@@ -196,6 +196,11 @@ describe("Pull Members Up / Push Members Down", () => {
       status: "stay",
       error: "No subclasses",
     });
+    refactored = done([{ severity: "error", message: "The destination already declares bark()" }], null);
+    expect(await refactorHierarchy(request, null, [{ id: "bark", makeAbstract: true }], false)).toEqual({
+      status: "stay",
+      error: "The destination already declares bark()",
+    });
     refactored = refused("The class changed; open the dialog again");
     expect(await refactorHierarchy(request, null, [{ id: "bark", makeAbstract: true }], false)).toEqual({
       status: "stay",

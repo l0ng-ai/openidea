@@ -6,7 +6,7 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings};
+use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -924,7 +924,8 @@ pub fn merge(base: &mut Value, layer: Value) {
 /// Excludes project-relative Maven POM paths and the project's excluded folders (everything
 /// below them, such as checkouts in `.worktrees`) from JDTLS import, preserving user exclusions.
 /// `build_files` (`file:` URIs), when given, are the only build files jdtls imports: the
-/// exclusions cannot leave out a module of a reactor jdtls imports.
+/// exclusions cannot leave out a module of a reactor jdtls imports, and its folder scan
+/// doesn't reach a POM linked below another Maven project's folder.
 pub fn configure_maven_import(
     cfg: &mut LanguageServerConfig,
     root: &Path,
@@ -968,11 +969,11 @@ pub fn configure_maven_import(
         exclusions.push(json!(format!("{folder}/**")));
         exclusions.push(json!(folder));
     }
+    if let Some(files) = build_files {
+        merge_init_options(cfg, json!({"projectConfigurations": files}));
+    }
     if !excluded_poms.is_empty() || !excluded_folders.is_empty() {
         merge_init_options(cfg, json!({"settings": {"java": {"import": {"exclusions": exclusions}}}}));
-        if let Some(files) = build_files {
-            merge_init_options(cfg, json!({"projectConfigurations": files}));
-        }
         if let Some(settings) = &mut cfg.settings {
             merge(
                 settings,
@@ -1508,6 +1509,14 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if name == "vtsls" && memory > 0 {
         merge_init_options(cfg, json!({ "typescript": { "tsserver": { "maxTsServerMemory": memory } } }));
     }
+    if name == "vtsls" {
+        // Move to File asks the IDE for the target file (vtsls hides the action by default).
+        merge_init_options(cfg, json!({ "vtsls": { "enableMoveToFileCodeAction": true } }));
+        let log = s.languages.typescript.tsserver_log;
+        if log != TsServerLog::Off {
+            merge_init_options(cfg, json!({ "typescript": { "tsserver": { "log": log } } }));
+        }
+    }
     if name == "vtsls"
         && cfg.tsserver_project
         && !server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
@@ -1536,6 +1545,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         if !include_paths.is_empty() {
             merge_init_options(cfg, json!({ "environment": { "includePaths": include_paths } }));
         }
+    }
+
+    if name == "phoxite" {
+        crate::php::configure_phoxite(cfg, root, s);
+    }
+    if name == "phpantom" {
+        crate::php::configure_phpantom(cfg, s);
     }
 
     // Node-based servers (`#!/usr/bin/env node`) run on the selected Node.js.
@@ -1651,6 +1667,20 @@ pub fn configure_css_modules(cfg: &mut LanguageServerConfig, server_root: &Path,
     // ponytail: a monorepo whose root isn't the Vue package gives CSS Modules Kit the project.
     let before = (!vue::vue_project(server_root)).then_some(vue::PLUGIN);
     insert_global_plugin(cfg, crate::css_modules::tsserver_plugin(location), before);
+    true
+}
+
+/// Registers `@styled/typescript-styled-plugin` (installed under `location`) as a vtsls global
+/// plugin when a package.json at, above or below `server_root` depends on styled-components or
+/// emotion (#6900). No-op elsewhere, and without the plugin (`None`).
+pub fn configure_styled(cfg: &mut LanguageServerConfig, server_root: &Path, location: Option<&Path>) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let Some(location) = location.filter(|_| crate::styled::used(server_root)) else {
+        return false;
+    };
+    push_global_plugin(cfg, crate::styled::tsserver_plugin(location));
     true
 }
 
@@ -1782,6 +1812,10 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -1789,6 +1823,7 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -1993,8 +2028,7 @@ pub fn run_target<'a>(config: &RunConfig, settings: &'a Settings) -> Option<&'a 
 }
 
 fn is_python_config(config: &RunConfig, program: &str) -> bool {
-    matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test")
-        || is_python_command(program)
+    ide_run::is_python_kind(&config.kind) || is_python_command(program)
 }
 
 /// Whether the configuration's `JAVA_HOME` is the one Settings choose (the Maven runner JRE,
@@ -2042,6 +2076,16 @@ pub fn apply_maven_env(c: &mut RunConfig, root: &Path, s: &Settings) {
 /// (and Maven the configured home and options).
 pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings) {
     apply_to_run_configs_in(configs, root, None, s)
+}
+
+/// Replaces the leading package manager token in a detected npm config's display name
+/// (`"bun run dev"` or `"packages/web: bun run dev"`).
+fn rewrite_package_manager_name(name: &mut String, old: &str, new: &str) {
+    if let Some(rest) = name.strip_prefix(old).and_then(|s| s.strip_prefix(' ')) {
+        *name = format!("{new} {rest}");
+    } else if let Some((prefix, rest)) = name.rsplit_once(&format!(": {old} ")) {
+        *name = format!("{prefix}: {new} {rest}");
+    }
 }
 
 /// [`apply_to_run_configs`] with an inherited fallback project: a workspace member
@@ -2094,7 +2138,9 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             && c.kind == "npm"
             && c.detected
             && matches!(c.command.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && c.command != pm
         {
+            rewrite_package_manager_name(&mut c.name, &c.command, pm);
             c.command = pm.to_owned();
         }
         if c.extras.target.is_none() {
@@ -2107,7 +2153,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
         resolve_run_command(c, root, s);
         let mut path_dirs: Vec<PathBuf> = Vec::new();
         match c.kind.as_str() {
-            "python" | "pytest" | "unittest" | "doctest" | "django-test" => {
+            kind if ide_run::is_python_kind(kind) => {
                 let command = Path::new(&c.command);
                 let own = !c.detected && command.components().count() > 1 && is_python_command(&c.command);
                 let python = if own {
@@ -2125,10 +2171,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     let runner_options = runner
                         && c.args.first().map(String::as_str) == Some("run")
                         && c.args.get(1).is_some_and(|a| a.starts_with('-'));
-                    if matches!(c.kind.as_str(), "python" | "unittest" | "doctest" | "django-test")
-                        && !runner_options
-                        && (runner || is_python_command(&c.command))
-                    {
+                    if c.kind != "pytest" && !runner_options && (runner || is_python_command(&c.command)) {
                         if runner && c.args.first().map(String::as_str) == Some("run") {
                             // `uv run python …` → `<interpreter> …`
                             let skip = if c.args.get(1).is_some_and(|a| is_python_command(a)) { 2 } else { 1 };
@@ -2419,6 +2462,11 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
         _ => "activate",
     };
     script(target).is_file().then_some(line)
+}
+
+/// The prefix of the conda environment `python` belongs to (it holds `conda-meta/`).
+pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
+    crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())
 }
 
 /// `conda activate <prefix>` for a conda interpreter, as PyCharm does for a Conda project
@@ -2764,6 +2812,22 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn vtsls_offers_move_to_file_and_logs_only_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        let options = |s: &Settings| {
+            let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+            configure_server(&mut cfg, tmp.path(), tmp.path(), s);
+            serde_json::to_value(cfg.initialization_options).unwrap()
+        };
+        let off = options(&s);
+        assert_eq!(off.pointer("/vtsls/enableMoveToFileCodeAction"), Some(&json!(true)));
+        assert!(off.pointer("/typescript/tsserver/log").is_none());
+        s.languages.typescript.tsserver_log = TsServerLog::Verbose;
+        assert_eq!(options(&s).pointer("/typescript/tsserver/log"), Some(&json!("verbose")));
+    }
+
+    #[test]
     fn vtsls_probes_the_tsconfig_plugins_but_not_its_global_ones() {
         let tmp = tempfile::tempdir().unwrap();
         let (root, data) = (tmp.path().join("app"), tmp.path().join("data"));
@@ -3102,9 +3166,12 @@ mod maven_linkage_tests {
         configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], &[], Some(&files));
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options["projectConfigurations"], json!(files));
-        // Nothing unlinked: jdtls finds the build files itself.
+        // Nothing unlinked, but a linked POM the folder scan can't reach: still listed.
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(&files));
+        assert_eq!(serde_json::to_value(cfg.initialization_options).unwrap()["projectConfigurations"], json!(files));
+        let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], None);
         assert!(serde_json::to_value(cfg.initialization_options).unwrap().get("projectConfigurations").is_none());
     }
 

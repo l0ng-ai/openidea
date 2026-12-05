@@ -191,6 +191,23 @@ mod imp {
         wit::ui::set_console_rules(&rules).map_err(error)
     }
 
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        let rules: Vec<_> = rules
+            .iter()
+            .map(|r| wit::ui::ConsoleLinkRule {
+                pattern: r.pattern.clone(),
+                ignore_case: r.ignore_case,
+                command: r.command.clone(),
+                argument: r.argument.clone(),
+                tooltip: r.tooltip.clone(),
+                foreground: r.foreground.clone(),
+                styles: r.styles.clone(),
+                enabled: r.enabled,
+            })
+            .collect();
+        wit::ui::set_console_links(&rules).map_err(error)
+    }
+
     pub fn set_context(key: &str, value: ContextValue) -> Result<(), Error> {
         let value = match value {
             ContextValue::Flag(b) => wit::ui::ContextValue::Flag(b),
@@ -362,6 +379,10 @@ mod imp {
         e.selections().map(|s| s.into_iter().map(range_in).collect()).map_err(error)
     }
 
+    pub fn editor_visible_lines(e: &EditorRes) -> Result<Option<(u32, u32)>, Error> {
+        e.visible_lines().map_err(error)
+    }
+
     pub fn editor_apply(e: &EditorRes, version: u64, edits: &[TextEdit]) -> Result<u64, Error> {
         let edits: Vec<wit::types::TextEdit> =
             edits.iter().map(|t| wit::types::TextEdit { range: range_out(t.range), text: t.text.clone() }).collect();
@@ -379,6 +400,9 @@ mod imp {
     }
     pub fn editor_open(path: &str, selection: Option<Range>) -> Result<(), Error> {
         wit::editor::open(path, selection.map(range_out)).map_err(error)
+    }
+    pub fn editor_open_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+        wit::editor::open_as_text(path, selection.map(range_out)).map_err(error)
     }
     pub fn editor_set_selections(e: &EditorRes, ranges: &[Range]) -> Result<(), Error> {
         e.set_selections(&ranges.iter().copied().map(range_out).collect::<Vec<_>>()).map_err(error)
@@ -770,15 +794,36 @@ mod imp {
         wit::diagnostics::publish(path, &items).map_err(error)
     }
 
-    pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        let r = wit::net::Request {
+    fn net_request(req: &HttpRequest) -> wit::net::Request {
+        wit::net::Request {
             method: req.method.clone(),
             url: req.url.clone(),
             headers: req.headers.iter().map(|(n, v)| wit::net::Header { name: n.clone(), value: v.clone() }).collect(),
             body: req.body.clone(),
             timeout_ms: req.timeout_ms,
-        };
-        wit::net::fetch(&r)
+        }
+    }
+
+    pub type ResponseStreamRes = wit::net::ResponseStream;
+
+    pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
+        wit::net::fetch_stream(&net_request(req)).map_err(error)
+    }
+    pub fn response_stream_status(r: &ResponseStreamRes) -> u16 {
+        r.status()
+    }
+    pub fn response_stream_headers(r: &ResponseStreamRes) -> Vec<(String, String)> {
+        r.headers().into_iter().map(|h| (h.name, h.value)).collect()
+    }
+    pub fn response_stream_read(r: &ResponseStreamRes, max: u32, timeout: u32) -> Result<(Vec<u8>, bool), Error> {
+        r.read(max, timeout).map(|c| (c.bytes, c.done)).map_err(error)
+    }
+    pub fn response_stream_close(r: &ResponseStreamRes) {
+        r.close()
+    }
+
+    pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
+        wit::net::fetch(&net_request(req))
             .map(|r| HttpResponse {
                 status: r.status,
                 headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
@@ -911,6 +956,94 @@ mod imp {
         }
     }
 
+    pub fn database_table_schema(project: &ProjectRes, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        use wit::database as db;
+        let s = wit::database::describe_table(
+            project,
+            &db::TableRef {
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        )
+        .map_err(error)?;
+        Ok(DatabaseTableSchema {
+            comment: s.comment,
+            columns: s
+                .columns
+                .into_iter()
+                .map(|c| DatabaseColumn {
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    default_value: c.default_value,
+                    primary_key: c.primary_key,
+                    comment: c.comment,
+                })
+                .collect(),
+            indexes: s
+                .indexes
+                .into_iter()
+                .map(|i| DatabaseIndex { name: i.name, unique: i.unique, columns: i.columns })
+                .collect(),
+            foreign_keys: s
+                .foreign_keys
+                .into_iter()
+                .map(|f| DatabaseForeignKey {
+                    columns: f.columns,
+                    referenced_schema: f.referenced_schema,
+                    referenced_table: f.referenced_table,
+                    referenced_columns: f.referenced_columns,
+                })
+                .collect(),
+        })
+    }
+    pub fn database_connected_sources(project: &ProjectRes) -> Result<Vec<ConnectedDataSource>, Error> {
+        let rows = wit::database::connected_sources(project).map_err(error)?;
+        Ok(rows
+            .into_iter()
+            .map(|s| ConnectedDataSource {
+                source_id: s.source_id,
+                name: s.name,
+                driver: s.driver,
+                database: s.database,
+            })
+            .collect())
+    }
+    pub fn database_list_schemas(project: &ProjectRes, source_id: &str) -> Result<Vec<String>, Error> {
+        wit::database::list_schemas(project, source_id).map_err(error)
+    }
+    pub fn database_list_tables(
+        project: &ProjectRes,
+        source_id: &str,
+        schema: &str,
+    ) -> Result<Vec<DatabaseTableSummary>, Error> {
+        let tables = wit::database::list_tables(project, source_id, schema).map_err(error)?;
+        Ok(tables
+            .into_iter()
+            .map(|t| DatabaseTableSummary { name: t.name, kind: t.kind, comment: t.comment })
+            .collect())
+    }
+    pub fn database_execute_query(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: &str,
+        max_rows: Option<u32>,
+    ) -> Result<DatabaseQueryResult, Error> {
+        let r = wit::database::execute_query(project, source_id, sql, max_rows).map_err(error)?;
+        Ok(DatabaseQueryResult {
+            columns: r
+                .columns
+                .into_iter()
+                .map(|c| DatabaseQueryColumn { name: c.name, type_name: c.type_name })
+                .collect(),
+            rows: r.rows,
+            affected: r.affected,
+            has_more: r.has_more,
+            elapsed_ms: r.elapsed_ms,
+        })
+    }
     pub fn database_upsert(project: &ProjectRes, source: &PluginDataSource) -> Result<(), Error> {
         wit::database::upsert_source(
             project,
@@ -940,6 +1073,26 @@ mod imp {
     pub fn database_connect(project: &ProjectRes, id: &str) -> Result<(), Error> {
         wit::database::connect(project, id).map_err(error)
     }
+    pub fn database_open_console(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), Error> {
+        wit::database::open_console(project, source_id, sql, schema).map_err(error)
+    }
+    pub fn database_open_table_data(project: &ProjectRes, table: &DatabaseTableRef) -> Result<(), Error> {
+        wit::database::open_table_data(
+            project,
+            &wit::database::TableRef {
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        )
+        .map_err(error)
+    }
     pub fn lsp_request(
         project: &ProjectRes,
         server: &str,
@@ -950,6 +1103,65 @@ mod imp {
     }
     pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         wit::language_servers::notify(project, server, method, params).map_err(error)
+    }
+    pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::definition(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_type_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::type_definition(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_implementations(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::implementations(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_references(project: &ProjectRes, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        wit::language_servers::references(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+            limit,
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_hover_info(project: &ProjectRes, path: &str, at: Position) -> Result<Option<String>, Error> {
+        wit::language_servers::hover_info(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map_err(error)
+    }
+    pub fn lsp_document_symbols(project: &ProjectRes, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        wit::language_servers::document_symbols(project, path)
+            .map(|syms| {
+                syms.into_iter()
+                    .map(|s| SymbolInfo {
+                        name: s.name,
+                        kind: s.kind,
+                        container: s.container,
+                        location: Location { path: s.location.path, range: range_from(s.location.range) },
+                    })
+                    .collect()
+            })
+            .map_err(error)
     }
     pub fn build_dependencies(project: &ProjectRes, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
         use wit::build::DependencyStatus as S;
@@ -970,6 +1182,51 @@ mod imp {
                         },
                         requested_version: n.requested_version,
                         parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_sdks(project: &ProjectRes, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        wit::build::sdks(project, kind)
+            .map(|sdks| {
+                sdks.into_iter()
+                    .map(|s| SdkInfo {
+                        kind: s.kind,
+                        name: s.name,
+                        path: s.path,
+                        version: s.version,
+                        source: s.source,
+                        home: s.home,
+                        active: s.active,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
+        use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
+        wit::build::artifacts(project)
+            .map(|artifacts| {
+                artifacts
+                    .into_iter()
+                    .map(|a| ArtifactInfo {
+                        id: a.id,
+                        origin: match a.origin {
+                            O::BuildModel => ArtifactOrigin::BuildModel,
+                            O::ProjectStructure => ArtifactOrigin::ProjectStructure,
+                        },
+                        tool: a.tool,
+                        name: a.name,
+                        kind: match a.kind {
+                            K::Jar => ArtifactKind::Jar,
+                            K::War => ArtifactKind::War,
+                            K::WarExploded => ArtifactKind::WarExploded,
+                        },
+                        module: a.module,
+                        output_directory: a.output_directory,
+                        main_class: a.main_class,
+                        include_libraries: a.include_libraries,
                     })
                     .collect()
             })
@@ -1038,6 +1295,26 @@ mod imp {
         wit::run::start_with_options(config, args, wit::run::StartOptions { debug: options.debug, output_mode: mode })
             .map_err(error)
     }
+    pub fn stop_run(id: &str) -> Result<(), Error> {
+        wit::run::stop(id).map_err(error)
+    }
+    pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+        wit::run::upsert_configuration(&wit::run::RunConfigDraft {
+            id: draft.id.clone(),
+            type_id: draft.type_id.clone(),
+            name: draft.name.clone(),
+            command: draft.command.clone(),
+            args: draft.args.clone(),
+            cwd: draft.cwd.clone(),
+            env: draft.env.clone(),
+            params: draft.params.clone(),
+            allow_parallel: draft.allow_parallel,
+        })
+        .map_err(error)
+    }
+    pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+        wit::run::open_edit_configurations(config_id).map_err(error)
+    }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &super::Command) -> Result<String, Error> {
         wit::views::open_terminal_session(
             key,
@@ -1089,6 +1366,14 @@ mod imp {
 
     pub fn setting(key: &str) -> Option<String> {
         wit::settings::get(key)
+    }
+
+    pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+        wit::settings::open(page).map_err(error)
+    }
+
+    pub fn open_permissions() -> Result<(), Error> {
+        wit::settings::open_permissions().map_err(error)
     }
 
     pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, Error> {
@@ -1255,6 +1540,36 @@ impl Project {
     pub fn remove_data_source(&self, id: &str) -> Result<(), Error> {
         imp::database_remove(&self.inner, id)
     }
+    /// Read the schema of an already connected project table, including user sources (API 1.20).
+    /// Requires database.schema and project trust; never returns rows or credentials.
+    pub fn database_table_schema(&self, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        imp::database_table_schema(&self.inner, table)
+    }
+    /// Lists non-secret identities of already connected project sources (API 1.21).
+    /// Requires database.schema and project trust; never connects sources or returns credentials.
+    pub fn connected_data_sources(&self) -> Result<Vec<ConnectedDataSource>, Error> {
+        imp::database_connected_sources(&self.inner)
+    }
+    /// Lists schemas of an already connected project source (API 1.21).
+    /// Requires database.schema and project trust; never connects sources or returns credentials.
+    pub fn database_schemas(&self, source_id: &str) -> Result<Vec<String>, Error> {
+        imp::database_list_schemas(&self.inner, source_id)
+    }
+    /// Lists tables and views inside a schema of an already connected project source (API 1.21).
+    /// Requires database.schema and project trust; never connects sources or returns credentials.
+    pub fn database_tables(&self, source_id: &str, schema: &str) -> Result<Vec<DatabaseTableSummary>, Error> {
+        imp::database_list_tables(&self.inner, source_id, schema)
+    }
+    /// Executes SQL against an already connected project source (API 1.21).
+    /// Requires the separate high-risk database.query grant and project trust; never connects implicitly.
+    pub fn database_execute_query(
+        &self,
+        source_id: &str,
+        sql: &str,
+        max_rows: Option<u32>,
+    ) -> Result<DatabaseQueryResult, Error> {
+        imp::database_execute_query(&self.inner, source_id, sql, max_rows)
+    }
     /// Lists only this plugin's private source ids.
     pub fn data_sources(&self) -> Result<Vec<String>, Error> {
         imp::database_sources(&self.inner)
@@ -1272,6 +1587,39 @@ impl Project {
     /// Normal Database connection/introspection in this project's invoking command/event window.
     pub fn connect_data_source(&self, id: &str) -> Result<(), Error> {
         imp::database_connect(&self.inner, id)
+    }
+    /// Opens the IDE's native Query Console for `source_id` in the invoking window (API 1.21).
+    pub fn database_open_console(&self, source_id: &str, sql: Option<&str>, schema: Option<&str>) -> Result<(), Error> {
+        imp::database_open_console(&self.inner, source_id, sql, schema)
+    }
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    pub fn database_open_table_data(&self, table: &DatabaseTableRef) -> Result<(), Error> {
+        imp::database_open_table_data(&self.inner, table)
+    }
+
+    /// Queries declaration targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_definition(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_definition(&self.inner, path, at)
+    }
+    /// Queries type definition targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_type_definition(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_type_definition(&self.inner, path, at)
+    }
+    /// Queries implementation targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_implementations(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_implementations(&self.inner, path, at)
+    }
+    /// Queries references at `at`, capped at `limit` (`code.semantics`, API 1.21).
+    pub fn lsp_references(&self, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        imp::lsp_references(&self.inner, path, at, limit)
+    }
+    /// Reads resolved hover/type signature Markdown at `at` (`code.semantics`, API 1.21).
+    pub fn lsp_hover_info(&self, path: &str, at: Position) -> Result<Option<String>, Error> {
+        imp::lsp_hover_info(&self.inner, path, at)
+    }
+    /// Reads document outline symbols for a project file or read-only `jdt://` URI (`code.semantics`, API 1.21).
+    pub fn lsp_document_symbols(&self, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        imp::lsp_document_symbols(&self.inner, path)
     }
 
     /// Sends `method` to the language server named `server` (its name in the language
@@ -1297,6 +1645,20 @@ impl Project {
     /// trusted project.
     pub fn build_dependencies(&self, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
         imp::build_dependencies(&self.inner, module)
+    }
+
+    /// Installed interpreters, JDKs, or toolchains relevant to this project, optionally
+    /// narrowed by `kind` (`jdk`, `maven`, `python`, `node`, `php`, `package-manager`,
+    /// `rust`, `go`, `typescript`, `ruby`, `zig`, `dotnet`, `flutter`, `xcode`) (API 1.21).
+    /// Requires `build.read` and a trusted project.
+    pub fn sdks(&self, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        imp::build_sdks(&self.inner, kind)
+    }
+
+    /// Project Structure › Artifacts definitions of this project (API 1.21).
+    /// Requires `build.read` and a trusted project.
+    pub fn artifacts(&self) -> Result<Vec<ArtifactInfo>, Error> {
+        imp::build_artifacts(&self.inner)
     }
 
     /// Find in Files with unsaved text, project excludes, cancellation and a 10,000 match cap.
@@ -1468,6 +1830,52 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
     imp::fetch(request)
 }
 
+/// As [`fetch`], with the same grants, secrets and redirects, but returns as
+/// soon as the response headers arrive; the body is then read as it comes in
+/// with [`ResponseStream::read`], or as server-sent events with
+/// [`ResponseStream::events`] (API 1.19). `timeout_ms` bounds only the wait for
+/// the headers. At most eight streams may be open at once.
+pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
+    imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// A response whose body is still arriving (API 1.19). Dropping it closes the
+/// connection.
+pub struct ResponseStream {
+    inner: imp::ResponseStreamRes,
+}
+
+/// The next piece of a [`ResponseStream`]'s body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BodyChunk {
+    pub bytes: Vec<u8>,
+    /// The body has ended: later reads return no more bytes.
+    pub done: bool,
+}
+
+impl ResponseStream {
+    pub fn status(&self) -> u16 {
+        imp::response_stream_status(&self.inner)
+    }
+    pub fn headers(&self) -> Vec<(String, String)> {
+        imp::response_stream_headers(&self.inner)
+    }
+    /// The next bytes of the body, at most `max_bytes` (and 1 MiB). Waits up to
+    /// `timeout_ms` within the call's budget; no bytes and `done == false`
+    /// when nothing arrived in time. Zero only takes what already arrived.
+    pub fn read(&self, max_bytes: u32, timeout_ms: u32) -> Result<BodyChunk, Error> {
+        imp::response_stream_read(&self.inner, max_bytes, timeout_ms).map(|(bytes, done)| BodyChunk { bytes, done })
+    }
+    /// Reads the body as `text/event-stream`.
+    pub fn events(self) -> crate::sse::EventStream {
+        crate::sse::EventStream::new(self)
+    }
+    /// Closes the connection; reads then fail. Dropping the stream also closes it.
+    pub fn close(&self) {
+        imp::response_stream_close(&self.inner)
+    }
+}
+
 /// A host-owned background WebSocket. Dropping it closes the connection.
 pub struct WebSocket {
     inner: imp::WebSocketRes,
@@ -1551,6 +1959,23 @@ pub fn open_location(path: &str, line: u32, column: u32) -> Result<(), Error> {
 /// user's value (project over global) or the schema's default.
 pub fn setting(key: &str) -> Option<String> {
     imp::setting(key)
+}
+
+/// Opens Settings at one of the plugin's own pages in the window the current
+/// command or event came from (API 1.19): `page` is the `id` of a
+/// `[[contributes.settings.pages]]` entry, `None` for the plugin's settings
+/// node itself. Lets a notice say "change it in Settings" with a button that
+/// goes there. `Invalid` outside a command or event; `NotFound` for an
+/// undeclared page.
+pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+    imp::open_settings(page)
+}
+
+/// Opens Settings › Plugins at this plugin's permissions (API 1.19), where the
+/// user can grant an optional capability that was refused. `Invalid` outside
+/// a command or event.
+pub fn open_permissions() -> Result<(), Error> {
+    imp::open_permissions()
 }
 
 /// A boolean setting.
@@ -1751,6 +2176,12 @@ impl TextEditor {
         imp::editor_selections(&self.inner)
     }
 
+    /// First and last document line (0-based, inclusive) on screen when the command or event
+    /// was invoked; `None` when the editor is not shown. Needs `editor.read` (API 1.21).
+    pub fn visible_lines(&self) -> Result<Option<(u32, u32)>, Error> {
+        imp::editor_visible_lines(&self.inner)
+    }
+
     /// Applies `edits` (in `version`'s coordinates, not overlapping) as one
     /// undoable change; [`Error::Stale`] if the document changed meanwhile.
     /// Returns the new version. Needs `editor.write`.
@@ -1834,6 +2265,11 @@ pub fn remove_status_item(id: &str) {
 /// and keeps the previous rules. They go away when the plugin stops. Needs no capability.
 pub fn set_console_rules(rules: &[ConsoleRule]) -> Result<(), Error> {
     imp::set_console_rules(rules)
+}
+
+/// Replaces the plugin's clickable console link rules for Run and Debug consoles (API 1.21).
+pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+    imp::set_console_links(rules)
 }
 
 /// Sets the plugin's context key that `when` clauses test as `plugin.<id>.<key>`, in
@@ -2196,6 +2632,11 @@ pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
 pub fn open_editor(path: &str, selection: Option<Range>) -> Result<(), Error> {
     imp::editor_open(path, selection)
 }
+/// [`open_editor`] in the built-in text editor even when a custom editor claims
+/// the file, as the IDE's own "Open as Text" does (API 1.19).
+pub fn open_editor_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+    imp::editor_open_as_text(path, selection)
+}
 /// The invoking window's project Problems view. Requires project.read. Empty for remote projects.
 pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {
     imp::problems(path)
@@ -2254,6 +2695,18 @@ pub fn start_run_with_options(
     options: &crate::RunStartOptions,
 ) -> Result<String, Error> {
     imp::start_run_with_options(config, args, options)
+}
+/// Stops an active run started from one of this plugin's configurations (API 1.21).
+pub fn stop_run(id: &str) -> Result<(), Error> {
+    imp::stop_run(id)
+}
+/// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
+pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+    imp::upsert_run_configuration(draft)
+}
+/// Opens the Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+    imp::open_edit_configurations(config_id)
 }
 /// Opens/reuses a keyed, approved terminal with append-only environment variables.
 pub fn open_terminal_session(key: &str, title: &str, cmd: &Command) -> Result<String, Error> {

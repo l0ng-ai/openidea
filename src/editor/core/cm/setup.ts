@@ -2,7 +2,7 @@
  * The base extension set of every text editor, with compartments for the
  * parts that change at runtime (language, settings, contributions).
  */
-import { Compartment, EditorState, Facet, Prec, type Extension, type Range } from "@codemirror/state";
+import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -37,7 +37,8 @@ import { changeLane, overviewLane } from "./lanes";
 import { cornerInset } from "./cornerInset";
 import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
-import { indentGuides, rainbowIndentGuides } from "./indentGuides";
+import { highlightingLevelField } from "./localAppearance";
+import { indentGuides, rainbowIndentGuides, rainbowIndentGuidesFill } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
 import { scopeContext } from "./scopeContext";
 import { stickyMaxLines, stickyScroll } from "./stickyScroll";
@@ -45,7 +46,16 @@ import { findExtension } from "./find";
 import { codeLensExtension } from "./codeLens";
 import { iconAreaExtension } from "./iconArea";
 import { renderedDocsExtension } from "./renderedDocs";
-import { caretExtension, fontZoom, methodLinesField, prefsExtension, softWrapActive } from "./prefs";
+import {
+  caretExtension,
+  effectiveAppearance,
+  fontZoom,
+  localAppearanceField,
+  methodLinesField,
+  prefsExtension,
+  softWrapActive,
+  type LocalAppearanceOverride,
+} from "./prefs";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
@@ -58,9 +68,12 @@ import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
 import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
+import { horizontalScrollHold } from "./horizontalScrollHold";
+import { shownLineNumbers } from "./lineNumberOptions";
 import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
-import { clipboardHistoryExtension } from "../clipboardHistory";
+import { primarySelectionYield } from "./primarySelection";
+import { zeroWidthJoiners } from "./joiners";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -79,14 +92,14 @@ export const compartments = {
   caret: new Compartment(),
   prefs: new Compartment(),
   distractionFree: new Compartment(),
+  /** The lezer highlighter, so the None highlighting level can take all syntax colouring out. */
+  highlighting: new Compartment(),
 };
 
 /** Editor-group settings of an `editor` settings object (validated, with defaults). */
 export function prefsOf(settings: EditorSettings | undefined): EditorExtras {
   return editorPrefs({ editor: settings });
 }
-
-export { HEAVY_LIMIT } from "@/editor/api";
 
 export interface EffectiveIndent {
   tabSize: number;
@@ -251,12 +264,23 @@ function renderMatch(match: MatchResult, state: EditorState): readonly Range<Dec
   return out;
 }
 
-export function heavyExtension(docLength: number, settings?: EditorSettings): Extension {
+export function heavyExtension(
+  docLength: number,
+  settings?: EditorSettings,
+  appearanceOverride?: LocalAppearanceOverride | null,
+): Extension {
   if (docLength > HEAVY_LIMIT) return [];
   const prefs = prefsOf(settings);
+  const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
     prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
-    prefs.appearance.indentGuides ? (prefs.appearance.rainbowIndentGuides ? rainbowIndentGuides : indentGuides) : [],
+    appearance.indentGuides
+      ? prefs.appearance.rainbowIndentGuides
+        ? prefs.appearance.rainbowIndentGuidesFill
+          ? rainbowIndentGuidesFill
+          : rainbowIndentGuides
+        : indentGuides
+      : [],
     prefs.rainbowBrackets
       ? rainbowBrackets({ ...prefs.rainbowBracketKinds, colors: prefs.rainbowBracketColors, syntax: bracketSyntax() })
       : [],
@@ -264,9 +288,9 @@ export function heavyExtension(docLength: number, settings?: EditorSettings): Ex
   ];
 }
 
-export function lineNumbersExtension(settings: EditorSettings | undefined): Extension {
-  const a = prefsOf(settings).appearance;
-  if (!a.lineNumbers || isDistractionFree()) return [];
+export function lineNumbersExtension(settings: EditorSettings | undefined, override?: boolean | null): Extension {
+  const a = shownLineNumbers(prefsOf(settings).appearance);
+  if (!(override ?? a.lineNumbers) || isDistractionFree()) return [];
   return a.lineNumberMode === "relative" || a.lineNumberMode === "hybrid"
     ? relativeLineNumbers(a.lineNumberMode === "hybrid")
     : lineNumbers();
@@ -304,6 +328,7 @@ export function prefsFor(o: {
   readOnly: boolean;
   wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
+  appearanceOverride?: LocalAppearanceOverride | null;
 }): Extension {
   return prefsExtension({
     prefs: prefsOf(o.settings),
@@ -311,6 +336,7 @@ export function prefsFor(o: {
     softWrap: o.settings?.softWrap,
     wrapOverride: o.wrapOverride,
     renderedDocsOverride: o.renderedDocsOverride,
+    appearanceOverride: o.appearanceOverride,
     showWhitespace: o.settings?.showWhitespace,
     hardWrapAt: hardWrapAt(o.settings, o.info),
     readOnly: o.readOnly,
@@ -318,6 +344,36 @@ export function prefsFor(o: {
     language: o.info?.id,
     commentStyle: lineCommentStyleFor(prefsOf(o.settings), o.info?.id),
   });
+}
+
+export interface AppearanceOptions {
+  settings: EditorSettings | undefined;
+  path: string;
+  info: LanguageInfo | undefined;
+  readOnly: boolean;
+  docLength: number;
+  appearanceOverride?: LocalAppearanceOverride | null;
+  wrapOverride?: boolean | null;
+  renderedDocsOverride?: boolean | null;
+}
+
+/** The single reconfiguration path for all four active-editor appearance overrides. */
+export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] {
+  return [
+    compartments.lineNumbers.reconfigure(lineNumbersExtension(o.settings, o.appearanceOverride?.lineNumbers)),
+    compartments.heavy.reconfigure(heavyExtension(o.docLength, o.settings, o.appearanceOverride)),
+    compartments.prefs.reconfigure(
+      prefsFor({
+        settings: o.settings,
+        path: o.path,
+        info: o.info,
+        readOnly: o.readOnly,
+        appearanceOverride: o.appearanceOverride,
+        wrapOverride: o.wrapOverride,
+        renderedDocsOverride: o.renderedDocsOverride,
+      }),
+    ),
+  ];
 }
 
 export function contributionExtensions(ctx: EditorDocContext): Extension {
@@ -384,6 +440,7 @@ const tooltipSpace = tooltips({
 export function baseExtensions(o: SetupOptions): Extension {
   return [
     tooltipSpace,
+    localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
     openideaTheme,
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
@@ -392,6 +449,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     compartments.folding.of(foldingFor(o.settings)),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
+    zeroWidthJoiners,
     history(),
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
@@ -404,13 +462,15 @@ export function baseExtensions(o: SetupOptions): Extension {
     overwriteField,
     imeSyllableSpaces,
     stickySelectionField,
+    horizontalScrollHold,
     gutterLineDrag,
-    clipboardHistoryExtension,
     clipboardDocumentPath.of(o.ctx.path),
     clipboardFilesExtension,
+    primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
-    syntaxHighlighting(openideaHighlightStyle),
+    highlightingLevelField,
+    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

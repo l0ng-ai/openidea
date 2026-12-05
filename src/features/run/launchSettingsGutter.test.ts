@@ -67,4 +67,19 @@ describe("launchSettings.json run icons", () => {
     ]);
     expect(profileConfig(configs, "/repo/src/Other/Properties/launchSettings.json", "http")).toBeNull();
   });
+
+  it("read Visual Basic profiles from My Project and the others from Properties", () => {
+    useProject.setState({ project: { root: "/repo" } as never });
+    const of = (project: string) => ({
+      ...config(`dotnet:${project}:run:`, "App (.NET Project)", ""),
+      params: { project, launchProfile: "" },
+    });
+    const vb = of("src/Vb/Vb.vbproj");
+    const fs = of("src/Fs/Fs.fsproj");
+    const found = (path: string) => profileConfig([vb, fs], path, "p")?.config.params?.project;
+    expect(found("/repo/src/Vb/My Project/launchSettings.json")).toBe("src/Vb/Vb.vbproj");
+    expect(found("/repo/src/Fs/Properties/launchSettings.json")).toBe("src/Fs/Fs.fsproj");
+    expect(found("/repo/src/Vb/Properties/launchSettings.json")).toBeUndefined();
+    expect(found("/repo/src/Fs/My Project/launchSettings.json")).toBeUndefined();
+  });
 });

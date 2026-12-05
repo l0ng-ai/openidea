@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -71,10 +71,10 @@ the [official plugins](plugins/official). The plugin API is still a preview.
 
 ## Community
 
-- [Discord](https://discord.gg/2Zy4yn7gP) — questions, feedback and release news.
+- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
 - WeChat group — scan to join:
 
-  <img src=".github/assets/wechat-group-4.png" alt="WeChat group QR code" width="200">
+  <img src=".github/assets/wechat-group-5.png" alt="WeChat group QR code" width="200">
 
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 

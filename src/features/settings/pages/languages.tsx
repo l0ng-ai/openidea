@@ -1,6 +1,6 @@
 /**
  * PyCharm's top-level "Python" group (Interpreter) and
- * Languages & Frameworks › Flutter / Go / Java / Markdown / Node.js / PHP / Rust / TypeScript / Zig. Pages live in
+ * Languages & Frameworks › Flutter / Go / Java / Markdown / Node.js / PHP / Rust / Swift / TypeScript / Zig. Pages live in
  * `../languages/`; settings are `languages.*` / `projectStructure.*`.
  */
 import { GO_BUILD_TAG_SECTIONS, GoBuildTagsPage } from "../languages/GoBuildTags";
@@ -46,7 +46,12 @@ const TypeScriptPage = lazyPage("languages.typescript", () =>
 const FlutterPage = lazyPage("languages.flutter", () =>
   import("../languages/LanguagePages").then((m) => m.FlutterPage),
 );
+const JsonSchemasEditor = lazyPage("languages.jsonSchemas", () =>
+  import("./JsonSchemasBody").then((m) => m.JsonSchemasEditor),
+);
+const DotnetPage = lazyPage("languages.dotnet", () => import("../languages/DotnetPage").then((m) => m.DotnetPage));
 const ZigPage = lazyPage("languages.zig", () => import("../languages/LanguagePages").then((m) => m.ZigPage));
+const SwiftPage = lazyPage("languages.swift", () => import("../languages/LanguagePages").then((m) => m.SwiftPage));
 
 export const LANGUAGES_GROUP = "Languages & Frameworks";
 
@@ -110,6 +115,14 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "uv",
     ],
     component: PythonInterpretersPage,
+  },
+  {
+    id: "languages.dotnet",
+    title: ".NET",
+    group: LANGUAGES_GROUP,
+    order: 388,
+    keywords: ["dotnet", "c#", "csharp", ".net sdk", "global.json", "rollForward"],
+    component: DotnetPage,
   },
   {
     id: "languages.flutter",
@@ -198,6 +211,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "markdown",
       "preview layout",
       "stacked",
+      "soft line breaks",
+      "line breaks",
+      "newline",
       "font size",
       "jupyter",
       "notebook",
@@ -205,6 +221,28 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "code block",
     ],
     component: MarkdownPage,
+  },
+  {
+    // IDEA's Schemas and DTDs › JSON Schema Mappings; project settings, so they can be shared.
+    id: "languages.jsonSchemas",
+    projectScope: true,
+    defaultScope: "project",
+    title: "JSON Schema Mappings",
+    group: LANGUAGES_GROUP,
+    order: 400.5,
+    keywords: ["json", "yaml", "schema", "schemastore", "validation", "completion", "file match", "dtd"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "JSON Schema Mappings",
+            keywords: ["Name", "Schema file or URL", "Files"],
+            component: JsonSchemasEditor,
+          },
+        ],
+      },
+    ],
   },
   {
     id: "languages.prettier",
@@ -279,7 +317,7 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "Profiler",
     group: LANGUAGES_GROUP,
     order: 403.27,
-    keywords: ["profiler", "profile", "cprofile", "py-spy", "performance"],
+    keywords: ["profiler", "profile", "cprofile", "py-spy", "yappi", "performance"],
     component: PythonProfilerPage,
   },
   {
@@ -373,8 +411,18 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "TypeScript",
     group: LANGUAGES_GROUP,
     order: 405,
-    keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls"],
+    keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls", "tsserver log"],
     component: TypeScriptPage,
+  },
+  {
+    id: "languages.swift",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Swift",
+    group: LANGUAGES_GROUP,
+    order: 404.5,
+    keywords: ["xcode", "xcode version", "developer_dir", "xcode-select", "sourcekit-lsp", "xcodebuild", "ios"],
+    component: SwiftPage,
   },
   {
     id: "languages.zig",

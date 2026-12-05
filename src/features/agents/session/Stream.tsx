@@ -29,19 +29,10 @@ import {
 import { useAgentSettings } from "../agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
-import {
-  entriesKey,
-  isBusy,
-  providerIcon,
-  replyTimes,
-  replyTurns,
-  subagentWorking,
-  turnNumbers,
-  type SubagentEntry,
-} from "../model";
+import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
-import { useAgents } from "../store";
+import { agentIcon, useAgents } from "../store";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -49,7 +40,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { providerName } from "./shared";
+import { useRowTask } from "./shared";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -217,6 +208,24 @@ export function revealRowsAt(el: HTMLElement, top: number) {
   }
 }
 
+/** The first row the view shows and its box in the view; the rows are laid out in order. */
+function firstShownRow(el: HTMLElement): { row: Element; top: number; height: number } | null {
+  const rows = el.querySelectorAll(`:scope > .${styles.conversationRow}`);
+  if (!rows.length) return null;
+  const view = el.getBoundingClientRect().top;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid]!.getBoundingClientRect().bottom > view) hi = mid;
+    else lo = mid + 1;
+  }
+  const row = rows[lo]!;
+  const box = row.getBoundingClientRect();
+  if (box.bottom <= view) return null;
+  return { row, top: box.top - view, height: box.height };
+}
+
 /** Images remain visible beside the work's folded summary, without duplicating them when it opens. */
 function toolImages(row: ConversationRow): AgentImage[] {
   return rowEntries(row).flatMap((entry) => (entry.type === "tool" ? (entry.images ?? []) : []));
@@ -274,6 +283,14 @@ function clampMultiClick(target: EventTarget) {
   if (row) clampSelectionToRow(document.getSelection(), row);
 }
 
+/** Interactive controls inside a row handle clicks of their own, not a scrollbar or selection drag. */
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest("button, input, textarea, select, label, summary, a, [role='button'], [contenteditable]") !== null
+  );
+}
+
 /** First entry index painted for a `shown` tail cap, keeping a leading process run intact. */
 function historyStart(entries: readonly AgentEntry[], shown: number): number {
   let start = Math.max(0, entries.length - shown);
@@ -320,9 +337,9 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  const latest = useRef({ entries, start, visible });
+  const latest = useRef({ entries, start, visible, finding });
   useLayoutEffect(() => {
-    latest.current = { entries, start, visible };
+    latest.current = { entries, start, visible, finding };
   });
   const dragging = useRef(false);
   // When the user last scrolled the conversation (wheel, touch, keys, the scrollbar, Find):
@@ -349,12 +366,20 @@ export function Stream({
     },
     [key, positions],
   );
+  /**
+   * Blank space after the conversation that keeps the reader's place: the header of a section
+   * folded near the end, or the row at the top of the view when the content below it gets
+   * shorter. It is only ever what the view shows below the content: scrolling up or new rows
+   * take it back without moving anything.
+   */
+  const slack = useRef(0);
   const updateJumpVisibility = useCallback((el: HTMLElement) => {
     // An upward gesture releases following before anything moves. Only offer a jump
     // when there is actual content below the viewport, excluding the fold spacer.
     setAway(
       !position.current.stick &&
-        el.scrollHeight - el.clientHeight - el.scrollTop > (parseFloat(getComputedStyle(el).paddingBottom) || 0) + 1,
+        el.scrollHeight - el.clientHeight - el.scrollTop >
+          (parseFloat(getComputedStyle(el).paddingBottom) || 0) + slack.current + 1,
     );
   }, []);
   // Earlier entries are prepended above the view: remember where the first painted row is
@@ -379,7 +404,7 @@ export function Stream({
   }, [loadEarlier]);
   useEffect(() => {
     const down = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) return;
+      if (!ref.current?.contains(event.target as Node) || isInteractiveTarget(event.target)) return;
       dragging.current = true;
       if (loadTimer.current !== null) {
         window.clearTimeout(loadTimer.current);
@@ -443,12 +468,6 @@ export function Stream({
   }, [visible]);
   const { toolCalls, fitWindowWidth } = useAgentSettings();
   useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom);
-  /**
-   * Blank space after the conversation that lets a section folded near the end keep its header
-   * in place. It is only ever what the view shows below the content: scrolling up or new rows
-   * take it back without moving anything.
-   */
-  const slack = useRef(0);
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -461,11 +480,69 @@ export function Stream({
     const next = Math.max(0, Math.min(slack.current, Math.ceil(el.scrollTop + el.clientHeight - content)));
     if (next !== slack.current) setSlack(next);
   }, [setSlack]);
+  /**
+   * Away from the end, the row at the top of the view stays where it is when rows change height
+   * (WebKit has no scroll anchoring): a reasoning that folds once the next call arrives, a lone
+   * call joining a run. Content that gets shorter below leaves blank room rather than pulling
+   * the view down. A scroll by anything else since the row was taken just takes the row again.
+   */
+  const shownRow = useRef<{
+    row: Element;
+    top: number;
+    height: number;
+    scrollTop: number;
+  } | null>(null);
+  const holdShownRow = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const held = shownRow.current;
+    shownRow.current = null;
+    if (position.current.stick || !latest.current.visible) return;
+    if (held?.row.isConnected && !dragging.current) {
+      // Content that got shorter below clamps the offset to the new end; check before `trimSlack`
+      // shrinks `scrollHeight` on an upward user scroll.
+      const preTrimMaxScroll = el.scrollHeight - el.clientHeight;
+      const clamped =
+        preTrimMaxScroll < held.scrollTop - 0.5 &&
+        el.scrollTop < held.scrollTop &&
+        el.scrollTop >= preTrimMaxScroll - 1;
+      if (el.scrollTop === held.scrollTop || clamped) {
+        const box = held.row.getBoundingClientRect();
+        const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+        const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
+        const desiredTop = collapsedPastTop ? padTop : held.top;
+        const moved = box.top - el.getBoundingClientRect().top - desiredTop;
+        if (Math.abs(moved) >= 1) {
+          const maxContentScroll = Math.max(0, el.scrollHeight - slack.current - el.clientHeight);
+          const rawTarget = Math.max(0, el.scrollTop + moved);
+          const target = collapsedPastTop ? Math.min(rawTarget, maxContentScroll) : rawTarget;
+          const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
+          if (short > 0) setSlack(slack.current + short);
+          el.scrollTop = target;
+          position.current = { top: el.scrollTop, stick: false };
+          positions.set(key, position.current);
+        }
+      }
+    }
+    // Rows that grew back below, or an upward scroll, take the room left for them.
+    trimSlack();
+    updateJumpVisibility(el);
+    const shown = firstShownRow(el);
+    shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
+  }, [key, positions, setSlack, trimSlack, updateJumpVisibility]);
+  /** Take the row at the top of the view again, after a scroll that is meant. */
+  const takeShownRow = useCallback(() => {
+    shownRow.current = null;
+    holdShownRow();
+  }, [holdShownRow]);
   /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
   const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    if (position.current.stick && !dragging.current) scrollStreamTo(el, el.scrollHeight);
+    if (position.current.stick && !dragging.current && slack.current === 0) {
+      scrollStreamTo(el, el.scrollHeight);
+      position.current = { top: el.scrollTop, stick: true };
+    }
     updateJumpVisibility(el);
   }, [updateJumpVisibility]);
   useLayoutEffect(() => {
@@ -475,27 +552,43 @@ export function Stream({
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
     const sent = previousLength.current > 0 && entries.slice(previousLength.current).some((e) => e.type === "user");
     previousLength.current = entries.length;
-    if (sent && !position.current.stick) {
+    if (sent) {
       scrollingUp.current = false;
-      position.current = { top: el.scrollTop, stick: true };
-      positions.set(key, position.current);
-      setAway(false);
+      if (slack.current !== 0) setSlack(0);
+      if (!position.current.stick) {
+        position.current = { top: el.scrollTop, stick: true };
+        positions.set(key, position.current);
+        setAway(false);
+      }
       return;
     }
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
       scrollingUp.current = false;
+      if (slack.current !== 0) setSlack(0);
       position.current = { top: el.scrollTop, stick: true };
       positions.set(key, position.current);
       setAway(false);
     }
-  }, [entries, visible, key, positions]);
+  }, [entries, visible, key, positions, setSlack]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
-    trimSlack();
     if (position.current.stick) {
-      if (!dragging.current) scrollStreamTo(el, el.scrollHeight);
-    } else if (!restored.current) scrollStreamTo(el, position.current.top);
+      if (!dragging.current) {
+        const content = el.scrollHeight - slack.current;
+        if (slack.current === 0 || content - el.clientHeight > el.scrollTop) {
+          if (slack.current !== 0) setSlack(0);
+          scrollStreamTo(el, el.scrollHeight);
+          position.current = { top: el.scrollTop, stick: true };
+          positions.set(key, position.current);
+        } else {
+          trimSlack();
+        }
+      }
+    } else {
+      trimSlack();
+      if (!restored.current) scrollStreamTo(el, position.current.top);
+    }
     restored.current = true;
     updateJumpVisibility(el);
   });
@@ -511,12 +604,54 @@ export function Stream({
     updateJumpVisibility(scroller);
   });
   useLayoutEffect(() => {
+    holdShownRow();
+  });
+  /**
+   * A row that grew after its render (a code block highlighted, a diagram or image laid out)
+   * while the view follows the end: back to the end. Only when nothing moved the offset since it
+   * was last at the end (Find, a key, the scrollbar decide for themselves through `onScroll`).
+   */
+  const followGrowth = useCallback(() => {
+    const el = ref.current;
+    const { visible: isVisible, finding: isFinding } = latest.current;
+    if (!el || !isVisible || isFinding || !position.current.stick) return;
+    if (dragging.current || scrollingUp.current || slack.current !== 0) return;
+    if (el.scrollTop !== position.current.top) return;
+    if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
+    scrollStreamTo(el, el.scrollHeight);
+    position.current = { top: el.scrollTop, stick: true };
+    positions.set(key, position.current);
+    updateJumpVisibility(el);
+  }, [key, positions, updateJumpVisibility]);
+  useEffect(() => {
+    // A row also changes height on its own (a reasoning folding when its turn moves on, text
+    // revealed at a pace, an image loading): before it paints.
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const resize = new ResizeObserver(() => {
+      holdShownRow();
+      followGrowth();
+    });
+    const watch = () => {
+      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
+    };
+    watch();
+    const rows = new MutationObserver(watch);
+    rows.observe(el, { childList: true });
+    return () => {
+      rows.disconnect();
+      resize.disconnect();
+    };
+  }, [followGrowth, holdShownRow]);
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
       trimSlack();
-      if (position.current.stick && !dragging.current) scrollStreamTo(el, el.scrollHeight);
-      else if (!position.current.stick && el.scrollHeight <= el.clientHeight && !dragging.current) loadWhenStill();
+      if (position.current.stick && !dragging.current && slack.current === 0) {
+        scrollStreamTo(el, el.scrollHeight);
+        position.current = { top: el.scrollTop, stick: true };
+      } else if (!position.current.stick && el.scrollHeight <= el.clientHeight && !dragging.current) loadWhenStill();
       updateJumpVisibility(el);
     });
     observer.observe(el);
@@ -580,28 +715,33 @@ export function Stream({
         position.current = { top: el.scrollTop, stick: false };
         positions.set(key, position.current);
       }
+      seenHeight.current = { content: el.scrollHeight - slack.current, view: el.clientHeight };
       updateJumpVisibility(el);
+      takeShownRow();
     },
-    [key, positions, setSlack, trimSlack, updateJumpVisibility],
+    [key, positions, setSlack, takeShownRow, trimSlack, updateJumpVisibility],
   );
   /** Back to the end of the stream; following resumes from there. */
   const jumpToLatest = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     scrollingUp.current = false;
+    if (slack.current !== 0) setSlack(0);
+    shownRow.current = null;
     position.current = { top: el.scrollTop, stick: true };
     revealRowsAt(el, el.scrollHeight);
     if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
     setAway(false);
     el.focus({ preventScroll: true });
-  }, []);
+  }, [setSlack]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
   const replies = useMemo(() => (entries && !subagent ? replyTurns(entries) : null), [entries, subagent]);
   const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
   const thinking = useMemo(() => (entries ? thoughtDurations(entries) : null), [entries]);
   const busy = subagent ? subagentWorking(subagent.status) : isBusy(task.status);
+  const rowTask = useRowTask(task);
   const lastIndex = entries ? entries.length - 1 : -1;
   // Keep the row stable when earlier history is prepended; its author can move with the work.
   const rows = useMemo(() => {
@@ -625,7 +765,7 @@ export function Stream({
     (row: EntryRow) => (
       <Entry
         key={row.index}
-        task={task}
+        task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
         turnCount={turns?.size ?? 0}
@@ -638,14 +778,14 @@ export function Stream({
         onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [task, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
+    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
         <ProcessRun
           row={row}
-          task={task}
+          task={rowTask}
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
@@ -654,9 +794,10 @@ export function Stream({
       ) : (
         renderRow(row)
       ),
-    [task, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
+    [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
   );
-  const agentName = providerName(task.provider);
+  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
+  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -675,7 +816,7 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={providerIcon(task.provider)} size={13} />
+                  <Icon name={icon} size={13} />
                   <span>{agentName}</span>
                 </div>
               </div>
@@ -689,7 +830,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, task.provider, agentName, renderConversationRow],
+    [rows, authorHeaders, icon, agentName, renderConversationRow],
   );
   return (
     <OpenFolds.Provider value={openFolds}>
@@ -724,7 +865,8 @@ export function Stream({
               )
                 scrollingUp.current = false;
             }}
-            onPointerDown={() => {
+            onPointerDown={(e) => {
+              if (isInteractiveTarget(e.target)) return;
               markUserScroll();
               scrollingUp.current = false;
             }}
@@ -737,21 +879,24 @@ export function Stream({
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
-              trimSlack();
-              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+              const contentHeight = el.scrollHeight - slack.current;
               const laidOut =
-                el.scrollHeight !== seenHeight.current.content || el.clientHeight !== seenHeight.current.view;
+                contentHeight !== seenHeight.current.content || el.clientHeight !== seenHeight.current.view;
               seenHeight.current = {
-                content: el.scrollHeight,
+                content: contentHeight,
                 view: el.clientHeight,
               };
               const byUser = dragging.current || performance.now() - userScrolled.current < 500 || !laidOut;
               const movedDown = el.scrollTop > position.current.top;
               const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
+              if (!position.current.stick) holdShownRow();
+              trimSlack();
+              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
               const stick =
                 (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (position.current.stick && !byUser);
               // Still following: back to the end the offset was moved away from.
-              if (stick && !atEnd && !dragging.current) scrollStreamTo(el, el.scrollHeight);
+              if (stick && !atEnd && !dragging.current && slack.current === 0) scrollStreamTo(el, el.scrollHeight);
+              if (stick) shownRow.current = null;
               position.current = { top: el.scrollTop, stick };
               positions.set(key, position.current);
               updateJumpVisibility(el);
@@ -759,6 +904,7 @@ export function Stream({
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
               if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
+              if (!position.current.stick && shownRow.current === null) takeShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.
             onContextMenu={(e) => {

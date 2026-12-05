@@ -36,7 +36,7 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityReason, RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, isExample, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -63,6 +63,7 @@ import {
   uninstallPlugin,
   updateAllPlugins,
   usePlugins,
+  PERMISSIONS_FOCUS,
 } from "./store";
 import { useProject } from "@/platform/project";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -73,7 +74,8 @@ import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirm } from "@/workbench/messages";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
+import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
 const STATUS: Record<
   PluginStatus,
@@ -124,14 +126,26 @@ export function filterPlugins(plugins: readonly PluginInfo[], query: string): Pl
   const q = query.trim().toLowerCase();
   if (!q) return [...plugins];
   return plugins.filter((p) =>
-    matches([p.name, p.id, p.description, ...p.authors, ...p.contributions.map((c) => c.label)], q),
+    matches(
+      [
+        p.name,
+        p.id,
+        p.description,
+        ...Object.values(p.descriptionLocales ?? {}),
+        ...p.authors,
+        ...p.contributions.map((c) => c.label),
+      ],
+      q,
+    ),
   );
 }
 
 export function filterCatalog(catalog: readonly CatalogPlugin[], query: string): CatalogPlugin[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...catalog];
-  return catalog.filter((p) => matches([p.name, p.id, p.description, ...p.authors], q));
+  return catalog.filter((p) =>
+    matches([p.name, p.id, p.description, ...Object.values(p.descriptionLocales ?? {}), ...p.authors], q),
+  );
 }
 
 /** What the Available tab offers for a catalog package given what is installed. */
@@ -341,9 +355,9 @@ function CatalogRow({ entry, selected, onSelect }: { entry: CatalogPlugin; selec
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, anchor, children }: { title: string; anchor?: string; children: ReactNode }) {
   return (
-    <section className={styles.section} aria-label={title}>
+    <section className={styles.section} aria-label={title} data-anchor={anchor}>
       <h3 className={styles.sectionTitle}>{title}</h3>
       {children}
     </section>
@@ -441,8 +455,8 @@ function DetailTabs({ notes, overview }: { notes: string | null; overview: React
       />
       {tab === "overview" ? (
         overview
-      ) : notes ? (
-        <pre className={styles.notes}>{notes.trim()}</pre>
+      ) : notes?.trim() ? (
+        <PluginMarkdown text={notes} className={styles.notes} />
       ) : (
         <p className={styles.muted}>
           <T>This version has no release notes.</T>
@@ -491,6 +505,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
         <Badge tone={RISK_LABEL[cap.risk].tone}>{RISK_LABEL[cap.risk].label}</Badge>
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityReason cap={cap} />
       {program}
     </li>
   );
@@ -775,14 +790,20 @@ function authorContacts(entries: readonly string[]) {
 }
 
 function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
+  const locale = useI18n((s) => s.locale);
+  const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
-  const installing = usePlugins((s) => s.installing);
   const update = useMarketUpdate(plugin);
+  const updating = usePlugins((s) => !!update && !!s.downloading[update.id]);
   const homepage = useHomepage(plugin);
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const { authors, emails } = authorContacts(plugin.authors);
   const author = vendorOf(authors) || plugin.publisher;
+  const description =
+    localizePluginText(null, plugin.descriptionLocales, locale) ?? (plugin.description ? t(plugin.description) : null);
+  const notes =
+    localizePluginText(null, plugin.changeNotesLocales, locale) ?? (plugin.changeNotes ? t(plugin.changeNotes) : null);
   const toggle = (
     <Button
       variant={plugin.enabled ? "secondary" : "primary"}
@@ -800,7 +821,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           {plugin.error}
         </div>
       )}
-      {plugin.description && <p className={styles.description}>{plugin.description}</p>}
+      {description && <PluginMarkdown text={description} className={styles.description} />}
 
       <dl className={styles.facts}>
         <dt>
@@ -864,7 +885,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
 
       <Relations plugin={plugin} />
 
-      <Section title="Permissions">
+      <Section title="Permissions" anchor="permissions">
         <CapabilityList plugin={plugin} busy={busy} />
       </Section>
 
@@ -949,7 +970,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
         {(update || plugin.previousVersion || busy) && (
           <div className={styles.installedActions}>
             {update && (
-              <Button variant="primary" disabled={busy || installing} onClick={() => void installFromMarket(update.id)}>
+              <Button variant="primary" disabled={busy || updating} onClick={() => void installFromMarket(update.id)}>
                 {tx`Update to ${update.version}`}
               </Button>
             )}
@@ -962,12 +983,15 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           </div>
         )}
       </header>
-      <DetailTabs notes={plugin.changeNotes} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} />
     </div>
   );
 }
 
 function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
+  const locale = useI18n((s) => s.locale);
+  const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
+  const notes = localizePluginText(entry.changeNotes, entry.changeNotesLocales, locale);
   const contributes = entry.contributions.map((c) => `${pointTitle(c.point)}: ${c.count}`);
   const overview = (
     <>
@@ -976,7 +1000,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
           {entry.problem}
         </div>
       )}
-      {entry.description && <p className={styles.description}>{entry.description}</p>}
+      {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>
           <T>ID:</T>
@@ -1030,7 +1054,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
           <span className={styles.version}>{entry.version}</span>
         </div>
       </header>
-      <DetailTabs notes={entry.changeNotes} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} />
     </div>
   );
 }
@@ -1205,7 +1229,7 @@ function MarketAction({
   selected?: boolean;
   onInstalled?: (id: string) => void;
 }) {
-  const installing = usePlugins((s) => s.installing);
+  const downloading = usePlugins((s) => !!s.downloading[entry.id]);
   const update = isUpdate(entry);
   if (!entry.compatible) {
     return compact ? <Badge tone="warning">{tx("Incompatible")}</Badge> : null;
@@ -1219,7 +1243,7 @@ function MarketAction({
       size={compact ? "small" : "normal"}
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
-      disabled={installing}
+      disabled={downloading}
       aria-label={compact ? `${update ? tx("Update") : tx("Install")} ${entry.name}` : undefined}
       onClick={(e) => {
         e.stopPropagation();
@@ -1312,11 +1336,14 @@ function MarketDetails({
   suggestedBy: string | undefined;
   onInstalled: (id: string) => void;
 }) {
+  const locale = useI18n((s) => s.locale);
+  const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
+  const notes = localizePluginText(entry.notes, entry.notesLocales, locale);
   const example = isExample(entry);
   const { authors, emails } = authorContacts(entry.authors ?? []);
   const overview = (
     <>
-      {entry.description && <p className={styles.description}>{entry.description}</p>}
+      {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>
           <T>ID:</T>
@@ -1419,7 +1446,7 @@ function MarketDetails({
           <span>{tx`Suggested because this project has ${suggestedBy}.`}</span>
         </p>
       )}
-      <DetailTabs notes={entry.notes ?? null} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} />
     </div>
   );
 }
@@ -1452,6 +1479,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
   const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
     usePlugins();
+  const downloading = usePlugins((s) => Object.keys(s.downloading).length > 0);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [collapsed, toggleGroup] = useCollapsed();
   const [query, setQuery] = useState("");
@@ -1508,6 +1536,25 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   const dev = shown.filter((p) => p.source === "dev");
   const linked = shown.filter((p) => p.source === "linked");
   const selected = shown.find((p) => p.id === selectedId) ?? shown[0] ?? null;
+
+  // `settings.open-permissions`: select the plugin, then bring its Permissions into view.
+  const [revealPermissionsOf, setRevealPermissionsOf] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focus?.startsWith(PERMISSIONS_FOCUS)) return;
+    const id = focus.slice(PERMISSIONS_FOCUS.length);
+    consume();
+    setTab("installed");
+    setQuery("");
+    setSelectedId(id);
+    setRevealPermissionsOf(id);
+  }, [focus, consume]);
+  useEffect(() => {
+    if (!revealPermissionsOf || selected?.id !== revealPermissionsOf) return;
+    const section = pageRef.current?.querySelector('[data-anchor="permissions"]');
+    if (!section) return;
+    section.scrollIntoView({ block: "start" });
+    setRevealPermissionsOf(null);
+  }, [revealPermissionsOf, selected?.id]);
 
   // Local packages have no categories: shown only without a category filter.
   const catalogShown = useMemo(
@@ -1580,7 +1627,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           },
         ]}
       />
-      {(loading || installing) && <Spinner size={14} label={installing ? "Installing plugin" : "Loading plugins"} />}
+      {(loading || installing || downloading) && (
+        <Spinner size={14} label={installing || downloading ? "Installing plugin" : "Loading plugins"} />
+      )}
       <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
     </div>
   );

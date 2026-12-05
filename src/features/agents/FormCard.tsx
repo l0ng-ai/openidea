@@ -1,7 +1,9 @@
 import { useId, useState } from "react";
-import type { AgentForm, AgentFormField, AgentTask } from "@/bindings";
+import clsx from "clsx";
+import type { AgentForm, AgentFormField } from "@/bindings";
 import { Button, Checkbox, Input, Radio, T } from "@/ui";
 import type { PermissionEntry } from "./permission";
+import type { RowTask } from "./session/shared";
 import { respond } from "./store";
 import styles from "./Session.module.css";
 
@@ -30,7 +32,7 @@ function isValid(field: AgentFormField, value: string[]) {
 }
 
 /** An agent's open form (ACP elicitation), answered above the composer like a question. */
-export function FormCard({ task, entry, form }: { task: AgentTask; entry: PermissionEntry; form: AgentForm }) {
+export function FormCard({ task, entry, form }: { task: RowTask; entry: PermissionEntry; form: AgentForm }) {
   const [values, setValues] = useState<Values>(() =>
     Object.fromEntries(
       form.fields.map((field) => [
@@ -48,7 +50,7 @@ export function FormCard({ task, entry, form }: { task: AgentTask; entry: Permis
   };
   return (
     <form
-      className={styles.questionCard}
+      className={clsx(styles.questionCard, styles.questionCardPinned)}
       aria-label={entry.title}
       onSubmit={(event) => {
         event.preventDefault();

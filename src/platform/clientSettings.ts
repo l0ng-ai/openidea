@@ -13,7 +13,9 @@ export const CLIENT_SETTINGS_KEYS = [
   "general.closeWithoutWelcome",
   "general.closeTabsWithWindow",
   "general.openProjectIn",
+  "general.closeRemoteWindow",
   "general.updateSource",
+  "general.updateChannel",
   "general.autoCheckUpdates",
   "general.showWhatsNewAfterUpdate",
   "general.lastRunVersion",
@@ -30,6 +32,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.colorOverrides",
   "editor.customSchemes",
   "editor.semanticHighlighting",
+  "editor.dimInactiveCode",
   "editor.docstringFormat",
   "editor.rainbowBrackets",
   "editor.rainbowBracketKinds",
@@ -63,9 +66,12 @@ export const CLIENT_SETTINGS_KEYS = [
   "terminal.closeOnExit",
   "terminal.mouseReporting",
   "terminal.copyOnSelection",
+  "terminal.osc52Clipboard",
   "terminal.pasteOnMiddleClick",
+  "terminal.rightClickPaste",
   "terminal.overrideIdeShortcuts",
   "terminal.highlightHyperlinks",
+  "terminal.runCommandsUsingIde",
   "terminal.optionAsMeta",
   "terminal.escapeToEditor",
   "terminal.cursorShape",
@@ -123,6 +129,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "agents.expandToolOutput",
   "agents.sendWith",
   "agents.whileRunning",
+  "agents.confirmTerminateOnClose",
 ] as const;
 
 export function isClientSetting(key: string): boolean {

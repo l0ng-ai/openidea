@@ -32,7 +32,11 @@ import {
   type TextEditorHandle,
 } from "@/editor/api";
 import { showContextMenu } from "@/ui";
-import { baseExtensions, compartments, contributionExtensions } from "../cm/setup";
+import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
+import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
+import { openideaHighlightStyle } from "../cm/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
@@ -54,8 +58,19 @@ export interface SlotHost {
 export interface Reveal {
   anchor: number;
   head?: number;
-  /** Scroll so the target is centred (IDEA navigation) instead of minimally. */
-  center?: boolean;
+  /**
+   * Scroll so the target is centred (IDEA navigation) instead of minimally; `"ifHidden"` leaves
+   * a target already on screen where it is and centres one that is not.
+   */
+  center?: boolean | "ifHidden";
+}
+
+/** Whether the line of `pos` is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number): boolean {
+  const at = view.coordsAtPos(pos);
+  if (!at) return false;
+  const area = view.scrollDOM.getBoundingClientRect();
+  return at.top >= area.top && at.bottom <= area.bottom;
 }
 
 /** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
@@ -163,9 +178,51 @@ export class EditorSlot {
     return this.model.ctx();
   }
 
+  /** Effective state of one IDEA decoration switch on this editor, not its split siblings. */
+  appearanceOn(key: LocalAppearanceKey): boolean {
+    const settings = this.model.settings();
+    return effectiveAppearance(
+      prefsOf(settings),
+      settings?.showWhitespace,
+      this.currentState().field(localAppearanceField, false),
+    )[key];
+  }
+
+  /** Toggle one decoration on this editor and rebuild all appearance compartments together. */
+  toggleLocalAppearance(key: LocalAppearanceKey): void {
+    const previous = this.currentState().field(localAppearanceField, false);
+    const next = { ...(previous ?? {}), [key]: !this.appearanceOn(key) };
+    this.reconfigure([
+      setLocalAppearance.of(next),
+      ...appearanceEffects({
+        settings: this.model.settings(),
+        path: this.model.path,
+        info: this.model.info,
+        readOnly: this.model.getMeta().readOnly,
+        docLength: this.model.sync.localText.length,
+        appearanceOverride: next,
+        wrapOverride: this.model.softWrapOverride,
+        renderedDocsOverride: this.model.renderedDocsOverride,
+      }),
+    ]);
+  }
+
   /** The visible or kept view: the one holding the tab's state. */
   get live(): EditorView | null {
     return this.view ?? this.kept;
+  }
+
+  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
+  highlightingLevel(): HighlightingLevel {
+    return highlightingLevelOf(this.currentState());
+  }
+
+  /** Switch the highlighting level and take the lezer highlighter out at None. */
+  setHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+    ]);
   }
 
   get state(): EditorState {
@@ -315,7 +372,8 @@ export class EditorSlot {
   // --- transactions ---------------------------------------------------------
 
   private onTransactions(trs: readonly Transaction[], view: EditorView) {
-    view.update(trs);
+    if (view === this.kept) updateDetached(view, trs);
+    else view.update(trs);
     let selection = false;
     let reindented = false;
     let navigatedFrom: { line: number; col: number } | undefined;
@@ -389,11 +447,14 @@ export class EditorSlot {
       this.pendingReveal = r;
       return;
     }
+    const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
-      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-        y: r.center === false ? "nearest" : "center",
-      }),
+      effects: onScreen
+        ? []
+        : EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
+            y: r.center === false ? "nearest" : "center",
+          }),
       userEvent: "select.reveal",
     });
   }
@@ -442,6 +503,35 @@ export class EditorSlot {
     const head = s.selection.main.head;
     const line = s.doc.lineAt(head);
     return { line: line.number - 1, col: head - line.from, offset: head };
+  }
+}
+
+/** Lines a kept view may draw for changes before it is fitted to its (empty) visible range instead. */
+const DETACHED_LINES = 1000;
+
+/**
+ * Updates a kept view. Measured while detached, it is out of view, and CodeMirror then maps
+ * its viewport through changes instead of fitting it: a reload that replaces most of the text
+ * (a checkout) would draw every new line. When the mapped viewport would be that large, the
+ * update runs as if in view so CodeMirror fits the viewport; showing the view re-measures it.
+ */
+function updateDetached(view: EditorView, trs: readonly Transaction[]) {
+  // Private CodeMirror state, checked against @codemirror/view 6.43.14: no public API sets it.
+  // If an upgrade renames it, this falls back to a plain update (keptView.test.ts flags it).
+  const viewState = (view as unknown as { viewState?: { inView?: unknown } }).viewState;
+  const doc = trs[trs.length - 1]?.state.doc;
+  if (view.inView || !doc || typeof viewState?.inView !== "boolean") return view.update(trs);
+  // Compose first: CodeMirror maps the viewport through all changes of a batch at once.
+  const changes = trs.map((tr) => tr.changes).reduce((a, b) => a.compose(b));
+  const from = changes.mapPos(view.viewport.from, -1);
+  const to = changes.mapPos(view.viewport.to, 1);
+  if (doc.lineAt(to).number - doc.lineAt(from).number <= DETACHED_LINES) return view.update(trs);
+  const was = viewState.inView;
+  viewState.inView = true;
+  try {
+    view.update(trs);
+  } finally {
+    viewState.inView = was;
   }
 }
 

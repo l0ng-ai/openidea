@@ -116,6 +116,13 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     if key == "mcpServer" || key.starts_with("mcpServer.") {
         host.mcp.apply(host);
     }
+    if key == "agents" || key == "agents.automations" || key.starts_with("agents.automations.") {
+        let h = host.clone();
+        host.runtime.spawn_blocking(move || {
+            h.automations.sync_boot_service(&h);
+            h.automations.broadcast_changed(&h);
+        });
+    }
     if key == "terminal" || key.starts_with("terminal.") {
         super::term::apply_output_rate(host, window);
     }
@@ -149,7 +156,8 @@ pub fn settings_set(
 
 /// Effective source / test / resource / excluded roots of the window's project:
 /// auto-detected from build files, overridden by Settings › Project Structure.
-#[command(trust = always)]
+/// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
+#[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
     Ok(host.project(window)?.roots())
 }
@@ -404,7 +412,7 @@ pub fn set_settings(
         None => host.global_settings.set(SettingsScope::Global, key, value)?,
     };
     if let Some(p) = &current {
-        p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
+        p.documents.set_settings_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
     }
     // A global value reaches every other open project too.
     if !project_scope {
@@ -415,7 +423,7 @@ pub fn set_settings(
             let effective = project.settings.reload();
             project
                 .documents
-                .set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
+                .set_settings_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
         }
     }
     let affected = || if project_scope { current.iter().cloned().collect() } else { host.projects() };
@@ -436,8 +444,13 @@ pub fn set_settings(
             }
         });
     }
-    // Directory Mappings change which repositories the project has.
-    if key == "vcs" || key == "vcs.mappings" || key.starts_with("vcs.mappings.") {
+    // Directory Mappings and Enable Git integration change which repositories the project has.
+    if key == "vcs"
+        || key == "vcs.mappings"
+        || key.starts_with("vcs.mappings.")
+        || key == "vcs.git"
+        || key == "vcs.git.enabled"
+    {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {
@@ -462,6 +475,12 @@ pub fn set_settings(
             }
         });
     }
+    if ["languages", "languages.swift", "languages.swift.xcode"].contains(&key) {
+        // An untrusted project keeps no Xcode of its own (see `xcode_env`).
+        for project in affected().into_iter().filter(|p| p.is_trusted()) {
+            host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
+        }
+    }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
     if ["languages", "languages.flutter", "languages.flutter.sdk"].contains(&key) {
         for project in affected() {
@@ -477,8 +496,15 @@ pub fn set_settings(
             project.agents.notify_mcp_servers_changed();
         }
     }
-    // A skill policy change re-resolves the modes; an idle session restarts to pick them up.
-    if key == "agents" || key == "agents.skills" || key.starts_with("agents.skills.") {
+    // A skill, memory, or agent-plugin policy change re-resolves the modes; an idle session restarts to pick them up.
+    if key == "agents"
+        || key == "agents.skills"
+        || key.starts_with("agents.skills.")
+        || key == "agents.memory"
+        || key.starts_with("agents.memory.")
+        || key == "agents.plugins"
+        || key.starts_with("agents.plugins.")
+    {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();
         }
@@ -488,11 +514,16 @@ pub fn set_settings(
     let code_style = key == "editor"
         || key == "editor.codeStyle"
         || key.starts_with("editor.codeStyle.")
+        || key == "editor.inlay"
+        || key.starts_with("editor.inlay.")
         || key == "inspections"
         || key.starts_with("inspections.")
         || key == "files"
         || key == "files.composeFileOverrides"
-        || key.starts_with("files.composeFileOverrides.");
+        || key.starts_with("files.composeFileOverrides.")
+        // JSON Schema Mappings reach the JSON and YAML servers as settings.
+        || key == "jsonSchemas"
+        || key.starts_with("jsonSchemas.");
     let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));

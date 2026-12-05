@@ -116,6 +116,10 @@ function previewOrder(ids: readonly string[], id: string, index: number): Map<st
 export interface TabStripHandle {
   closeSelected(): boolean;
   togglePinSelected(): boolean;
+  /** Selects the tab after (1) or before (-1) the selected one, wrapping; false with fewer than two tabs. */
+  selectAdjacent?(delta: 1 | -1): boolean;
+  /** Whether `selectAdjacent` has another tab to select. */
+  canSelectAdjacent?(): boolean;
 }
 
 /**
@@ -136,6 +140,8 @@ export interface TabsProps {
   /** Shift+left-click a tab closes it (editor tabs; plain clicks still select). */
   closeOnShiftClick?: boolean;
   onDoubleClick?: (id: string) => void;
+  /** Double click on the empty part of the strip (not on a tab or button), e.g. to maximize the editor. */
+  onBlankDoubleClick?: () => void;
   onContextMenu?: (id: string, e: MouseEvent) => void;
   /** `editor`: 30px with separators (editor tabs); `compact`: 28px plain (popups, tool window sub-tabs). */
   variant?: "editor" | "compact";
@@ -176,6 +182,7 @@ export function Tabs({
   onTogglePin,
   closeOnShiftClick,
   onDoubleClick,
+  onBlankDoubleClick,
   onContextMenu,
   variant = "editor",
   trailing,
@@ -204,9 +211,9 @@ export function Tabs({
   const [dragging, setDragging] = useState<string | null>(null);
 
   const register = useContext(TabStripRegistry);
-  const latest = useRef({ items, activeId, onClose, onTogglePin, protectPinned });
+  const latest = useRef({ items, activeId, onSelect, onClose, onTogglePin, protectPinned });
   useLayoutEffect(() => {
-    latest.current = { items, activeId, onClose, onTogglePin, protectPinned };
+    latest.current = { items, activeId, onSelect, onClose, onTogglePin, protectPinned };
   });
   useEffect(
     () =>
@@ -222,6 +229,14 @@ export function Tabs({
           const { items, activeId, onTogglePin } = latest.current;
           if (!onTogglePin || !items.some((it) => it.id === activeId)) return false;
           onTogglePin(activeId!);
+          return true;
+        },
+        canSelectAdjacent: () => latest.current.items.length > 1,
+        selectAdjacent: (delta) => {
+          const { items, activeId, onSelect } = latest.current;
+          if (items.length < 2) return false;
+          const at = items.findIndex((it) => it.id === activeId);
+          onSelect(items[(at + delta + items.length) % items.length]!.id);
           return true;
         },
       }),
@@ -397,7 +412,18 @@ export function Tabs({
   );
 
   return (
-    <div className={stripClass} ref={stripRef}>
+    <div
+      className={stripClass}
+      ref={stripRef}
+      onDoubleClick={
+        onBlankDoubleClick
+          ? (e) => {
+              // Only the strip's own background counts: tabs, buttons and trailing content handle their own clicks.
+              if (e.target === e.currentTarget || e.target === scrollRef.current) onBlankDoubleClick();
+            }
+          : undefined
+      }
+    >
       {vertical && trailing && <div className={styles.trailing}>{trailing}</div>}
       <div
         ref={scrollRef}

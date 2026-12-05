@@ -1,0 +1,36 @@
+.iconBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  margin-top: 1px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: var(--radius-small);
+}
+
+.fallback {
+  color: var(--fg-muted);
+}
+
+.dark {
+  display: none;
+}
+
+:global(:root[data-theme^="dark"]) .light {
+  display: none;
+}
+
+:global(:root[data-theme^="dark"]) .dark {
+  display: block;
+}

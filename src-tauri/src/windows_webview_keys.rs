@@ -11,6 +11,7 @@ pub fn init() -> plugin::TauriPlugin<Wry> {
     plugin::Builder::new("webview-keys").on_webview_ready(disable_browser_keys).build()
 }
 
+#[allow(clippy::disallowed_methods)]
 fn disable_browser_keys(webview: Webview) {
     let label = webview.label().to_owned();
     if let Err(error) = webview.with_webview(move |platform| {

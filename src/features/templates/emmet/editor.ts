@@ -25,7 +25,7 @@ const HTML_TAGS = new Set(
 function jsxAbbreviationContext(state: EditorState, from: number, abbr: string): boolean {
   const node = syntaxTree(state).resolveInner(from, 1);
   if (node.name === "JSXText") return true;
-  if (/String|Comment|Template|JSX/.test(node.name)) return false;
+  if (!node.type.isTop && /String|Comment|Template|JSX/.test(node.name)) return false;
   if (!/(?:\breturn|=>)\s*\(?\s*$/.test(state.sliceDoc(Math.max(0, from - 200), from))) return false;
   return /[.#>+*^[{:]/.test(abbr) || HTML_TAGS.has(abbr) || /^[A-Z]/.test(abbr);
 }

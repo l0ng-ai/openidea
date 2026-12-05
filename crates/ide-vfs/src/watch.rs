@@ -58,6 +58,7 @@ type Emit = Arc<dyn Fn(&FsBatch) + Send + Sync>;
 /// `on_change` (used by the index) with the same batch. Stops when dropped;
 /// no callback runs after `drop` returns.
 pub struct Watcher {
+    root: PathBuf,
     inner: Inner,
     excludes: SharedExcludes,
     rules: Arc<GitignoreStack>,
@@ -116,7 +117,7 @@ impl Watcher {
                 (Self::start_polling(&root, filter, emit, mode)?, Some(e.message))
             }
         };
-        Ok(Self { inner, excludes: shared, rules, polling })
+        Ok(Self { root, inner, excludes: shared, rules, polling })
     }
 
     /// Why changes are polled for instead of reported by the OS; `None` when they are.
@@ -133,15 +134,53 @@ impl Watcher {
 
     /// Replaces the exclude globs (Settings › Project Structure / File Types
     /// changed): later events below newly excluded folders are dropped. In
-    /// per-directory mode, folders no longer excluded are watched once they change.
+    /// per-directory mode, newly excluded directories are unwatched immediately,
+    /// and folders no longer excluded are watched once they change.
     pub fn set_excludes(&self, excludes: &[String]) {
         *self.excludes.write() = ExcludeMatcher::new(excludes);
+        if self.inner.state.mode == WatchMode::PerDirectory {
+            let watched: Vec<PathBuf> = self.inner.state.watched.lock().iter().cloned().collect();
+            for dir in watched {
+                if dir != self.root && !self.inner.state.filter.should_watch_dir(&dir) {
+                    self.inner.state.remove_watch(&dir);
+                }
+            }
+        }
     }
 
     /// Explicit refresh for writes to Git common metadata outside the watched root.
     pub fn reload_ignore_rules(&self) {
         self.rules.reload_repo_level();
-        self.rules.invalidate_tree(self.rules.repo_root().unwrap_or(Path::new("/")));
+        // Outside a repository, everything cached up to the filesystem root may have probed for a
+        // `.git` that now exists (`git init`). `/` is no ancestor of `C:\…` on Windows, so take
+        // the watch root's own topmost ancestor.
+        let top = self.root.ancestors().last().unwrap_or(&self.root);
+        let origin = self.rules.repo_root().unwrap_or(top);
+        self.rules.invalidate_tree(origin);
+        // After `git init`, a listing may have cached a nested stack whose keys
+        // stop at the new `.git` and never include `top`. Drop the watched tree
+        // itself too, which also covers a Windows `C:\` vs `\\?\C:\` mismatch.
+        if origin != self.root.as_path() {
+            self.rules.invalidate_tree(&self.root);
+        }
+    }
+
+    /// The watched directory (canonical).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Repository enclosing the watched root, if any.
+    pub fn repo_root(&self) -> Option<&Path> {
+        self.rules.repo_root()
+    }
+
+    /// [`crate::read_dir`] reusing this watcher's ignore rules for directories below its root.
+    /// They are invalidated by the watcher's own events, so expanding folder after folder does not
+    /// look for `.git` and re-read every `.gitignore` up to the repository root each time.
+    pub fn read_dir(&self, dir: &Path, excludes: &[String]) -> IdeResult<Vec<crate::FileEntry>> {
+        let inside = dir.starts_with(&self.root);
+        crate::read_dir_with(dir, excludes, inside.then_some(&*self.rules), inside.then_some(self.root.as_path()))
     }
 
     /// Number of OS-level watches (1 in recursive and flat mode).
@@ -1007,6 +1046,14 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
+                    if !is_dir && crate::is_generated_source(rel) {
+                        let generated = &mut batch.generated;
+                        match change {
+                            Change::Created => generated.created.push(path.clone()),
+                            Change::Removed => generated.removed.push(path.clone()),
+                            _ => generated.modified.push(path.clone()),
+                        }
+                    }
                     if ignored {
                         batch.ignored.push(path);
                     }
@@ -1497,6 +1544,52 @@ mod tests {
         std::fs::remove_dir_all(root.join("target")).unwrap();
         let batch = filter.batch(&[ev(EventKind::Remove(RemoveKind::Folder), vec![root.join("target")])]);
         assert_eq!(batch.removed, vec![root.join("target")]);
+    }
+
+    /// Generated sources below excluded or ignored build output are reported for language
+    /// servers only; other build output, and the generated folders themselves, are not.
+    #[test]
+    fn generated_sources_in_build_output_are_reported_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "build/\n").unwrap();
+        let api = root.join("target/generated-sources/openapi/src/main/java/api");
+        let test = root.join("target/generated-test-sources/test-annotations/t");
+        let gradle = root.join("build/generated/sources/annotationProcessor/java/main/g");
+        for dir in [&api, &test, &gradle, &root.join("target/classes/api"), &root.join("build/classes")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let files = [
+            api.join("OwnersApi.java"),
+            test.join("T.java"),
+            gradle.join("G.java"),
+            root.join("target/classes/api/OwnersApi.class"),
+            root.join("build/classes/G.class"),
+        ];
+        for f in &files {
+            std::fs::write(f, "x").unwrap();
+        }
+        let filter = EventFilter::new(root.clone(), &["**/target".into()]);
+        let create_file = EventKind::Create(CreateKind::File);
+        let mut events: Vec<_> = files.iter().map(|f| ev(create_file, vec![f.clone()])).collect();
+        events.push(ev(EventKind::Create(CreateKind::Folder), vec![api.clone()]));
+        let batch = filter.batch(&events);
+        assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty(), "{batch:?}");
+        let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
+        expected.sort();
+        assert_eq!(batch.generated.created, expected);
+        // The index still hears of ignored files.
+        assert!(batch.ignored.contains(&gradle.join("G.java")));
+
+        let modify = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        let batch = filter.batch(&[ev(modify, vec![api.join("OwnersApi.java")])]);
+        assert_eq!(batch.generated.modified, vec![api.join("OwnersApi.java")]);
+        assert!(!batch.is_empty());
+
+        std::fs::remove_file(api.join("OwnersApi.java")).unwrap();
+        let batch = filter.batch(&[ev(EventKind::Remove(RemoveKind::File), vec![api.join("OwnersApi.java")])]);
+        assert_eq!(batch.generated.removed, vec![api.join("OwnersApi.java")]);
     }
 
     #[test]
@@ -2224,7 +2317,7 @@ mod tests {
         let (excludes, rules) = (filter.excludes.clone(), filter.gitignore.clone());
         let emit: Emit = Arc::new(move |b: &FsBatch| batches.lock().push(b.clone()));
         let inner = Watcher::start_polling(root, filter, emit, WatchMode::default()).unwrap();
-        Watcher { inner, excludes, rules, polling: Some("cannot start file watcher".into()) }
+        Watcher { root: root.to_path_buf(), inner, excludes, rules, polling: Some("cannot start file watcher".into()) }
     }
 
     #[test]
@@ -2311,7 +2404,7 @@ mod tests {
             notify::Config::default(),
         )
         .unwrap();
-        let watcher = Watcher { inner, excludes, rules, polling: None };
+        let watcher = Watcher { root: root.clone(), inner, excludes, rules, polling: None };
         assert!(watcher.polling().is_none(), "the OS watcher did start");
         let deadline = Instant::now() + Duration::from_secs(10);
         while watcher.unwatched_reason().is_none() && Instant::now() < deadline {
