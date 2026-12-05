@@ -585,6 +585,16 @@ pub struct MethodSignature {
     pub method_name: String,
     pub parameters: Vec<SignatureParameter>,
     pub exceptions: Vec<SignatureException>,
+    /// A constructor has no return type; the dialog hides that field.
+    #[serde(default)]
+    pub is_constructor: bool,
+    /// jdtls can keep the old signature as a delegating overload; java-analyzer cannot.
+    #[serde(default = "default_true")]
+    pub delegate_supported: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A member Extract Interface can declare in the new interface.

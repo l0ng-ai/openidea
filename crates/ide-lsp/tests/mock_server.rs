@@ -10323,3 +10323,157 @@ async fn library_source_origin_asks_running_java_analyzer_only() {
     server.respond(METHOD, Value::Null);
     assert_eq!(h.mgr.java_source_origin(&h.root.join("Main.java")).await.unwrap(), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/changeSignatureInfo": true,
+        "java-analyzer/changeSignature": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    // "/* 😀 */ " is 9 UTF-16 units (😀 = 2) and 11 UTF-8 bytes (😀 = 4).
+    let (doc, path) = h
+        .open("Shape.java", "package app;\n/* 😀 */ public class Shape {\n    public void scale(String label) {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+
+    // Caret on `scale` (the line is ASCII, so the UTF-16 and UTF-8 columns agree).
+    let caret = Pos::new(2, 24);
+    ja.respond(
+        "java-analyzer/changeSignatureInfo",
+        json!({
+            "isConstructor": false,
+            "modifier": "public",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [{ "name": "label", "type": "String" }],
+            "exceptions": [],
+        }),
+    );
+    let info = h.mgr.change_signature_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.method_name, "scale");
+    assert_eq!(info.parameters[0].type_name, "String");
+    assert_eq!(info.parameters[0].original_index, 0);
+    assert!(!info.delegate_supported);
+    assert_eq!(
+        ja.requested("java-analyzer/changeSignatureInfo")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 24 },
+        })
+    );
+    assert!(jdtls.requested("java/getChangeSignatureInfo").is_empty());
+
+    // The stateless Edit keeps the warning together with the edit; no confirmation token.
+    ja.respond(
+        "java-analyzer/changeSignature",
+        json!({
+            "edit": {
+                "changes": {
+                    uri_of(&path): [{
+                        "range": { "start": { "line": 2, "character": 30 }, "end": { "line": 2, "character": 30 } },
+                        "newText": ", boolean round",
+                    }],
+                },
+            },
+            "problems": [{ "severity": "warning", "message": "Calls with method references may need review" }],
+        }),
+    );
+    let signature = MethodSignature {
+        method_identifier: String::new(),
+        modifier: "public".to_owned(),
+        return_type: "void".to_owned(),
+        method_name: "scale".to_owned(),
+        parameters: vec![
+            SignatureParameter {
+                type_name: "String".to_owned(),
+                name: "label".to_owned(),
+                default_value: String::new(),
+                original_index: 0,
+            },
+            SignatureParameter {
+                type_name: "boolean".to_owned(),
+                name: "round".to_owned(),
+                default_value: "false".to_owned(),
+                original_index: -1,
+            },
+        ],
+        exceptions: Vec::new(),
+        is_constructor: false,
+        delegate_supported: false,
+    };
+    let res = h.mgr.change_signature(doc, caret, signature, true, None, Default::default()).await.unwrap();
+    assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    assert!(res.edit.is_some());
+    assert!(res.confirmation.is_none());
+    assert_eq!(
+        ja.requested("java-analyzer/changeSignature")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 24 },
+            "isConstructor": false,
+            "modifier": "public",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [
+                { "name": "label", "type": "String" },
+                { "name": "round", "type": "boolean", "defaultValue": "false" },
+            ],
+            "exceptions": [],
+        })
+    );
+    assert!(jdtls.requested("java/getRefactorEdit").is_empty());
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = h.mgr.change_signature_info(doc, caret, cancel).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(jdtls.requested("java/getChangeSignatureInfo").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_without_the_dialog_on_java_analyzer_names_the_in_place_flow() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package app;\nclass Shape {\n    void scale(String label) {}\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let err = h.mgr.change_signature_info(doc, Pos::new(2, 10), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(err.message.starts_with("java-analyzer doesn't support the Change Signature dialog"), "{}", err.message);
+    assert!(err.message.contains("Update usages"), "{}", err.message);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_falls_back_to_jdtls_without_both_capabilities() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["experimental"] = json!({ "java-analyzer/changeSignatureInfo": true });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package app;\nclass Shape {\n    void scale(String label) {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    jdtls.respond(
+        "java/getChangeSignatureInfo",
+        json!({
+            "methodIdentifier": "=p/src<app{Shape.java[Shape~scale~QString;",
+            "modifier": "",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [{ "type": "String", "name": "label", "defaultValue": "null", "originalIndex": 0 }],
+            "exceptions": [],
+        }),
+    );
+    let info = h.mgr.change_signature_info(doc, Pos::new(2, 10), Default::default()).await.unwrap();
+    assert_eq!(info.method_name, "scale");
+    assert!(info.delegate_supported);
+    assert!(ja.requested("java-analyzer/changeSignatureInfo").is_empty());
+    assert_eq!(jdtls.requested("java/getChangeSignatureInfo").len(), 1);
+    h.mgr.shutdown_all().await;
+}
