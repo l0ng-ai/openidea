@@ -979,6 +979,63 @@ pub async fn lsp_virtual_document(host: &Host, window: &str, uri: String) -> Ide
     host.project(window)?.lsp.virtual_document(&uri).await
 }
 
+const JAVA_SOURCE_ATTACHMENTS_FILE: &str = "java-source-attachments.json";
+
+pub(crate) fn load_java_source_attachments(
+    cache_dir: &Path,
+) -> std::collections::HashMap<std::path::PathBuf, std::path::PathBuf> {
+    let path = cache_dir.join(JAVA_SOURCE_ATTACHMENTS_FILE);
+    let Ok(bytes) = std::fs::read(path) else { return Default::default() };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn save_java_source_attachments(
+    cache_dir: &Path,
+    attachments: &std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>,
+) {
+    if std::fs::create_dir_all(cache_dir).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(attachments) else { return };
+    let _ = std::fs::write(cache_dir.join(JAVA_SOURCE_ATTACHMENTS_FILE), bytes);
+}
+
+async fn download_maven_sources(
+    host: &Host,
+    project: &std::sync::Arc<crate::project::Project>,
+    jar: std::path::PathBuf,
+    cancel: &ide_core::CancellationToken,
+) -> IdeResult<Option<std::path::PathBuf>> {
+    let project = project.clone();
+    let cancel = cancel.clone();
+    host.blocking(move || {
+        let settings = project.settings.effective();
+        let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+            .or_else(ide_build::maven::default_local_repo)
+            .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
+        let artifact = ide_build::maven::sources::artifact(&jar, &repository)
+            .ok_or_else(|| IdeError::invalid("not an artifact in the Maven local repository"))?;
+        let model = super::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let owns = |p: &&ide_build::maven::MavenProject| {
+            p.dependencies.iter().any(|d| d.group_id == artifact.group && d.artifact_id == artifact.name)
+        };
+        let mut owner = maven
+            .projects
+            .iter()
+            .find(owns)
+            .or_else(|| maven.projects.first())
+            .cloned()
+            .ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let profiles = settings.languages.java.maven.profiles(&ide_build::maven_profiles(&project.build_cache_dir()));
+        if !profiles.is_empty() {
+            owner.options.push(format!("-P{}", profiles.join(",")));
+        }
+        ide_build::maven::sources::download(&project.root, &owner, &artifact, &repository, &cancel)
+    })
+    .await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_can_download_sources(host: &Host, window: &str, uri: String) -> IdeResult<bool> {
     // Whether this class belongs to the project's Maven local repository.
@@ -986,7 +1043,16 @@ pub async fn lsp_can_download_sources(host: &Host, window: &str, uri: String) ->
     if !project.is_trusted() {
         return Ok(false);
     }
-    let Some(jar) = ide_lsp::LspManager::library_archive(&uri) else { return Ok(false) };
+    let jar = match ide_lsp::LspManager::library_archive(&uri) {
+        Some(jar) => jar,
+        None => match project.lsp.java_source_origin(Path::new(&uri)).await? {
+            Some(origin) => match origin.binary_jar() {
+                Some(jar) => jar,
+                None => return Ok(false),
+            },
+            None => return Ok(false),
+        },
+    };
     host.blocking(move || {
         let settings = project.settings.effective();
         let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
@@ -1011,45 +1077,50 @@ pub async fn lsp_library_sources(
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = async {
-        let sources = match sources {
-            Some(sources) => Some(sources),
+        if let Some(jar) = ide_lsp::LspManager::library_archive(&uri) {
+            let sources = match sources {
+                Some(sources) => Some(sources),
+                None => download_maven_sources(host, &project, jar, &cancel).await?,
+            };
+            return match sources {
+                Some(sources) => project.lsp.library_source_location(&uri, sources, pos, &cancel).await,
+                None => Ok(None),
+            };
+        }
+        let path = Path::new(&uri);
+        let jar = project
+            .lsp
+            .java_source_origin(path)
+            .await?
+            .and_then(|origin| origin.binary_jar())
+            .ok_or_else(|| IdeError::invalid("not a library class"))?;
+        let attached = match sources {
+            Some(chosen) => project.lsp.java_attach_library_sources(path, Some(chosen), pos, &cancel).await?,
             None => {
-                let jar = ide_lsp::LspManager::library_archive(&uri)
-                    .ok_or_else(|| IdeError::invalid("not a library class"))?;
-                let project = project.clone();
-                let cancel = cancel.clone();
-                host.blocking(move || {
-                    let settings = project.settings.effective();
-                    let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
-                        .or_else(ide_build::maven::default_local_repo)
-                        .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
-                    let artifact = ide_build::maven::sources::artifact(&jar, &repository)
-                        .ok_or_else(|| IdeError::invalid("not an artifact in the Maven local repository"))?;
-                    let model = super::build::load(&project.root, &project.build_cache_dir(), &settings);
-                    let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
-                    let owns = |p: &&ide_build::maven::MavenProject| {
-                        p.dependencies.iter().any(|d| d.group_id == artifact.group && d.artifact_id == artifact.name)
-                    };
-                    let mut owner = maven
-                        .projects
-                        .iter()
-                        .find(owns)
-                        .or_else(|| maven.projects.first())
-                        .cloned()
-                        .ok_or_else(|| IdeError::unavailable("no Maven project"))?;
-                    let profiles =
-                        settings.languages.java.maven.profiles(&ide_build::maven_profiles(&project.build_cache_dir()));
-                    if !profiles.is_empty() {
-                        owner.options.push(format!("-P{}", profiles.join(",")));
-                    }
-                    ide_build::maven::sources::download(&project.root, &owner, &artifact, &repository, &cancel)
-                })
-                .await?
+                // Attach an already-local sources jar immediately before invoking Maven.
+                match project.lsp.java_attach_library_sources(path, None, pos, &cancel).await? {
+                    Some(found) => Some(found),
+                    None => match download_maven_sources(host, &project, jar, &cancel).await? {
+                        Some(downloaded) => {
+                            project.lsp.java_attach_library_sources(path, Some(downloaded), pos, &cancel).await?
+                        }
+                        None => None,
+                    },
+                }
             }
         };
-        match sources {
-            Some(sources) => project.lsp.library_source_location(&uri, sources, pos, &cancel).await,
-            None => Ok(None),
+        if let Some((location, _, _)) = attached {
+            let cache_dir = project.build_cache_dir();
+            let attachments = project.lsp.java_source_attachments();
+            let _ = host
+                .blocking(move || {
+                    save_java_source_attachments(&cache_dir, &attachments);
+                    Ok(())
+                })
+                .await;
+            Ok(Some(location))
+        } else {
+            Ok(None)
         }
     }
     .await;

@@ -111,8 +111,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
       handlers.agent_memory_list = () => ({
         entries: [],
         providers: [],
-        autoMemory: "inherit",
-        autoMemoryOrigin: "none",
+        workspaceTrusted: true,
       });
       handlers.mcp_list = () => ({ servers: [], external: [] });
       handlers.vcs_branch_info = () => ({ head: "main" });
@@ -666,7 +665,7 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await expect(taskTree.locator('[data-tree-key="g:automated"]')).toHaveCount(0);
 });
 
-test("running composer replaces Send with Stop and keeps the Agents header focused", async ({
+test("running composer keeps Stop dedicated alongside Queue and keeps the Agents header focused", async ({
   workbench: page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 840 });
@@ -694,12 +693,10 @@ test("running composer replaces Send with Stop and keeps the Agents header focus
   await page.getByRole("textbox", { name: "Message" }).fill("Follow up");
   const queue = page.getByRole("button", { name: "Queue", exact: true });
   await expect(queue).toBeEnabled();
-  await expect(stop).toHaveCount(0);
-  const after = (await queue.boundingBox())!;
+  await expect(stop).toBeEnabled();
+  const after = (await stop.boundingBox())!;
   expect(after.x).toBeCloseTo(before.x, 0);
   expect(after.width).toBeCloseTo(before.width, 0);
-  await page.getByRole("button", { name: "Message Actions" }).click();
-  await expect(page.getByRole("menuitem", { name: "Stop", exact: true })).toBeVisible();
 });
 
 test("opens persistent automation scheduling directly from a new agent task", async ({ workbench: page }) => {
@@ -714,9 +711,10 @@ test("opens persistent automation scheduling directly from a new agent task", as
 
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Review the weekly changelog");
-  const clock = page.getByRole("button", { name: "New Agent Automation…" });
-  await expect(clock).toBeVisible();
-  await clock.click();
+  await page.getByRole("button", { name: "Add Context", exact: true }).click();
+  const automate = page.getByRole("menuitem", { name: "New Agent Automation…", exact: true });
+  await expect(automate).toBeVisible();
+  await automate.click();
   const dialog = page.getByRole("dialog", { name: "New Automation" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("Review the weekly changelog");
@@ -741,11 +739,12 @@ test("schedules in-session Send Later, /loop recurring prompts, and /automate fr
   const composerBox = page.getByRole("textbox", { name: "Message" });
   await expect(composerBox).toBeVisible();
 
-  // 1) Type a message and schedule via the clock menu ("Send in 15 minutes")
+  // 1) Type a message and schedule via the Add Context › Schedule submenu ("Send in 15 minutes")
   await composerBox.click();
   await page.keyboard.type("Verify staging deployment health");
-  await page.getByRole("button", { name: "Schedule or Loop Message" }).click();
-  await page.getByRole("menuitem", { name: "Send in 15 minutes" }).click();
+  await page.getByRole("button", { name: "Add Context", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Schedule or Loop Message", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "Send in 15 minutes", exact: true }).click();
 
   const strip = page.getByTestId("session-schedule-strip");
   await expect(strip).toBeVisible();

@@ -49,10 +49,13 @@ import {
   registerTextEditorWrapper,
   type ContextMenuId,
   type ContributedCommitProblem,
+  type ProjectViewMenuContext,
   type ServiceContext,
   type ServiceItemAction,
   type ToolWindowAnchor,
 } from "@/workbench/contributions";
+import { projectViewPaneId, registerProjectViewPane } from "@/workbench/projectViewPanes";
+import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
 import { pluginIconName } from "./pluginIcon";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
@@ -71,7 +74,7 @@ import {
   matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { layoutActions, layoutWrapper } from "./views/editorLayout";
+import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
@@ -110,13 +113,17 @@ interface MenuDecl {
     | "services.context"
     | "services.toolbar"
     | "database.table.context"
+    | "git.branches.popup"
+    | "git.branch.context"
     | "database.source.context"
     | "database.schema.context"
     | "database.column.context"
     | "openIn"
-    | "runConsole.toolbar";
+    | "runConsole.toolbar"
+    | "customEditor.toolbar";
   view?: string | null;
   command: string;
+  projectViewContext?: boolean;
   when?: string | null;
   /** Groups the plugin's entries of one context menu under this label. */
   submenu?: string | null;
@@ -196,21 +203,37 @@ export function pluginMenuItems(
   paths: readonly string[],
   position?: { line: number; column: number },
   dirs?: readonly boolean[],
+  projectView?: ProjectViewMenuContext,
 ): MenuItem[] {
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
   const resource =
     menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
-  const evalCtx = resource ? { ...getContext(), ...resource } : undefined;
+  const evalCtx =
+    resource || projectView
+      ? {
+          ...getContext(),
+          ...resource,
+          ...(projectView && {
+            projectViewId: projectView.viewId,
+            projectViewNodeKind: projectView.nodes[0]?.kind,
+          }),
+        }
+      : undefined;
   for (const { pluginId, decl } of contextItems.values()) {
     if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined, evalCtx)) continue;
+    if (projectView && !paths.length && !decl.projectViewContext) continue;
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
     // The editor menu runs with the focused editor; the others name their file.
+    const arg =
+      decl.projectViewContext && projectView
+        ? { projectView, paths: [...paths] }
+        : { path: paths[0], paths: [...paths], ...(position ?? {}) };
     addGrouped(out, groups, pluginId, decl.submenu, {
       kind: "action",
       action,
-      arg: menu === "editor" ? undefined : { path: paths[0], paths: [...paths], ...(position ?? {}) },
+      arg: menu === "editor" ? undefined : arg,
     });
   }
   return flattenSingleGroups(out);
@@ -444,10 +467,29 @@ export function pluginServiceActions(services: readonly ServiceContext[]): Servi
 }
 
 function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
+  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context") {
+    const id = pluginActionId(pluginId, decl.command);
+    return registerGitBranchAction(decl.menu, {
+      id,
+      title: decl.commandTitle ?? getAction(id)?.title,
+      when: decl.when ?? undefined,
+    });
+  }
   if (decl.menu === "tools") {
     const action = pluginActionId(pluginId, decl.command);
     const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
+  }
+  if (decl.menu === "customEditor.toolbar" && decl.view) {
+    const action = pluginActionId(pluginId, decl.command);
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    return registerMenuSlotItem(customEditorToolbarSlot(pluginId, decl.view), {
+      action,
+      label,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+    });
   }
   if (
     decl.menu === "commit.message" ||
@@ -830,6 +872,17 @@ export function defineViewUiPoints(): () => void {
       title: "Run Anything",
       project: ({ pluginId, decl }) => projectRunAnything(pluginId, decl),
     }),
+    defineUiPoint<{ id: string; title: string; weight?: number }>("projectViewPanes", {
+      title: "Project Views",
+      project: ({ pluginId, decl }) =>
+        registerProjectViewPane({
+          id: projectViewPaneId(pluginId, decl.id),
+          title: decl.title,
+          weight: decl.weight ?? 0,
+          modifyChildren: (parent, children, settings, signal) =>
+            pluginsBackend().projectViewModify(pluginId, decl.id, parent, children, JSON.stringify(settings), signal),
+        }),
+    }),
     defineUiPoint<MarkerIconDecl>("markerIcons", {
       title: "Marker Icons",
       project: ({ pluginId, decl }) => projectMarkerIcon(pluginId, decl),
@@ -916,12 +969,14 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
       id: "plugins",
       menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
       order: 90,
+      virtualProjectFolders: true,
       items: (menu, ctx) => {
         const items = pluginMenuItems(
           menu,
           ctx.paths,
           ctx.line === undefined ? undefined : { line: ctx.line, column: ctx.column ?? 0 },
           ctx.dirs,
+          menu === "projectView" ? ctx.projectView : undefined,
         );
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {

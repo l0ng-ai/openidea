@@ -27,6 +27,8 @@ export interface PopupAction {
   id: string;
   label: string;
   icon?: string;
+  verbatim?: boolean;
+  disabled?: boolean;
   /** Action argument passed to `executeAction`. */
   arg?: unknown;
   /** A separator goes between actions of different groups (Update / Commit / Push | New Branch / Checkout…). */
@@ -34,6 +36,8 @@ export interface PopupAction {
   /** A toggle: shown with a check mark when on. */
   checked?: boolean;
 }
+
+export const popupActionLabel = (action: PopupAction): string => (action.verbatim ? action.label : tx(action.label));
 
 export type BranchGroup = "recent" | "local" | "remote";
 
@@ -178,8 +182,8 @@ export function actionRows(
   for (const a of actions) {
     // An action the root's version control system does not have (Push for Subversion).
     const registered = getAction(a.id);
-    if (registered && !isActionVisible(registered)) continue;
-    const m = match(tx(a.label));
+    if (registered && !isActionVisible(registered, undefined, a.arg)) continue;
+    const m = match(popupActionLabel(a));
     if (m === false) continue;
     if (separators && rows.length && a.group !== last)
       rows.push({ type: "section", key: `separator:action:${a.id}`, label: "" });
@@ -289,7 +293,7 @@ const GROUP_RANK: Record<BranchGroup, number> = { recent: 1, local: 2, remote: 3
 export function preferredBranchRow(rows: readonly BranchRow[], query: string): number {
   return preferredMatch(rows, query, (r) =>
     r.type === "action"
-      ? { rank: 0, name: tx(r.action.label) }
+      ? { rank: 0, name: popupActionLabel(r.action) }
       : r.type === "branch"
         ? { rank: GROUP_RANK[r.group], name: r.branch.name }
         : r.type === "tag"
@@ -464,6 +468,8 @@ export function buildBranchTree(
   favorites: readonly string[] | null,
   tags: readonly string[] = [],
 ): BranchTreeNode[] {
+  const local = branches.filter((b) => !b.remote);
+  const localNames = new Set(local.map((b) => b.name));
   const level = (list: { b: Branch; rest: string }[], keyPrefix: string): BranchTreeNode[] => {
     const folders = new Map<string, { b: Branch; rest: string }[]>();
     const leaves: BranchTreeNode[] = [];
@@ -473,8 +479,10 @@ export function buildBranchTree(
         const seg = item.rest.slice(0, i);
         folders.set(seg, [...(folders.get(seg) ?? []), { b: item.b, rest: item.rest.slice(i + 1) }]);
       } else {
+        // Short-name filters keep addressing the local row when the two refs share a name.
+        const prefix = item.b.remote && localNames.has(item.b.name) ? "b-remote" : "b";
         leaves.push({
-          key: `b:${item.b.name}`,
+          key: `${prefix}:${item.b.name}`,
           label: item.rest,
           kind: "branch",
           ref: item.b.name,
@@ -495,7 +503,6 @@ export function buildBranchTree(
     const top = leaves.filter((n) => rank(n) < 2).sort((a, b) => rank(a) - rank(b) || byName(a, b));
     return [...top, ...folderNodes, ...leaves.filter((n) => rank(n) === 2).sort(byName)];
   };
-  const local = branches.filter((b) => !b.remote);
   const byRemote = new Map<string, Branch[]>();
   for (const b of branches) {
     if (!b.remote || b.name.endsWith("/HEAD")) continue;

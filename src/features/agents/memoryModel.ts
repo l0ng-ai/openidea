@@ -1,16 +1,15 @@
 /**
- * Shared agent-memory model behind Settings › Agents › Memory and the composer MemoryPicker:
+ * Shared agent-memory model behind Settings › Agents › Rules & Memory and the composer MemoryPicker:
  * discovered instruction files, path-scoped rules, and learned auto-memories across agents,
- * plus per-session overrides (`AgentTask.memoryOverrides`).
+ * plus per-provider and per-session auto-memory policy for native drivers that enforce it.
  */
 import { useEffect } from "react";
 import { create } from "zustand";
 import type {
   AgentMemoryCatalog,
-  AgentMemoryMode,
+  AgentMemoryEntry,
   AgentMemoryOverrides,
   AgentMemorySource,
-  AgentMemoryState,
   AutoMemoryMode,
   CreateAgentMemoryInput,
   McpScope,
@@ -18,19 +17,17 @@ import type {
 } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { matchesAgentProvider, normalizeProviderId } from "./mcpModel";
+import { normalizeProviderId } from "./mcpModel";
 
 export const EMPTY_MEMORY_CATALOG: AgentMemoryCatalog = {
   entries: [],
   providers: [],
-  autoMemory: "inherit",
-  autoMemoryOrigin: "none",
+  workspaceTrusted: true,
 };
 
 export interface MemoryBackend {
   list(): Promise<AgentMemoryCatalog>;
-  setMode(id: string, scope: McpScope, mode: AgentMemoryMode, agents?: string[]): Promise<AgentMemoryCatalog>;
-  setAuto(scope: McpScope, provider: string | null, mode: AutoMemoryMode): Promise<AgentMemoryCatalog>;
+  setAuto(scope: McpScope, provider: string, mode: AutoMemoryMode): Promise<AgentMemoryCatalog>;
   create?(input: CreateAgentMemoryInput): Promise<AgentMemoryCatalog>;
   promote?(input: PromoteAgentMemoryInput): Promise<AgentMemoryCatalog>;
   remove?(id: string): Promise<AgentMemoryCatalog>;
@@ -42,7 +39,6 @@ export const defaultMemoryBackend: MemoryBackend = {
     isTauri() && typeof commands.agentMemoryList === "function"
       ? call(commands.agentMemoryList())
       : Promise.resolve(useMemoryCatalog.getState().catalog),
-  setMode: (id, scope, mode, agents = []) => call(commands.agentMemorySetMode(id, scope, mode, agents)),
   setAuto: (scope, provider, mode) => call(commands.agentMemorySetAuto(scope, provider, mode)),
   create: (input) => call(commands.agentMemoryCreate(input)),
   promote: (input) => call(commands.agentMemoryPromote(input)),
@@ -59,6 +55,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: string;
     agent: string | null;
     isAuto: boolean;
+    isWorkspace: boolean;
   }
 > = {
   workspace: {
@@ -67,6 +64,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "AGENTS.md · AGENTS.override.md",
     agent: null,
     isAuto: false,
+    isWorkspace: true,
   },
   claudeWorkspace: {
     label: "Claude Code",
@@ -74,6 +72,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "CLAUDE.md · CLAUDE.local.md · .claude/rules",
     agent: "claude",
     isAuto: false,
+    isWorkspace: true,
   },
   claudeUser: {
     label: "Claude Code",
@@ -81,6 +80,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.claude/CLAUDE.md · ~/.claude/rules",
     agent: "claude",
     isAuto: false,
+    isWorkspace: false,
   },
   claudeAuto: {
     label: "Claude Code",
@@ -88,6 +88,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.claude/projects/…/memory",
     agent: "claude",
     isAuto: true,
+    isWorkspace: false,
   },
   githubWorkspace: {
     label: "GitHub Copilot",
@@ -95,6 +96,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: ".github/copilot-instructions.md · .github/instructions",
     agent: "copilot",
     isAuto: false,
+    isWorkspace: true,
   },
   copilotUser: {
     label: "GitHub Copilot",
@@ -102,6 +104,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.copilot/copilot-instructions.md · ~/.copilot/instructions",
     agent: "copilot",
     isAuto: false,
+    isWorkspace: false,
   },
   codexUser: {
     label: "Codex",
@@ -109,6 +112,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.codex/AGENTS.md",
     agent: "codex",
     isAuto: false,
+    isWorkspace: false,
   },
   codexAuto: {
     label: "Codex",
@@ -116,6 +120,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.codex/memories",
     agent: "codex",
     isAuto: true,
+    isWorkspace: false,
   },
   cursorWorkspace: {
     label: "Cursor",
@@ -123,6 +128,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: ".cursor/rules · .cursorrules",
     agent: "cursor",
     isAuto: false,
+    isWorkspace: true,
   },
   geminiWorkspace: {
     label: "Gemini CLI",
@@ -130,6 +136,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "GEMINI.md",
     agent: "gemini",
     isAuto: false,
+    isWorkspace: true,
   },
   geminiUser: {
     label: "Gemini CLI",
@@ -137,6 +144,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.gemini/GEMINI.md",
     agent: "gemini",
     isAuto: false,
+    isWorkspace: false,
   },
   hermesAuto: {
     label: "Hermes Agent",
@@ -144,6 +152,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
     paths: "~/.hermes/memories",
     agent: "hermes",
     isAuto: true,
+    isWorkspace: false,
   },
 };
 
@@ -153,46 +162,78 @@ export function memoryGroupTitle(source: AgentMemorySource, tx: (text: string) =
   return qualifier ? `${tx(label)} (${tx(qualifier)})` : tx(label);
 }
 
+/** Label for an auto-memory mode tailored to what that provider supports. */
+export function autoMemoryModeLabel(
+  mode: AutoMemoryMode,
+  supportedModes: readonly AutoMemoryMode[],
+  tx: (text: string) => string,
+): string {
+  switch (mode) {
+    case "inherit":
+      return tx("Default");
+    case "readWrite":
+      return supportedModes.includes("readOnly") ? tx("Read & Write") : tx("On");
+    case "readOnly":
+      return tx("Read Only");
+    case "off":
+      return tx("Off");
+  }
+}
+
+/** Human-readable list of which agents natively load `entry`. */
+export function nativeReadersLabel(entry: AgentMemoryEntry, tx: (text: string) => string): string {
+  if (entry.source === "workspace") return tx("All coding agents");
+  if (entry.source === "claudeWorkspace") return `${tx("Claude Code")} · ${tx("GitHub Copilot")}`;
+  return tx(MEMORY_SOURCE_GROUPS[entry.source].label);
+}
+
+/** Normalizes a provider id for discovering which files that agent family reads natively. */
 export function normalizeMemoryProvider(provider: string): string {
   const norm = normalizeProviderId(provider);
   return norm === "hermes" || norm.startsWith("hermes-") ? "hermes" : norm;
+}
+
+/** Exact provider key for auto-memory control (keeps `claude-acp` / `codex-acp` distinct from native drivers). */
+export function autoMemoryControlKey(provider: string): string {
+  const trimmed = provider.trim();
+  return trimmed === "hermes" || trimmed.startsWith("hermes-") ? "hermes" : trimmed;
 }
 
 export function isDiscoveredMemorySource(source: AgentMemorySource): boolean {
   return source !== "workspace";
 }
 
-/** Whether `entry` applies to a session running `provider` unless explicitly forced on. */
-export function appliesToProvider(state: AgentMemoryState, provider: string): boolean {
-  if (!matchesAgentProvider(state.agents, provider)) return false;
-  const group = MEMORY_SOURCE_GROUPS[state.entry.source];
+export function isWorkspaceMemorySource(source: AgentMemorySource): boolean {
+  return MEMORY_SOURCE_GROUPS[source].isWorkspace;
+}
+
+/** Whether `entry` is natively loaded by a session running `provider`. */
+export function appliesToProvider(entry: AgentMemoryEntry, provider: string): boolean {
+  const group = MEMORY_SOURCE_GROUPS[entry.source];
   if (!group.agent) return true;
   const norm = normalizeMemoryProvider(provider);
-  // Copilot also reads `CLAUDE.md` natively; Claude reads `AGENTS.md`.
-  if (norm === "copilot" && state.entry.source === "claudeWorkspace") return true;
+  // Copilot also reads `CLAUDE.md` natively.
+  if (norm === "copilot" && entry.source === "claudeWorkspace") return true;
   return group.agent === norm;
 }
 
 export interface SessionMemoryItem {
   id: string;
-  state: AgentMemoryState;
-  defaultMode: AgentMemoryMode;
-  mode: AgentMemoryMode;
-  overridden: boolean;
-  locked: boolean;
+  entry: AgentMemoryEntry;
+  untrusted: boolean;
 }
 
 export interface ResolvedSessionMemory {
   groups: Array<{ source: AgentMemorySource; items: SessionMemoryItem[] }>;
+  supportedModes: AutoMemoryMode[];
   defaultAutoMemory: AutoMemoryMode;
   autoMemory: AutoMemoryMode;
   autoMemoryOverridden: boolean;
-  supportsAutoControl: boolean;
-  supportsFileExclusion: boolean;
-  activeCount: number;
+  supportsSessionAutoControl: boolean;
+  nativeConfigOnly: boolean;
   totalCount: number;
   overrideCount: number;
-  activeTokens: number;
+  approxTokens: number;
 }
 
 export function resolveSessionMemory(
@@ -200,92 +241,63 @@ export function resolveSessionMemory(
   provider: string,
   overrides?: AgentMemoryOverrides | null,
 ): ResolvedSessionMemory {
-  const norm = normalizeMemoryProvider(provider);
-  const provStatus =
-    catalog.providers.find((p) => p.provider === norm) ?? catalog.providers.find((p) => p.provider === "acp");
-  const defaultAutoMemory = provStatus?.mode ?? catalog.autoMemory;
-  const explicitAuto = overrides?.autoMemory ?? undefined;
+  const controlKey = autoMemoryControlKey(provider);
+  const provStatus = catalog.providers.find((p) => p.provider === controlKey);
+  const supportedModes = provStatus?.supportedModes ?? [];
+  const nativeConfigOnly = provStatus?.nativeConfigOnly ?? false;
+  const supportsSessionAutoControl = !nativeConfigOnly && supportedModes.length > 0;
+  const defaultAutoMemory = provStatus?.mode ?? "inherit";
+  const rawExplicit = overrides?.autoMemory ?? undefined;
+  const explicitAuto =
+    supportsSessionAutoControl && rawExplicit && supportedModes.includes(rawExplicit) ? rawExplicit : undefined;
   const autoMemory = explicitAuto ?? defaultAutoMemory;
   const autoMemoryOverridden = explicitAuto !== undefined && explicitAuto !== defaultAutoMemory;
 
-  const entryOverrides = overrides?.entries ?? {};
-  const relevant = catalog.entries.filter(
-    (s) => appliesToProvider(s, provider) || entryOverrides[s.entry.id] !== undefined,
-  );
-
-  const items = relevant.map<SessionMemoryItem>((state) => {
-    const locked = state.origin === "trust";
-    const explicit = entryOverrides[state.entry.id];
-    const mode = locked ? "off" : (explicit ?? state.mode);
-    return {
-      id: state.entry.id,
-      state,
-      defaultMode: state.mode,
-      mode,
-      overridden: !locked && explicit !== undefined && explicit !== state.mode,
-      locked,
-    };
-  });
+  const relevant = catalog.entries.filter((entry) => appliesToProvider(entry, provider));
+  const items = relevant.map<SessionMemoryItem>((entry) => ({
+    id: entry.id,
+    entry,
+    untrusted: !catalog.workspaceTrusted && isWorkspaceMemorySource(entry.source),
+  }));
 
   const groups: ResolvedSessionMemory["groups"] = [];
   const seen = new Set<AgentMemorySource>();
   for (const item of items) {
-    const src = item.state.entry.source;
+    const src = item.entry.source;
     if (seen.has(src)) continue;
     seen.add(src);
     groups.push({
       source: src,
-      items: items.filter((i) => i.state.entry.source === src),
+      items: items.filter((i) => i.entry.source === src),
     });
   }
 
-  const activeItems = items.filter((i) => i.mode !== "off");
-  const activeTokens = activeItems.reduce(
-    (sum, i) => sum + ((i.state.entry.paths?.length ?? 0) > 0 && i.mode !== "always" ? 0 : i.state.entry.approxTokens),
-    0,
-  );
-  const overrideCount = items.filter((i) => i.overridden).length + (autoMemoryOverridden ? 1 : 0);
+  const approxTokens = items.reduce((sum, i) => {
+    if (i.untrusted) return sum;
+    if ((i.entry.paths?.length ?? 0) > 0) return sum;
+    return sum + i.entry.approxTokens;
+  }, 0);
 
   return {
     groups,
+    supportedModes,
     defaultAutoMemory,
     autoMemory,
     autoMemoryOverridden,
-    supportsAutoControl: provStatus?.supportsAutoControl ?? false,
-    supportsFileExclusion: provStatus?.supportsFileExclusion ?? false,
-    activeCount: activeItems.length,
+    supportsSessionAutoControl,
+    nativeConfigOnly,
     totalCount: items.length,
-    overrideCount,
-    activeTokens,
-  };
-}
-
-export function nextMemoryEntryOverrides(
-  current: AgentMemoryOverrides | null | undefined,
-  item: Pick<SessionMemoryItem, "id" | "defaultMode">,
-  nextEnabled: boolean,
-): AgentMemoryOverrides {
-  const entries = { ...(current?.entries ?? {}) };
-  const defaultEnabled = item.defaultMode !== "off";
-  if (nextEnabled === defaultEnabled) {
-    delete entries[item.id];
-  } else {
-    entries[item.id] = nextEnabled ? "auto" : "off";
-  }
-  return {
-    autoMemory: current?.autoMemory ?? null,
-    entries,
+    overrideCount: autoMemoryOverridden ? 1 : 0,
+    approxTokens,
   };
 }
 
 export function nextAutoMemoryOverride(
-  current: AgentMemoryOverrides | null | undefined,
   defaultAutoMemory: AutoMemoryMode,
   nextMode: AutoMemoryMode,
 ): AgentMemoryOverrides {
   return {
     autoMemory: nextMode === defaultAutoMemory ? null : nextMode,
-    entries: { ...(current?.entries ?? {}) },
   };
 }
 

@@ -1,0 +1,612 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import type { AgentConfigOption, AgentTask, PullRequestSummary } from "@/bindings";
+import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+
+const ipcMocks = vi.hoisted(() => ({
+  ghPrList: vi.fn(),
+  agentEntries: vi.fn(),
+  findFiles: vi.fn(),
+  findDirs: vi.fn(),
+}));
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    commands: {
+      ...real.commands,
+      ghPrList: (...args: unknown[]) => ipcMocks.ghPrList(...args),
+      agentEntries: (...args: unknown[]) => ipcMocks.agentEntries(...args),
+      findFiles: (...args: unknown[]) => ipcMocks.findFiles(...args),
+      findDirs: (...args: unknown[]) => ipcMocks.findDirs(...args),
+    },
+  };
+});
+
+import { Composer } from "./Composer";
+import { ConfigPickers } from "./ConfigPickers";
+import { normalizeWorktreePath, selectReusableWorktrees } from "./HomeEditor";
+import { completionAt, emptyDraft, indentLineChange, insideFencedBlock, listContinuationAt } from "./composerModel";
+import { setCaret, textOf, typeIn } from "./composerTesting";
+import {
+  composerDraft,
+  deleteStashedPrompt,
+  flushComposerDrafts,
+  loadSavedComposerDrafts,
+  loadSavedStashes,
+  restoreStashedPrompt,
+  savedDraft,
+  setIdeContext,
+  stashComposerDraft,
+  updateComposer,
+  useAgents,
+} from "./store";
+import styles from "./Composer.module.css";
+
+const ID = "composer-redesign-test";
+
+beforeEach(() => {
+  localStorage.clear();
+  ipcMocks.ghPrList.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  ipcMocks.agentEntries.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  ipcMocks.findFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  ipcMocks.findDirs.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  useEditorRegistry.setState({ active: null });
+  useAgents.setState({
+    tasks: new Map(),
+    entries: new Map(),
+    composers: new Map(),
+    queuedEdits: new Map(),
+    stashes: [],
+    ideContext: true,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  useEditorRegistry.setState({ active: null });
+});
+
+describe("composerModel markdown & code-block ergonomics", () => {
+  it("detects when the caret is inside an open or closed fenced block", () => {
+    expect(insideFencedBlock("plain text", 5)).toBe(false);
+    expect(insideFencedBlock("```ts\nconst x = 1;", 12)).toBe(true);
+    expect(insideFencedBlock("```ts\nconst x = 1;\n```\nafter", 26)).toBe(false);
+  });
+
+  it("continues unordered, checkbox, and ordered lists and exits on an empty item", () => {
+    expect(listContinuationAt("- first", 7)).toEqual({
+      from: 7,
+      to: 7,
+      insert: "\n- ",
+      caret: 10,
+    });
+    expect(listContinuationAt("  - [x] done", 12)).toEqual({
+      from: 12,
+      to: 12,
+      insert: "\n  - [ ] ",
+      caret: 21,
+    });
+    expect(listContinuationAt("3. third", 8)).toEqual({
+      from: 8,
+      to: 8,
+      insert: "\n4. ",
+      caret: 12,
+    });
+    // Empty item clears the marker instead of adding another bullet.
+    expect(listContinuationAt("- first\n- ", 10)).toEqual({
+      from: 8,
+      to: 10,
+      insert: "",
+      caret: 8,
+    });
+    // Inside a fenced block, list continuation does not trigger.
+    expect(listContinuationAt("```md\n- item", 12)).toBeNull();
+  });
+
+  it("indents and outdents lines inside lists and fenced blocks, leaving plain text to cycle mode", () => {
+    expect(indentLineChange("plain line", 4, false)).toBeNull();
+    expect(indentLineChange("- item", 6, false)).toEqual({
+      from: 0,
+      to: 0,
+      insert: "  ",
+      caret: 8,
+    });
+    expect(indentLineChange("  - item", 8, true)).toEqual({
+      from: 0,
+      to: 2,
+      insert: "",
+      caret: 6,
+    });
+    expect(indentLineChange("```ts\n  x()", 11, true)).toEqual({
+      from: 6,
+      to: 8,
+      insert: "",
+      caret: 9,
+    });
+  });
+});
+
+describe("composer draft persistence", () => {
+  it("debounces keystroke persistence, flushes on demand/clear, and omits images", () => {
+    vi.useFakeTimers();
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      updateComposer("task-1", { text: "k" });
+      updateComposer("task-1", { text: "ke" });
+      updateComposer("task-1", {
+        text: "keep this draft",
+        files: [{ path: "/p/a.ts", rel: "a.ts" }],
+        images: [{ mimeType: "image/png", data: "AAA", name: "shot.png" }],
+      });
+      // Rapid keystrokes must not synchronously write localStorage on every update.
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(400);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      const loaded = loadSavedComposerDrafts();
+      expect(loaded.get("task-1")).toEqual({
+        text: "keep this draft",
+        files: [{ path: "/p/a.ts", rel: "a.ts" }],
+        images: [],
+      });
+
+      // Clearing flushes immediately without waiting for the debounce timer.
+      updateComposer("task-1", emptyDraft());
+      expect(loadSavedComposerDrafts().has("task-1")).toBe(false);
+
+      // Explicit flush persists immediately (e.g. on pagehide).
+      updateComposer("task-2", { text: "before unload" });
+      flushComposerDrafts();
+      expect(loadSavedComposerDrafts().get("task-2")?.text).toBe("before unload");
+    } finally {
+      setItemSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Composer expand, raw paste, markdown editing, and selection lines", () => {
+  function renderBox(config: AgentConfigOption[] = [], onConfig = vi.fn()) {
+    return render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={config}
+        onConfig={onConfig}
+        onSubmit={vi.fn()}
+      />,
+    );
+  }
+
+  it("toggles expanded editor height on click and collapses on Escape without losing text", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    expect(screen.queryByRole("button", { name: "Expand editor" })).toBeNull();
+
+    typeIn(box, "line 1\nline 2");
+    const expand = screen.getByRole("button", { name: "Expand editor" });
+    fireEvent.click(expand);
+    const collapse = screen.getByRole("button", { name: "Collapse editor" });
+    expect(collapse).toHaveAttribute("aria-pressed", "true");
+    expect(textOf(box)).toBe("line 1\nline 2");
+
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Expand editor" })).toHaveAttribute("aria-pressed", "false");
+    expect(textOf(box)).toBe("line 1\nline 2");
+  });
+
+  it("bypasses smart paste transformations after Cmd/Ctrl+Shift+V", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    const longPaste = Array.from({ length: 35 }, (_, i) => `line ${i}`).join("\n");
+
+    fireEvent.keyDown(box, { key: "v", metaKey: true, ctrlKey: true, shiftKey: true });
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: { files: [], types: ["text/plain"], getData: () => longPaste },
+    });
+    act(() => {
+      box.dispatchEvent(pasteEvent);
+    });
+    // Raw paste inserts plain text instead of wrapping 30+ lines in a ```text code card.
+    expect(textOf(box)).toBe(longPaste);
+  });
+
+  it("indents list items on Shift+Tab instead of cycling agent mode, and cycles mode on plain text", () => {
+    const onConfig = vi.fn();
+    const modeConfig: AgentConfigOption[] = [
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        description: null,
+        current: "ask",
+        via: "option",
+        values: [
+          { value: "ask", name: "Ask", description: null },
+          { value: "plan", name: "Plan", description: null },
+        ],
+      },
+    ];
+    renderBox(modeConfig, onConfig);
+    const box = screen.getByRole("textbox", { name: "Message" });
+
+    typeIn(box, "  - item");
+    setCaret(box, 8);
+    fireEvent.keyDown(box, { key: "Tab", shiftKey: true });
+    expect(textOf(box)).toBe("- item");
+    expect(onConfig).not.toHaveBeenCalled();
+
+    typeIn(box, "plain text");
+    setCaret(box, 10);
+    fireEvent.keyDown(box, { key: "Tab", shiftKey: true });
+    expect(onConfig).toHaveBeenCalledWith("mode", "plan");
+  });
+
+  it("shows the active editor's selected line range on the Current File chip", () => {
+    const view = new EditorView({ doc: "a\nb\nc\nd\n" });
+    view.dispatch({ selection: { anchor: 2, head: 6 } });
+    act(() => setIdeContext(true));
+    act(() =>
+      useEditorRegistry.setState({
+        active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] },
+      }),
+    );
+    try {
+      renderBox();
+      const chip = screen.getByTitle("src/main.ts:2–3 is added to your request");
+      expect(chip).toHaveTextContent("main.ts2–3Current File");
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
+describe("ConfigPickers active mode emphasis", () => {
+  it("emphasizes Plan mode with the single workbench accent while keeping Default quiet", () => {
+    const { rerender } = render(
+      <ConfigPickers
+        config={[
+          {
+            id: "collaboration_mode",
+            name: "Collaboration mode",
+            category: "collaboration_mode",
+            description: null,
+            current: "default",
+            via: "option",
+            values: [
+              { value: "default", name: "Default", description: null },
+              { value: "plan", name: "Plan", description: null },
+            ],
+          },
+        ]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Collaboration mode" }).className).not.toContain(styles.chipActive);
+
+    rerender(
+      <ConfigPickers
+        config={[
+          {
+            id: "collaboration_mode",
+            name: "Collaboration mode",
+            category: "collaboration_mode",
+            description: null,
+            current: "plan",
+            via: "option",
+            values: [
+              { value: "default", name: "Default", description: null },
+              { value: "plan", name: "Plan", description: null },
+            ],
+          },
+        ]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Collaboration mode" }).className).toContain(styles.chipActive);
+  });
+});
+
+describe("ACP prompt suggestions ghost text", () => {
+  it("renders ghost text with Tab hint when empty, cycles with Alt+], and accepts on Tab", () => {
+    const { container } = render(
+      <Composer
+        id={ID}
+        placeholder="Reply to the agent"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        suggestions={["Run the unit tests", "Explain the diff"]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const ghost = container.querySelector("[data-prompt-suggestion]");
+    expect(ghost).not.toBeNull();
+    expect(ghost?.textContent).toContain("Run the unit tests");
+    expect(ghost?.textContent).toContain("Tab");
+    expect(ghost?.textContent).toContain("1/2");
+
+    const content = container.querySelector(".cm-content")!;
+    // Also matches macOS Option+] where e.key is "‘" and e.code is "BracketRight".
+    fireEvent.keyDown(content, { key: "‘", code: "BracketRight", altKey: true });
+    expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("Explain the diff");
+    expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("2/2");
+
+    // Option+[ cycles back via e.code "BracketLeft".
+    fireEvent.keyDown(content, { key: "“", code: "BracketLeft", altKey: true });
+    expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("Run the unit tests");
+
+    fireEvent.keyDown(content, { key: "]", altKey: true });
+    expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("Explain the diff");
+
+    fireEvent.keyDown(content, { key: "Tab" });
+    expect(composerDraft(ID).text).toBe("Explain the diff");
+    expect(container.querySelector("[data-prompt-suggestion]")).toBeNull();
+  });
+});
+
+describe("Prompt Stash", () => {
+  it("stashes, swaps on restore without losing current draft or images, persists, and deletes stashes", () => {
+    const img = { mimeType: "image/png", data: "AAA", name: "shot.png" };
+    updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }], images: [img] });
+    const first = stashComposerDraft(ID);
+    expect(first).not.toBeNull();
+    expect(composerDraft(ID).text).toBe("");
+    expect(composerDraft(ID).images).toEqual([]);
+    expect(loadSavedStashes()).toHaveLength(1);
+
+    updateComposer(ID, { text: "second draft" });
+    expect(restoreStashedPrompt(ID, first!.id)).toBe(true);
+    expect(composerDraft(ID).text).toBe("first draft");
+    expect(composerDraft(ID).images).toEqual([img]);
+    // The second draft was automatically stashed instead of overwritten.
+    expect(useAgents.getState().stashes).toHaveLength(1);
+    expect(useAgents.getState().stashes[0]!.text).toBe("second draft");
+
+    deleteStashedPrompt(useAgents.getState().stashes[0]!.id);
+    expect(useAgents.getState().stashes).toHaveLength(0);
+    expect(loadSavedStashes()).toHaveLength(0);
+  });
+
+  it("exposes Stash Draft in the Add Context menu and restores via the Stashed Prompts popover", async () => {
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "stash me");
+    expect(screen.queryByRole("button", { name: "Stashed Prompts" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stash Draft" }));
+    expect(textOf(box)).toBe("");
+
+    const stashButton = screen.getByRole("button", { name: "Stashed Prompts" });
+    expect(stashButton).toHaveTextContent("1");
+    fireEvent.click(stashButton);
+    const dialog = await screen.findByRole("dialog", { name: "Stashed Prompts" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /stash me/ }));
+    expect(textOf(box)).toBe("stash me");
+    expect(screen.queryByRole("button", { name: "Stashed Prompts" })).toBeNull();
+  });
+});
+
+describe("Composer # PR and @ Session completions", () => {
+  it("parses # PR triggers without interfering with @# symbols", () => {
+    expect(completionAt("check #12", 9)).toEqual({ kind: "pr", query: "12", from: 6, to: 9 });
+    expect(completionAt("check @#Foo", 11)).toEqual({ kind: "file", query: "#Foo", from: 6, to: 11 });
+    expect(completionAt("# Heading", 9)).toBeNull();
+  });
+
+  it("completes GitHub PRs on # and inserts the PR URL", async () => {
+    const pr: PullRequestSummary = {
+      number: 42,
+      title: "Redesign composer UX",
+      author: "thomas",
+      state: "open",
+      isDraft: false,
+      headRef: "composer_ux",
+      baseRef: "main",
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-05T00:00:00Z",
+      labels: [],
+      reviewDecision: null,
+      url: "https://github.com/openidea/idea/pull/42",
+      additions: 10,
+      deletions: 2,
+    };
+    ipcMocks.ghPrList.mockResolvedValue({ status: "ok", data: [pr] });
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "See #42");
+    const list = await screen.findByRole("listbox", { name: "Pull Requests" });
+    expect(within(list).getByRole("option")).toHaveTextContent("#42Redesign composer UX");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("See https://github.com/openidea/idea/pull/42 ");
+  });
+
+  it("completes other sessions on @ and inserts a structured summary block", async () => {
+    const otherTask: AgentTask = {
+      id: "task-other",
+      title: "Fix OAuth refresh",
+      provider: "codex",
+      status: "ready",
+      isolation: "worktree",
+      model: null,
+      cwd: "/p",
+      branch: "fix/oauth-refresh",
+      base: "main",
+      baseCommit: null,
+      error: null,
+      createdMs: 1,
+      updatedMs: 100,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+    };
+    useAgents.setState({
+      tasks: new Map([[otherTask.id, otherTask]]),
+      entries: new Map([
+        [
+          otherTask.id,
+          [
+            { type: "user", text: "Refresh token expires early", attachments: [], steered: false },
+            { type: "agent", text: "Updated token skew window to 60s." },
+          ],
+        ],
+      ]),
+    });
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "@oauth");
+    const list = await screen.findByRole("listbox", { name: "Files" });
+    expect(within(list).getByRole("option")).toHaveTextContent("Fix OAuth refresh");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(textOf(box)).toContain("Session: Fix OAuth refresh (fix/oauth-refresh)"));
+    expect(textOf(box)).toContain("Updated token skew window to 60s.");
+  });
+
+  it("skips inserting an async @session reference if the user edited the token while loading", async () => {
+    let resolveEntries!: (value: unknown) => void;
+    ipcMocks.agentEntries.mockReturnValue(
+      new Promise((resolve) => {
+        resolveEntries = resolve;
+      }),
+    );
+    const otherTask: AgentTask = {
+      id: "task-async",
+      title: "Async session",
+      provider: "codex",
+      status: "ready",
+      isolation: "local",
+      model: null,
+      cwd: "/p",
+      branch: null,
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: 1,
+      updatedMs: 100,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+    };
+    useAgents.setState({ tasks: new Map([[otherTask.id, otherTask]]) });
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "@async");
+    await screen.findByRole("listbox", { name: "Files" });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    // User deletes and replaces text before agentEntries resolves.
+    typeIn(box, "hi");
+    await act(async () => {
+      resolveEntries({ status: "ok", data: [{ type: "agent", text: "Late answer" }] });
+    });
+    expect(textOf(box)).toBe("hi");
+  });
+});
+
+describe("reusable worktree matching and persistence", () => {
+  const wtTask = (id: string, cwd: string, projectRoot: string, status: AgentTask["status"] = "ready"): AgentTask => ({
+    id,
+    title: id,
+    provider: "codex",
+    status,
+    isolation: "worktree",
+    model: null,
+    cwd,
+    branch: `agent/${id}`,
+    base: "main",
+    baseCommit: null,
+    projectRoot,
+    error: null,
+    createdMs: 1,
+    updatedMs: 100,
+    config: [],
+    commands: [],
+    usage: null,
+    queue: [],
+  });
+
+  it("never falls back to deleted worktrees when vcsWorktrees loaded empty, and matches Windows/subdir paths", () => {
+    const winTask = wtTask("t1", "C:\\Users\\me\\wt\\feat-1\\packages\\app", "C:\\repo\\packages\\app");
+    // Loaded empty live worktrees -> must return [] instead of offering deleted worktrees.
+    expect(selectReusableWorktrees([winTask], [], true, "c:/repo/packages/app", "")).toEqual([]);
+
+    // Live worktree with forward slashes and lowercase drive matches subdir task with backslashes.
+    const live = [
+      { path: "c:/repo", branch: "main", head: "abc", main: true, detached: false, locked: false, prunable: false },
+      {
+        path: "c:/Users/me/wt/feat-1",
+        branch: "feat/live",
+        head: "def",
+        main: false,
+        detached: false,
+        locked: false,
+        prunable: false,
+      },
+    ];
+    const matched = selectReusableWorktrees([winTask], live, true, "c:/repo/packages/app", "");
+    expect(matched).toHaveLength(1);
+    expect(matched[0]!.branch).toBe("feat/live");
+    expect(normalizeWorktreePath("C:\\wt\\a\\")).toBe("c:/wt/a");
+
+    // `savedDraft` never restores stale `worktreePath` across reloads.
+    expect(
+      savedDraft({ isolation: "worktree", isolationChosen: true, worktreePath: "/stale/wt" }).worktreePath,
+    ).toBeNull();
+  });
+});

@@ -17,6 +17,7 @@ agent_automation_snapshot                    always             project_host bin
 agent_base_text                              trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
+agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
@@ -55,7 +56,6 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
-agent_memory_set_mode                        always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async
@@ -605,6 +605,7 @@ plugin_post_events                           trusted            project_host bin
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
 plugin_program                               outside_restricted project_host bindings async
+plugin_project_view_modify                   trusted            project_host bindings async
 plugin_read_intellij_theme                   always             desktop      bindings async
 plugin_reload                                outside_restricted desktop      bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
@@ -613,6 +614,7 @@ plugin_run_anything_run                      trusted            project_host bin
 plugin_run_anything_suggest                  trusted            project_host bindings async
 plugin_run_command                           trusted            project_host bindings async
 plugin_run_configuration_complete            trusted            project_host bindings async
+plugin_run_git_command                       trusted            project_host bindings async
 plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
 plugin_search                                trusted            project_host bindings async
@@ -638,6 +640,7 @@ plugin_terminal_session_spawn                trusted            project_host bin
 plugin_uninstall                             outside_restricted desktop      bindings async
 plugin_unlink                                trusted            desktop      bindings async
 plugin_unpack_package                        always             desktop      bindings async
+plugin_view_badges                           trusted            project_host bindings sync
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
 plugin_web_page                              outside_restricted desktop      bindings sync

@@ -6,6 +6,7 @@ import {
   buildBranchRows,
   buildBranchTree,
   buildMergedBranchTree,
+  buildRepositoryBranchTree,
   mergedRefTooltip,
   filterBranchTree,
   isFavoriteBranch,
@@ -252,6 +253,41 @@ describe("buildBranchTree", () => {
       `${"  ".repeat(depth)}${n.favorite ? "*" : ""}${n.label}`,
       ...outline(n.children ?? [], depth + 1),
     ]);
+
+  const leaves = (nodes: readonly BranchTreeNode[]): BranchTreeNode[] =>
+    nodes.flatMap((node) => (node.branch ? [node] : leaves(node.children ?? [])));
+
+  const sharedName = "origin/release";
+  const local = b(sharedName, { remote: false });
+  const remote = b(sharedName);
+
+  it("keeps distinct local and remote rows when their short names collide", () => {
+    const branches = [local, remote, b("origin/feature"), b("main")];
+    expect(leaves(buildBranchTree(branches, null)).map((node) => [node.key, node.ref, node.branch?.remote])).toEqual([
+      ["b:main", "main", false],
+      ["b:origin/release", sharedName, false],
+      ["b:origin/feature", "origin/feature", true],
+      ["b-remote:origin/release", sharedName, true],
+    ]);
+
+    const grouped = buildRepositoryBranchTree([{ root: "/repo", name: "repo", branches, tags: [] }], () => null);
+    expect(leaves(grouped).map((node) => node.key)).toContain("/repo:b-remote:origin/release");
+  });
+
+  it("distinguishes short-name collisions in the merged tree while keeping the repos of each ref", () => {
+    const tree = buildMergedBranchTree(
+      [
+        { root: "/a", name: "a", branches: [local], tags: [] },
+        { root: "/b", name: "b", branches: [remote], tags: [] },
+      ],
+      null,
+      "/a",
+    );
+    expect(leaves(tree).map((node) => [node.key, node.ref, node.repos])).toEqual([
+      ["b:origin/release", sharedName, ["/a"]],
+      ["b-remote:origin/release", sharedName, ["/b"]],
+    ]);
+  });
 
   it("groups names into folders with favorites first", () => {
     const tree = buildBranchTree(

@@ -457,7 +457,7 @@ export function Stream({
       if (!stream || !position.current.stick) return;
       // A row can still hold an unsent edit or a selection after scrolling to the end.
       if (
-        stream.querySelector(`.${styles.editMessage}`) ||
+        stream.querySelector(`.${styles.editCard}`) ||
         stream.contains(stream.ownerDocument.activeElement) ||
         selectionIn(stream)
       )

@@ -24,7 +24,14 @@ import {
 } from "@/platform/virtualDocs";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { tx, txPart } from "@/platform/i18n";
-import { notifications } from "@/workbench/contributions";
+import { notifications, toolWindowService } from "@/workbench/contributions";
+import {
+  isPluginProjectViewPane,
+  provideProjectViewPaneService,
+  useProjectViewPanes,
+  type ProjectViewPane,
+  type ProjectViewPaneId,
+} from "@/workbench/projectViewPanes";
 import { editorPrefs } from "@/platform/editorSettings";
 import { validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
@@ -48,6 +55,7 @@ import {
   dropListings,
   isDirEntry,
   mergeListing,
+  nodeKeyFor,
   planRefresh,
   visibleEntries,
   visibleInfo,
@@ -60,6 +68,7 @@ import {
   type TreeOptions,
 } from "./model";
 import { projectFs } from "./fs";
+import { ancestorsInTree, projectNativeTree, projectionInput, type DirectoryProjection } from "./projectViewProjection";
 import { PROJECT_TYPES, type ProjectType } from "@/ui/projectType";
 import {
   projectViewRoots,
@@ -112,7 +121,7 @@ function storedOptions(): ViewOptions {
 }
 
 /** IDEA's Project view panes ("Project ▾" in the tool window header). */
-export type ViewMode =
+type BuiltinViewMode =
   | "unity"
   | "unreal"
   | "project"
@@ -122,7 +131,10 @@ export type ViewMode =
   | "scratches"
   | "scope";
 
-export const VIEW_MODES: ReadonlyArray<[ViewMode, string]> = [
+export type ViewMode = BuiltinViewMode | ProjectViewPaneId;
+type CachedDirectoryProjection = DirectoryProjection & { options: ViewOptions };
+
+export const VIEW_MODES: ReadonlyArray<[BuiltinViewMode, string]> = [
   ["unity", "Unity"],
   ["unreal", "Unreal"],
   ["project", "Project"],
@@ -166,10 +178,17 @@ interface ProjectTreeState {
   clipboard: Clipboard | null;
   /** A path to select (and scroll to) once its row is visible. */
   /** `explain`: say which view option hides the path when only an ancestor can be selected. */
-  revealRequest: { path: string; focus: boolean; seq: number; explain?: boolean } | null;
+  revealRequest: {
+    path: string;
+    focus: boolean;
+    seq: number;
+    explain?: boolean;
+    projectionPending?: "listings" | "providers";
+  } | null;
   /** Folder key highlighted as drop target. */
   dropTarget: string | null;
   mode: ViewMode;
+  projectViewProjections: ReadonlyMap<string, CachedDirectoryProjection>;
   /** Files open in editor tabs (Open Files mode). */
   openFiles: readonly string[];
   /** Files with VCS changes (All Changed Files mode). */
@@ -185,6 +204,7 @@ interface ProjectTreeState {
 }
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
+const EMPTY_PROJECTIONS: ProjectTreeState["projectViewProjections"] = new Map();
 
 const OPTIONS_KEY = "openidea.projectTree.options";
 const MODE_KEY = "openidea.projectTree.mode";
@@ -228,6 +248,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   revealRequest: null,
   dropTarget: null,
   mode: readMode(),
+  projectViewProjections: EMPTY_PROJECTIONS,
   openFiles: [],
   changedFiles: [],
   scope: readJson<string>(SCOPE_KEY),
@@ -282,7 +303,7 @@ function treeOptions(s: ProjectTreeState): TreeOptions {
   return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
 }
 
-export function selectModel(s: ProjectTreeState): TreeModel {
+function selectNativeModel(s: ProjectTreeState): TreeModel {
   const files = filesOf(s);
   if (
     memo &&
@@ -391,6 +412,26 @@ export function selectModel(s: ProjectTreeState): TreeModel {
   return model;
 }
 
+let projectionMemo:
+  | {
+      native: TreeModel;
+      mode: ProjectViewPaneId;
+      projections: ProjectTreeState["projectViewProjections"];
+      model: TreeModel;
+    }
+  | undefined;
+
+export function selectModel(s: ProjectTreeState): TreeModel {
+  const native = selectNativeModel(s);
+  const { mode, projectViewProjections: projections } = s;
+  if (!isPluginProjectViewPane(mode) || !projections.size) return native;
+  if (projectionMemo?.native === native && projectionMemo.mode === mode && projectionMemo.projections === projections)
+    return projectionMemo.model;
+  const model = projectNativeTree(native, mode, projections);
+  projectionMemo = { native, mode, projections, model };
+  return model;
+}
+
 export const currentModel = () => selectModel(get());
 
 // ---------------------------------------------------------------------------
@@ -493,6 +534,7 @@ export function initProjectTree(
     unity,
     unreal,
     mode,
+    projectViewProjections: EMPTY_PROJECTIONS,
     root,
     name,
     members,
@@ -553,18 +595,221 @@ export function setViewMode(mode: ViewMode) {
   const s = get();
   if (mode === "unity" && !s.unity) return;
   if (mode === "unreal" && !s.unreal) return;
+  if (isPluginProjectViewPane(mode) && !useProjectViewPanes.getState().panes.has(mode)) return;
   if (s.mode === mode) return;
   cancelExpansion();
-  modeExpanded.set(s.mode, s.expanded);
+  if (!isPluginProjectViewPane(s.mode) || useProjectViewPanes.getState().panes.has(s.mode))
+    modeExpanded.set(s.mode, s.expanded);
   autoExpanded.clear();
-  writeJson(MODE_KEY, mode);
+  if (!isPluginProjectViewPane(mode)) writeJson(MODE_KEY, mode);
   set({
     mode,
+    projectViewProjections: EMPTY_PROJECTIONS,
     expanded: modeExpanded.get(mode) ?? initialExpanded(s.root, mode),
     selected: new Set(),
     lead: null,
     editing: null,
     dropTarget: null,
+    revealRequest: null,
+  });
+}
+
+/** Providers are queried only for loaded, expanded directories in the active plugin pane. */
+export function startProjectViewPanes(): () => void {
+  type Pending = { abort: AbortController; signature: string; options: ViewOptions };
+  const pending = new Map<string, Pending>();
+  const invalidated = new Set<string>();
+  let pane: ProjectViewPane | undefined;
+  let projectGeneration = generation;
+  let scheduled = false;
+  let stopped = false;
+
+  const abort = (key: string, request: Pending) => {
+    pending.delete(key);
+    request.abort.abort();
+  };
+
+  const schedule = () => {
+    if (stopped || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (!stopped) sync();
+    });
+  };
+
+  function sync() {
+    const s = get();
+    const { mode, root, options, expanded, projectViewProjections, revealRequest } = s;
+    const active = isPluginProjectViewPane(mode) ? useProjectViewPanes.getState().panes.get(mode) : undefined;
+    if (active !== pane || generation !== projectGeneration) {
+      for (const [key, request] of pending) abort(key, request);
+      invalidated.clear();
+      pane = active;
+      projectGeneration = generation;
+      if (projectViewProjections.size) {
+        set({ projectViewProjections: EMPTY_PROJECTIONS });
+        return;
+      }
+    }
+    if (!active && isPluginProjectViewPane(mode)) setViewMode("project");
+    if (!active || !root) return;
+    const native = selectNativeModel(s);
+    const inputFor = (key: string) => projectPaneInput(native, s, key);
+    const upToDate = (key: string, signature: string) => {
+      const cached = projectViewProjections.get(key);
+      return cached?.signature === signature && cached.options === options && !invalidated.has(key);
+    };
+    for (const [key, request] of pending) {
+      if (request.options !== options || inputFor(key)?.signature !== request.signature) abort(key, request);
+    }
+
+    let revealAncestors: string[] = [];
+    if (revealRequest?.projectionPending === "providers") {
+      const nativeKey = nodeKeyFor(native, revealRequest.path);
+      if (nativeKey) revealAncestors = ancestorsInTree(native)(nativeKey);
+      const ready = revealAncestors.every((key) => {
+        const input = inputFor(key);
+        return !input || upToDate(key, input.signature);
+      });
+      if (ready) {
+        const projected = selectModel(s);
+        const key = nodeKeyFor(projected, revealRequest.path);
+        const next = new Set(expanded);
+        if (key) for (const ancestor of ancestorsInTree(projected)(key)) next.add(ancestor);
+        set({ expanded: next, revealRequest: { ...revealRequest, projectionPending: undefined } });
+        return;
+      }
+    }
+
+    for (const key of new Set([...revealAncestors, ...invalidated, ...expanded])) {
+      if (pending.size >= 4) break;
+      const input = inputFor(key);
+      if (!input) {
+        invalidated.delete(key);
+        continue;
+      }
+      if (pending.has(key) || upToDate(key, input.signature)) continue;
+      const request = { abort: new AbortController(), signature: input.signature, options };
+      const requestGeneration = projectGeneration;
+      pending.set(key, request);
+      // Providers may be reloaded or the project may close while their host call is queued.
+      const finish = (nodes: DirectoryProjection["nodes"]) => {
+        if (pending.get(key) !== request) return;
+        pending.delete(key);
+        const current = get();
+        if (
+          requestGeneration !== generation ||
+          current.mode !== mode ||
+          useProjectViewPanes.getState().panes.get(active.id) !== active ||
+          current.options !== options ||
+          projectPaneInput(selectNativeModel(current), current, key)?.signature !== input.signature
+        ) {
+          schedule();
+          return;
+        }
+        invalidated.delete(key);
+        applyDirectoryProjection(current, key, { nodes, options, signature: input.signature });
+      };
+      void Promise.resolve()
+        .then(() => {
+          request.abort.signal.throwIfAborted();
+          return active.modifyChildren(input.parent, input.children, { ...options }, request.abort.signal);
+        })
+        .then(finish, () => finish(null));
+    }
+  }
+
+  const unprovide = provideProjectViewPaneService({
+    refresh(viewId, directory) {
+      if (!isPluginProjectViewPane(viewId) || !useProjectViewPanes.getState().panes.has(viewId)) return false;
+      const s = get();
+      if (s.mode !== viewId) return true;
+      const native = selectNativeModel(s);
+      const target = directory == null ? null : native.keyOfPath.get(ipcPath(directory));
+      if (directory != null && (target == null || !native.byKey.get(target)?.dir)) return false;
+      for (const key of target == null ? new Set([...s.expanded, ...s.projectViewProjections.keys()]) : [target]) {
+        invalidated.add(key);
+        const request = pending.get(key);
+        if (request) abort(key, request);
+      }
+      schedule();
+      return true;
+    },
+    select(viewId, path, focus) {
+      if (
+        viewId !== "project" &&
+        (!isPluginProjectViewPane(viewId) || !useProjectViewPanes.getState().panes.has(viewId))
+      )
+        return false;
+      const target = ipcPath(path);
+      if (!canRevealInProjectTree(target) || !modeShows(target, viewId)) return false;
+      setViewMode(viewId);
+      try {
+        toolWindowService().show("project", focus);
+      } catch {
+        /* The tool window service is not installed in model tests. */
+      }
+      return revealPath(target, focus, true);
+    },
+  });
+  const unsubscribeTree = useProjectTree.subscribe((s, previous) => {
+    if (isPluginProjectViewPane(s.mode) || isPluginProjectViewPane(previous.mode)) schedule();
+  });
+  const unsubscribePanes = useProjectViewPanes.subscribe(({ panes }, previous) => {
+    for (const id of previous.panes.keys()) if (!panes.has(id)) modeExpanded.delete(id);
+    schedule();
+  });
+  const unsubscribeRoots = useProjectViewRoots.subscribe(schedule);
+  schedule();
+  return () => {
+    stopped = true;
+    unsubscribeTree();
+    unsubscribePanes();
+    unsubscribeRoots();
+    unprovide();
+    for (const [key, request] of pending) abort(key, request);
+  };
+}
+
+function projectPaneInput(model: TreeModel, s: ProjectTreeState, key: string) {
+  const folder = model.byKey.get(key);
+  return folder && s.root && [s.root, ...(s.members ?? [])].some((root) => isSameOrInside(folder.path, root))
+    ? projectionInput(model, key)
+    : null;
+}
+
+function applyDirectoryProjection(s: ProjectTreeState, key: string, answer: CachedDirectoryProjection) {
+  const projectViewProjections = new Map(s.projectViewProjections).set(key, answer);
+  if (!s.selected.size && ![...s.expanded].some(isGroupKey)) {
+    set({ projectViewProjections });
+    return;
+  }
+  const previous = selectModel(s);
+  const model = selectModel({ ...s, projectViewProjections });
+  if (model === previous) {
+    set({ projectViewProjections });
+    return;
+  }
+  const visibleBefore = s.selected.size ? visibleInfo(previous, s.expanded).visible : null;
+  let ancestors: ReturnType<typeof ancestorsInTree> | undefined;
+  let expanded: Set<string> | undefined;
+  let selected: Set<string> | undefined;
+  for (const id of s.expanded)
+    if (!model.byKey.has(id) && previous.byKey.get(id)?.virtualFolder) (expanded ??= new Set(s.expanded)).delete(id);
+  for (const id of s.selected) {
+    if (!model.byKey.has(id) && previous.byKey.get(id)?.virtualFolder) (selected ??= new Set(s.selected)).delete(id);
+    else if (model.byKey.has(id) && visibleBefore?.has(id)) {
+      ancestors ??= ancestorsInTree(model);
+      for (const ancestor of ancestors(id))
+        if (!s.expanded.has(ancestor)) (expanded ??= new Set(s.expanded)).add(ancestor);
+    }
+  }
+  set({
+    projectViewProjections,
+    expanded: expanded ?? s.expanded,
+    selected: selected ?? s.selected,
+    lead: selected && s.lead && !selected.has(s.lead) ? null : s.lead,
   });
 }
 
@@ -1456,8 +1701,21 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
       changed = true;
     }
   if (changed) setExpanded(next);
-  set({ revealRequest: { path, focus, seq: ++revealSeq, ...(explain ? { explain } : {}) } });
-  for (const a of folders) void loadDir(a);
+  const pluginPane = isPluginProjectViewPane(get().mode);
+  const request = {
+    path,
+    focus,
+    seq: ++revealSeq,
+    ...(explain ? { explain } : {}),
+    ...(pluginPane ? { projectionPending: "listings" as const } : {}),
+  };
+  set({ revealRequest: request });
+  if (pluginPane) {
+    void Promise.all(folders.map((a) => loadDir(a))).then(() => {
+      if (get().revealRequest?.seq === request.seq)
+        set({ revealRequest: { ...request, projectionPending: "providers" } });
+    });
+  } else for (const a of folders) void loadDir(a);
   return true;
 }
 
@@ -1491,6 +1749,7 @@ const hiddenScratch = (path: string, { options, root }: ProjectTreeState) =>
 export function modeShows(path: string, mode = get().mode): boolean {
   const state = get();
   if (!state.root) return false;
+  if (isPluginProjectViewPane(mode)) return !hiddenScratch(path, state);
   switch (mode) {
     case "unity":
       return !!state.unity && unityPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
@@ -1594,6 +1853,7 @@ export async function expandAll(from?: string, limit = 400) {
   if (isFilteredMode(mode))
     return setExpanded(new Set([...model.byKey.values()].filter((n) => n.dir).map((n) => n.key)));
   const queue = [from ?? model.roots[0]?.key ?? root];
+  if (isPluginProjectViewPane(mode)) return expandProjectedFolders(queue, limit);
   const toExpand = new Set(get().expanded);
   let count = 0;
   const gen = generation;
@@ -1630,6 +1890,7 @@ export function expandSelected(): Promise<void> {
   const { visible } = visibleInfo(model, expanded);
   const roots = [...selected].filter((key) => visible.has(key) && isExpandableFolder(model.byKey.get(key)));
   if (!roots.length) return Promise.resolve();
+  if (isPluginProjectViewPane(mode)) return expandProjectedFolders(roots);
   cancelExpansion();
 
   if (isFilteredMode(mode)) {
@@ -1692,7 +1953,75 @@ export function expandSelected(): Promise<void> {
   });
 }
 
-function isExpandableFolder(node: ProjectNode | undefined): boolean {
+/** Opens each directory before requesting its projected children, then follows the actual pane's tree. */
+async function expandProjectedFolders(roots: string[], limit = Number.MAX_SAFE_INTEGER) {
+  cancelExpansion();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const expansion: Expansion = { paths: new Set(), opened: new Map(), cancel: () => controller.abort() };
+  activeExpansion = expansion;
+  const queue = [...roots];
+  const seen = new Set(queue);
+  try {
+    for (let cursor = 0; cursor < queue.length && cursor < limit && !signal.aborted; cursor++) {
+      const key = queue[cursor]!;
+      const node = currentModel().byKey.get(key);
+      if (!isExpandableFolder(node)) continue;
+      const expanded = new Set(get().expanded).add(key);
+      for (const path of node.chain) expanded.add(keyLike(key, path));
+      if (!node.group) expansion.paths.add(node.path);
+      set({ expanded });
+      if (!node.group) {
+        // oxlint-disable-next-line no-await-in-loop -- a compacted chain can lengthen as its listing loads
+        await loadProjectedFolder(key, node.path, expansion.paths, signal);
+        // oxlint-disable-next-line no-await-in-loop -- expanded children must come from the settled projection
+        await waitForDirectoryProjection(key, signal);
+      }
+      if (signal.aborted) break;
+      for (const child of currentModel().children.get(key) ?? []) {
+        if (isExpandableFolder(child) && !seen.has(child.key)) {
+          seen.add(child.key);
+          queue.push(child.key);
+        }
+      }
+    }
+  } finally {
+    if (activeExpansion === expansion) activeExpansion = undefined;
+  }
+}
+
+async function loadProjectedFolder(key: string, path: string, paths: Set<string>, signal: AbortSignal) {
+  while (!signal.aborted) {
+    paths.add(path);
+    // oxlint-disable-next-line no-await-in-loop -- the next effective path depends on this folder's listing
+    await loadDir(path);
+    const next = currentModel().byKey.get(key)?.path;
+    if (!next || next === path) return;
+    path = next;
+  }
+}
+
+function waitForDirectoryProjection(key: string, signal: AbortSignal): Promise<void> {
+  const ready = (s: ProjectTreeState) => {
+    const input = projectPaneInput(selectNativeModel(s), s, key);
+    const answer = s.projectViewProjections.get(key);
+    return !input || (answer?.signature === input.signature && answer.options === s.options);
+  };
+  if (signal.aborted || ready(get())) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      unsubscribe();
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const unsubscribe = useProjectTree.subscribe((s) => {
+      if (ready(s)) finish();
+    });
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+function isExpandableFolder(node: ProjectNode | undefined): node is ProjectNode {
   return !!node?.dir && !node.placeholder && !node.ignored && !node.excluded && !node.symlink;
 }
 

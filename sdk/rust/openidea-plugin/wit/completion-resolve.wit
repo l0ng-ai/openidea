@@ -3,8 +3,29 @@ package openidea:plugin@1.21.0;
 /// Optional export (API 1.21, world `plugin-completion-resolve`): completion items
 /// carrying an opaque `data` token resolved lazily via `resolve` on selection.
 interface completion-resolve-provider {
-    use types.{error, position};
-    use providers.{document, completion-item};
+    use types.{error, position, range, text-edit};
+
+    /// The document a request is about (matching `providers.document`).
+    record document {
+        path: string,
+        language: string,
+        version: u64,
+        text: string,
+    }
+
+    /// A completion item (matching `providers.completion-item`).
+    record completion-item {
+        label: string,
+        detail: option<string>,
+        kind: option<string>,
+        insert-text: string,
+        snippet: bool,
+        replace: option<range>,
+        sort-text: option<string>,
+        filter-text: option<string>,
+        documentation: option<string>,
+        additional-edits: list<text-edit>,
+    }
 
     record completion-item-ref {
         item: completion-item,

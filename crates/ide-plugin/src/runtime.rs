@@ -22,6 +22,7 @@ use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::com
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
+use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
 use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
 use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
 use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
@@ -40,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
+use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
@@ -51,6 +52,7 @@ use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
 use crate::wit_host::test_results_bindings::exports::openidea::plugin::test_results as wit_tests;
 use bindings::openidea::plugin::events as wit_events;
+use bindings::openidea::plugin::project_view_types as wit_pv;
 use bindings::openidea::plugin::run as wit_run;
 use bindings::openidea::plugin::types as wit_types;
 use commit_checks_bindings::exports::openidea::plugin::commit_checker as wit_cc;
@@ -361,6 +363,16 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(), HostError>;
     /// Opens a diff of two texts in the invoking window; a `None` side doesn't exist.
     fn open_diff(&self, client: &str, diff: crate::FileDiff, file_name: Option<String>) -> Result<(), HostError>;
+    /// Opens the native comparison of two commits in the invoking window.
+    fn open_revision_comparison(
+        &self,
+        _invocation: &Invocation,
+        _comparison: crate::RevisionComparison,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("revision comparison is unavailable on this host".into()))
+    }
     /// Answers a content action in the invoking window.
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
@@ -463,6 +475,8 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
     /// Opens Settings in `client`'s window at one of the plugin's own pages
     /// (`settings.open`, `settings.open-permissions`).
     fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError>;
@@ -713,6 +727,14 @@ pub trait HostApi: Send + Sync {
     fn task_end(&self, id: u64);
     /// The plugin's view (or custom editors) `view` must be rendered again.
     fn refresh_view(&self, view: &str);
+    fn refresh_project_view(
+        &self,
+        client: Option<&str>,
+        root: Option<&Path>,
+        view: &str,
+        directory: Option<String>,
+    ) -> Result<(), HostError>;
+    fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError>;
     /// A message for the script of the `html` body of `view`.
     fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError>;
     /// Opens a terminal in `client`'s window running the approved file of
@@ -1141,6 +1163,7 @@ struct Exports {
     indexer: Option<wit_index::Guest>,
     file_actions: Option<wit_fa::Guest>,
     views: Option<wit_view::Guest>,
+    project_view: Option<wit_pvp::Guest>,
     semantic: Option<wit_sem::Guest>,
     details: Option<wit_detail::Guest>,
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
@@ -1323,6 +1346,7 @@ impl Runtime {
         let syntax_decoration_indices = wit_syn::GuestIndices::new(&pre).ok();
         let endpoint_indices = wit_endpoints::GuestIndices::new(&pre).ok();
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
+        let project_view_indices = wit_pvp::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
@@ -1404,6 +1428,7 @@ impl Runtime {
             None => None,
         };
         let search = search_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let project_view = project_view_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover_actions =
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
@@ -1427,6 +1452,7 @@ impl Runtime {
                 syntax,
                 providers,
                 views,
+                project_view,
                 indexer,
                 semantic,
                 details,
@@ -2296,6 +2322,41 @@ impl Runtime {
             .collect())
     }
 
+    /// Project pane providers reuse native model ids and have no interactive host context.
+    pub fn modify_project_view_children(
+        &mut self,
+        view: &str,
+        parent: &crate::ProjectViewNativeNode,
+        children: &[crate::ProjectViewNativeNode],
+        settings: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<Vec<crate::ProjectViewProjectionNode>>, CallError> {
+        if !self.store.data().granted.iter().any(|grant| grant.covers(&Capability::ProjectRead)) {
+            return Ok(None);
+        }
+        if self.exports.project_view.is_none() {
+            return Err(CallError::missing_export("project-view-provider"));
+        }
+        let parent = project_view_node_to_wit(parent);
+        let children: Vec<_> = children.iter().map(project_view_node_to_wit).collect();
+        let result = self.call(invocation, timeout, |exports, store| {
+            let ctx = store.data_mut().new_invocation()?;
+            let result = exports.project_view.as_ref().expect("checked").call_modify_children(
+                &mut *store,
+                view,
+                &parent,
+                &children,
+                settings,
+                Resource::new_borrow(ctx.rep()),
+            );
+            store.data_mut().drop_invocation(ctx);
+            result
+        })?;
+        let Some(nodes) = result.filter(|nodes| nodes.len() <= MAX_PROVIDER_ITEMS) else { return Ok(None) };
+        Ok(Some(nodes.into_iter().map(project_view_node_from_wit).collect()))
+    }
+
     pub fn activate(&mut self) -> Result<(), CallError> {
         let data = self.store.data();
         let ctx = wit_types::Context {
@@ -2601,6 +2662,29 @@ fn location_from_wit(l: wit_types::Location) -> Location {
 
 fn doc_to_wit(d: &ProviderDocument) -> wit_prov::Document {
     wit_prov::Document { path: to_ipc(&d.path), language: d.language.clone(), version: d.version, text: d.text.clone() }
+}
+
+fn project_view_node_to_wit(node: &crate::ProjectViewNativeNode) -> wit_pv::NativeNode {
+    wit_pv::NativeNode {
+        id: node.id.clone(),
+        path: node.path.clone(),
+        label: node.label.clone(),
+        kind: match node.kind {
+            crate::ProjectViewNodeKind::File => wit_pv::NodeKind::File,
+            crate::ProjectViewNodeKind::Directory => wit_pv::NodeKind::Directory,
+        },
+    }
+}
+
+fn project_view_node_from_wit(node: wit_pv::ProjectionNode) -> crate::ProjectViewProjectionNode {
+    use crate::ProjectViewProjectionNode::{ExistingNode, VirtualFolder};
+    let wit_pv::ProjectionNode { id, parent, kind } = node;
+    match kind {
+        wit_pv::ProjectionKind::ExistingNode => ExistingNode { id, parent },
+        wit_pv::ProjectionKind::VirtualFolder(folder) => {
+            VirtualFolder { id, parent, label: folder.label, icon: folder.icon }
+        }
+    }
 }
 
 /// Resets the budgets for the next call: fuel, deadline, cancellation.
@@ -3462,6 +3546,28 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_revision_comparison_import_links() {
+        let engine = PluginEngine::new().unwrap();
+        let fixture = r#"(component
+            (import "openidea:plugin/types@1.21.0" (instance $types
+                (type $error (variant (case "denied" string) (case "stale")
+                    (case "not-found" string) (case "invalid" string)
+                    (case "cancelled") (case "failed" string)))
+                (export "error" (type (eq $error)))))
+            (alias export $types "error" (type $error))
+            (import "openidea:plugin/views@1.21.0" (instance
+                (export "error" (type $view-error (eq $error)))
+                (type $comparison (record (field "repository" string)
+                    (field "left" string) (field "right" string)
+                    (field "left-label" (option string)) (field "right-label" (option string))))
+                (export "revision-comparison" (type $view-comparison (eq $comparison)))
+                (export "open-revision-comparison" (func (param "comparison" $view-comparison)
+                    (result (result (error $view-error))))))))"#;
+        let component = engine.compile_bytes(&wat::parse_str(fixture).unwrap()).unwrap();
+        engine.linker.instantiate_pre(&component).unwrap();
+    }
 
     /// The second compile of the same component loads the cached one instead of compiling and
     /// writing it again (a failed load deletes and rewrites the file).
