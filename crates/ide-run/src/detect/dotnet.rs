@@ -2,7 +2,7 @@
 
 use crate::{
     RunConfig,
-    dotnet::{is_project_file, parse_project, profiles, solution_projects},
+    dotnet::{is_project_file, parse_project_file, profiles, solution_projects},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,7 +68,7 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.into());
     let projects: BTreeSet<_> = projects.into_iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
     for path in projects {
-        let Some(project) = fs::read_to_string(&path).ok().and_then(|s| parse_project(&s)) else { continue };
+        let Some(project) = parse_project_file(&path, &root) else { continue };
         let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let profiles = profiles(&path);
