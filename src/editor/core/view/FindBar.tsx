@@ -366,6 +366,7 @@ export function FindBar({ paneId }: { paneId: string }) {
       replace={bar.replace}
       seq={bar.seq}
       onReplaceShown={(replace) => setReplaceShown(tabId, replace)}
+      focusEditorOnNavigate
       onClose={() => {
         useFindBars.setState({ [tabId]: undefined });
         const view = target.view();
@@ -394,11 +395,21 @@ export interface FindPanelProps {
   seq: number;
   /** Show / Hide Replace; without it the bar only finds. */
   onReplaceShown?: (replace: boolean) => void;
+  /** Hand off focus to the visible text editor after using a match navigation button. */
+  focusEditorOnNavigate?: boolean;
   /** Closes the bar (the owner unmounts it) and focuses the editor. */
   onClose(): void;
 }
 
-export function FindPanel({ target, version, replace, seq, onReplaceShown, onClose }: FindPanelProps) {
+export function FindPanel({
+  target,
+  version,
+  replace,
+  seq,
+  onReplaceShown,
+  focusEditorOnNavigate,
+  onClose,
+}: FindPanelProps) {
   const id = target.id;
   const lastOptions = useFindOptions();
   const opts = useFindSessions((s) => s[id]) ?? lastOptions;
@@ -525,6 +536,13 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     const view = target.view();
     if (view) cmd(view);
     recount(target);
+  };
+  const navigateFromButton = (cmd: (v: EditorView) => boolean) => {
+    run((view) => {
+      const found = cmd(view);
+      if (found && focusEditorOnNavigate && view.dom.offsetParent !== null) view.focus();
+      return found;
+    });
   };
   const doReplace = () => {
     rememberQuery(id, true);
@@ -727,14 +745,14 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
             title="Previous Occurrence"
             shortcut={formatBinding("Shift+Enter")}
             size="small"
-            onClick={() => run(findPrevious)}
+            onClick={() => navigateFromButton(findPrevious)}
           />
           <IconButton
             icon="arrow-down"
             title="Next Occurrence"
             shortcut={formatBinding("Enter")}
             size="small"
-            onClick={() => run(findNext)}
+            onClick={() => navigateFromButton(findNext)}
           />
           <IconButton
             ref={filterRef}

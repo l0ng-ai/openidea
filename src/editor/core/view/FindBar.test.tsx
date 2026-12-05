@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { history, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { executeAction, registerAction } from "@/platform/actions";
@@ -32,12 +33,12 @@ afterEach(() => {
   useKeymap.setState({ preset: "intellij-macos", overrides: {} });
 });
 
-function setup() {
+function setup(focusEditorOnNavigate = false) {
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({
       doc: "foo\nFOO\nfoo",
-      extensions: [findExtension(), EditorState.allowMultipleSelections.of(true)],
+      extensions: [findExtension(), history(), EditorState.allowMultipleSelections.of(true)],
     }),
   });
   const target: FindTarget = {
@@ -62,7 +63,14 @@ function setup() {
   };
   disposers.push(() => view.destroy(), registerEditorActions(), installKeyboardDispatcher());
   const bar = (replace: boolean) => (
-    <FindPanel target={target} version={0} replace={replace} seq={0} onClose={() => {}} />
+    <FindPanel
+      target={target}
+      version={0}
+      replace={replace}
+      seq={0}
+      focusEditorOnNavigate={focusEditorOnNavigate}
+      onClose={() => {}}
+    />
   );
   const panel = render(bar(false));
   disposers.push(panel.unmount);
@@ -74,6 +82,67 @@ function setup() {
 }
 
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+
+describe("Find bar navigation", () => {
+  it.each([
+    ["Next Occurrence", [4, 7]],
+    ["Previous Occurrence", [8, 11]],
+  ])("focuses the editor after clicking %s without clearing the match", async (name, range) => {
+    const user = userEvent.setup();
+    const { field, view } = setup(true);
+    vi.spyOn(view.dom, "offsetParent", "get").mockReturnValue(document.body);
+    setSearch(field, "foo");
+    expect(field).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name }));
+
+    expect(view.contentDOM).toHaveFocus();
+    expect([view.state.selection.main.from, view.state.selection.main.to]).toEqual(range);
+    expect(field).toHaveValue("foo");
+  });
+
+  it("pastes over the selected match and can continue searching without changing the query", async () => {
+    const user = userEvent.setup();
+    const { field, view } = setup(true);
+    vi.spyOn(view.dom, "offsetParent", "get").mockReturnValue(document.body);
+    setSearch(field, "foo");
+    const next = screen.getByRole("button", { name: "Next Occurrence" });
+
+    await user.click(next);
+    await user.paste("first");
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+    await user.click(next);
+    await user.paste("second");
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nsecond");
+    expect(field).toHaveValue("foo");
+
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+  });
+
+  it("keeps focus in the search field when Enter navigates", async () => {
+    const user = userEvent.setup();
+    const { field, view } = setup(true);
+    setSearch(field, "foo");
+
+    await user.keyboard("{Enter}");
+
+    expect(field).toHaveFocus();
+    expect(view.state.selection.main.from).toBe(4);
+  });
+
+  it("does not hand focus to a hidden editor", async () => {
+    const user = userEvent.setup();
+    const { field, view } = setup(true);
+    setSearch(field, "foo");
+    const next = screen.getByRole("button", { name: "Next Occurrence" });
+
+    await user.click(next);
+
+    expect(next).toHaveFocus();
+    expect(view.state.selection.main.from).toBe(4);
+  });
+});
 
 describe("Find bar More actions", () => {
   it("opens current results from the menu and reserves Alt+F7 while focused", async () => {
