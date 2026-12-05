@@ -12676,5 +12676,7 @@
   "Show Details": "显示详情",
   "Submit Request": "提交请求",
   "{n} endpoint": "{n} 个端点",
-  "{n} endpoints": "{n} 个端点"
+  "{n} endpoints": "{n} 个端点",
+  "Show diagnostic source and code on hover": "悬停时显示诊断来源和规则码",
+  "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.": "在编辑器悬浮提示中每条问题下方显示语言服务器和规则码。问题工具窗口始终显示。"
 }

@@ -250,6 +250,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     quickDocOnHover: true,
     quickDocDelay: 500,
     nextErrorErrorsOnly: true,
+    showDiagnosticSourceOnHover: true,
     stickyLinesMax: 5,
     stickyLinesDisabledLanguages: [] as string[],
   },
