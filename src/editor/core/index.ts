@@ -63,6 +63,7 @@ export function activate(): void | (() => void) {
     onActiveInputChange: (fn) => ctrl.onActiveInputChange(fn),
     closePath: (path) => ctrl.closePath(path),
     closeInput: (key) => ctrl.closeInput(key),
+    reloadFromDisk: (paths) => ctrl.reloadFromDisk(paths),
     prepareClose: () => ctrl.prepareClose(),
     cancelClose: () => ctrl.cancelClose(),
     forgetSavedTabs: () => ctrl.forgetSavedTabs(),

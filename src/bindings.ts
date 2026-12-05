@@ -156,15 +156,10 @@ export const commands = {
 	/**  Clears local auto-memory files for `provider` (`claude`, `codex`, or `hermes`). */
 	agentMemoryResetProvider: (provider: string) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_reset_provider", { provider })),
 	/**
-	 *  Sets the cross-session auto-memory policy (`Inherit`, `ReadWrite`, `ReadOnly`, `Off`)
-	 *  globally or for one `provider` in `scope`.
+	 *  Sets the cross-session auto-memory policy for one `provider` in `scope`.
+	 *  For native-config providers (Hermes), writes the agent's own config file directly.
 	 */
-	agentMemorySetAuto: (scope: McpScope, provider: string | null, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
-	/**
-	 *  Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
-	 *  never modifying the file on disk.
-	 */
-	agentMemorySetMode: (id: string, scope: McpScope, mode: AgentMemoryMode, agents: string[]) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_mode", { id, scope, mode, agents })),
+	agentMemorySetAuto: (scope: McpScope, provider: string, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
 	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
 	agentPluginsAddMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_add_marketplace", { scope, source })),
 	/**  Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest). */
@@ -1255,6 +1250,8 @@ export const commands = {
 	entry: string,
 	/**  The class jar when `archive` is a sources jar. */
 	binaryArchive: string | null,
+	/**  Whether the file is a stub generated from bytecode without sources. */
+	decompiled: boolean,
 } | null, IdeError>(__TAURI_INVOKE("lsp_library_source_origin", { path })),
 	lspLibrarySources: (request: RequestId, uri: string, pos: Pos, sources: string | null) => typedError<{
 	/**
@@ -3301,12 +3298,17 @@ export type AgentAutoMemoryStatus_Deserialize = {
 	label: string,
 	mode: AutoMemoryMode,
 	origin: AgentMemoryOrigin,
+	/**  Auto-memory modes this provider enforces (empty when the agent manages auto-memory itself). */
+	supportedModes?: AutoMemoryMode[],
+	/**
+	 *  True when changing the mode edits the agent's own global config (e.g. `~/.hermes/config.yaml`)
+	 *  rather than a project or per-session override.
+	 */
+	nativeConfigOnly?: boolean,
 	noteCount: number,
 	rolloutCount: number,
 	approxTokens: number,
 	storagePath?: IpcPath | null,
-	supportsAutoControl: boolean,
-	supportsFileExclusion: boolean,
 	supportsReset: boolean,
 };
 
@@ -3316,12 +3318,17 @@ export type AgentAutoMemoryStatus_Serialize = {
 	label: string,
 	mode: AutoMemoryMode,
 	origin: AgentMemoryOrigin,
+	/**  Auto-memory modes this provider enforces (empty when the agent manages auto-memory itself). */
+	supportedModes?: AutoMemoryMode[],
+	/**
+	 *  True when changing the mode edits the agent's own global config (e.g. `~/.hermes/config.yaml`)
+	 *  rather than a project or per-session override.
+	 */
+	nativeConfigOnly: boolean,
 	noteCount: number,
 	rolloutCount: number,
 	approxTokens: number,
 	storagePath?: IpcPath | null,
-	supportsAutoControl: boolean,
-	supportsFileExclusion: boolean,
 	supportsReset: boolean,
 };
 
@@ -3980,23 +3987,21 @@ export type AgentMcpServer_Serialize = {
 	registryUrl?: string | null,
 };
 
-/**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
+/**  Full catalog returned to Settings › Agents › Rules & Memory and the Composer `MemoryPicker`. */
 export type AgentMemoryCatalog = AgentMemoryCatalog_Serialize | AgentMemoryCatalog_Deserialize;
 
-/**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
+/**  Full catalog returned to Settings › Agents › Rules & Memory and the Composer `MemoryPicker`. */
 export type AgentMemoryCatalog_Deserialize = {
-	entries: AgentMemoryState_Deserialize[],
+	entries: AgentMemoryEntry_Deserialize[],
 	providers: AgentAutoMemoryStatus_Deserialize[],
-	autoMemory: AutoMemoryMode,
-	autoMemoryOrigin: AgentMemoryOrigin,
+	workspaceTrusted: boolean,
 };
 
-/**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
+/**  Full catalog returned to Settings › Agents › Rules & Memory and the Composer `MemoryPicker`. */
 export type AgentMemoryCatalog_Serialize = {
-	entries: AgentMemoryState_Serialize[],
+	entries: AgentMemoryEntry_Serialize[],
 	providers: AgentAutoMemoryStatus_Serialize[],
-	autoMemory: AutoMemoryMode,
-	autoMemoryOrigin: AgentMemoryOrigin,
+	workspaceTrusted: boolean,
 };
 
 /**  Target format when creating a new memory or instruction file from Settings › Agents › Memory. */
@@ -4012,23 +4017,6 @@ export type AgentMemoryCreateTarget =
 
 /**  One discovered instruction file, rule file, or learned auto-memory note. */
 export type AgentMemoryEntry = AgentMemoryEntry_Serialize | AgentMemoryEntry_Deserialize;
-
-/**  One memory or instruction entry's policy in Settings › Agents › Memory. */
-export type AgentMemoryEntryPolicy = AgentMemoryEntryPolicy_Serialize | AgentMemoryEntryPolicy_Deserialize;
-
-/**  One memory or instruction entry's policy in Settings › Agents › Memory. */
-export type AgentMemoryEntryPolicy_Deserialize = {
-	mode?: AgentMemoryMode,
-	/**  Agent provider ids this entry applies to; empty means all agents. */
-	agents?: string[],
-};
-
-/**  One memory or instruction entry's policy in Settings › Agents › Memory. */
-export type AgentMemoryEntryPolicy_Serialize = {
-	mode: AgentMemoryMode,
-	/**  Agent provider ids this entry applies to; empty means all agents. */
-	agents?: string[],
-};
 
 /**  One discovered instruction file, rule file, or learned auto-memory note. */
 export type AgentMemoryEntry_Deserialize = {
@@ -4101,33 +4089,22 @@ export type AgentMemoryKind =
 /**  Agent-authored cross-session memory note (`MEMORY.md`, Claude topic files, Codex summaries, Hermes `USER.md`). */
 "autoNote";
 
-/**  How an agent instruction, rule, or memory entry may load (`[agents.memory.entries.<id>] mode = …`). */
-export type AgentMemoryMode = 
-/**  Load according to its native rules (always for instructions, matching files for path-scoped rules). */
-"auto" | 
-/**  Force-load into every session regardless of path scoping. */
-"always" | 
-/**  Exclude from sessions where the harness supports it. */
-"off";
-
-/**  Which layer decided an [`AgentMemoryState::mode`] or [`AutoMemoryMode`]. */
+/**  Which layer decided a provider's effective [`AutoMemoryMode`]. */
 export type AgentMemoryOrigin = "none" | "session" | "workspace" | "user" | 
-/**  Locked `Off` because the workspace is untrusted. */
-"trust";
+/**  Configured directly in the agent's own native config file (e.g. `~/.hermes/config.yaml`). */
+"native";
 
-/**  Per-session memory overrides stored on an [`AgentTask`]. */
+/**  Per-session auto-memory override stored on an [`AgentTask`] or automation. */
 export type AgentMemoryOverrides = AgentMemoryOverrides_Serialize | AgentMemoryOverrides_Deserialize;
 
-/**  Per-session memory overrides stored on an [`AgentTask`]. */
+/**  Per-session auto-memory override stored on an [`AgentTask`] or automation. */
 export type AgentMemoryOverrides_Deserialize = {
 	autoMemory?: AutoMemoryMode | null,
-	entries?: { [key in string]: AgentMemoryMode },
 };
 
-/**  Per-session memory overrides stored on an [`AgentTask`]. */
+/**  Per-session auto-memory override stored on an [`AgentTask`] or automation. */
 export type AgentMemoryOverrides_Serialize = {
 	autoMemory?: AutoMemoryMode | null,
-	entries?: { [key in string]: AgentMemoryMode },
 };
 
 /**  Agent memory settings (`[agents.memory]`). */
@@ -4135,22 +4112,14 @@ export type AgentMemorySettings = AgentMemorySettings_Serialize | AgentMemorySet
 
 /**  Agent memory settings (`[agents.memory]`). */
 export type AgentMemorySettings_Deserialize = {
-	/**  Default cross-session auto-memory policy across agents. */
-	autoMemory?: AutoMemoryMode,
-	/**  Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`). */
+	/**  Per-provider cross-session auto-memory overrides (`[agents.memory.providers.<provider>]`). */
 	providers?: { [key in string]: AgentProviderMemoryPolicy_Deserialize },
-	/**  Per-entry modes (`[agents.memory.entries.<id>]`). */
-	entries?: { [key in string]: AgentMemoryEntryPolicy_Deserialize },
 };
 
 /**  Agent memory settings (`[agents.memory]`). */
 export type AgentMemorySettings_Serialize = {
-	/**  Default cross-session auto-memory policy across agents. */
-	autoMemory: AutoMemoryMode,
-	/**  Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`). */
+	/**  Per-provider cross-session auto-memory overrides (`[agents.memory.providers.<provider>]`). */
 	providers?: { [key in string]: AgentProviderMemoryPolicy_Serialize },
-	/**  Per-entry modes (`[agents.memory.entries.<id>]`). */
-	entries?: { [key in string]: AgentMemoryEntryPolicy_Serialize },
 };
 
 /**  Which workspace, user, or CLI store a memory entry was discovered in. */
@@ -4179,27 +4148,6 @@ export type AgentMemorySource =
 "geminiUser" | 
 /**  `<hermes_profile>/memories/{MEMORY.md,USER.md}`. */
 "hermesAuto";
-
-/**  A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin. */
-export type AgentMemoryState = AgentMemoryState_Serialize | AgentMemoryState_Deserialize;
-
-/**  A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin. */
-export type AgentMemoryState_Deserialize = {
-	entry: AgentMemoryEntry_Deserialize,
-	mode: AgentMemoryMode,
-	/**  Optional provider filter from `[agents.memory.entries.<id>]`; empty means all agents. */
-	agents?: string[],
-	origin: AgentMemoryOrigin,
-};
-
-/**  A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin. */
-export type AgentMemoryState_Serialize = {
-	entry: AgentMemoryEntry_Serialize,
-	mode: AgentMemoryMode,
-	/**  Optional provider filter from `[agents.memory.entries.<id>]`; empty means all agents. */
-	agents?: string[],
-	origin: AgentMemoryOrigin,
-};
 
 /**  Authoritative choices for new tasks, independent of any running session's settings. */
 export type AgentModelCatalog = {
@@ -5653,7 +5601,7 @@ export type AutoImportSettings = {
 	importsOnPaste?: ImportsOnPaste,
 };
 
-/**  How an agent's automatic cross-session memory runs (`[agents.memory] autoMemory = …`). */
+/**  How an agent's automatic cross-session memory runs (`[agents.memory.providers.<id>]`). */
 export type AutoMemoryMode = 
 /**  Leave the agent's own configuration untouched. */
 "inherit" | 
@@ -12713,6 +12661,8 @@ export type LibrarySourceOrigin = {
 	entry: string,
 	/**  The class jar when `archive` is a sources jar. */
 	binaryArchive: string | null,
+	/**  Whether the file is a stub generated from bytecode without sources. */
+	decompiled: boolean,
 };
 
 /**  Coverage of one source line. */

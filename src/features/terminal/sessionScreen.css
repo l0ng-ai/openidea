@@ -41,13 +41,3 @@
 .xterm-decoration-container {
   pointer-events: none;
 }
-.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
-  box-sizing: border-box;
-  border: 2px solid transparent;
-  border-radius: 6px;
-  background: var(--scrollbar-thumb) content-box;
-}
-.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider:hover,
-.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider.xterm-active {
-  background: var(--scrollbar-thumb-hover) content-box;
-}
