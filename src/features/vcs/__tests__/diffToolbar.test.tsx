@@ -557,9 +557,9 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     expect(
       within(toolbar)
         .getAllByRole("button")
-        .slice(0, 4)
-        .map((b) => b.getAttribute("aria-label")),
-    ).toEqual(["Previous Difference", "Next Difference", "Compare Previous File", "Compare Next File"]);
+        .slice(0, 5)
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent),
+    ).toEqual(["Previous Difference", "Next Difference", "Compare Previous File", "2/3 files", "Compare Next File"]);
     fireEvent.click(fileButtons()[1]!);
     await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
     expect(openInput.mock.calls[0]![0].data).toMatchObject({
@@ -577,10 +577,31 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     expect(fileButtons().map((b) => b.hasAttribute("disabled"))).toEqual(disabled);
   });
 
+  it("lists the change set's files under the files counter, as IntelliJ's diff window does", async () => {
+    render(<DiffEditor input={chained(0)} />);
+    fireEvent.click(screen.getByRole("button", { name: "1/3 files" }));
+    const popup = await screen.findByRole("dialog", { name: "Changed files" });
+    const tree = within(popup).getByRole("tree", { name: "Changed files" });
+    // Grouped by folder (all three share /p), the shown file selected.
+    expect(
+      within(tree)
+        .getAllByRole("treeitem")
+        .map((row) => row.textContent),
+    ).toEqual([".", "a.ts", "b.ts", "c.ts"]);
+    expect(within(tree).getByRole("treeitem", { name: /a\.ts/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.doubleClick(within(tree).getByText("c.ts"));
+    await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
+    const shown = openInput.mock.calls[0]![0].data as DiffData;
+    expect(shown).toMatchObject({ path: "/p/c.ts", reveal: "first" });
+    expect(shown.chain?.map((d) => d.path)).toEqual(["/p/a.ts", "/p/b.ts", "/p/c.ts"]);
+    expect(screen.queryByRole("dialog", { name: "Changed files" })).toBeNull();
+  });
+
   it("has no file buttons for a single diff", () => {
     render(<DiffEditor input={input} />);
     expect(screen.queryByRole("button", { name: "Compare Next File" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Compare Previous File" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /files?$/ })).toBeNull();
   });
 });
 
