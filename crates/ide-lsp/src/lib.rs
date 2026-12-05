@@ -2179,13 +2179,7 @@ impl LspManager {
     /// already hold: the caller mapped its positions into that text, so putting
     /// the working copy back would both re-parse the file and invalidate the
     /// mapping.
-    pub async fn goto_with(
-        &self,
-        doc: DocId,
-        pos: Pos,
-        kind: GotoKind,
-        restore: bool,
-    ) -> IdeResult<Vec<Location>> {
+    pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
             if let Some(result) =

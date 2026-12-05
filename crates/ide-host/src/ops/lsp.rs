@@ -776,10 +776,8 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         return Ok(Vec::new());
     };
     // Answered against the working copy: already working-copy coordinates.
-    let mut targets = project
-        .lsp
-        .goto_with(working_doc, Pos { line: mapped_line, col }, GotoKind::Definition, false)
-        .await?;
+    let mut targets =
+        project.lsp.goto_with(working_doc, Pos { line: mapped_line, col }, GotoKind::Definition, false).await?;
     reconcile_targets(&project, &mut targets);
     Ok(targets)
 }
@@ -788,12 +786,7 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
 /// working position maps into that text instead of putting the working copy
 /// back mid-query. Each target's line is translated through its own file's
 /// diff for display.
-async fn mapped_working_goto(
-    project: &crate::Project,
-    doc: DocId,
-    path: &Path,
-    pos: Pos,
-) -> IdeResult<Vec<Location>> {
+async fn mapped_working_goto(project: &crate::Project, doc: DocId, path: &Path, pos: Pos) -> IdeResult<Vec<Location>> {
     let Some((head, working)) = project.lsp.swapped_texts(path) else {
         // The state changed under us (a restore slipped in): a hover may miss.
         return Ok(Vec::new());
@@ -807,10 +800,7 @@ async fn mapped_working_goto(
         // cannot stand in for. The hover stays silent rather than flipping.
         return Ok(Vec::new());
     };
-    let mut targets = project
-        .lsp
-        .goto_with(doc, Pos { line: mapped_line, col }, GotoKind::Definition, false)
-        .await?;
+    let mut targets = project.lsp.goto_with(doc, Pos { line: mapped_line, col }, GotoKind::Definition, false).await?;
     reconcile_targets(project, &mut targets);
     Ok(targets)
 }

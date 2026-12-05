@@ -330,11 +330,15 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let before = fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count();
     ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None).await.unwrap();
     assert_eq!(fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count(), before);
-    let defs = ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration, Some(true)).await;
+    let defs =
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration, Some(true))
+            .await;
     // Declaration isn't advertised; definition exercises mapping without a plugin definition provider.
     assert!(defs.is_err());
     let defs =
-        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition, Some(true)).await.unwrap();
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition, Some(true))
+            .await
+            .unwrap();
     assert_eq!(defs[0].path.0, path);
     assert_eq!(defs[0].range, Range::new(Pos::new(0, 4), Pos::new(0, 7)));
     let hover: Value = remote
