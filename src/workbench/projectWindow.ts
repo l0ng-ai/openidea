@@ -3,6 +3,7 @@ import { t, tx } from "@/platform/i18n";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { connectRemote, isRemoteWindow } from "@/platform/remote";
+import { isWebMode } from "@/platform/webBridge";
 import { isMacHost } from "@/platform/keymap";
 import { ask } from "./messages";
 import { maybeEditorService } from "./contributions";
@@ -23,10 +24,10 @@ export function projectWindowOverride(e: ModifierKeys): ProjectWindowOverride | 
   return e.altKey ? "same" : null;
 }
 
-/** "Open project in": `new` | `same` | `ask`. */
-export function openPolicy(): "ask" | "new" | "same" | "tab" {
+/** "Open project in": `new` | `same` | `attach` | `ask`. */
+export function openPolicy(): "ask" | "new" | "same" | "attach" | "tab" {
   const v = useProject.getState().settings?.general?.openProjectIn;
-  return v === "new" || v === "same" || v === "tab" ? v : "ask";
+  return v === "new" || v === "same" || v === "attach" || v === "tab" ? v : "ask";
 }
 
 /**
@@ -47,6 +48,8 @@ export async function chooseProjectWindow(
   const mode = openPolicy();
   // A project tab needs this window's project beside it; without one, a new window is the closest.
   if (mode === "tab") return canTab ? "tab" : "new";
+  // Attach without asking still needs somewhere to attach to; a remote window or LightEdit can't.
+  if (mode === "attach") return canAttach ? "attach" : "same";
   if (mode !== "ask") return mode;
   const r = await ask({
     title: t("app.window.askTitle"),
@@ -60,15 +63,16 @@ export async function chooseProjectWindow(
     buttons: [
       { id: "cancel", label: t("common.cancel") },
       ...(canAttach ? [{ id: "attach", label: t("app.window.askAttach") }] : []),
-      ...(canTab ? [{ id: "tab", label: tx`New Tab` }] : []),
-      { id: "new", label: t("app.window.askNew") },
+      // Web "new" is a browser tab; naming the in-app tab the same would show two "New Tab" buttons.
+      ...(canTab ? [{ id: "tab", label: isWebMode() ? tx("New tab in current window") : tx`New Tab` }] : []),
+      { id: "new", label: isWebMode() ? tx`New Tab` : t("app.window.askNew") },
       { id: "same", label: t("app.window.askThis"), primary: true },
     ],
     checkbox: t("app.window.askRemember"),
   });
-  // "Attach" is one-off, as in IDEA: "Open project in" has no value for it, so Don't ask again ignores it.
+  // "Attach" can be remembered too, so "Open project in" has a value for every button.
   if (r.button !== "same" && r.button !== "new" && r.button !== "attach" && r.button !== "tab") return null;
-  if (r.checked && r.button !== "attach") {
+  if (r.checked) {
     try {
       useProject.setState({
         settings: await call(commands.settingsSet("global", "general.openProjectIn", JSON.stringify(r.button))),

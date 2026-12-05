@@ -873,7 +873,7 @@ describe("Attach", () => {
     expect(confirmLeaveProject).not.toHaveBeenCalled();
     expect(useProject.getState().project).toEqual(project);
     expect(opened).toEqual(["/p/b/file.txt (focus)"]);
-    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
     expect(windowOpenProject).not.toHaveBeenCalled();
   });
   it("does not attach when trust is cancelled", async () => {
