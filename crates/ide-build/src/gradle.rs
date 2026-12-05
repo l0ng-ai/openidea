@@ -51,6 +51,20 @@ pub struct GradleProject {
     /// `:buildSrc`); null for the opened build.
     #[serde(default)]
     pub build: Option<String>,
+    /// The project's `Test` tasks, or null before Gradle reports the project.
+    #[serde(default)]
+    #[specta(optional)]
+    pub test_tasks: Option<Vec<GradleTestTask>>,
+}
+
+/// A `Test` task and the source folders of the source sets whose test classes it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GradleTestTask {
+    /// Name in its project (`test`, `integrationTest`).
+    pub name: String,
+    /// Project-relative.
+    pub source_folders: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -341,6 +355,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         tasks,
         resolvable_configurations: None,
         build: None,
+        test_tasks: None,
     }
 }
 
@@ -380,6 +395,9 @@ pub struct ReportedSourceSet {
     /// includes / excludes, extra sources), which the Java language server's copy does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processed: Option<ProcessedResources>,
+    /// The `Test` tasks whose `testClassesDirs` hold the set's classes.
+    #[serde(default, rename = "testTasks", skip_serializing_if = "Vec::is_empty")]
+    pub test_tasks: Vec<String>,
 }
 
 /// The task that copies a source set's resources, and where it writes them.
@@ -455,6 +473,7 @@ pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &
             }
             project.resolvable_configurations = p.resolvable_configurations.clone();
             project.build = p.build.clone();
+            project.test_tasks = Some(test_tasks(root, p));
             project
         })
         .collect();
@@ -464,6 +483,20 @@ pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &
     if let Some(v) = reported.iter().filter_map(|p| p.java).max() {
         model.java_version = Some(v);
     }
+}
+
+fn test_tasks(root: &Path, p: &ReportedProject) -> Vec<GradleTestTask> {
+    let mut out: Vec<GradleTestTask> = Vec::new();
+    for set in &p.source_sets {
+        for name in &set.test_tasks {
+            let folders = set.src.iter().map(|dir| rel(root, Path::new(dir)));
+            match out.iter_mut().find(|t| t.name == *name) {
+                Some(task) => task.source_folders.extend(folders),
+                None => out.push(GradleTestTask { name: name.clone(), source_folders: folders.collect() }),
+            }
+        }
+    }
+    out
 }
 
 /// Project directories outside `root`, outermost only (`../svc`, not also `../svc/sources/app`):
@@ -1747,5 +1780,49 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
         assert_eq!(model.projects[4].resolvable_configurations, Some(Vec::new()));
         assert!(!model.projects[4].tasks.is_empty());
         assert!(build_files(&root, &model).contains(&ws.join("lib/settings.gradle")));
+    }
+
+    #[test]
+    fn reported_test_tasks_carry_the_source_folders_they_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let src = |dir: &str| root.join(dir).to_string_lossy().into_owned();
+        let set = |name: &str, dirs: &[&str], tasks: &[&str]| ReportedSourceSet {
+            name: name.into(),
+            test: !tasks.is_empty(),
+            src: dirs.iter().map(|d| src(d)).collect(),
+            test_tasks: tasks.iter().map(|t| (*t).into()).collect(),
+            ..ReportedSourceSet::default()
+        };
+        // As `gradle-model.gradle` prints a project with a JVM test suite.
+        let reported = ReportedProject {
+            path: ":app".into(),
+            dir: src("app"),
+            source_sets: vec![
+                set("main", &["app/src/main/java"], &[]),
+                set("test", &["app/src/test/java"], &["test"]),
+                set(
+                    "integrationTest",
+                    &["app/src/integrationTest/java", "app/src/integrationTest/kotlin"],
+                    &["integrationTest"],
+                ),
+            ],
+            ..ReportedProject::default()
+        };
+        let line = format!("{MODEL_LINE}{}\n", serde_json::to_string(&reported).unwrap());
+        assert!(line.contains(r#""testTasks":["integrationTest"]"#), "{line}");
+        let mut model = GradleModel::default();
+        merge_reported_projects(&root, &mut model, &parse_reported_projects(&line));
+        let task = |name: &str, folders: &[&str]| GradleTestTask {
+            name: name.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        assert_eq!(
+            model.projects[0].test_tasks,
+            Some(vec![
+                task("test", &["app/src/test/java"]),
+                task("integrationTest", &["app/src/integrationTest/java", "app/src/integrationTest/kotlin"]),
+            ])
+        );
     }
 }

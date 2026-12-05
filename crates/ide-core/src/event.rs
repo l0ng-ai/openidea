@@ -208,6 +208,12 @@ pub enum IdeEvent {
         /// A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`.
         line_ending: String,
     },
+    /// An open file was made read-only or writable outside the IDE (`chmod`, a VCS sync), which
+    /// the editor only reads when it opens the file.
+    DocReadOnly {
+        doc: DocId,
+        read_only: bool,
+    },
     /// Full replacement of diagnostics for one file from one producer.
     Diagnostics {
         path: crate::IpcPath,

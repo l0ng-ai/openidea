@@ -1474,6 +1474,55 @@ mod tests {
         assert!(format!("{out}{rest}").contains("\x1b]7;file://"), "{out:?}");
     }
 
+    /// Real shells `cd` into folders whose names hold URL syntax (`#`, `?`, `%`), a space or
+    /// non-ASCII letters: the integration prints them percent-encoded in the OSC 7 URL, and the
+    /// session's working directory is the folder.
+    #[cfg(unix)]
+    #[test]
+    fn integration_reports_folders_named_with_url_characters() {
+        let root = std::env::temp_dir().join(format!("openidea-osc7-test-{}", std::process::id()));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let folders = [
+            ("C#/Demo", "/C%23/Demo"),
+            ("what?", "/what%3F"),
+            ("100% done", "/100%25%20done"),
+            ("caf\u{e9} \u{4e2d}\u{6587}", "/caf%C3%A9%20%E4%B8%AD%E6%96%87"),
+        ];
+        for (name, _) in folders {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let mut wrong = Vec::new();
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.into());
+            opts.args = Vec::new();
+            opts.shell_integration = true;
+            opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+            opts.env.insert("ZDOTDIR".into(), home.to_string_lossy().into_owned());
+            let (info, rx) = spawn_collect(&h, opts);
+            read_until(&rx, "\x1b]133;B\x07");
+            for (name, encoded) in folders {
+                let dir = root.join(name).to_string_lossy().into_owned();
+                h.manager.write(info.id, &format!("cd '{dir}'\n")).unwrap();
+                let out = read_until(&rx, "\x1b]133;B\x07");
+                let url = out.rsplit_once("\x1b]7;").and_then(|(_, rest)| rest.split_once('\x07')).map(|(url, _)| url);
+                let cwd = h.manager.list_key("test").first().map(|s| s.cwd.clone());
+                if !url.is_some_and(|url| url.ends_with(encoded)) || cwd.as_deref() != Some(dir.as_str()) {
+                    wrong.push(format!("{shell} {name:?}: url {url:?}, session cwd {cwd:?}"));
+                }
+            }
+            h.manager.write(info.id, "exit\n").unwrap();
+            let _ = wait_exit(&h, info.id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Shell integration in a real shell: OSC 133 B after the prompt, the Python environment at
     /// each prompt, and the key Run Highlighted Command clears the line with, in emacs and vi
     /// command mode (where Ctrl-E Ctrl-U would not), so the next Enter runs nothing.

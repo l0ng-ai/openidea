@@ -367,7 +367,7 @@ export function testConfigFor(
     }
     case "gradle": {
       // Class and method runs narrow this file configuration, so they inherit its subproject task.
-      const module = inGradleModule(base, jvmModuleDir(relPath, configs));
+      const module = inGradleModule(base, jvmModuleDir(relPath, configs), relPath);
       return derived(module, relPath, { args: [...module.args, "--tests", `*${stem(relPath)}`] });
     }
     case "maven":

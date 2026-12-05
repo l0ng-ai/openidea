@@ -3172,7 +3172,7 @@ impl DocumentObserver for HistoryObserver {
         }
     }
     fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str) {
-        if let Err(e) = self.history.record(path, text, "Saved") {
+        if let Err(e) = self.history.record_saved(path, text, "Saved") {
             tracing::warn!("local history: {e}");
         }
     }

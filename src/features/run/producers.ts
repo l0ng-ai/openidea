@@ -14,7 +14,7 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
 import { applicationConfig, jvmModuleDir } from "./application";
-import { inGradleModule } from "./gradleModuleTests";
+import { gradleTestFolder, inGradleModule } from "./gradleModuleTests";
 import { formatArgs } from "./configs";
 import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
@@ -1428,6 +1428,8 @@ export function produceDirectory(input: ContextInput): Produced | null {
   const name = baseName(rel);
   const jvmRoot = /^(?:(.*)\/)?src\/test(?:\/(java|kotlin|scala|groovy))?$/.exec(rel);
   const jvmPackage = /^(?:(.*)\/)?src\/test\/(?:java|kotlin|scala|groovy)\/(.+)$/.exec(rel);
+  // Other Gradle test source folders, as Gradle reported them (`src/integrationTest/java`).
+  const gradleTests = gradleTestFolder(rel);
   const marked = isTestPath(currentRoots(), rel);
   const tests = input.configs.filter((c) => c.isTest);
   const closest = (kinds: string[]) =>
@@ -1463,20 +1465,25 @@ export function produceDirectory(input: ContextInput): Produced | null {
     );
     return { ...p, name: config.name, config };
   };
-  if (!rel || (!TEST_DIR.test(rel) && !jvmRoot && !jvmPackage && !marked && !/(^|\/)src\/test(\/|$)/.test(rel))) {
+  if (
+    !rel ||
+    (!TEST_DIR.test(rel) && !jvmRoot && !jvmPackage && !gradleTests && !marked && !/(^|\/)src\/test(\/|$)/.test(rel))
+  ) {
     // Like GoLand, any folder of a Go module runs the packages under it, unless it belongs as closely to other tests.
     const owners = allClosest(tests, rel);
     return owners.every((c) => c.kind === "go") ? goTests(owners[0]) : null;
   }
 
-  if (jvmRoot || jvmPackage || /(^|\/)src\/test(\/|$)/.test(rel)) {
+  if (jvmRoot || jvmPackage || gradleTests || /(^|\/)src\/test(\/|$)/.test(rel)) {
     const base = closest(["gradle", "maven"]);
     if (base) {
       const module = jvmModuleDir(rel + "/x.java", input.configs);
       // Maven runs in the module directory.
-      const moduleBase = base.kind === "gradle" ? inGradleModule(base, module) : { ...base, cwd: module || base.cwd };
-      if (!jvmPackage) return make(moduleBase, "All Tests", [...moduleBase.args]);
-      const pkg = jvmPackage[2]!.replace(/\//g, ".");
+      const moduleBase =
+        base.kind === "gradle" ? inGradleModule(base, module, rel) : { ...base, cwd: module || base.cwd };
+      const packagePath = jvmPackage?.[2] ?? gradleTests?.packagePath;
+      if (!packagePath) return make(moduleBase, "All Tests", [...moduleBase.args]);
+      const pkg = packagePath.replace(/\//g, ".");
       return base.kind === "gradle"
         ? make(moduleBase, `Tests in '${pkg}'`, [...moduleBase.args, "--tests", `${pkg}.*`])
         : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, `${pkg}.**.*`));

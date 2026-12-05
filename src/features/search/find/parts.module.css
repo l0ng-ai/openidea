@@ -27,10 +27,10 @@
   min-height: 0;
   overflow: auto;
   background: var(--bg-app);
-  font-family: var(--font-mono);
+  font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
-  font-size: var(--fs-ui);
-  line-height: 19px;
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
   color: var(--fg);
 }
 .previewEditor {
@@ -48,6 +48,7 @@
   justify-content: center;
   color: var(--fg-faint);
   font-family: var(--font-ui);
+  font-size: var(--fs-ui);
 }
 .pre {
   margin: 0;
