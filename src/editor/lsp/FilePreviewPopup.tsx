@@ -9,6 +9,7 @@ import { fontExtension } from "@/editor/core/cm/setup";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
 import { openideaTheme } from "@/editor/core/cm/theme";
+import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { readFileText } from "@/editor/lineTokens";
 import { useTx } from "@/platform/i18n";
 import { basename, relativePath, useProject } from "@/platform/project";
@@ -45,6 +46,7 @@ export function FilePreviewPopup({ popup }: { popup: FilePreview }) {
               lineNumbers(),
               highlightSpecialChars(),
               fontExtension(editorSettings),
+              fileTabSizeExtension(popup.path),
               language.of([]),
               EditorState.readOnly.of(true),
               EditorView.editable.of(false),
