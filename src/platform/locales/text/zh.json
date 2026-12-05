@@ -10084,6 +10084,8 @@
   "Move Instance Method {name}": "移动实例方法 {name}",
   "Move {name} to Class": "将 {name} 移动到类",
   "No classes to move to": "没有可移动到的类",
+  "Nothing to move here": "这里没有可移动的元素",
+  "Move {label}": "移动 {label}",
   "Move {name} to a new file": "将 {name} 移动到新文件",
   "Move {name} to another class": "将 {name} 移动到其他类",
   "Move {name} to New Window": "将 {name} 移到新窗口",

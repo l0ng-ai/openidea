@@ -1,13 +1,15 @@
 /**
- * Java Move (F6) and Change Signature from jdtls' client-side refactoring command
- * (`java.action.applyRefactoringCommand`): Move asks for the destination (a package, a class,
- * or the field or parameter an instance method moves to), then jdtls checks the move and
- * computes the edit, which is applied as one change after its problems are confirmed.
+ * Java Move (F6): java-analyzer's `moveInfo` / `move` when the server advertises them, else
+ * jdtls' client-side refactoring command (`java.action.applyRefactoringCommand`). Either way
+ * the UI picks the destination (a package, a class, or the field or parameter an instance
+ * method moves to), the server checks the move and computes the edit, and the edit is applied
+ * as one change after its problems are confirmed.
  */
 import type { EditorView } from "@codemirror/view";
-import type { ServerRefactored } from "@/bindings";
+import type { MoveDestination, MoveInfo, RefactoringProblem, ServerRefactored } from "@/bindings";
 import { whenSynced } from "@/editor/api";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
+import { offsetToPos } from "@/editor/lsp/positions";
 import { showHint } from "@/editor/lsp/hint";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { tx } from "@/platform/i18n";
@@ -54,6 +56,21 @@ export function targetTypes(types: readonly unknown[], exclude: ReadonlySet<stri
     .sort((a, b) => text(a.name).localeCompare(text(b.name)));
 }
 
+/** The problem that stops a move: a fatal one. Errors and warnings are conflicts the user may accept. */
+export function stoppingProblem(problems: readonly RefactoringProblem[]): RefactoringProblem | undefined {
+  return problems.find((p) => p.severity === "fatal");
+}
+
+/** A problem's message with its location appended, for the confirmation dialog. */
+export function problemText(problem: RefactoringProblem): string {
+  const location = problem.location;
+  if (!location) return problem.message;
+  const path = String(location.path || location.uri || "");
+  const start = location.range?.start;
+  if (!path || !start) return problem.message;
+  return `${problem.message} (${path}:${start.line + 1}:${start.col + 1})`;
+}
+
 function errorText(e: unknown): string {
   if (isUnavailable(e)) return unavailableText(e, "No language server available");
   return e instanceof Error ? e.message : String(e);
@@ -78,14 +95,14 @@ async function move(view: EditorView, kind: string, request: MoveRequest) {
       moved = await lspRequest(() =>
         commands.lspJavaMove(nextRequestId(), ctx.doc, kind, JSON.stringify(request), token),
       );
-      const fatal = moved.problems.find((p) => p.severity === "fatal");
+      const fatal = stoppingProblem(moved.problems);
       if (fatal || (!moved.edit && !moved.confirmation)) {
-        showHint(view, cannotPerform(fatal?.message ?? "Nothing to change"));
+        showHint(view, cannotPerform(fatal?.message ?? moved.problems[0]?.message ?? "Nothing to change"));
         return;
       }
       if (!moved.confirmation) break;
       // oxlint-disable-next-line no-await-in-loop -- the confirmation gates the next request
-      if (!(await confirmProblems(moved.problems.map((p) => p.message)))) return;
+      if (!(await confirmProblems(moved.problems.map(problemText)))) return;
       confirmation = moved.confirmation;
     }
   } catch (e) {
@@ -232,6 +249,116 @@ async function moveType(view: EditorView, params: unknown, info: Json) {
     items.push({ id: "class", label: tx`Move ${name} to another class`, run: () => void toClass() });
   if (items.length === 1) return void items[0]!.run();
   if (items.length) choose(view, tx("Move"), items);
+}
+
+/** One chooser row for a java-analyzer Move destination. */
+export interface MoveDestinationRow {
+  destination: MoveDestination;
+  label: string;
+  detail?: string;
+  disabled?: string;
+}
+
+export function moveDestinationRows(info: MoveInfo): MoveDestinationRow[] {
+  return info.destinations.map((destination) => {
+    if (destination.kind === "package") {
+      return {
+        destination,
+        label: destination.name,
+        detail: destination.current ? tx("Current package") : destination.detail || undefined,
+        disabled: destination.current ? tx("Current package") : undefined,
+      };
+    }
+    if (destination.kind === "newFile") {
+      return { destination, label: tx`Move ${destination.name} to a new file` };
+    }
+    if (destination.kind === "field" || destination.kind === "parameter") {
+      return {
+        destination,
+        label: `${destination.targetType} ${destination.name}`,
+        detail: destination.isField ? tx("Field") : tx("Parameter"),
+      };
+    }
+    return { destination, label: destination.name, detail: destination.qualifiedName || undefined };
+  });
+}
+
+async function runJavaMove(
+  view: EditorView,
+  doc: number,
+  pos: { line: number; col: number },
+  destination: MoveDestination,
+): Promise<void> {
+  // The caret may have moved while the chooser was open; the position the
+  // destinations were computed for is the one that counts.
+  const now = offsetToPos(view.state.doc, view.state.selection.main.head);
+  if (now.line !== pos.line || now.col !== pos.col) return;
+  let moved: ServerRefactored;
+  try {
+    await whenSynced(view);
+    moved = await lspRequest(() =>
+      commands.lspMoveEdit(nextRequestId(), doc, pos, { kind: destination.kind, id: destination.id }),
+    );
+  } catch (e) {
+    if (!isCancelled(e)) showHint(view, cannotPerform(errorText(e)));
+    return;
+  }
+  const blocking = stoppingProblem(moved.problems);
+  if (blocking || !moved.edit) {
+    showHint(view, cannotPerform(blocking?.message ?? moved.problems[0]?.message ?? "Nothing to change"));
+    return;
+  }
+  const conflicts = moved.problems.filter((p) => p.severity === "warning" || p.severity === "error");
+  if (conflicts.length && !(await confirmProblems(conflicts.map(problemText)))) return;
+  await applyEdit(view, moved.edit);
+}
+
+/**
+ * Move… through java-analyzer when it advertises the pair; false when the caller should fall
+ * back to the generic (jdtls code action) flow.
+ */
+let moveBusy = false;
+
+export async function startJavaMove(view: EditorView): Promise<boolean> {
+  const ctx = docOf(view);
+  if (!ctx || ctx.language !== "java") return false;
+  if (moveBusy) return true;
+  moveBusy = true;
+  try {
+    await whenSynced(view);
+    const state = view.state;
+    const head = state.selection.main.head;
+    const pos = offsetToPos(state.doc, head);
+    let info: MoveInfo;
+    try {
+      info = await lspRequest(() => commands.lspMoveInfo(nextRequestId(), ctx.doc, pos));
+    } catch (e) {
+      if (isCancelled(e)) return true;
+      if (isUnavailable(e)) return false;
+      showHint(view, cannotPerform(errorText(e)));
+      return true;
+    }
+    if (view.state.doc !== state.doc || view.state.selection.main.head !== head) return true;
+    const rows = moveDestinationRows(info);
+    if (!rows.length) {
+      showHint(view, cannotPerform(tx("Nothing to move here")));
+      return true;
+    }
+    choose(
+      view,
+      tx`Move ${info.label}`,
+      rows.map((row) => ({
+        id: `${row.destination.kind}:${row.destination.id}`,
+        label: row.label,
+        detail: row.detail,
+        disabled: row.disabled ?? null,
+        run: () => void runJavaMove(view, ctx.doc, pos, row.destination),
+      })),
+    );
+    return true;
+  } finally {
+    moveBusy = false;
+  }
 }
 
 /** `java.action.applyRefactoringCommand`: the refactorings jdtls leaves to the client. */
