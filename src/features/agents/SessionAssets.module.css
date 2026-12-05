@@ -6,7 +6,7 @@
   align-items: center;
   gap: var(--space-0-5);
   min-width: 0;
-  padding: 0;
+  padding: 0 6px;
 }
 
 .pill {

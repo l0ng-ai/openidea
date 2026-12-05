@@ -204,6 +204,13 @@ pub fn report_dirs(module_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+fn module_report_dirs(modules: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = modules.iter().flat_map(|module| report_dirs(module)).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
 fn recent_reports(dirs: &[PathBuf], since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
     let mut files = Vec::new();
     for dir in dirs {
@@ -249,21 +256,29 @@ pub fn read_reports(dirs: &[PathBuf], since: SystemTime) -> Vec<TestCaseReport> 
 }
 
 /// Recent reports already present when a build-tool test process starts.
-pub(crate) struct ReportSnapshot {
-    module_dir: PathBuf,
+#[derive(Debug)]
+pub struct ReportSnapshot {
+    module_dirs: Vec<PathBuf>,
     since: SystemTime,
     existing: BTreeMap<PathBuf, (SystemTime, Option<blake3::Hash>)>,
 }
 
 impl ReportSnapshot {
-    pub(crate) fn capture(module_dir: &Path) -> Self {
-        Self::capture_at(module_dir, SystemTime::now())
+    /// Capture recent XML in the cwd and the selected build's modules, before launch.
+    pub fn capture(cwd: &Path, modules: &[PathBuf]) -> Self {
+        Self::capture_at(cwd, modules, SystemTime::now())
     }
 
-    fn capture_at(module_dir: &Path, started: SystemTime) -> Self {
+    fn capture_at(cwd: &Path, modules: &[PathBuf], started: SystemTime) -> Self {
+        let mut module_dirs: Vec<_> = std::iter::once(cwd)
+            .chain(modules.iter().map(PathBuf::as_path))
+            .map(|dir| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+            .collect();
+        module_dirs.sort();
+        module_dirs.dedup();
         // Keep the filesystem tolerance, but distinguish changes to recent files from leftovers.
         let since = started.checked_sub(Duration::from_secs(2)).unwrap_or(SystemTime::UNIX_EPOCH);
-        let existing = recent_reports(&report_dirs(module_dir), since)
+        let existing = recent_reports(&module_report_dirs(&module_dirs), since)
             .into_iter()
             .map(|(path, modified)| {
                 let digest = (|| {
@@ -274,12 +289,12 @@ impl ReportSnapshot {
                 (path, (modified, digest))
             })
             .collect();
-        Self { module_dir: module_dir.to_path_buf(), since, existing }
+        Self { module_dirs, since, existing }
     }
 
     pub(crate) fn read(&self) -> Vec<TestCaseReport> {
         // Rediscover directories since the run can create a Gradle task's first report directory.
-        read_matching_reports(&report_dirs(&self.module_dir), self.since, |path, modified, xml| {
+        read_matching_reports(&module_report_dirs(&self.module_dirs), self.since, |path, modified, xml| {
             match self.existing.get(path) {
                 Some((before, digest)) if *before == modified => {
                     digest.is_some_and(|digest| digest != blake3::hash(xml.as_bytes()))
@@ -369,12 +384,12 @@ mod tests {
             file.set_times(std::fs::FileTimes::new().set_modified(coarse)).unwrap();
         };
         let read = |snapshot: &ReportSnapshot| snapshot.read().into_iter().map(|r| r.name).collect::<Vec<_>>();
-        let first = ReportSnapshot::capture_at(module, started);
+        let first = ReportSnapshot::capture_at(module, &[], started);
         let selected = "target/surefire-reports/TEST-a.A.xml";
         write(selected, "old");
         assert_eq!(read(&first), ["old"], "the initial run produced a report");
         write("target/surefire-reports/TEST-other.xml", "neighbor");
-        let rerun = ReportSnapshot::capture_at(module, started);
+        let rerun = ReportSnapshot::capture_at(module, &[], started);
         assert!(read(&rerun).is_empty(), "an early exit without a new report has no results");
         write(selected, "new");
         write("build/test-results/test/TEST-added.xml", "added");

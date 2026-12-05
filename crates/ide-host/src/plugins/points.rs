@@ -96,6 +96,7 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(p::STATUS_BAR, ui.clone(), p::status_item)))?;
     registry.register(Arc::new(UiPoint::new(p::SETTINGS, ui.clone(), p::settings)))?;
     registry.register(Arc::new(UiPoint::new(p::VIEWS, ui.clone(), p::view)))?;
+    registry.register(Arc::new(UiPoint::new(p::PROJECT_VIEW_PANES, ui.clone(), p::project_view_pane)))?;
     registry.register(Arc::new(UiPoint::new(p::CUSTOM_EDITORS, ui.clone(), p::custom_editor)))?;
     registry.register(Arc::new(UiPoint::new(p::EDITOR_PANELS, ui.clone(), p::editor_panel)))?;
     registry.register(Arc::new(UiPoint::new(p::OVERLAYS, ui.clone(), p::overlay)))?;
@@ -110,4 +111,64 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(p::SERVER_COMMANDS, ui.clone(), p::server_command)))?;
     registry.register(Arc::new(UiPoint::new(ide_extension::LOCALES_POINT, ui.clone(), p::locales)))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_project_view_panes_as_native_ui_contributions() {
+        let registry = ExtensionRegistry::new();
+        let ui = Arc::new(UiStore::default());
+        register_builtin_points(
+            &registry,
+            &ui,
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+        )
+        .unwrap();
+        let source = r#"
+            id = "go-folders"
+            name = "Go Folder Groups"
+            version = "0.1.0"
+            engines.openidea = "^1.21"
+            wasm = "plugin.wasm"
+            [capabilities]
+            required = ["project.read"]
+            [[contributes.projectViewPanes]]
+            id = "grouped"
+            title = "Go Folder Groups"
+            weight = 10
+            [[contributes.commands]]
+            id = "inspect"
+            title = "Inspect Node"
+            [[contributes.menus]]
+            menu = "projectView.context"
+            command = "inspect"
+            projectViewContext = true
+        "#;
+        let package =
+            |source: &str| Package::new(ide_extension::Manifest::parse(source).unwrap(), std::env::temp_dir());
+        registry.commit(registry.prepare(&package(source)).unwrap()).unwrap();
+        let panes = ui.items("projectViewPanes", Some("go-folders"));
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].key, "grouped");
+        assert_eq!(panes[0].decl["weight"], 10);
+        assert_eq!(ui.items("menus", Some("go-folders"))[0].decl["projectViewContext"], true);
+
+        for (bad, expected) in [
+            (source.replace("^1.21", "^1.20"), "1.21"),
+            (source.replace("wasm = \"plugin.wasm\"", ""), "wasm"),
+            (source.replace("required = [\"project.read\"]", ""), "project.read"),
+            (source.replace("projectView.context", "editor.context"), "projectViewContext"),
+            (format!("{source}\n[[contributes.projectViewPanes]]\nid = 'grouped'\ntitle = 'Duplicate'\n"), "duplicate"),
+        ] {
+            assert!(registry.prepare(&package(&bad)).err().unwrap().contains(expected));
+        }
+    }
 }

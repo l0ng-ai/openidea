@@ -44,19 +44,16 @@ export function inlineValue(value: string, max = 60): string {
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
 }
 
+/** Identifier occurrences in a line, keeping UTF-16 offsets after masking quoted literals. */
+export function identifierOccurrences(text: string): { name: string; offset: number }[] {
+  // Skip string literal contents roughly so `"total"` doesn't count.
+  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, (literal) => " ".repeat(literal.length));
+  return [...code.matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => ({ name: m[0], offset: m.index }));
+}
+
 /** Identifiers in a line of code (for matching inline values). */
 export function identifiersIn(text: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  // Skip string literal contents roughly so `"total"` doesn't count.
-  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, " ");
-  for (const m of code.matchAll(/[A-Za-z_$][\w$]*/g)) {
-    if (!seen.has(m[0])) {
-      seen.add(m[0]);
-      out.push(m[0]);
-    }
-  }
-  return out;
+  return [...new Set(identifierOccurrences(text).map((m) => m.name))];
 }
 
 const INDEX = /^\[?\d+\]?$/;

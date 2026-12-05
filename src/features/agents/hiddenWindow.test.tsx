@@ -4,6 +4,7 @@ import type { AgentEntry, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { SessionEditor } from "./SessionEditor";
+import { textOf, typeIn } from "./composerTesting";
 import { SESSION_KIND, sessionKey } from "./model";
 import { focusedSession } from "./sessionFocus";
 import { disconnect, useAgents } from "./store";
@@ -123,7 +124,7 @@ describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () =
     const edit = screen.getAllByRole("button", { name: "Edit" })[0]!;
     fireEvent.click(edit);
     const draft = within(stream()).getByRole("textbox", { name: "Message" });
-    fireEvent.change(draft, { target: { value: "Unsent revision" } });
+    typeIn(draft, "Unsent revision");
     draft.blur();
     stream().scrollTop = stream().scrollHeight - stream().clientHeight;
     fireEvent.scroll(stream());
@@ -134,7 +135,7 @@ describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () =
       await vi.advanceTimersByTimeAsync(LONG_HIDDEN_MS);
     });
     view.rerender(session(true));
-    expect(within(stream()).getByRole("textbox", { name: "Message" })).toHaveValue("Unsent revision");
+    expect(textOf(within(stream()).getByRole("textbox", { name: "Message" }))).toBe("Unsent revision");
   });
 
   it("keeps a text selection in the earlier rows while hidden", async () => {

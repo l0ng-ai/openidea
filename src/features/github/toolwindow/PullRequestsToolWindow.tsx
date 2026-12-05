@@ -36,7 +36,7 @@ function BusyBanner() {
 }
 
 /** Calls `onShown` whenever `ref` becomes visible (the tool window shown, its tab selected). */
-function useOnShown(ref: RefObject<HTMLElement | null>, onShown: () => void) {
+export function useOnShown(ref: RefObject<HTMLElement | null>, onShown: () => void) {
   const callback = useRef(onShown);
   useEffect(() => {
     callback.current = onShown;
@@ -140,8 +140,8 @@ export function PullRequestsTabs() {
   );
 }
 
-/** Title actions: account switcher (when multi-account), Create Pull Request… (+) and Select Opened Pull Request. */
-export function PullRequestsHeaderActions() {
+/** Account switcher badge shown in GitHub tool window headers when multiple accounts or a project account exist. */
+export function GithubAccountBadge() {
   const connection = useGhRepository((s) => s.connection);
   const status = useGhProjectAccount((s) => s.status);
   const signIn = useGhSignIn();
@@ -149,59 +149,69 @@ export function PullRequestsHeaderActions() {
   const showAccount = (status?.accounts.length ?? 0) > 1 || !!status?.configuredAccount;
   const activeLogin = connection.currentUser.login || status?.effectiveAccount || "";
   const suggested = !status?.configuredAccount ? (status?.suggestedAccount ?? null) : null;
+  if (!showAccount || !status || !activeLogin) return signIn.dialog;
   return (
     <>
-      {showAccount && status && activeLogin && (
-        <button
-          type="button"
-          className={styles.accountBadge}
-          title={suggested ? tx`Use ${suggested} for this project` : tx`GitHub account: @${activeLogin}`}
-          onClick={(e) => {
-            const configured = status.configuredAccount;
-            const defaultLogin = status.accounts.find((a) => a.active)?.login ?? null;
-            const autoLabel = defaultLogin ? tx`Automatic (${defaultLogin})` : tx("Automatic");
-            const items: MenuItem[] = [
-              ...(suggested
-                ? [
-                    {
-                      label: tx`Use ${suggested} for this project`,
-                      verbatim: true,
-                      run: () => void setProjectGithubAccount(suggested),
-                    },
-                    { kind: "separator" as const },
-                  ]
-                : []),
-              {
-                label: autoLabel,
-                verbatim: true,
-                checked: configured === "",
-                run: () => void setProjectGithubAccount(""),
-              },
-              ...status.accounts.map((a) => ({
-                label: `@${a.login}`,
-                verbatim: true,
-                checked: configured === a.login,
-                run: () => void setProjectGithubAccount(a.login),
-              })),
-              ...(status.ghInstalled
-                ? [
-                    { kind: "separator" as const },
-                    {
-                      label: "Add account…",
-                      run: signIn.start,
-                    },
-                  ]
-                : []),
-            ];
-            showContextMenu(e, items);
-          }}
-        >
-          @{activeLogin}
-        </button>
-      )}
+      <button
+        type="button"
+        className={styles.accountBadge}
+        title={suggested ? tx`Use ${suggested} for this project` : tx`GitHub account: @${activeLogin}`}
+        onClick={(e) => {
+          const configured = status.configuredAccount;
+          const defaultLogin = status.accounts.find((a) => a.active)?.login ?? null;
+          const autoLabel = defaultLogin ? tx`Automatic (${defaultLogin})` : tx("Automatic");
+          const items: MenuItem[] = [
+            ...(suggested
+              ? [
+                  {
+                    label: tx`Use ${suggested} for this project`,
+                    verbatim: true,
+                    run: () => void setProjectGithubAccount(suggested),
+                  },
+                  { kind: "separator" as const },
+                ]
+              : []),
+            {
+              label: autoLabel,
+              verbatim: true,
+              checked: configured === "",
+              run: () => void setProjectGithubAccount(""),
+            },
+            ...status.accounts.map((a) => ({
+              label: `@${a.login}`,
+              verbatim: true,
+              checked: configured === a.login,
+              run: () => void setProjectGithubAccount(a.login),
+            })),
+            ...(status.ghInstalled
+              ? [
+                  { kind: "separator" as const },
+                  {
+                    label: "Add account…",
+                    run: signIn.start,
+                  },
+                ]
+              : []),
+          ];
+          showContextMenu(e, items);
+        }}
+      >
+        @{activeLogin}
+      </button>
+      {signIn.dialog}
+    </>
+  );
+}
+
+/** Title actions: account switcher (when multi-account), Create Pull Request… (+) and Select Opened Pull Request. */
+export function PullRequestsHeaderActions() {
+  const connection = useGhRepository((s) => s.connection);
+  if (!connection) return null;
+  return (
+    <>
+      <GithubAccountBadge />
       <IconButton icon="plus" size="small" iconSize={16} action="github.createPullRequest" />
       <IconButton icon="locate" size="small" iconSize={16} action="github.selectOpenedPullRequest" />
-      {signIn.dialog}
     </>
   );
 }

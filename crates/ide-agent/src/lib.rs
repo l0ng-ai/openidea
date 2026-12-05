@@ -187,8 +187,14 @@ const STDERR_LINES: usize = 20;
 /// (`session/load`): the next message starts it again where it left off.
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 /// Updates of a session's state rather than its conversation.
-const SESSION_STATE: [&str; 5] =
-    ["session_info_update", "config_option_update", "current_mode_update", "available_commands_update", "usage_update"];
+const SESSION_STATE: [&str; 6] = [
+    "session_info_update",
+    "config_option_update",
+    "current_mode_update",
+    "available_commands_update",
+    "usage_update",
+    "prompt_suggestions_update",
+];
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -1694,6 +1700,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            prompt_suggestions: Box::default(),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1791,6 +1798,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            prompt_suggestions: Box::default(),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1879,10 +1887,21 @@ impl AgentManager {
                     )));
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
-                let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
-                let c = vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
+                    let (c, before) = vcs(&self.shared, move || {
+                        let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
+                        let before = worktree::snapshot(&c.cwd).unwrap_or_default();
+                        Ok((c, before))
+                    })
                     .await?;
-                (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before)
+                } else {
+                    let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
+                    let c =
+                        vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                            .await?;
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                }
             }
             Isolation::Local => {
                 let r = root.clone();
@@ -1977,6 +1996,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
+            prompt_suggestions: Box::default(),
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2081,6 +2101,7 @@ impl AgentManager {
             } else {
                 let epoch = self.shared.shutdown_epoch();
                 s.busy = true;
+                s.task.prompt_suggestions.clear();
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = scheduled.clone();
                 // A run watcher reads the status before the spawned turn shows its prompt, and
@@ -2397,7 +2418,7 @@ impl AgentManager {
             let mcp_servers = source.shared.mcp_servers_for_session(&base_id, &live.init, &mcp_overrides, None);
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
-            let memory_delivery = source.stage_memory(&base_id, &cwd).await;
+            let memory_delivery = source.memory_delivery(live.driver, &base_id);
             let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
             let reply: Value = live
                 .peer
@@ -2450,6 +2471,7 @@ impl AgentManager {
                 interrupted: None,
                 unread: false,
                 automation: None,
+                prompt_suggestions: Box::default(),
                 ..s.task.clone()
             };
             let (session, cut) = match session {
@@ -2533,6 +2555,7 @@ impl AgentManager {
                 s.history.conversation = Conversation::default();
                 // The fresh session reports its own usage; nothing carries over.
                 s.task.usage = None;
+                s.task.prompt_suggestions.clear();
                 s.pending_rollback = 0;
                 s.task.updated_ms = now_ms();
                 Self::finish_rewind(&mut s, 0, restamped);
@@ -2565,6 +2588,7 @@ impl AgentManager {
                 _ => None,
             };
             s.history.conversation.truncate(cut);
+            s.task.prompt_suggestions.clear();
             s.task.updated_ms = now_ms();
             Self::finish_rewind(&mut s, turns as usize, restamped);
             (first, task.turn_dir(), s.history.turns.clone())
@@ -3291,7 +3315,12 @@ impl AgentManager {
         if isolation != Isolation::Worktree || busy || !cwd.exists() {
             return Ok(false);
         }
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         if shared {
             return Ok(false);
         }
@@ -3327,6 +3356,139 @@ impl AgentManager {
         Ok(true)
     }
 
+    /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
+    /// Rejects archived tasks, untrusted local repos, or checkouts where this task or any sibling
+    /// sharing the same worktree/repo is busy. Holds `BusyGuard` across the checkout to prevent
+    /// concurrent turns/checkouts, and updates `task.branch` (plus `base`/`base_commit` when
+    /// switching to an existing branch) for all worktree tasks sharing the checkout.
+    pub async fn checkout_branch(&self, id: &str, branch: &str, create: bool) -> IdeResult<ide_vcs::CheckoutOutcome> {
+        if !git_enabled(&self.shared) {
+            return Err(IdeError::invalid("Git is disabled for this project"));
+        }
+        let task = self.task(id)?;
+        let (isolation, raw_cwd) = {
+            let s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("cannot switch branches on an archived task"));
+            }
+            if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+            {
+                return Err(IdeError::invalid("stop the current turn before switching branches"));
+            }
+            (s.task.isolation, s.task.cwd.0.clone())
+        };
+        let cwd = if isolation == Isolation::Worktree {
+            task.verify_worktree_cwd_confined()?
+        } else {
+            if let Some(repo) = Repo::discover(&raw_cwd)? {
+                let canon_repo = dunce::canonicalize(repo.root())?;
+                if let Some(check) = self.shared.repo_trust.read().clone()
+                    && !check(&canon_repo)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "Git repository {} is not trusted: trust the repository root before switching branches",
+                        canon_repo.display()
+                    )));
+                }
+            }
+            raw_cwd
+        };
+        let local_repo_key = if isolation == Isolation::Local {
+            Repo::discover(&cwd)?.and_then(|r| dunce::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
+        } else {
+            None
+        };
+        let wt_root_key = if isolation == Isolation::Worktree {
+            Some(worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd))
+        } else {
+            None
+        };
+        // Collect all tasks sharing this checkout in deterministic BTreeMap ID order and acquire
+        // BusyGuard on every one so concurrent turns, rollbacks, or checkouts cannot race.
+        let (group, guards) = {
+            let tasks = self.tasks.read();
+            let mut group = Vec::new();
+            let mut guards = Vec::new();
+            for other in tasks.values() {
+                let matches = if other.id == id {
+                    true
+                } else {
+                    let (other_iso, other_cwd) = {
+                        let s = other.state.lock();
+                        (s.task.isolation, s.task.cwd.0.clone())
+                    };
+                    if let Some(ref target_wt) = wt_root_key {
+                        worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &other_cwd) == *target_wt
+                    } else if other_iso == Isolation::Local
+                        && let Some(ref target_repo) = local_repo_key
+                    {
+                        Repo::discover(&other_cwd)
+                            .ok()
+                            .flatten()
+                            .and_then(|r| dunce::canonicalize(r.root()).ok())
+                            .map(worktree::normalize_path_key)
+                            .as_ref()
+                            == Some(target_repo)
+                    } else {
+                        false
+                    }
+                };
+                if !matches {
+                    continue;
+                }
+                let mut s = other.state.lock();
+                if other.id == id && s.task.status == AgentStatus::Archived {
+                    return Err(IdeError::invalid("cannot switch branches on an archived task"));
+                }
+                if s.busy
+                    || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+                {
+                    return Err(IdeError::invalid(if other.id == id {
+                        "stop the current turn before switching branches"
+                    } else {
+                        "another task sharing this checkout is currently running"
+                    }));
+                }
+                s.busy = true;
+                guards.push(BusyGuard(other.clone()));
+                group.push(other.clone());
+            }
+            (group, guards)
+        };
+        let branch = branch.to_owned();
+        let (current, head_commit, outcome) =
+            vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
+        let switched = matches!(
+            outcome,
+            ide_vcs::CheckoutOutcome::Done
+                | ide_vcs::CheckoutOutcome::Conflicts { .. }
+                | ide_vcs::CheckoutOutcome::RestoreFailed { .. }
+        );
+        let mut updated = Vec::new();
+        if switched && isolation == Isolation::Worktree {
+            for member in &group {
+                let mut s = member.state.lock();
+                if s.task.isolation != Isolation::Worktree {
+                    continue;
+                }
+                s.task.branch = Some(current.clone());
+                if !create {
+                    s.task.base = Some(current.clone());
+                    if let Some(ref commit) = head_commit {
+                        s.task.base_commit = Some(commit.clone());
+                    }
+                }
+                updated.push(member.clone());
+            }
+        }
+        drop(guards);
+        for member in updated {
+            member.persist();
+            member.emit_task();
+        }
+        Ok(outcome)
+    }
+
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
     pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
         let task = self.task(id)?;
@@ -3339,14 +3501,19 @@ impl AgentManager {
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
             )
         };
-        // A copy of the task (a fork) may work in the same worktree.
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
+        // work in the same physical worktree checkout root.
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
         let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));
         let _ = std::fs::remove_dir_all(task.turn_dir());
         skills::remove_farm(&self.shared.paths.store_dir, id);
-        memory::remove_farm(&self.shared.paths.store_dir, id);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
@@ -3730,17 +3897,11 @@ impl AgentManager {
         Ok(out)
     }
 
-    /// Sets the session's memory overrides (auto-memory mode and per-entry modes); like MCP
-    /// and skill overrides, an idle resumable session recycles so the next turn starts with
-    /// the updated delivery.
+    /// Sets the session's auto-memory override; like MCP and skill overrides, an idle resumable
+    /// session recycles so the next turn starts with the updated delivery.
     pub fn set_memory_overrides(&self, id: &str, overrides: AgentMemoryOverrides) -> IdeResult<AgentTask> {
         let task = self.task(id)?;
-        let cleaned_entries: BTreeMap<String, AgentMemoryMode> = overrides
-            .entries
-            .into_iter()
-            .filter_map(|(k, v)| (!k.trim().is_empty()).then(|| (k.trim().to_owned(), v)))
-            .collect();
-        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory, entries: cleaned_entries };
+        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory };
         let next_boxed = (!cleaned.is_empty()).then(|| Box::new(cleaned));
         let (changed, busy, has_bg, out) = {
             let mut s = task.state.lock();
@@ -3884,42 +4045,17 @@ impl Task {
         }
     }
 
-    /// Resolves and stages the session's memory delivery (`_meta.openidea.memory`).
-    async fn stage_memory(&self, provider: &str, cwd: &Path) -> Option<memory::Delivery> {
-        let (policy, overrides, home, roots) = {
-            let shared = &self.shared;
-            let mut policy = shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-            let (overrides, task_root) = {
-                let s = self.state.lock();
-                (s.task.memory_overrides.as_deref().cloned(), s.task.project_root.as_ref().map(|p| p.0.clone()))
-            };
-            let mut roots = Vec::new();
-            if let Some(tr) = task_root {
-                roots.push(tr);
-            }
-            roots.extend(policy.workspace_roots.iter().cloned());
-            roots.push(shared.paths.project_root.clone());
-            policy.workspace_roots = roots.clone();
-            (policy, overrides, shared.paths.home_dir.clone(), roots)
-        };
-        let farm = memory::farm_dir(&self.shared.paths.store_dir, &self.id);
-        let out_cwd = cwd.to_path_buf();
-        let provider = provider.to_owned();
-        match blocking(move || {
-            let entries = memory::discover_memories(&roots, home.as_deref());
-            let states = memory::resolve_entries(entries, overrides.as_ref(), &policy);
-            let (auto_mode, _) = memory::resolve_provider_auto_memory(&provider, overrides.as_ref(), &policy);
-            memory::stage(&farm, &provider, &states, auto_mode, &out_cwd, home.as_deref())
-                .map_err(|e| IdeError::internal(e.to_string()))
-        })
-        .await
-        {
-            Ok(delivery) => Some(delivery),
-            Err(e) => {
-                tracing::warn!("agent task {}: staging its memory failed: {e}", self.id);
-                None
-            }
+    /// Resolves the session's auto-memory delivery (`_meta.openidea.memory`) for native drivers
+    /// that enforce it (`claude`, `codex`).
+    fn memory_delivery(&self, driver: provider::Driver, provider: &str) -> Option<memory::Delivery> {
+        let driver_key = stage_key(driver);
+        if !matches!(driver_key, "claude" | "codex") {
+            return None;
         }
+        let policy = self.shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let overrides = self.state.lock().task.memory_overrides.as_deref().cloned();
+        let (auto_mode, _) = memory::resolve_provider_auto_memory(provider, overrides.as_ref(), &policy);
+        memory::build_delivery(driver_key, auto_mode)
     }
 
     /// A task whose conversation is at hand (a new task, a copy).
@@ -3944,6 +4080,7 @@ impl Task {
     /// The task from the parts of `file` other than its history, which `history` holds.
     fn assemble(file: TaskFile, history: StoredHistory, adopt: bool, shared: Arc<Shared>) -> Arc<Self> {
         let mut task = file.task;
+        task.prompt_suggestions.clear();
         config::add_client_options(&shared.base_id(&task.provider), &mut task.config);
         let mut wanted = file.wanted;
         let mut pending_model = file.pending_switch.or_else(|| {
@@ -5115,6 +5252,8 @@ impl Task {
     /// Drops an idle resumable live session so the next turn reloads it.
     fn recycle_resumable_session(&self) {
         self.mcp_reload_pending.store(false, Ordering::Release);
+        self.skills_reload_pending.store(false, Ordering::Release);
+        self.memory_reload_pending.store(false, Ordering::Release);
         let live = {
             let mut live = self.live.lock();
             if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
@@ -5729,24 +5868,12 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
         }
-        let memory_delivery = self.stage_memory(&base_id, cwd).await;
+        let memory_delivery = self.memory_delivery(spec.driver, &base_id);
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
             let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
             for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
-            }
-            if let Some(mem) = memory_delivery.as_ref() {
-                if mem.copilot_enable_memory == Some(true) {
-                    spec.args.push("--enable-memory".into());
-                }
-                if mem.copilot_exclude_store_memory {
-                    spec.args.push("--excluded-tools".into());
-                    spec.args.push("store_memory".into());
-                }
-                if mem.copilot_disable_custom_instructions {
-                    spec.args.push("--no-custom-instructions".into());
-                }
             }
         }
         self.stderr.lock().clear();
@@ -6405,10 +6532,24 @@ impl Task {
                         .or(s.task.usage.take());
                     true
                 }
+                "prompt_suggestions_update" => {
+                    if self.replaying.load(Ordering::Acquire) {
+                        false
+                    } else {
+                        let next = prompt_suggestions_of(update);
+                        let changed = *s.task.prompt_suggestions != next;
+                        *s.task.prompt_suggestions = next;
+                        changed
+                    }
+                }
                 _ => false,
             }
         };
         if task_changed {
+            if kind == "prompt_suggestions_update" {
+                self.emit_task();
+                return;
+            }
             let (config, commands, model) = {
                 let s = self.state.lock();
                 (
@@ -7797,5 +7938,79 @@ fn sync_usage_context_size(task: &mut AgentTask) {
         .filter(|&n| n > 0)
     {
         usage.size = tokens;
+    }
+}
+
+const MAX_PROMPT_SUGGESTIONS: usize = 5;
+
+/// Extracts plain-text prompt suggestions from an ACP `prompt_suggestions_update` payload.
+fn prompt_suggestions_of(update: &Value) -> Vec<String> {
+    let Some(items) = update.get("suggestions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(blocks) = item.get("prompt").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut text = String::new();
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(s) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(s);
+                    }
+                }
+                Some("resource_link") => {
+                    let label = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| block.get("uri").and_then(Value::as_str).and_then(|u| u.rsplit('/').next()));
+                    if let Some(label) = label {
+                        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                            text.push(' ');
+                        }
+                        text.push('@');
+                        text.push_str(label.trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+            if out.len() >= MAX_PROMPT_SUGGESTIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod prompt_suggestion_tests {
+    use super::prompt_suggestions_of;
+    use serde_json::json;
+
+    #[test]
+    fn parses_text_and_resource_link_prompt_suggestions() {
+        let update = json!({
+            "sessionUpdate": "prompt_suggestions_update",
+            "suggestions": [
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] },
+                {
+                    "prompt": [
+                        { "type": "text", "text": "Explain " },
+                        { "type": "resource_link", "uri": "file:///repo/src/lib.rs", "name": "src/lib.rs" }
+                    ]
+                },
+                { "prompt": [{ "type": "text", "text": "   " }] },
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] }
+            ]
+        });
+        assert_eq!(prompt_suggestions_of(&update), vec!["Run the unit tests", "Explain @src/lib.rs"]);
+        assert!(prompt_suggestions_of(&json!({ "suggestions": [] })).is_empty());
     }
 }
