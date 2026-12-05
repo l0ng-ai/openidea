@@ -418,6 +418,38 @@ async fn lists_triggers_and_their_ddl() -> IdeResult<()> {
 }
 
 #[tokio::test]
+async fn scripts_and_execute_at_the_caret_keep_trigger_bodies_whole() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    // A script runs its statements one by one, as the console and Run SQL Script do.
+    let script = "CREATE TABLE log (msg TEXT);\nCREATE TRIGGER users_added AFTER INSERT ON users BEGIN\n  \
+                  INSERT INTO log VALUES ('added ' || NEW.name);\n  UPDATE users SET note = 'logged' WHERE id = NEW.id;\nEND;\n\
+                  INSERT INTO users (name) VALUES ('dee');";
+    for statement in ide_db::split::split(script, DbDriver::Sqlite) {
+        db.execute("s1", &statement.text, 10, &c).await?;
+    }
+    let r = db
+        .execute("s1", "SELECT (SELECT group_concat(msg) FROM log), (SELECT note FROM users WHERE name = 'dee')", 1, &c)
+        .await?;
+    assert_eq!(r.rows, [[Some("added dee".into()), Some("logged".into())]]);
+    // Execute with the caret on the body's DELETE creates the trigger and deletes nothing.
+    let console = "CREATE TRIGGER users_gone AFTER DELETE ON users BEGIN\n  DELETE FROM log;\nEND;";
+    let caret = console.find("FROM log").unwrap() as u32;
+    let statement = ide_db::split::statement_at(console, caret, DbDriver::Sqlite).unwrap();
+    db.execute("s1", &statement.text, 10, &c).await?;
+    let r = db
+        .execute(
+            "s1",
+            "SELECT (SELECT count(*) FROM log), (SELECT count(*) FROM sqlite_master WHERE type = 'trigger')",
+            1,
+            &c,
+        )
+        .await?;
+    assert_eq!(r.rows, [[Some("1".into()), Some("2".into())]]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn applies_driver_properties_and_the_startup_script_on_connect() -> IdeResult<()> {
     let (tmp, db) = setup().await;
     let mut s = db.sources()?.remove(0);

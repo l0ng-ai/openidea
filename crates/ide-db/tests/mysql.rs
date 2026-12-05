@@ -305,6 +305,36 @@ async fn dumps_and_restores_with_the_client_tools() -> IdeResult<()> {
 }
 
 #[tokio::test]
+async fn a_script_keeps_routine_bodies_and_delimiter_blocks_whole() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in ["DROP DATABASE IF EXISTS oi_split", "CREATE DATABASE oi_split"] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    // A trigger written without DELIMITER, one as mysqldump writes it (in executable comments), then
+    // a procedure in the mysql client's DELIMITER form.
+    let script = "CREATE TABLE oi_split.t (id INT PRIMARY KEY, a INT, b INT);\n\
+                  CREATE TABLE oi_split.log (id INT);\n\
+                  CREATE TRIGGER oi_split.t_bi BEFORE INSERT ON oi_split.t FOR EACH ROW BEGIN\n  \
+                  SET NEW.a = 1;\n  SET NEW.b = 2;\nEND;\nDELIMITER ;;\n\
+                  /*!50003 CREATE*/ /*!50017 DEFINER=CURRENT_USER*/ /*!50003 TRIGGER oi_split.t_ai AFTER INSERT ON \
+                  oi_split.t FOR EACH ROW BEGIN\n  INSERT INTO oi_split.log VALUES (NEW.id);\nEND */;;\n\
+                  DELIMITER //\nCREATE PROCEDURE oi_split.p()\nBEGIN\n  \
+                  INSERT INTO oi_split.t (id) VALUES (1);\n  INSERT INTO oi_split.t (id) VALUES (2);\nEND //\n\
+                  DELIMITER ;\nCALL oi_split.p();";
+    for statement in ide_db::split::split(script, DbDriver::Mysql) {
+        db.execute("m", &statement.text, 10, &c).await?;
+    }
+    let r = db
+        .execute("m", "SELECT count(*), sum(a), sum(b), (SELECT count(*) FROM oi_split.log) FROM oi_split.t", 1, &c)
+        .await?;
+    assert_eq!(r.rows, [[Some("2".into()), Some("2".into()), Some("4".into()), Some("2".into())]]);
+    db.execute("m", "DROP DATABASE oi_split", 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
