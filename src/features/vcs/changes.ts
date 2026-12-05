@@ -568,6 +568,11 @@ export function renamedFromPath(fs: FileStatus): string | null {
   return segments.length > depth ? `${segments.slice(0, -depth).join("/")}/${fs.renamedFrom}` : null;
 }
 
+/** The path HEAD has the file at `path` under: the source of its staged rename, else `path`. */
+export function committedPath(fs: FileStatus | undefined, path: string): string {
+  return (fs?.staged === "renamed" && renamedFromPath(fs)) || path;
+}
+
 /** What the commit takes beyond the index, and what staged changes it leaves out. */
 export function planCommit(
   status: readonly FileStatus[],
