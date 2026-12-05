@@ -98,6 +98,19 @@ pub struct AutomationTaskScope {
     pub include_chat_only: bool,
 }
 
+/// One window's cross-project agent event subscription (`agent_subscribe_all`): the sink its
+/// events stream to, the key its sinks are registered under on each manager, and the distinct
+/// managers it hears (a shared one appears once).
+struct AllSubscription {
+    sub_key: String,
+    sink: ide_agent::AgentSink,
+    managers: Vec<Arc<AgentManager>>,
+}
+
+fn all_sub_key(subscriber: &str) -> String {
+    format!("__all_win_{subscriber}")
+}
+
 impl AutomationTaskScope {
     pub fn for_window(host: &Host, window: &str) -> Self {
         if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
@@ -131,6 +144,9 @@ pub struct AutomationService {
     /// second worktree window never races a shutdown another window started.
     shared_owner_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>,
     chat_agents: Mutex<Option<Arc<AgentManager>>>,
+    /// Cross-project agent event subscriptions (`agent_subscribe_all`): one per window, keyed
+    /// by the `subscriber` string its view chose.
+    all_subscriptions: Mutex<HashMap<String, AllSubscription>>,
     owner: Arc<OwnerNode>,
     pub boot: BootServiceManager,
     notify: Notify,
@@ -165,6 +181,7 @@ impl AutomationService {
             headless_agents: Mutex::new(HashMap::new()),
             shared_owner_agents: Mutex::new(HashMap::new()),
             chat_agents: Mutex::new(None),
+            all_subscriptions: Mutex::new(HashMap::new()),
             owner: Arc::new(OwnerNode::new(instance_id)),
             boot: BootServiceManager::with_override_dir(boot_override_dir),
             notify: Notify::new(),
@@ -2833,6 +2850,101 @@ impl AutomationService {
         self.owner.unsubscribe(subscriber);
         if let Some(chat) = self.chat_agents.lock().clone() {
             chat.unsubscribe(&format!("__chat_win_{subscriber}"));
+        }
+    }
+
+    /// Subscribes `subscriber` (a window's cross-project view) to the live agent events of
+    /// every open project's `AgentManager`, one sink per subscription registered on each
+    /// distinct manager (a shared one, the owner root of agent-owned worktrees, only once,
+    /// so a task is never delivered twice) under the subscription's key. Announces each root
+    /// that joined on the sink, after its sinks are registered; later joins
+    /// (`project_opened_for_all`) and leaves (`project_closed_for_all`) are announced the same
+    /// way. Re-subscribing replaces the previous subscription. Returns the deduped task
+    /// snapshot, ordered as `agent_all_tasks`.
+    pub fn subscribe_all(
+        self: &Arc<Self>,
+        host: &Host,
+        subscriber: &str,
+        sink: ide_agent::AgentSink,
+    ) -> Vec<AgentTask> {
+        let sub_key = all_sub_key(subscriber);
+        // Held across the sweep so a project opened concurrently joins through
+        // `project_opened_for_all` instead of being announced twice here.
+        let mut all = self.all_subscriptions.lock();
+        if let Some(existing) = all.get(subscriber) {
+            for mgr in &existing.managers {
+                mgr.detach_sink(&existing.sub_key);
+            }
+        }
+        let mut managers: Vec<Arc<AgentManager>> = Vec::new();
+        let mut by_id: HashMap<String, AgentTask> = HashMap::new();
+        let mut joined: Vec<String> = Vec::new();
+        for project in host.projects() {
+            if project.light {
+                continue;
+            }
+            let root = canonical(&project.root).to_string_lossy().into_owned();
+            let mgr = project.agents.clone();
+            for t in mgr.subscribe_as(&sub_key, sink.clone()) {
+                by_id.entry(t.id.clone()).or_insert(t);
+            }
+            if !managers.iter().any(|m| Arc::ptr_eq(m, &mgr)) {
+                managers.push(mgr);
+            }
+            if !joined.contains(&root) {
+                joined.push(root);
+            }
+        }
+        all.insert(subscriber.to_owned(), AllSubscription { sub_key, sink: sink.clone(), managers });
+        drop(all);
+        for root in joined {
+            sink(ide_agent::AgentEvent::Subscribed { root });
+        }
+        let mut out: Vec<AgentTask> = by_id.into_values().collect();
+        out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        out
+    }
+
+    /// A project opened: every cross-project subscription that does not know the manager yet
+    /// gets it (a shared one, already known from another window on the same owner root, hears
+    /// only the `Subscribed` announcement for this root). Announcements and task snapshots go
+    /// through each subscription's own sink, so they cannot fire before it exists. A re-open
+    /// of a known root is announced too, so the view can refresh.
+    pub fn project_opened_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
+        let root_str = canonical(root).to_string_lossy().into_owned();
+        let mut all = self.all_subscriptions.lock();
+        for sub in all.values_mut() {
+            let known = sub.managers.iter().any(|m| Arc::ptr_eq(m, agents));
+            if !known {
+                sub.managers.push(agents.clone());
+                agents.subscribe_as(&sub.sub_key, sub.sink.clone());
+            }
+            (sub.sink)(ide_agent::AgentEvent::Subscribed { root: root_str.clone() });
+            for t in agents.list_tasks() {
+                (sub.sink)(ide_agent::AgentEvent::Task { task: Box::new(t) });
+            }
+        }
+    }
+
+    /// A project closed: every cross-project subscription that knew the manager hears
+    /// `Unsubscribed` for the root on its own sink, and the manager leaves the sets that no
+    /// longer reference it (a shared one another root still uses stays).
+    pub fn project_closed_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
+        let root_str = canonical(root).to_string_lossy().into_owned();
+        let mut all = self.all_subscriptions.lock();
+        for sub in all.values_mut() {
+            if sub.managers.iter().any(|m| Arc::ptr_eq(m, agents)) {
+                (sub.sink)(ide_agent::AgentEvent::Unsubscribed { root: root_str.clone() });
+                sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
+            }
+        }
+    }
+
+    /// Detaches `subscriber`'s cross-project subscription (its window closed or unsubscribed).
+    pub fn unsubscribe_all(&self, subscriber: &str) {
+        let Some(sub) = self.all_subscriptions.lock().remove(subscriber) else { return };
+        for mgr in &sub.managers {
+            mgr.detach_sink(&sub.sub_key);
         }
     }
 

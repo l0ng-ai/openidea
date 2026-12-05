@@ -1065,6 +1065,7 @@ impl Host {
         // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
+        self.automations.project_opened_for_all(&project.root, &project.agents);
         for (key, text, dirty) in &carried {
             let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
         }

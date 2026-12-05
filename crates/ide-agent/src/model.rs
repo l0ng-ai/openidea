@@ -1016,6 +1016,17 @@ pub enum AgentEvent {
     ModelCatalog {
         catalog: AgentModelCatalog,
     },
+    /// A project's tasks started (or resumed) being part of a cross-project subscription
+    /// (the Agents panel of every open project): its full snapshot follows as `Task` events
+    /// right after it.
+    Subscribed {
+        root: String,
+    },
+    /// A project stopped being part of a cross-project subscription (it closed); no further
+    /// events arrive for its tasks.
+    Unsubscribed {
+        root: String,
+    },
     /// The installed or configured agent providers changed.
     Providers,
     /// The task needs attention once (finished turn, explicit input, or failure).

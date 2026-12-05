@@ -77,6 +77,28 @@ pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeRe
     Ok(())
 }
 
+/// Streams the agent events of EVERY open project to `subscriber` (a window's cross-project
+/// view), a shared manager's tasks only once, and announces roots joining and leaving with
+/// `Subscribed`/`Unsubscribed`; returns the deduped task snapshot of all projects.
+#[command(trust = always)]
+pub fn agent_subscribe_all(
+    host: &Host,
+    subscriber: String,
+    on_event: Channel<AgentEvent>,
+) -> IdeResult<Vec<AgentTask>> {
+    let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    Ok(host.automations.subscribe_all(host, &subscriber, sink))
+}
+
+/// Stops a window's cross-project agent events (its view closed, or the window did).
+#[command(trust = always)]
+pub fn agent_unsubscribe_all(host: &Host, subscriber: String) -> IdeResult<()> {
+    host.automations.unsubscribe_all(&subscriber);
+    Ok(())
+}
+
 /// Reads the ACP registry's install state for every provider from disk, so it runs on the
 /// blocking pool.
 #[command(trust = trusted)]
@@ -3059,7 +3081,9 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_subscribe_all,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,
+    agent_unsubscribe_all,
 );

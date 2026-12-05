@@ -381,3 +381,129 @@
   color: var(--warning);
   font-size: var(--fs-small);
 }
+
+/* "All projects": cross-window agent tasks above this project's list. */
+.allProjectsWrap {
+  flex: none;
+  max-height: 45%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.allProjects {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--border);
+}
+.allProjectsHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px var(--tree-inset, 12px);
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.allProjectsList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 0 var(--space-1);
+  list-style: none;
+}
+.allProjectsRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  min-width: 0;
+  height: var(--h-list-row);
+  padding-inline: var(--tree-inset, 12px);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.allProjectsRow:hover {
+  background: var(--bg-hover);
+}
+.allProjectsRow:active {
+  background: var(--bg-toolbar-pressed);
+}
+.allProjectsRow:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.allProjectsRow[data-focused] {
+  background: var(--bg-hover);
+}
+.allProjectsIcon {
+  flex: none;
+  color: var(--fg-icon);
+}
+.allProjectsTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.allProjectsStatus {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+}
+.allProjectsBranch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+.allProjectsBranchIcon {
+  flex: none;
+  color: var(--fg-icon);
+}
+.allProjectsWindow {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+/* Context window use, in the danger/warning tones of the session meter. */
+.allProjectsUsage {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.allProjectsUsage[data-tone="warning"] {
+  color: var(--warning);
+}
+.allProjectsUsage[data-tone="danger"] {
+  color: var(--danger);
+}
+.allProjectsMeta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}

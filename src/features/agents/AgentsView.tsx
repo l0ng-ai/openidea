@@ -66,6 +66,7 @@ import {
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
+import { AllProjectsSection } from "./AllProjectsSection";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
 import {
@@ -835,6 +836,11 @@ export function AgentsView() {
   return (
     <div ref={viewRef} className={clsx(styles.view, tabOver && styles.dropTarget)}>
       <div className={styles.content}>
+        {!inline && (
+          <div className={styles.allProjectsWrap}>
+            <AllProjectsSection />
+          </div>
+        )}
         {inline && (
           <div className={styles.docked}>
             <div className={styles.dockedBar}>
