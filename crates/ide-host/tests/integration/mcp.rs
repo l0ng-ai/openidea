@@ -3172,11 +3172,39 @@ async fn sqlite_fixture(h: &Harness) {
     db.execute("db", &format!("INSERT INTO users (id, name) VALUES {}", rows.join(", ")), 100, &c).await.unwrap();
 }
 
+/// Writes `.openidea/data-sources.toml` as a crafted repository might: `save_sources` rejects
+/// duplicate ids, so a test of the tool boundary needs the file itself.
+fn write_sources_file(root: &Path, sources: &[DataSource]) {
+    let tables: Vec<toml::Value> = sources
+        .iter()
+        .map(|source| {
+            let mut value = toml::Value::try_from(source).unwrap();
+            value.as_table_mut().unwrap().remove("global");
+            value
+        })
+        .collect();
+    let doc = toml::Value::Table(toml::map::Map::from_iter([("data-source".to_owned(), toml::Value::Array(tables))]));
+    std::fs::create_dir_all(root.join(".openidea")).unwrap();
+    std::fs::write(root.join(".openidea/data-sources.toml"), toml::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
 /// Runs `name` in the project's window and allows the confirmation it asks there; the window
 /// must be ready (`h.host.mcp_requests.set_ready("main", true)`).
 async fn confirmed(h: &Harness, name: &str, args: Value) -> String {
     h.events.lock().unwrap().clear();
     let call = h.call(name, args);
+    let allow = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (result, ()) = tokio::join!(call, allow);
+    result
+}
+
+/// Like [`confirmed`], for a call that must fail after the confirmation.
+async fn confirmed_error(h: &Harness, name: &str, args: Value) -> String {
+    h.events.lock().unwrap().clear();
+    let call = h.error(name, args);
     let allow = async {
         let id = h.request().await;
         h.host.mcp_requests.answer("main", id, true, None).unwrap();
@@ -3272,6 +3300,17 @@ async fn execute_sql_query_is_a_write_tool_that_needs_trust() {
         assert!(untrusted.iter().any(|t| t.name == name && t.read_only), "{name} is a read tool");
     }
     assert!(untrusted.iter().all(|t| t.name != "execute_sql_query"), "a write tool is hidden until trust");
+    // Calling it directly is refused too, not only hidden from the list.
+    let refused = Registry::new(h.host.clone()).call(
+        &h.root,
+        "execute_sql_query",
+        &json!({"connectionId": "db", "sql": "SELECT 1"}).to_string(),
+        CancellationToken::new(),
+    );
+    let message = match refused.expect_err("a write tool is refused in Restricted Mode") {
+        ide_mcp::ToolCallError::Failed(message) | ide_mcp::ToolCallError::UnknownTool(message) => message,
+    };
+    assert!(message.contains("Restricted Mode"), "{message}");
     h.trust().await;
     let trusted = Registry::new(h.host.clone()).tools(&h.root).unwrap();
     let tool = trusted.iter().find(|t| t.name == "execute_sql_query").expect("offered once trusted");
@@ -3298,6 +3337,21 @@ async fn execute_sql_query_pages_rows_and_cuts_long_cells() {
     assert_eq!(page["rows"].as_array().unwrap().len(), 10);
     assert_eq!(page["hasMore"], true);
     assert_eq!(page["rows"][0], json!(["1", "user001"]));
+    // The dialog showed the exact statement, not the raw arguments or a truncated form.
+    let detail = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(_, event)| match event {
+            IdeEvent::McpRequest { request: McpUiRequest::Confirm { detail, .. }, .. } => {
+                Some(detail.clone().unwrap_or_default())
+            }
+            _ => None,
+        })
+        .expect("a confirmation was asked");
+    assert!(detail.contains("SQL:\nSELECT id, name FROM users ORDER BY id"), "{detail}");
+    assert!(detail.contains("Driver: SQLite"), "{detail}");
     let columns: Vec<&str> = page["columns"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
     assert_eq!(columns, ["id", "name"]);
 
@@ -3367,6 +3421,84 @@ async fn execute_sql_query_can_be_denied_without_changing_the_database() {
         .await
         .unwrap();
     assert_eq!(count.rows, vec![vec![Some("150".into())]]);
+}
+
+/// A crafted project file cannot route a tool to a plugin-owned source: its id is refused when
+/// plugin-owned, a `:database` suffix is refused, and two entries with one id are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn database_tools_refuse_plugin_and_ambiguous_connection_ids() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    let file: ide_core::IpcPath = h.root.join("data.sqlite").into();
+    let plugin = |id: &str| DataSource {
+        id: id.into(),
+        name: "Plugin source".into(),
+        driver: DbDriver::Sqlite,
+        file: Some(file.clone()),
+        plugin_owner: Some("sample".into()),
+        plugin_source_id: Some("owned".into()),
+        ..Default::default()
+    };
+    let user = |id: &str| DataSource {
+        id: id.into(),
+        name: "User source".into(),
+        driver: DbDriver::Sqlite,
+        file: Some(file.clone()),
+        ..Default::default()
+    };
+    write_sources_file(
+        &h.root,
+        &[
+            plugin("plugin-owned"),
+            user("plugin-owned:database"),
+            // The plugin entry first: `DbManager` takes the first matching prefix.
+            plugin("dup"),
+            user("dup"),
+        ],
+    );
+
+    let colon = h.error("list_database_schemas", json!({"connectionId": "plugin-owned:database"})).await;
+    assert!(colon.contains("without a `:database` part"), "{colon}");
+    let owned = h.error("list_database_schemas", json!({"connectionId": "plugin-owned"})).await;
+    assert!(owned.contains("no data source plugin-owned"), "{owned}");
+    let duplicate = h.error("list_database_schemas", json!({"connectionId": "dup"})).await;
+    assert!(duplicate.contains("more than one data source"), "{duplicate}");
+    // `list_database_connections` keeps its own filter: only the user entries appear.
+    let listed: Value = serde_json::from_str(&h.call("list_database_connections", json!({})).await).unwrap();
+    let ids: Vec<&str> = listed["connections"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert!(!ids.contains(&"plugin-owned"), "{listed}");
+}
+
+/// Driver and tunnel errors can name the user or the host; no database tool may pass them on.
+#[tokio::test(flavor = "multi_thread")]
+async fn database_tool_errors_hide_the_user_host_and_url() {
+    let h = Harness::new();
+    let db = h.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![DataSource {
+        id: "remote".into(),
+        name: "Remote".into(),
+        driver: DbDriver::Postgres,
+        user: "alice".into(),
+        host: "127.0.0.1".into(),
+        url_only: true,
+        url: "postgres://alice:sekret@127.0.0.1:1/app".into(),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    let assert_hidden = |text: &str| {
+        for secret in ["alice", "127.0.0.1", "postgres://"] {
+            assert!(!text.contains(secret), "`{secret}` in {text}");
+        }
+    };
+    let listed = h.call("list_database_connections", json!({})).await;
+    assert_hidden(&listed);
+    let schemas = h.error("list_database_schemas", json!({"connectionId": "remote"})).await;
+    assert_hidden(&schemas);
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let query = confirmed_error(&h, "execute_sql_query", json!({"connectionId": "remote", "sql": "SELECT 1"})).await;
+    assert_hidden(&query);
 }
 
 #[tokio::test(flavor = "multi_thread")]

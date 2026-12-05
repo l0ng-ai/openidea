@@ -2,10 +2,11 @@
 
 use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::error::ErrorKind;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_db::{DataSource, DbDriver, DbObjectKind, DbTableKind, SchemaObjects, split};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::future::Future;
 use std::time::Duration;
 
 const DEFAULT_MAX_ROWS: usize = 100;
@@ -13,6 +14,10 @@ const MAX_ROWS: usize = 1000;
 /// UTF-16 units a cell keeps; the rest is reported in `truncated`.
 const MAX_CELL_UNITS: usize = 4096;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Catalog reads can be slower than a query on a big schema; they do not run the user's SQL.
+const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a cancelled or timed-out task gets to run its rollback / reset before the tool returns.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -24,27 +29,117 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
-/// The connection a tool may use. Plugin-owned sources are left out of this first version, so
-/// an agent cannot reach a plugin's connection without its grant.
+/// The connection a tool may use. The id must be exactly one data source's id: `DbManager`
+/// resolves `<id>:<database>` by prefix and takes the first matching entry, so a colon or a
+/// duplicate id could reach an entry other than the one checked here (a plugin-owned source and
+/// its credentials, for example). Plugin-owned sources stay out of these tools entirely.
 fn connection(call: &Call, id: &str) -> IdeResult<DataSource> {
-    call.project()
-        .db
-        .sources()?
-        .into_iter()
-        .find(|source| source.id == id && source.plugin_owner.is_none())
-        .ok_or_else(|| IdeError::not_found(format!("no data source {id}")))
+    if id.contains(':') {
+        return Err(IdeError::invalid(
+            "connectionId must be one id from list_database_connections, without a `:database` part",
+        ));
+    }
+    let mut matches = call.project().db.sources()?.into_iter().filter(|source| source.id == id);
+    let Some(source) = matches.next() else {
+        return Err(IdeError::not_found(format!("no data source {id}")));
+    };
+    if matches.next().is_some() {
+        return Err(IdeError::invalid(format!(
+            "more than one data source has the id {id}; rename or remove one in the Database tool window"
+        )));
+    }
+    if source.plugin_owner.is_some() {
+        return Err(IdeError::not_found(format!("no data source {id}")));
+    }
+    source.resolved()
 }
 
-fn driver_name(driver: DbDriver) -> &'static str {
-    match driver {
-        DbDriver::Sqlite => "SQLite",
-        DbDriver::Postgres => "PostgreSQL",
-        DbDriver::Mysql => "MySQL",
-        DbDriver::SqlServer => "SQL Server",
-        DbDriver::Clickhouse => "ClickHouse",
-        DbDriver::Oracle => "Oracle",
-        DbDriver::Snowflake => "Snowflake",
-        DbDriver::Jdbc => "JDBC",
+/// The `database` value a tool may show: an Oracle Database field can hold a TNS descriptor,
+/// which embeds the host and port.
+fn database_field(source: &DataSource) -> String {
+    let database = source.database.trim();
+    if source.driver == DbDriver::Oracle && (database.starts_with('(') || database.contains('=')) {
+        return String::new();
+    }
+    source.database.clone()
+}
+
+/// Replaces the data source's URL, host and user in an error before it reaches the agent: driver
+/// and tunnel errors quote them (auth failures name the user, tunnel failures the host).
+fn redact_error(mut error: IdeError, source: &DataSource) -> IdeError {
+    let mut secrets = vec![source.url.trim().to_owned(), source.host.trim().to_owned(), source.user.trim().to_owned()];
+    for value in [source.host.trim(), source.user.trim()] {
+        if !value.is_empty() {
+            let encoded = percent_encode(value);
+            if encoded != value {
+                secrets.push(encoded.clone());
+                secrets.push(encoded.to_ascii_lowercase());
+            }
+        }
+    }
+    for secret in secrets {
+        // A one- or two-character name would mangle the message without hiding anything.
+        if secret.len() >= 3 && error.message.contains(&secret) {
+            error.message = error.message.replace(&secret, "<redacted>");
+        }
+    }
+    error
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Runs a catalog read with the request's cancellation and a time limit. The `DbManager`
+/// metadata methods take no token; dropping their future closes the connection they were using.
+async fn bounded<T>(call: &Call, deadline: Duration, task: impl Future<Output = IdeResult<T>>) -> IdeResult<T> {
+    tokio::select! {
+        biased;
+        () = call.cancel.cancelled() => Err(IdeError::cancelled()),
+        result = tokio::time::timeout(deadline, task) => match result {
+            Ok(result) => result,
+            Err(_) => Err(IdeError::new(
+                ErrorKind::TimedOut,
+                format!("the database did not answer within {} seconds", deadline.as_secs()),
+            )),
+        },
+    }
+}
+
+/// Runs a read-only query until it finishes, the request is cancelled, or `deadline` passes. On
+/// either stop the driver's token is cancelled and its cleanup (rollback, reset, close) is
+/// awaited, instead of dropping the future and leaving a driver's work running.
+async fn until_stopped<T>(
+    deadline: Duration,
+    cancel: &CancellationToken,
+    token: &CancellationToken,
+    task: impl Future<Output = IdeResult<T>>,
+) -> IdeResult<T> {
+    tokio::pin!(task);
+    tokio::select! {
+        biased;
+        result = &mut task => result,
+        () = cancel.cancelled() => {
+            token.cancel();
+            let _ = tokio::time::timeout(STOP_GRACE, &mut task).await;
+            Err(IdeError::cancelled())
+        }
+        () = tokio::time::sleep(deadline) => {
+            token.cancel();
+            let _ = tokio::time::timeout(STOP_GRACE, &mut task).await;
+            Err(IdeError::new(
+                ErrorKind::TimedOut,
+                format!("the statement did not finish within {} seconds", deadline.as_secs()),
+            ))
+        }
     }
 }
 
@@ -71,12 +166,15 @@ Never returns passwords, secrets, URLs, hosts or user names.",
                 .sources()?
                 .into_iter()
                 .filter(|source| source.plugin_owner.is_none())
-                .map(|source| ConnectionInfo {
-                    id: source.id,
-                    name: source.name,
-                    driver: source.driver,
-                    database: source.database,
-                    read_only: source.read_only,
+                .map(|source| {
+                    let database = database_field(&source);
+                    ConnectionInfo {
+                        id: source.id,
+                        name: source.name,
+                        driver: source.driver,
+                        database,
+                        read_only: source.read_only,
+                    }
                 })
                 .collect();
             Output::json(json!({ "connections": connections }))
@@ -92,10 +190,12 @@ Returns `connectionId`, the configured `database`, and `schemas`.",
         |call| async move {
             let connection_id = call.str("connectionId")?;
             let source = connection(&call, &connection_id)?;
-            let schemas = call.project().db.schemas(&connection_id).await?;
+            let schemas = bounded(&call, METADATA_TIMEOUT, call.project().db.schemas(&connection_id))
+                .await
+                .map_err(|e| redact_error(e, &source))?;
             Output::json(json!({
                 "connectionId": connection_id,
-                "database": source.database,
+                "database": database_field(&source),
                 "schemas": schemas,
             }))
         },
@@ -116,10 +216,14 @@ returns an empty list.",
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let kind = call.opt_str("kind")?;
-            connection(&call, &connection_id)?;
+            let source = connection(&call, &connection_id)?;
             let db = &call.project().db;
-            let tables = db.tables(&connection_id, &schema).await?;
-            let objects = db.schema_objects(&connection_id, &schema).await?;
+            let tables = bounded(&call, METADATA_TIMEOUT, db.tables(&connection_id, &schema))
+                .await
+                .map_err(|e| redact_error(e, &source))?;
+            let objects = bounded(&call, METADATA_TIMEOUT, db.schema_objects(&connection_id, &schema))
+                .await
+                .map_err(|e| redact_error(e, &source))?;
             let objects = schema_objects(tables, objects, kind.as_deref());
             Output::json(json!({
                 "connectionId": connection_id,
@@ -197,7 +301,8 @@ fn get_database_object_description() -> Tool {
     Tool::new(
         "get_database_object_description",
         "Describes a table, view or materialized view: columns (type, nullability, default, primary key and comment),
-indexes, foreign keys, triggers and the object's comment.
+indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace, access method,
+storage options and partitioning when the database reports them.
 Describing routines, packages and sequences is not supported yet.",
         |call| async move {
             let connection_id = call.str("connectionId")?;
@@ -208,12 +313,16 @@ Describing routines, packages and sequences is not supported yet.",
             {
                 return Err(description_unsupported(&kind));
             }
-            connection(&call, &connection_id)?;
+            let source = connection(&call, &connection_id)?;
             let db = &call.project().db;
-            let details = db.table_details(&connection_id, &schema, &object_name).await?;
+            let details = bounded(&call, METADATA_TIMEOUT, db.table_details(&connection_id, &schema, &object_name))
+                .await
+                .map_err(|e| redact_error(e, &source))?;
             if details.columns.is_empty() {
-                if let Some(kind) = schema_object_kind(&db.schema_objects(&connection_id, &schema).await?, &object_name)
-                {
+                let objects = bounded(&call, METADATA_TIMEOUT, db.schema_objects(&connection_id, &schema))
+                    .await
+                    .map_err(|e| redact_error(e, &source))?;
+                if let Some(kind) = schema_object_kind(&objects, &object_name) {
                     return Err(description_unsupported(kind));
                 }
                 return Err(IdeError::not_found(format!("{schema}.{object_name}")));
@@ -264,9 +373,12 @@ fn execute_sql_query() -> Tool {
         "execute_sql_query",
         "Runs one read-only SQL statement (SELECT, WITH or EXPLAIN) against a data source after the user confirms
 the exact statement. It runs in a driver-enforced read-only session on SQLite, PostgreSQL, MySQL/MariaDB and
-Oracle; other drivers are refused. Multiple statements, writes and DDL are refused.
-Returns at most `maxRows` rows (default 100, clamped to 1000), each cell cut to 4096 characters, and gives up
-after 30 seconds. The result never includes the data source URL, host or user.",
+Oracle; other drivers are refused. Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
+refused (EXPLAIN PLAN writes PLAN_TABLE); on MySQL/MariaDB, executable comments (`/*! … */`, `/*M! … */`) and
+INTO OUTFILE/INTO DUMPFILE are refused. The session prevents changes to tables; file or other side effects of
+functions the query calls are outside that guarantee.
+Returns at most `maxRows` rows (default 100, clamped to 1000), each cell cut to 4096 UTF-16 units, and gives
+up after 30 seconds. The result and errors never include the data source URL, host or user.",
         execute_query,
     )
     .write()
@@ -294,8 +406,12 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
     if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
         return Err(IdeError::invalid(format!(
             "{} has no read-only session; execute_sql_query runs on SQLite, PostgreSQL, MySQL/MariaDB and Oracle only",
-            driver_name(source.driver)
+            source.driver.display_name()
         )));
+    }
+    if source.driver == DbDriver::Mysql {
+        // The server executes these even though `split` reads them as comments or literals.
+        split::mysql_guard(&sql)?;
     }
     let statements = split::split(&sql, source.driver);
     let statement = match statements.as_slice() {
@@ -309,7 +425,11 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
         }
     };
     match leading_keyword(&statement.text) {
-        Some(keyword) if matches!(keyword.as_str(), "SELECT" | "WITH" | "EXPLAIN") => {}
+        Some(keyword) if matches!(keyword.as_str(), "SELECT" | "WITH" | "EXPLAIN") => {
+            if source.driver == DbDriver::Oracle && keyword == "EXPLAIN" {
+                return Err(IdeError::invalid("EXPLAIN is not allowed on Oracle: EXPLAIN PLAN writes PLAN_TABLE"));
+            }
+        }
         Some(keyword) => {
             return Err(IdeError::invalid(format!(
                 "{keyword} is not allowed: execute_sql_query runs SELECT, WITH and EXPLAIN statements only"
@@ -319,32 +439,15 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
             return Err(IdeError::invalid("execute_sql_query runs SELECT, WITH and EXPLAIN statements only"));
         }
     }
-    let database = if source.database.is_empty() { "(default)" } else { source.database.as_str() };
-    let detail = format!("Driver: {}\nDatabase: {database}\nSQL:\n{}", driver_name(source.driver), statement.text);
+    let database = database_field(&source);
+    let database = if database.is_empty() { "(default)" } else { database.as_str() };
+    let detail = format!("Driver: {}\nDatabase: {database}\nSQL:\n{}", source.driver.display_name(), statement.text);
     call.confirm(&format!("SQL on {}", source.name), Some(detail)).await?;
 
-    let cancel = call.cancel.child_token();
-    let outcome = tokio::time::timeout(
-        QUERY_TIMEOUT,
-        call.project().db.execute_read_only_query(&connection_id, &statement.text, max_rows, &cancel),
-    )
-    .await;
-    let mut result = match outcome {
-        Ok(Ok(result)) => result,
-        Ok(Err(mut error)) => {
-            if !source.url.is_empty() {
-                error.message = error.message.replace(&source.url, "<url>");
-            }
-            return Err(error);
-        }
-        Err(_) => {
-            cancel.cancel();
-            return Err(IdeError::new(
-                ErrorKind::TimedOut,
-                format!("the statement did not finish within {} seconds", QUERY_TIMEOUT.as_secs()),
-            ));
-        }
-    };
+    let token = call.cancel.child_token();
+    let work = call.project().db.execute_read_only_query(&connection_id, &statement.text, max_rows, &token);
+    let mut result =
+        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await.map_err(|e| redact_error(e, &source))?;
     result.cap_cells(MAX_CELL_UNITS);
     let row_count = result.rows.len();
     Output::json(json!({
@@ -460,6 +563,97 @@ mod tests {
             let keyword = leading_keyword(sql);
             assert!(!matches!(keyword.as_deref(), Some("SELECT" | "WITH" | "EXPLAIN")), "{sql}: {keyword:?}");
         }
+    }
+
+    #[test]
+    fn errors_hide_the_url_host_and_user() {
+        let source = DataSource {
+            driver: DbDriver::Postgres,
+            host: "db.example.invalid".into(),
+            user: "alice@example.com".into(),
+            url_only: true,
+            url: "postgres://alice%40example.com:pw@db.example.invalid:5432/app".into(),
+            ..Default::default()
+        };
+        for message in [
+            "[28P01] password authentication failed for user \"alice@example.com\"".to_owned(),
+            "connection to server at db.example.invalid (10.0.0.5), port 5432 failed".to_owned(),
+            "user alice%40example.com cannot log in".to_owned(),
+            "ALICE%40EXAMPLE.COM cannot log in".to_owned(),
+            "could not open postgres://alice%40example.com:pw@db.example.invalid:5432/app".to_owned(),
+        ] {
+            let error = redact_error(IdeError::invalid(message.clone()), &source);
+            for secret in ["alice", "db.example.invalid", "pw@db"] {
+                assert!(!error.message.contains(secret), "{message} -> {}", error.message);
+            }
+        }
+        // Short names are left alone: replacing them would hide nothing and ruin the message.
+        let short = DataSource { host: "db".into(), user: "a".into(), ..Default::default() };
+        let error = redact_error(IdeError::invalid("db is down"), &short);
+        assert_eq!(error.message, "db is down");
+    }
+
+    #[test]
+    fn an_oracle_tns_descriptor_is_not_shown_as_the_database() {
+        let mut source = DataSource {
+            driver: DbDriver::Oracle,
+            database: "(DESCRIPTION=(HOST=db.local))".into(),
+            ..Default::default()
+        };
+        assert_eq!(database_field(&source), "");
+        source.database = "PROD=(DESCRIPTION=(HOST=db.local))".into();
+        assert_eq!(database_field(&source), "");
+        source.database = "ORCLPDB1".into();
+        assert_eq!(database_field(&source), "ORCLPDB1");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_cancels_the_task_and_awaits_its_cleanup() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let cancel = CancellationToken::new();
+        let token = cancel.child_token();
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let task = {
+            let (token, cleaned) = (token.clone(), cleaned.clone());
+            async move {
+                token.cancelled().await;
+                cleaned.store(true, Ordering::SeqCst);
+                Err::<(), _>(IdeError::cancelled())
+            }
+        };
+        let error = until_stopped(Duration::from_millis(20), &cancel, &token, task).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TimedOut);
+        assert!(cleaned.load(Ordering::SeqCst), "the task's cleanup ran before the timeout returned");
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_request_cancels_the_task() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let cancel = CancellationToken::new();
+        let token = cancel.child_token();
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let task = {
+            let (token, cleaned) = (token.clone(), cleaned.clone());
+            async move {
+                token.cancelled().await;
+                cleaned.store(true, Ordering::SeqCst);
+                Err::<(), _>(IdeError::cancelled())
+            }
+        };
+        let canceller = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            canceller.cancel();
+        });
+        let error = until_stopped(Duration::from_secs(30), &cancel, &token, task).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert!(cleaned.load(Ordering::SeqCst), "the task's cleanup ran before the call returned");
     }
 
     #[test]
