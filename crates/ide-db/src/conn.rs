@@ -1483,7 +1483,7 @@ impl Pool {
             // instead of returning one with `PRAGMA query_only` still on to the pool.
             c.close_on_drop();
         }
-        if let Err(e) = open_read_only_session(&mut conn, driver).await {
+        if let Err(e) = open_read_only_session(&mut conn, driver, sql).await {
             conn.discard().await;
             return Err(e);
         }
@@ -1619,7 +1619,7 @@ pub(crate) fn read_only_unsupported(driver: DbDriver) -> IdeError {
 }
 
 /// Opens the driver's read-only session, then checks that the server took it.
-async fn open_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<()> {
+async fn open_read_only_session(conn: &mut Held, driver: DbDriver, sql: &str) -> IdeResult<()> {
     match driver {
         DbDriver::Sqlite => {
             conn.command("PRAGMA query_only = ON").await?;
@@ -1633,6 +1633,17 @@ async fn open_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<
                 return Err(IdeError::invalid(
                     "PostgreSQL did not enter a read-only transaction: transaction_read_only is not on",
                 ));
+            }
+            if let Held::Postgres(c) = conn {
+                // sqlx sends the statement as the UTF-8 bytes of the Rust string and decodes text
+                // results as UTF-8, but the server converts those bytes from `client_encoding`
+                // before parsing them, and the source's startup script can change that (and
+                // `standard_conforming_strings`) on every connection. Pin and verify both, as the
+                // MySQL path pins utf8mb4.
+                pg_read_only::pin_encoding(c).await.map_err(db_err)?;
+                // No transaction guard checks this dedicated session's statement, so let the
+                // server parse it as one command before the simple query protocol runs it.
+                pg_read_only::check_single_always(c, sql).await.map_err(db_err)?;
             }
         }
         DbDriver::Mysql => {

@@ -89,8 +89,9 @@ fn redact_error(mut error: IdeError, source: &DataSource) -> IdeError {
         }
     }
     for secret in secrets {
-        // A one- or two-character name would mangle the message without hiding anything.
-        if secret.len() >= 3 {
+        // Every configured value, however short: the tool text promises the user and host never
+        // appear, and a one- or two-character name is still a name.
+        if !secret.is_empty() {
             replace_ascii_case_insensitive(&mut error.message, &secret, "<redacted>");
         }
     }
@@ -401,7 +402,10 @@ refused (EXPLAIN PLAN writes PLAN_TABLE). On MySQL/MariaDB, executable comments 
 INTO OUTFILE/INTO DUMPFILE are refused, and the connection is pinned to utf8mb4 so the server reads the
 statement exactly as the splitter did. MySQL/MariaDB and MySQL-compatible servers are supported only when
 they accept `SET NAMES utf8mb4` and report a read-only transaction (`transaction_read_only` or
-`tx_read_only`); otherwise this tool refuses. The metadata tools are unaffected. \"Read-only\" means no
+`tx_read_only`); otherwise this tool refuses. On PostgreSQL, the connection is pinned to `client_encoding`
+UTF8 with `standard_conforming_strings = on`, and the server parses the statement as one command before it
+runs, so a difference from the splitter's lexing is refused rather than executed. The metadata tools are
+unaffected. \"Read-only\" means no
 changes to tables, views and schema through the statement; functions with server-side side effects (for
 example PostgreSQL lo_export, Oracle UTL_FILE, MySQL LOAD_FILE) are outside that guarantee. Use a database
 account with read-only privileges for agent access: the IDE's read-only session is defense in depth, not a
@@ -454,7 +458,7 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
             )));
         }
     };
-    match leading_keyword(&statement.text) {
+    match leading_keyword(&statement.text, source.driver) {
         Some(keyword) if matches!(keyword.as_str(), "SELECT" | "WITH" | "EXPLAIN") => {
             if source.driver == DbDriver::Oracle && keyword == "EXPLAIN" {
                 return Err(IdeError::invalid("EXPLAIN is not allowed on Oracle: EXPLAIN PLAN writes PLAN_TABLE"));
@@ -494,11 +498,19 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
 }
 
 /// The first keyword of `sql`, past leading whitespace and SQL comments, uppercased.
-fn leading_keyword(sql: &str) -> Option<String> {
+fn leading_keyword(sql: &str, driver: DbDriver) -> Option<String> {
     let mut text = sql;
     loop {
         text = text.trim_start();
-        if let Some(comment) = text.strip_prefix("--").or_else(|| text.strip_prefix('#')) {
+        if let Some(comment) = text.strip_prefix("--") {
+            // PostgreSQL ends a line comment at `\r` as well as `\n` (`scan.l`), as `split` does;
+            // the other drivers keep a bare `\r` in the comment.
+            let end = comment
+                .char_indices()
+                .find(|&(_, c)| c == '\n' || (driver == DbDriver::Postgres && c == '\r'))
+                .map_or(comment.len(), |(at, _)| at);
+            text = &comment[end..];
+        } else if let Some(comment) = text.strip_prefix('#') {
             text = comment.split_once('\n').map_or("", |(_, rest)| rest);
         } else if let Some(comment) = text.strip_prefix("/*") {
             text = after_block_comment(comment);
@@ -574,7 +586,19 @@ mod tests {
             "/* outer /* nested */ comment */ WITH x AS (SELECT 1) SELECT * FROM x",
             "  \n\t EXPLAIN SELECT 1",
         ] {
-            assert!(matches!(leading_keyword(sql).as_deref(), Some("SELECT" | "WITH" | "EXPLAIN")), "{sql}");
+            assert!(
+                matches!(leading_keyword(sql, DbDriver::Postgres).as_deref(), Some("SELECT" | "WITH" | "EXPLAIN")),
+                "{sql}"
+            );
+        }
+    }
+
+    /// PostgreSQL ends a leading `--` comment at `\r` too, like the fixed splitter.
+    #[test]
+    fn a_carriage_return_ends_a_postgres_leading_comment() {
+        assert_eq!(leading_keyword("-- note\rSELECT 1", DbDriver::Postgres).as_deref(), Some("SELECT"));
+        for driver in [DbDriver::Mysql, DbDriver::Sqlite, DbDriver::Oracle, DbDriver::SqlServer] {
+            assert_eq!(leading_keyword("-- note\rSELECT 1", driver), None, "{driver:?}");
         }
     }
 
@@ -590,7 +614,7 @@ mod tests {
             "PRAGMA query_only = ON",
             "# comment\nUPDATE t SET x = 1",
         ] {
-            let keyword = leading_keyword(sql);
+            let keyword = leading_keyword(sql, DbDriver::Postgres);
             assert!(!matches!(keyword.as_deref(), Some("SELECT" | "WITH" | "EXPLAIN")), "{sql}: {keyword:?}");
         }
     }
@@ -620,10 +644,13 @@ mod tests {
                 assert!(!lower.contains(secret), "{message} -> {}", error.message);
             }
         }
-        // Short names are left alone: replacing them would hide nothing and ruin the message.
-        let short = DataSource { host: "db".into(), user: "a".into(), ..Default::default() };
-        let error = redact_error(IdeError::invalid("db is down"), &short);
-        assert_eq!(error.message, "db is down");
+        // However short: a one- or two-character name is still a configured name.
+        let short = DataSource { host: "q".into(), user: "ab".into(), ..Default::default() };
+        let error =
+            redact_error(IdeError::invalid("password authentication failed for user \"ab\" at q".to_owned()), &short);
+        assert!(!error.message.to_ascii_lowercase().contains("ab"), "{}", error.message);
+        assert!(!error.message.contains('q'), "{}", error.message);
+        assert!(error.message.contains("<redacted>"), "{}", error.message);
     }
 
     #[test]
