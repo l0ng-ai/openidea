@@ -18,12 +18,13 @@ export interface SwitcherTask {
   unread: boolean;
 }
 
-/** Attention order: what waits for the user first, then what runs, then what has something new, then the rest. */
+/** Attention order: what waits for the user first, then what runs, then what starts, then the rest. */
 export function attentionRank(task: AgentTask): number {
   if (task.status === "needsInput") return 0;
-  if (isWaitingForNetwork(task) || isInterrupted(task)) return 1;
-  if (task.status === "failed" || task.status === "limited") return 1;
-  if (task.status === "running" || task.status === "starting") return 2;
+  if (isWaitingForNetwork(task) || isInterrupted(task)) return 0;
+  if (task.status === "failed" || task.status === "limited") return 0;
+  if (task.status === "running") return 1;
+  if (task.status === "starting") return 2;
   return 3;
 }
 

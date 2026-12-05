@@ -124,9 +124,95 @@ describe("AllProjectsSection", () => {
     const titles = within(list)
       .getAllByRole("button")
       .map((o) => o.getAttribute("title"));
-    expect(titles).toEqual(["Task remote-input", "Task remote-run", "Task one"]);
+    expect(titles).toEqual(["Task one", "Task remote-input", "Task remote-run"]);
     // Remote rows say which window holds them.
     expect(within(list).getAllByText("Another project").length).toBe(2);
+  });
+
+  it("groups rows by project with this window's project first", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [
+        task("zeta", { isolation: "worktree", cwd: "/proj/zeta" }),
+        task("alpha", { isolation: "worktree", cwd: "/proj/alpha" }),
+        task("other", { isolation: "worktree", cwd: "/proj/zeta" }),
+      ],
+    } as never);
+    render(<AllProjectsSection />);
+    const list = await screen.findByRole("list", { name: "All projects" });
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((o) => o.getAttribute("title")),
+    ).toEqual(["Task one", "Task alpha", "Task zeta", "Task other"]);
+    expect(within(list).getAllByText("project").length).toBe(1);
+    expect(within(list).getByText("alpha")).toBeTruthy();
+    expect(within(list).getByText("zeta")).toBeTruthy();
+  });
+
+  it("tones the status word of a needs-input task with warning", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [task("remote-input", { status: "needsInput", isolation: "worktree", cwd: "/other" })],
+    } as never);
+    render(<AllProjectsSection />);
+    const list = await screen.findByRole("list", { name: "All projects" });
+    const status = within(list).getByText("Needs input");
+    expect(status.getAttribute("data-tone")).toBe("warning");
+  });
+
+  it("shows a warned status word instead of the spinner for a network-blocked task", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [
+        task("remote-blocked", {
+          status: "running",
+          isolation: "worktree",
+          cwd: "/other",
+          retry: { deadlineMs: 1, kind: "network" } as never,
+        }),
+      ],
+    } as never);
+    render(<AllProjectsSection />);
+    const list = await screen.findByRole("list", { name: "All projects" });
+    const status = within(list).getByText("Waiting for network");
+    expect(status.getAttribute("data-tone")).toBe("warning");
+    expect(within(list).queryByRole("status", { name: "Running" })).toBeNull();
+  });
+
+  it("shows a warned status word for an interrupted task", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [
+        task("remote-interrupted", {
+          status: "ready",
+          isolation: "worktree",
+          cwd: "/other",
+          interrupted: { reason: "quit", atMs: null },
+        }),
+      ],
+    } as never);
+    render(<AllProjectsSection />);
+    const list = await screen.findByRole("list", { name: "All projects" });
+    const status = within(list).getByText("Interrupted");
+    expect(status.getAttribute("data-tone")).toBe("warning");
+  });
+
+  it("leaves a plain running task with the spinner, no warned word", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAllTasks).mockResolvedValue({
+      status: "ok",
+      data: [task("remote-running", { status: "running", isolation: "worktree", cwd: "/other" })],
+    } as never);
+    render(<AllProjectsSection />);
+    const list = await screen.findByRole("list", { name: "All projects" });
+    expect(within(list).getByRole("status", { name: "Running" })).toBeTruthy();
+    const warned = within(list).queryByText("Waiting for network");
+    expect(warned?.getAttribute("data-tone") ?? null).toBeNull();
   });
 
   it("clicking a row jumps to its task", async () => {
