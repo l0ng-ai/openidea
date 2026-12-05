@@ -10615,6 +10615,8 @@ export type GradleProject = {
 	 *  `:buildSrc`); null for the opened build.
 	 */
 	build?: string | null,
+	/**  The project's `Test` tasks, or null before Gradle reports the project. */
+	testTasks?: GradleTestTask[] | null,
 };
 
 /**  IDEA's "Build and run using" for Gradle builds; IDEA defaults to Gradle. */
@@ -10644,6 +10646,14 @@ export type GradleTask = {
 	/**  Lower-case group (`build`, `build setup`, `other`). */
 	group: string,
 	description: string | null,
+};
+
+/**  A `Test` task and the source folders of the source sets whose test classes it runs. */
+export type GradleTestTask = {
+	/**  Name in its project (`test`, `integrationTest`). */
+	name: string,
+	/**  Project-relative. */
+	sourceFolders: string[],
 };
 
 export type GtkFilter = {

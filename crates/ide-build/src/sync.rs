@@ -81,6 +81,9 @@ struct GradleCache {
     /// The projects report how their resources are processed; older caches are stale.
     #[serde(default)]
     resources: bool,
+    /// The source sets report the `Test` tasks running them; older caches are stale.
+    #[serde(default)]
+    test_tasks: bool,
 }
 
 /// Init script printing every project, its source sets and Java version once configured.
@@ -300,8 +303,9 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
         }
     }
     // A successful sync from before projects were cached has not seen computed includes,
-    // nor, before resources were read, which launches need Gradle to process them.
-    let outdated = cache.error.is_none() && (cache.projects.is_empty() || !cache.resources);
+    // nor, before resources were read, which launches need Gradle to process them, nor, before
+    // test tasks were read, which task runs the tests of a test suite.
+    let outdated = cache.error.is_none() && (cache.projects.is_empty() || !cache.resources || !cache.test_tasks);
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
     model.stale = outdated || cache.hash != hash_gradle_files(&gradle::build_files(root, model));
@@ -531,6 +535,7 @@ pub fn sync_gradle_model(
         tasks: if out.success { gradle::parse_tasks(&out.text) } else { Vec::new() },
         projects,
         resources: true,
+        test_tasks: true,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)
 }
@@ -788,7 +793,7 @@ mod tests {
             test,
             src: src.iter().map(|p| core_src(p)).collect(),
             res: res.iter().map(|p| core_src(p)).collect(),
-            processed: None,
+            ..Default::default()
         };
         // A settings script's own println comes first; task listing lines follow.
         let out = format!(
@@ -889,6 +894,7 @@ mod tests {
                 })
                 .collect(),
             resources: true,
+            test_tasks: true,
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut model);
@@ -934,6 +940,7 @@ mod tests {
                 ..Default::default()
             }],
             resources: true,
+            test_tasks: true,
             ..Default::default()
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
