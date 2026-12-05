@@ -1140,6 +1140,31 @@ pub struct DatabaseTableSchema {
     pub indexes: Vec<DatabaseIndex>,
     pub foreign_keys: Vec<DatabaseForeignKey>,
 }
+/// A branch selected inside a Git menu. `full_ref` includes the Git namespace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionBranch {
+    pub name: String,
+    pub full_ref: String,
+    pub remote: bool,
+}
+
+/// The Git menu's repository and branch selection when a command was invoked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionContext {
+    pub repositories: Vec<String>,
+    pub branch: Option<GitActionBranch>,
+}
+
+/// A native comparison of two full commit object IDs in a Git repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisionComparison {
+    pub repository: String,
+    pub left: String,
+    pub right: String,
+    pub left_label: Option<String>,
+    pub right_label: Option<String>,
+}
+
 /// Non-secret identity of an already-connected project data source (API 1.21).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

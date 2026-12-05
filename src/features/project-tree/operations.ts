@@ -77,14 +77,14 @@ function fail(title: string, e: unknown) {
 // ---------------------------------------------------------------------------
 // Selection helpers
 
-/** Selected nodes in tree order (placeholders excluded). */
+/** Selected nodes in tree order for the native selection actions. */
 export function selectedNodes(): ProjectNode[] {
   const { selected } = get();
   const model = currentModel();
   const out: ProjectNode[] = [];
   for (const key of selected) {
     const n = model.byKey.get(key);
-    if (n && !n.placeholder) out.push(n);
+    if (n && !n.placeholder && !n.virtualFolder) out.push(n);
   }
   return out;
 }
@@ -118,6 +118,7 @@ function isUnityAssetFolder(path: string): boolean {
 
 /** Folder that receives new / pasted items: the selected folder or the selected file's parent. */
 export function targetFolder(node: ProjectNode | null = leadNode()): string | null {
+  if (node?.virtualFolder) return null;
   if (!node && get().lead?.startsWith(MEMBER_PREFIX)) return null;
   const { root } = get();
   if (!root) return null;

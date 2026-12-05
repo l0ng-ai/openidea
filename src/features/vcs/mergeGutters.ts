@@ -3,7 +3,7 @@
  * cross beside each change in the side panes, a magic wand beside a conflict of the
  * result that can be resolved without a decision, and the changes tinted in the result.
  */
-import { RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type ViewUpdate } from "@codemirror/view";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { overviewLane } from "@/editor/core/cm/lanes";
@@ -177,19 +177,20 @@ class PointWidget extends WidgetType {
 
 /** The changes tinted in the result: conflicts, the other changes and the settled ones. */
 export const resultMarks = EditorView.decorations.compute([mergeField], (state) => {
-  const out = new RangeSetBuilder<Decoration>();
+  const out: Range<Decoration>[] = [];
   const doc = state.doc;
   for (const c of state.field(mergeField)) {
     const className = isResolved(c) ? "cm-merge-resolved" : isConflict(c) ? "cm-merge-conflict" : "cm-merge-change";
     if (c.to > c.from) {
       const last = doc.lineAt(c.to - 1).number;
       for (let n = doc.lineAt(c.from).number; n <= last; n++)
-        out.add(doc.line(n).from, doc.line(n).from, Decoration.line({ class: className }));
+        out.push(Decoration.line({ class: className }).range(doc.line(n).from));
     } else if (!isResolved(c)) {
-      out.add(c.from, c.from, Decoration.widget({ widget: new PointWidget(className), block: true, side: -1 }));
+      out.push(Decoration.widget({ widget: new PointWidget(className), block: true, side: -1 }).range(c.from));
     }
   }
-  return out.finish();
+  // Manual edits can make the mapped ranges of distinct changes overlap.
+  return Decoration.set(out, true);
 });
 
 /** A change's type (MergeConflictType): a conflict, else how the changed side(s) differ from the base. */

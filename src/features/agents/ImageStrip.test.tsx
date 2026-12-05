@@ -53,6 +53,16 @@ it("copies from the full preview and confirms success without closing it", async
   ]);
 });
 
+it("closes the preview when clicking outside it but not inside", () => {
+  render(<ImageStrip images={[image]} />);
+  fireEvent.click(screen.getByRole("img"));
+  const dialog = screen.getByRole("dialog", { name: "preview.png" });
+  fireEvent.pointerDown(dialog.querySelector("img")!);
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  fireEvent.pointerDown(dialog.parentElement!);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
 it("leaves the copy action available for retry after native clipboard failure", async () => {
   mocks.write.mockRejectedValueOnce(new Error("denied"));
   render(<ImageStrip images={[image]} />);

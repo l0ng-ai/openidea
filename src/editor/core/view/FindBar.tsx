@@ -548,6 +548,14 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     } else if (e.key === "ArrowDown" && e.altKey && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       setHistoryMenu(field);
+    } else if (field === "find" && e.key === "Enter" && hasPrimaryModifier(e) && !e.shiftKey && !e.altKey) {
+      // Ctrl/Cmd+Enter hands focus to the editor with the current match still selected.
+      e.preventDefault();
+      if (!input.value) close();
+      else {
+        rememberQuery(id, false);
+        target.view()?.focus();
+      }
     } else if (e.key === "Enter" || e.key === "F3" || (!multiLine && (e.key === "ArrowDown" || e.key === "ArrowUp"))) {
       e.preventDefault();
       const back = e.key === "ArrowUp" || (e.shiftKey && e.key !== "ArrowDown");
@@ -727,6 +735,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
             title="Previous Occurrence"
             shortcut={formatBinding("Shift+Enter")}
             size="small"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => run(findPrevious)}
           />
           <IconButton
@@ -734,6 +743,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
             title="Next Occurrence"
             shortcut={formatBinding("Enter")}
             size="small"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => run(findNext)}
           />
           <IconButton

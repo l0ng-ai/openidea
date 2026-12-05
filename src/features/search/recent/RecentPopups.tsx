@@ -15,6 +15,7 @@ import { call, commands, type OutlineItem } from "@/platform/ipc";
 import { monoFontFamily } from "@/platform/fonts";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { materializedLibraryContainer, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import {
   Checkbox,
@@ -188,17 +189,17 @@ function RecentFilesDialog() {
     };
   }, [switcher]);
 
-  const files = useMemo(
-    () =>
-      tabs
-        ? switcherItems(paths ?? [], tabs, query, root, labelled).filter((f) => !removed.has(f.path))
-        : filterRecentFiles(
-            (paths ?? []).filter((p) => !removed.has(p)),
-            query,
-            { root, labelled, edited, editedOnly },
-          ),
-    [paths, tabs, removed, query, root, labelled, edited, editedOnly],
-  );
+  const originVersion = useLibrarySourceOrigins((s) => s.version);
+  const files = useMemo(() => {
+    void originVersion;
+    return tabs
+      ? switcherItems(paths ?? [], tabs, query, root, labelled).filter((f) => !removed.has(f.path))
+      : filterRecentFiles(
+          (paths ?? []).filter((p) => !removed.has(p)),
+          query,
+          { root, labelled, edited, editedOnly },
+        );
+  }, [paths, tabs, removed, query, root, labelled, edited, editedOnly, originVersion]);
   const sharedNames = useMemo(() => sharedFileNames(files), [files]);
   const fileRows = useMemo(() => files.map((f) => ({ ...f, key: f.path })), [files]);
   const tools = useMemo(() => switcherToolWindows(toolWindows.values(), !!root, query), [toolWindows, root, query]);
@@ -627,6 +628,7 @@ function SnippetCode({
 }
 
 function RecentLocationsDialog() {
+  useLibrarySourceOrigins((s) => s.version);
   const changedOnly = useRecentPopup((s) => s.changedOnly);
   const recorded = useTracking((s) => s.locations);
   const dismissed = useTracking((s) => s.dismissed);
@@ -734,7 +736,9 @@ function RecentLocationsDialog() {
           renderItem={(l) => {
             const name = basename(l.rel);
             const breadcrumb = breadcrumbOf(outlines.get(l.path), l);
-            const directory = isVirtualUri(l.path) ? virtualContainer(l.path) : relDir(l.rel);
+            const directory = isVirtualUri(l.path)
+              ? virtualContainer(l.path)
+              : (materializedLibraryContainer(l.path) ?? relDir(l.rel));
             const context = breadcrumb && breadcrumb !== name ? breadcrumb : directory;
             return (
               <div className={styles.location}>

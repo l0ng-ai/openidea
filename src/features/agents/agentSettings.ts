@@ -34,9 +34,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   mcpRegistryUrl: "",
   skills: {},
   memory: {
-    autoMemory: "inherit",
     providers: {},
-    entries: {},
   },
   plugins: {
     marketplaces: [],

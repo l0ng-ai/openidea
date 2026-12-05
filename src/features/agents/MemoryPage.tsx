@@ -1,18 +1,16 @@
 /**
- * Settings › Agents › Rules & Memory: JetBrains Master-Detail view split cleanly
- * into two header tabs — Rules & Instructions (CLAUDE.md, AGENTS.md, path-scoped
- * rules) and Auto-Memory (cross-session agent memory policy and learned notes) —
- * honoring the Settings dialog's native Global / This project ScopeSwitch.
+ * Settings › Agents › Rules & Memory: JetBrains Master-Detail view split into two tabs —
+ * Rules & Instructions (unified discovery, health diagnostics, and editing for AGENTS.md,
+ * CLAUDE.md, path-scoped rules) and Auto-Memory (per-provider auto-memory controls matching
+ * each native driver's real capabilities, plus learned notes with promote/delete/reset).
  */
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentMemoryCatalog,
   AgentMemoryCreateTarget,
-  AgentMemoryMode,
+  AgentMemoryEntry,
   AgentMemorySource,
-  AgentMemoryState,
-  AutoMemoryMode,
   McpScope,
 } from "@/bindings";
 import { executeAction } from "@/platform/actions";
@@ -46,9 +44,12 @@ import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import {
   EMPTY_MEMORY_CATALOG,
   MEMORY_SOURCE_GROUPS,
+  autoMemoryModeLabel,
   defaultMemoryBackend,
   isDiscoveredMemorySource,
+  isWorkspaceMemorySource,
   memoryGroupTitle,
+  nativeReadersLabel,
   useMemoryCatalog,
   type MemoryBackend,
 } from "./memoryModel";
@@ -59,40 +60,17 @@ export { defaultMemoryBackend, type MemoryBackend };
 type MainTab = "rules" | "auto";
 type SourceFilter = "all" | "workspace" | "user" | "cli";
 
-const ENTRY_MODE_OPTIONS: ReadonlyArray<{ value: AgentMemoryMode; label: string }> = [
-  { value: "auto", label: "Auto" },
-  { value: "always", label: "Always" },
-  { value: "off", label: "Off" },
-];
-
-const AUTO_MEMORY_OPTIONS: ReadonlyArray<{ value: AutoMemoryMode; label: string }> = [
-  { value: "inherit", label: "Inherit" },
-  { value: "readWrite", label: "Read & Write" },
-  { value: "readOnly", label: "Read Only" },
-  { value: "off", label: "Off" },
-];
-
 function matchesSourceFilter(source: AgentMemorySource, filter: SourceFilter): boolean {
   switch (filter) {
     case "all":
       return true;
     case "workspace":
-      return (
-        source === "workspace" ||
-        source === "claudeWorkspace" ||
-        source === "githubWorkspace" ||
-        source === "cursorWorkspace" ||
-        source === "geminiWorkspace"
-      );
+      return isWorkspaceMemorySource(source);
     case "user":
       return source === "claudeUser" || source === "copilotUser" || source === "codexUser" || source === "geminiUser";
     case "cli":
       return isDiscoveredMemorySource(source);
   }
-}
-
-function modeLabel(mode: AgentMemoryMode, tx: (s: string) => string): string {
-  return tx(ENTRY_MODE_OPTIONS.find((o) => o.value === mode)?.label ?? mode);
 }
 
 export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: MemoryBackend }) {
@@ -114,7 +92,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-  const [promoting, setPromoting] = useState<AgentMemoryState | null>(null);
+  const [promoting, setPromoting] = useState<AgentMemoryEntry | null>(null);
 
   const syncCatalog = useCallback(
     (next: AgentMemoryCatalog) => {
@@ -164,33 +142,32 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
   }, []);
 
   const rulesCount = useMemo(
-    () => catalog.entries.filter((e) => e.entry.kind === "instruction" || e.entry.kind === "rule").length,
+    () => catalog.entries.filter((e) => e.kind === "instruction" || e.kind === "rule").length,
     [catalog.entries],
   );
-  const autoCount = useMemo(() => catalog.entries.filter((e) => e.entry.kind === "autoNote").length, [catalog.entries]);
+  const autoCount = useMemo(() => catalog.entries.filter((e) => e.kind === "autoNote").length, [catalog.entries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return catalog.entries.filter((s) => {
-      const matchesKind =
-        tab === "rules" ? s.entry.kind === "instruction" || s.entry.kind === "rule" : s.entry.kind === "autoNote";
+    return catalog.entries.filter((e) => {
+      const matchesKind = tab === "rules" ? e.kind === "instruction" || e.kind === "rule" : e.kind === "autoNote";
       if (!matchesKind) return false;
-      if (tab === "rules" && !matchesSourceFilter(s.entry.source, sourceFilter)) return false;
+      if (tab === "rules" && !matchesSourceFilter(e.source, sourceFilter)) return false;
       if (!q) return true;
       return (
-        s.entry.title.toLowerCase().includes(q) ||
-        s.entry.description.toLowerCase().includes(q) ||
-        s.entry.path.toLowerCase().includes(q) ||
-        (s.entry.paths ?? []).some((p) => p.toLowerCase().includes(q))
+        e.title.toLowerCase().includes(q) ||
+        e.description.toLowerCase().includes(q) ||
+        e.path.toLowerCase().includes(q) ||
+        (e.paths ?? []).some((p) => p.toLowerCase().includes(q))
       );
     });
   }, [catalog.entries, tab, sourceFilter, query]);
 
   const grouped = useMemo(() => {
     const order = Object.keys(MEMORY_SOURCE_GROUPS) as AgentMemorySource[];
-    const out: Array<[AgentMemorySource, AgentMemoryState[]]> = [];
+    const out: Array<[AgentMemorySource, AgentMemoryEntry[]]> = [];
     for (const source of order) {
-      const items = filtered.filter((s) => s.entry.source === source);
+      const items = filtered.filter((e) => e.source === source);
       if (items.length > 0) out.push([source, items]);
     }
     return out;
@@ -198,7 +175,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
 
   const flatFiltered = useMemo(() => grouped.flatMap(([, items]) => items), [grouped]);
   const selectedEntry = useMemo(
-    () => flatFiltered.find((s) => s.entry.id === selectedId) ?? flatFiltered[0] ?? null,
+    () => flatFiltered.find((e) => e.id === selectedId) ?? flatFiltered[0] ?? null,
     [flatFiltered, selectedId],
   );
 
@@ -228,46 +205,78 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
   const autoMemoryStrip =
     tab === "auto" ? (
       <div className={styles.policyStrip}>
-        <div className={styles.policyTop}>
+        <div className={styles.policyHeader}>
           <div className={styles.policyTitleGroup}>
             <span className={styles.policyTitle}>
               <T>Cross-Session Auto-Memory</T>
             </span>
-            {catalog.autoMemoryOrigin === "workspace" && (
-              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
-                <T>Project override</T>
-              </span>
-            )}
           </div>
-          <Select
-            aria-label={tx("Auto-memory mode")}
-            value={catalog.autoMemory}
-            disabled={busyKey === "auto"}
-            options={AUTO_MEMORY_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
-            onChange={(mode) => void runMutation("auto", () => backend.setAuto(settingsScope, null, mode))}
-          />
+          <span className={styles.policyHint}>
+            <T>Other agents manage cross-session auto-memory in their own settings.</T>
+          </span>
         </div>
-        {catalog.providers.some((p) => p.supportsAutoControl) && (
-          <div className={styles.providerChips}>
-            {catalog.providers
-              .filter((p) => p.supportsAutoControl)
-              .map((p) => (
-                <span key={p.provider} className={styles.providerChip}>
-                  <span className={clsx(masterStyles.statusDot, p.mode !== "off" && masterStyles.statusDotOn)} />
-                  <span>{p.label}</span>
-                  {p.noteCount > 0 && <span>· {p.noteCount}</span>}
-                  {p.supportsReset && (p.noteCount > 0 || p.rolloutCount > 0) && backend.resetProvider && (
-                    <button
-                      type="button"
-                      className={styles.resetInline}
-                      disabled={busyKey === `reset:${p.provider}`}
-                      onClick={() => void runMutation(`reset:${p.provider}`, () => backend.resetProvider!(p.provider))}
-                    >
-                      <T>Reset</T>
-                    </button>
-                  )}
-                </span>
-              ))}
+        {catalog.providers.length > 0 && (
+          <div className={styles.providerRows}>
+            {catalog.providers.map((p) => {
+              const supported = p.supportedModes ?? [];
+              const hasControl = supported.length > 0;
+              const metaParts = [
+                p.noteCount > 0 ? formatMessage(tx("{count} notes"), { count: p.noteCount }) : "",
+                p.rolloutCount > 0 ? formatMessage(tx("{count} rollouts"), { count: p.rolloutCount }) : "",
+              ].filter(Boolean);
+              return (
+                <div key={p.provider} className={styles.providerRow}>
+                  <div className={styles.providerRowInfo}>
+                    <span className={clsx(masterStyles.statusDot, p.mode !== "off" && masterStyles.statusDotOn)} />
+                    <Icon name={providerIcon(p.provider)} size={14} />
+                    <span>{p.label}</span>
+                    {metaParts.length > 0 && <span className={styles.providerMeta}>{metaParts.join(" · ")}</span>}
+                    {p.origin === "workspace" && (
+                      <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                        <T>Project override</T>
+                      </span>
+                    )}
+                    {p.nativeConfigOnly && (
+                      <span
+                        className={masterStyles.pill}
+                        title={tx("Saved directly in this agent's native config file")}
+                      >
+                        <T>Native config</T>
+                      </span>
+                    )}
+                  </div>
+                  <div className={styles.providerRowControls}>
+                    {hasControl && (
+                      <Select
+                        className={styles.providerSelect}
+                        aria-label={formatMessage(tx("Auto-memory mode for {provider}"), { provider: p.label })}
+                        value={p.mode}
+                        disabled={busyKey === `auto:${p.provider}`}
+                        options={supported.map((mode) => ({
+                          value: mode,
+                          label: autoMemoryModeLabel(mode, supported, tx),
+                        }))}
+                        onChange={(mode) =>
+                          void runMutation(`auto:${p.provider}`, () => backend.setAuto(settingsScope, p.provider, mode))
+                        }
+                      />
+                    )}
+                    {p.supportsReset && backend.resetProvider && (
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        disabled={busyKey === `reset:${p.provider}` || (p.noteCount === 0 && p.rolloutCount === 0)}
+                        onClick={() =>
+                          void runMutation(`reset:${p.provider}`, () => backend.resetProvider!(p.provider))
+                        }
+                      >
+                        <T>Reset</T>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -280,7 +289,13 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
         headerControls={headerControls}
         topStrip={autoMemoryStrip}
         error={error}
-        footerNote={tx("Mode changes apply immediately without modifying tracked repository files.")}
+        footerNote={
+          tab === "rules"
+            ? tx(
+                "Instruction and rule files are loaded directly by each agent. Edit or remove files to change what an agent reads.",
+              )
+            : tx("Auto-memory settings apply to new or idle sessions for agents that support them.")
+        }
         listToolbar={
           <>
             <div className={masterStyles.toolbarRow}>
@@ -341,16 +356,15 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
                   titleTooltip={group.paths}
                   onToggle={() => setCollapsed((prev) => ({ ...prev, [source]: !prev[source] }))}
                 >
-                  {items.map((state) => {
-                    const { entry } = state;
+                  {items.map((entry) => {
                     const kindLabel =
                       entry.kind === "autoNote" ? tx("Auto") : entry.kind === "rule" ? tx("Rule") : tx("Instruction");
-                    const hasWarn = (entry.warnings?.length ?? 0) > 0 || state.origin === "trust";
+                    const untrusted = !catalog.workspaceTrusted && isWorkspaceMemorySource(entry.source);
+                    const hasWarn = (entry.warnings?.length ?? 0) > 0 || untrusted;
                     return (
                       <MasterRow
                         key={entry.id}
-                        selected={selectedEntry?.entry.id === entry.id}
-                        disabled={state.mode === "off"}
+                        selected={selectedEntry?.id === entry.id}
                         icon={<Icon name={group.agent ? providerIcon(group.agent) : "file-md"} size={14} />}
                         title={entry.title}
                         subtitle={[
@@ -368,14 +382,12 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
                                 title={entry.warnings?.join("; ") || tx("Untrusted workspace")}
                               />
                             )}
-                            <span
-                              className={clsx(
-                                masterStyles.pill,
-                                state.origin === "workspace" && masterStyles.pillAccent,
-                              )}
-                            >
-                              {modeLabel(state.mode, tx)}
-                            </span>
+                            {(entry.paths?.length ?? 0) > 0 && (
+                              <span className={masterStyles.pill}>
+                                <T>Paths</T>
+                              </span>
+                            )}
+                            {entry.category && <span className={masterStyles.pill}>{entry.category}</span>}
                           </>
                         }
                         onSelect={() => setSelectedId(entry.id)}
@@ -390,20 +402,14 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
         detailContent={
           selectedEntry ? (
             <MemoryDetail
-              state={selectedEntry}
-              activeScope={settingsScope}
-              hasTrustedProject={hasTrustedProject}
-              busy={busyKey === selectedEntry.entry.id}
-              canPromote={selectedEntry.entry.kind === "autoNote" && !!backend.promote && hasTrustedProject}
-              canDelete={selectedEntry.entry.writable && !!backend.remove}
-              onModeChange={(mode) =>
-                void runMutation(selectedEntry.entry.id, () =>
-                  backend.setMode(selectedEntry.entry.id, settingsScope, mode),
-                )
-              }
-              onOpenFile={() => openFile(selectedEntry.entry.path)}
+              entry={selectedEntry}
+              workspaceTrusted={catalog.workspaceTrusted}
+              busy={busyKey === selectedEntry.id}
+              canPromote={selectedEntry.kind === "autoNote" && !!backend.promote && hasTrustedProject}
+              canDelete={selectedEntry.writable && !!backend.remove}
+              onOpenFile={() => openFile(selectedEntry.path)}
               onPromote={() => setPromoting(selectedEntry)}
-              onDelete={() => void runMutation(selectedEntry.entry.id, () => backend.remove!(selectedEntry.entry.id))}
+              onDelete={() => void runMutation(selectedEntry.id, () => backend.remove!(selectedEntry.id))}
             />
           ) : (
             <EmptyState
@@ -436,7 +442,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
 
       {promoting && backend.promote && (
         <PromoteMemoryDialog
-          state={promoting}
+          entry={promoting}
           backend={backend}
           onPromoted={(next) => {
             syncCatalog(next);
@@ -450,34 +456,29 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
 }
 
 function MemoryDetail({
-  state,
-  activeScope,
-  hasTrustedProject,
+  entry,
+  workspaceTrusted,
   busy,
   canPromote,
   canDelete,
-  onModeChange,
   onOpenFile,
   onPromote,
   onDelete,
 }: {
-  state: AgentMemoryState;
-  activeScope: McpScope;
-  hasTrustedProject: boolean;
+  entry: AgentMemoryEntry;
+  workspaceTrusted: boolean;
   busy: boolean;
   canPromote: boolean;
   canDelete: boolean;
-  onModeChange: (mode: AgentMemoryMode) => void;
   onOpenFile: () => void;
   onPromote: () => void;
   onDelete: () => void;
 }) {
   const tx = useTx();
-  const { entry } = state;
   const group = MEMORY_SOURCE_GROUPS[entry.source];
   const kindLabel =
     entry.kind === "autoNote" ? tx("Auto-Memory") : entry.kind === "rule" ? tx("Rule") : tx("Instruction");
-  const untrusted = state.origin === "trust" && !hasTrustedProject;
+  const untrusted = !workspaceTrusted && isWorkspaceMemorySource(entry.source);
 
   return (
     <>
@@ -486,11 +487,7 @@ function MemoryDetail({
           <div className={masterStyles.detailTitleLine}>
             <h3 className={masterStyles.detailTitle}>{entry.title}</h3>
             <span className={masterStyles.pill}>{kindLabel}</span>
-            {state.origin === "workspace" && (
-              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
-                <T>Project override</T>
-              </span>
-            )}
+            {entry.category && <span className={masterStyles.pill}>{entry.category}</span>}
           </div>
           <div className={masterStyles.detailMeta}>
             {group.agent && <Icon name={providerIcon(group.agent)} size={13} />}
@@ -509,23 +506,13 @@ function MemoryDetail({
             )}
           </div>
         </div>
-        <div className={masterStyles.detailActions}>
-          <Select
-            className={styles.modeSelect}
-            aria-label={tx`Mode for ${entry.title}`}
-            value={state.mode}
-            disabled={busy || untrusted}
-            options={ENTRY_MODE_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
-            onChange={onModeChange}
-          />
-        </div>
       </div>
 
-      {state.origin === "trust" && (
+      {untrusted && (
         <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
           <Icon name="warning" size={14} />
           <span>
-            <T>Untrusted workspace: trust this project before changing workspace instruction modes.</T>
+            <T>Untrusted workspace: agents do not run in this project until you trust it.</T>
           </span>
         </div>
       )}
@@ -545,11 +532,9 @@ function MemoryDetail({
         </h4>
         <div className={masterStyles.metaGrid}>
           <span className={masterStyles.metaLabel}>
-            <T>Editing scope</T>
+            <T>Loaded by</T>
           </span>
-          <span className={masterStyles.metaValue}>
-            {activeScope === "workspace" ? tx("This project") : tx("Global")}
-          </span>
+          <span className={masterStyles.metaValue}>{nativeReadersLabel(entry, tx)}</span>
           {entry.pluginId && (
             <>
               <span className={masterStyles.metaLabel}>
@@ -589,18 +574,6 @@ function MemoryDetail({
             </>
           )}
         </div>
-
-        {isDiscoveredMemorySource(entry.source) && group.agent && group.agent !== "claude" && (
-          <span className={styles.nativeHint}>
-            <Icon name={providerIcon(group.agent)} size={12} />
-            <span>
-              <T>
-                This agent loads its own instruction files directly; Always additionally bridges the content to other
-                agents.
-              </T>
-            </span>
-          </span>
-        )}
       </div>
 
       <div className={masterStyles.actionBar}>
@@ -799,12 +772,12 @@ function CreateMemoryDialog({
 }
 
 function PromoteMemoryDialog({
-  state,
+  entry,
   backend,
   onPromoted,
   onClose,
 }: {
-  state: AgentMemoryState;
+  entry: AgentMemoryEntry;
   backend: MemoryBackend;
   onPromoted: (next: AgentMemoryCatalog) => void;
   onClose: () => void;
@@ -821,7 +794,7 @@ function PromoteMemoryDialog({
     setError(null);
     try {
       const next = await backend.promote({
-        sourceId: state.entry.id,
+        sourceId: entry.id,
         heading: heading.trim() || null,
         removeSource,
       });
@@ -862,7 +835,7 @@ function PromoteMemoryDialog({
           />
         </div>
 
-        {state.entry.writable && (
+        {entry.writable && (
           <Checkbox
             checked={removeSource}
             onChange={setRemoveSource}
