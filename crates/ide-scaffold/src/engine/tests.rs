@@ -702,3 +702,11 @@ fn an_unusable_go_chosen_in_settings_is_ignored() {
     let tools = Toolchain::new(&go, &values, Some(&goroot));
     assert_eq!((tools.search, tools.goroot), (search_path(), None));
 }
+
+/// New Project asks for a discovered Go only for the generators that run `go`.
+#[test]
+fn only_go_generators_need_go() {
+    assert!(needs_program("go", &Values::new(), "go"));
+    assert!(!needs_program("node", &Values::new(), "go"));
+    assert!(!needs_program("no-such-generator", &Values::new(), "go"));
+}

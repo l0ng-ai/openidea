@@ -755,7 +755,7 @@ pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeRe
     let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
         .await
         .map_err(|e| IdeError::unavailable(e.to_string()))?
-        .map_err(|e| IdeError::unavailable(e.to_string()))?;
+        .map_err(|e| IdeError::unavailable(ide_http::client::describe(&e)))?;
     Ok(UpdateCheck {
         enabled: true,
         update: update.map(|u| UpdateInfo {
