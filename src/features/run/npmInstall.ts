@@ -416,7 +416,7 @@ export function registerNpmInstall(): () => void {
     registerActions([
       {
         id: "npm.install",
-        title: "Install npm Dependencies",
+        title: "Install Node.js Dependencies",
         icon: "project-node",
         category: "Run",
         when: "projectOpen",

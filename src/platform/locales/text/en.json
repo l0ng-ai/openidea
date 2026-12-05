@@ -4517,7 +4517,7 @@
   "Dependencies changed since the last install": "Dependencies changed since the last install",
   "Run '{command}' in '{rel}' to install them.": "Run '{command}' in '{rel}' to install them.",
   "Run '{command}' to install them.": "Run '{command}' to install them.",
-  "Install npm Dependencies": "Install npm Dependencies",
+  "Install Node.js Dependencies": "Install Node.js Dependencies",
   "Install Python Dependencies": "Install Python Dependencies",
   "Nothing to install": "Nothing to install",
   "'{file}' declares no project or dependency tool.": "'{file}' declares no project or dependency tool.",

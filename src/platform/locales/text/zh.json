@@ -11194,7 +11194,7 @@
   "Dependencies changed since the last install": "依赖在上次安装后有变化",
   "Run '{command}' in '{rel}' to install them.": "在 '{rel}' 中运行 '{command}' 安装依赖。",
   "Run '{command}' to install them.": "运行 '{command}' 安装依赖。",
-  "Install npm Dependencies": "安装 npm 依赖",
+  "Install Node.js Dependencies": "安装 Node.js 依赖",
   "Install Python Dependencies": "安装 Python 依赖",
   "Nothing to install": "没有可安装的内容",
   "'{file}' declares no project or dependency tool.": "'{file}' 未声明项目或依赖管理工具。",

@@ -72,7 +72,7 @@ const runs = (page: Page) => page.evaluate(() => (window as unknown as { __runs:
 test("package.json installs with the package manager of its lockfile", async ({ workbench: page }) => {
   await seed(page, ["package.json"]);
   await openMenu(page, "package.json");
-  const item = page.getByRole("menuitem", { name: "Install npm Dependencies" });
+  const item = page.getByRole("menuitem", { name: "Install Node.js Dependencies" });
   await expect(item).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/package-json-menu.png`, animations: "disabled" });
   await stubHost(page, { files: ["package.json", "pnpm-lock.yaml"], existing: [`${ROOT}/package.json`] });
