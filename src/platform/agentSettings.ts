@@ -1,21 +1,19 @@
-/** Settings › Agents, with defaults filled in (mirrors `ide-core::settings` defaults). */
+/** Settings › Agents, with the defaults filled in. */
 import { useMemo } from "react";
 import type { AgentSettings } from "@/bindings";
-import { useProject } from "./project";
+import { useProject } from "@/platform/project";
 
-type ResolvedAgentSettings = Required<AgentSettings>;
+export type ResolvedAgentSettings = Required<AgentSettings> & {
+  navigation: Required<Required<AgentSettings>["navigation"]> & { followWorktree: boolean };
+};
 
-export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
+export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   showContextUsage: true,
   showWorkTime: true,
   showUsageLimits: true,
   showCost: false,
   smoothText: true,
   fitWindowWidth: false,
-  dictationButton: true,
-  readAloudVoice: "",
-  readAloudSpeed: "normal",
-  readRepliesAloud: false,
   chatUseUiFont: true,
   chatFontFamily: "Inter",
   chatFontFallback: "",
@@ -66,19 +64,20 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   },
   navigation: {
     click: "window",
+    followWorktree: true,
   },
   panel: {
     scope: "all",
   },
 };
 
-function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
+export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
   return {
-    ...DEFAULT_AGENT_SETTINGS,
+    ...AGENT_SETTINGS_DEFAULTS,
     ...set,
     automations: {
-      ...DEFAULT_AGENT_SETTINGS.automations,
+      ...AGENT_SETTINGS_DEFAULTS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
     statusBar: {
@@ -92,6 +91,8 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     navigation: {
       ...AGENT_SETTINGS_DEFAULTS.navigation,
       ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+      followWorktree:
+        s?.navigation?.followWorktree === false ? false : AGENT_SETTINGS_DEFAULTS.navigation.followWorktree,
     },
     panel: {
       ...AGENT_SETTINGS_DEFAULTS.panel,

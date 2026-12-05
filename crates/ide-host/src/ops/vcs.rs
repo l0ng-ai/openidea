@@ -23,8 +23,8 @@ fn file_stamp(path: &Path) -> FileStamp {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-fn vcs_status_key(project: &crate::Project, epoch: u64) -> VcsStatusKey {
-    let repos = project
+fn vcs_status_key(project: &crate::Project, epoch: u64, external: &[std::sync::Arc<ide_vcs::Repo>]) -> VcsStatusKey {
+    let mut repos = project
         .repos()
         .all()
         .iter()
@@ -39,20 +39,38 @@ fn vcs_status_key(project: &crate::Project, epoch: u64) -> VcsStatusKey {
             };
             (repo.root().to_path_buf(), index, head, packed)
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // A worktree registering or unregistering changes the key, so a new in-flight walk includes it.
+    repos.extend(external.iter().map(|repo| {
+        let (index, head, packed) = match repo.metadata_dirs() {
+            Ok([git_dir, common_dir]) => (
+                file_stamp(&git_dir.join("index")),
+                file_stamp(&git_dir.join("HEAD")),
+                file_stamp(&common_dir.join("packed-refs")),
+            ),
+            Err(_) => (None, None, None),
+        };
+        (repo.root().to_path_buf(), index, head, packed)
+    }));
     let backends = project.backends().iter().map(|b| b.root().to_path_buf()).collect();
     VcsStatusKey { epoch, repos, backends }
 }
 
-fn coalesced_full_status(project: &crate::Project) -> IdeResult<Vec<FileStatus>> {
-    project.vcs_status_flight.run(|epoch| vcs_status_key(project, epoch), || merged_status(project, None))
+fn coalesced_full_status(
+    project: &crate::Project,
+    external: &[std::sync::Arc<ide_vcs::Repo>],
+) -> IdeResult<Vec<FileStatus>> {
+    project
+        .vcs_status_flight
+        .run(|epoch| vcs_status_key(project, epoch, external), || merged_status(project, external, None))
 }
 
 /// Changes of every repository of the project.
 #[command(trust = always)]
 pub async fn vcs_status(host: &Host, window: &str) -> IdeResult<Vec<FileStatus>> {
     let project = host.project(window)?;
-    host.blocking(move || coalesced_full_status(&project)).await
+    let external = commands::window_external_logs(host, window, &project);
+    host.blocking(move || coalesced_full_status(&project, &external)).await
 }
 
 #[command(trust = always)]
@@ -75,8 +93,13 @@ pub async fn vcs_ignored_files(host: &Host, window: &str) -> IdeResult<Vec<FileS
 pub async fn vcs_status_paths(host: &Host, window: &str, paths: Vec<std::path::PathBuf>) -> IdeResult<Vec<FileStatus>> {
     // `paths` that belong to no repository are ignored, and an empty list is the full status.
     let project = host.project(window)?;
+    let external = commands::window_external_logs(host, window, &project);
     host.blocking(move || {
-        if paths.is_empty() { coalesced_full_status(&project) } else { merged_status(&project, Some(&paths)) }
+        if paths.is_empty() {
+            coalesced_full_status(&project, &external)
+        } else {
+            merged_status(&project, &external, Some(&paths))
+        }
     })
     .await
 }
@@ -94,8 +117,13 @@ static LAST_ROWS: parking_lot::Mutex<std::collections::BTreeMap<std::path::PathB
 /// by the backend [`crate::Project::backend_of`] routes it to. `paths` narrows them (empty:
 /// everything). A working copy that cannot answer (an unreachable server) is logged and
 /// skipped while another backend answered, so it never hides the Git changes; its last rows
-/// stay.
-fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>) -> IdeResult<Vec<FileStatus>> {
+/// stay. The window's external worktrees report too, `paths` picking theirs; a worktree that
+/// cannot answer (its task removed it) is skipped silently.
+fn merged_status(
+    project: &crate::Project,
+    external: &[std::sync::Arc<ide_vcs::Repo>],
+    paths: Option<&[std::path::PathBuf]>,
+) -> IdeResult<Vec<FileStatus>> {
     let settings = project.settings.effective();
     let repos = project.repos();
     let backends = project.backends();
@@ -114,6 +142,19 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
             None => repos.status()?,
         }
     };
+    let ignored = settings.ignored_names();
+    for repo in external {
+        repo.set_ignored_names(ignored.clone());
+        repo.set_cli_status(settings.vcs.git.cli_status);
+        let rows = match paths {
+            Some(paths) => repo.status_paths(paths),
+            None => repo.status(),
+        };
+        // A removed worktree fails routinely; no warning and no failure for the rest of the answer.
+        if let Ok(rows) = rows {
+            status.extend(rows);
+        }
+    }
     if backends.is_empty() {
         return Ok(status);
     }
@@ -262,7 +303,7 @@ mod tests {
         let project = host.open_project("main", &root).unwrap();
         host.set_project_trust(&root, true, false).await.unwrap();
 
-        let key_before = vcs_status_key(&project, project.vcs_status_flight.epoch());
+        let key_before = vcs_status_key(&project, project.vcs_status_flight.epoch(), &[]);
         let (r1, r2) = tokio::join!(vcs_status(&host, "main"), vcs_status(&host, "main"));
         let s1 = r1.unwrap();
         let s2 = r2.unwrap();
@@ -273,7 +314,7 @@ mod tests {
 
         // Staging modifies `.git/index`, changing `vcs_status_key` immediately without waiting for FSEvents.
         assert!(Command::new("git").args(["add", "a.txt"]).current_dir(&root).status().unwrap().success());
-        let key_after = vcs_status_key(&project, project.vcs_status_flight.epoch());
+        let key_after = vcs_status_key(&project, project.vcs_status_flight.epoch(), &[]);
         assert_ne!(key_before, key_after);
 
         let staged = vcs_status(&host, "main").await.unwrap();

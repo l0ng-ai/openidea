@@ -64,6 +64,8 @@ export interface ChangeNode {
   origin?: string;
   /** Detail text: the relative directory (flat mode) or a repository's branch. */
   detail?: string;
+  /** The node's repository is external (read-only): no staging or committing from here. */
+  readOnly?: boolean;
   /** A file's path relative to its root, shown when its row is cut off. */
   relPath?: string;
   /** Icon before the detail: a repository's branch, or its HEAD commit when detached. */
@@ -315,6 +317,7 @@ function repoNodes(
   repos: readonly string[],
   heads: Readonly<Record<string, RepoHead>>,
   modules: readonly ChangeModule[],
+  externalRoots: ReadonlySet<string> = new Set(),
 ): ChangeNode[] {
   if (repos.length < 2) return moduleNodes(files, root, root, group, groupByDir, scope, modules);
   const byRepo = new Map<string, FileStatus[]>();
@@ -336,6 +339,7 @@ function repoNodes(
       files: own,
       path: repo,
       repository: repo,
+      readOnly: externalRoots.has(repo) || undefined,
       ...headHint(heads[repo]),
     }));
 }
@@ -373,6 +377,7 @@ export function buildChangeTree(
   modules: readonly ChangeModule[] = [],
   byModule = false,
   indexed: (path: string) => boolean = () => true,
+  externalRoots: ReadonlySet<string> = new Set(),
 ): ChangeNode[] {
   const repoRoots = byRepo ? repos : [];
   const moduleList = byModule ? modules : [];
@@ -397,7 +402,7 @@ export function buildChangeTree(
       ];
       for (const [side, own] of sides) {
         if (!own.length) continue;
-        const children = repoNodes(own, root, side, groupByDir, side, repoRoots, heads, moduleList);
+        const children = repoNodes(own, root, side, groupByDir, side, repoRoots, heads, moduleList, externalRoots);
         roots.push({
           key: `group:${side}`,
           type: "group",
@@ -414,7 +419,7 @@ export function buildChangeTree(
           type: "group",
           label: GROUP_LABEL.changes,
           group: g,
-          children: repoNodes(others, root, g, groupByDir, g, repoRoots, heads, moduleList),
+          children: repoNodes(others, root, g, groupByDir, g, repoRoots, heads, moduleList, externalRoots),
           files: others,
         });
       }
@@ -442,7 +447,10 @@ export function buildChangeTree(
           type: "group",
           label: l.name,
           group: g,
-          children: tagList(repoNodes(own, root, g, groupByDir, scope, repoRoots, heads, moduleList), l.id),
+          children: tagList(
+            repoNodes(own, root, g, groupByDir, scope, repoRoots, heads, moduleList, externalRoots),
+            l.id,
+          ),
           files: own,
           changelist: l.id,
           active: l.id === lists.active,
@@ -452,7 +460,7 @@ export function buildChangeTree(
       continue;
     }
     if (!files.length) continue;
-    const children = repoNodes(files, root, g, groupByDir, g, repoRoots, heads, moduleList);
+    const children = repoNodes(files, root, g, groupByDir, g, repoRoots, heads, moduleList, externalRoots);
     roots.push({ key: `group:${g}`, type: "group", label: GROUP_LABEL[g], group: g, children, files });
   }
   if (ignored.length) {
@@ -461,7 +469,7 @@ export function buildChangeTree(
       type: "group",
       label: GROUP_LABEL.ignored,
       group: "ignored",
-      children: repoNodes(ignored, root, "ignored", groupByDir, "ignored", repoRoots, heads, moduleList),
+      children: repoNodes(ignored, root, "ignored", groupByDir, "ignored", repoRoots, heads, moduleList, externalRoots),
       files: ignored,
     });
   }

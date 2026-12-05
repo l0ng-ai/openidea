@@ -488,6 +488,7 @@ function agentNavigationSettings(v: unknown): Required<Required<AgentSettings>["
   const d = DEFAULT_SETTINGS.agents.navigation;
   return {
     click: oneOf(a.click, ["window", "project"] as const, d.click ?? "window"),
+    followWorktree: bool(a.followWorktree, d.followWorktree ?? true),
   };
 }
 
