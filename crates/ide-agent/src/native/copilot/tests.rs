@@ -130,6 +130,11 @@ fn resolves_copilot_home_from_agent_env_or_user_home() {
         );
     }
     assert!(super::config_dir(&[("COPILOT_HOME".into(), String::new())], Some(home)).is_some_and(|d| d.is_absolute()));
+    let user_home = crate::home_dir().unwrap();
+    assert_eq!(
+        super::config_dir(&[("COPILOT_HOME".into(), "~/.copilot-work".into())], Some(home)),
+        Some(user_home.join(".copilot-work"))
+    );
 }
 
 #[test]
