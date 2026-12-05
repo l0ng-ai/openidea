@@ -663,6 +663,18 @@ export function statusOf(path: string): FileStatus | undefined {
   return useVcs.getState().byPath.get(stripSlash(path));
 }
 
+/** Whether the workspace's status says the path has no committed history. */
+export function hasNoCommits(status: FileStatus | undefined): boolean {
+  return (
+    status?.staged === "added" ||
+    // Subversion schedules an addition in the working copy (no staging area).
+    status?.unstaged === "added" ||
+    status?.unstaged === "untracked" ||
+    status?.unstaged === "ignored" ||
+    status?.staged === "ignored"
+  );
+}
+
 /** Repositories found below a project that is not itself under git (scanned in the background). */
 export async function discoverRoots() {
   if (!useVcs.getState().root || !isTauri()) return;

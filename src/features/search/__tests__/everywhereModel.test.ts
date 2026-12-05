@@ -105,6 +105,18 @@ describe("mergeSymbols", () => {
     expect(mergeSymbols([], lsp, "ord", { ...opts, includeNonProject: true }).items[0]!.rel).toBe("/usr/lib/x.kt");
   });
 
+  it("locates library classes by their archive, not the server's document URI", () => {
+    const jdt =
+      "jdt://contents/opentest4j-1.3.0.jar/org.opentest4j/AssertionFailedError.class?=demo/%5C/m2%5C/opentest4j-1.3.0.jar%3Corg.opentest4j%28AssertionFailedError.class";
+    const jdk = "jdt://contents/java.base/java.util/ArrayList.class?=demo/%5C/jdk%5C/lib%5C/jrt-fs.jar%60java.base";
+    const lsp = [ws("AssertionFailedError", "class", jdt, 20), ws("ArrayList", "class", jdk, 100)];
+    const all = { ...opts, includeNonProject: true };
+    expect(mergeSymbols([], lsp, "AssertionFailedError", all).items.map((i) => [i.path, i.rel])).toEqual([
+      [jdt, "opentest4j-1.3.0.jar"],
+    ]);
+    expect(mergeSymbols([], lsp, "ArrayList", all).items[0]!.rel).toBe("java.base");
+  });
+
   it("applies type filters and reports overflow", () => {
     const index = [
       sym("Order", "class", "/p/A.kt", 0),

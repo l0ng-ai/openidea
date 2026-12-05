@@ -315,6 +315,64 @@ describe("formatting given ranges (Only VCS changed text)", () => {
   });
 });
 
+describe("reformatting keeps the caret's place on screen", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** jsdom has no layout: a line's top in document coordinates, less the scroll offset, stands in for its screen row. */
+  const screenRow = (view: EditorView, scroll: () => number) =>
+    view.lineBlockAt(view.state.selection.main.head).top - scroll();
+
+  function trackScroll(view: EditorView, start: number) {
+    let top = start;
+    Object.defineProperty(view.scrollDOM, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (x: number) => (top = x),
+    });
+    vi.spyOn(view, "coordsAtPos").mockImplementation((pos) => {
+      const row = view.lineBlockAt(pos).top - top;
+      return { left: 0, right: 0, top: row, bottom: row + view.defaultLineHeight } as DOMRect;
+    });
+    return () => top;
+  }
+
+  it("scrolls by the lines formatting added above the caret", async () => {
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      { range: { start: { line: 0, col: 0 }, end: { line: 0, col: 6 } }, new_text: "a\nb\nc" },
+    ]);
+    const view = viewOf();
+    try {
+      view.dispatch({ selection: { anchor: view.state.doc.line(3).from } });
+      const top = trackScroll(view, 100);
+      const before = screenRow(view, top);
+      expect((await formatDocument(view, { explicit: false })).applied).toBe(true);
+      // Two lines were added above the caret: the view scrolls down by as much, so the caret keeps its row.
+      expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(5);
+      expect(screenRow(view, top)).toBe(before);
+      expect(top()).toBe(100 + 2 * view.defaultLineHeight);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("leaves the view where it is when the caret is above the changed lines", async () => {
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      { range: { start: { line: 2, col: 1 }, end: { line: 2, col: 3 } }, new_text: " " },
+    ]);
+    const view = viewOf();
+    try {
+      view.dispatch({ selection: { anchor: 0 } });
+      const top = trackScroll(view, 100);
+      expect((await formatDocument(view, { explicit: false })).applied).toBe(true);
+      expect(top()).toBe(100);
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {

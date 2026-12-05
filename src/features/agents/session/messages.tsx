@@ -32,7 +32,7 @@ import {
   updateComposer,
   useAgents,
 } from "../store";
-import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
+import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
@@ -219,16 +219,12 @@ function EntryView({
       if (!entry.questions?.length) return null;
       return <QuestionForm key={entry.id} task={task} entry={entry} questions={entry.questions} drafts={drafts} />;
     case "question":
+      if (entry.chosen) return <QuestionRecord task={task} entry={entry} />;
       return (
-        <div className={clsx(styles.permissionLine, entry.chosen ? styles.permissionDone : styles.permissionAsking)}>
-          <Icon name={!entry.chosen ? "warning" : entry.chosen === "Skipped" ? "minus" : "check"} size={14} />
+        <div className={clsx(styles.permissionLine, styles.permissionAsking)}>
+          <Icon name="warning" size={14} />
           <div className={styles.permissionBody}>
             <span className={styles.permissionTitle}>{entry.title}</span>
-            {entry.chosen && (
-              <span className={styles.permissionRecord}>
-                {entry.chosen === "Skipped" ? <T>Skipped</T> : entry.chosen}
-              </span>
-            )}
           </div>
         </div>
       );
@@ -259,10 +255,11 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
   const [recovering, setRecovering] = useState(false);
   const text = useAgentErrorText(message);
   const providerCanSignIn = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.canSignIn ?? false);
+  const providerBase = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.base ?? task.provider);
   const entries = useAgents((s) => s.entries.get(task.id));
   const canSignIn = isTauri() && providerCanSignIn && isSignInErrorMessage(message);
   const locked =
-    task.provider === "codex" &&
+    providerBase === "codex" &&
     task.status === "failed" &&
     task.error === message &&
     message.includes("already has an active writer");

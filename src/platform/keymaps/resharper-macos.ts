@@ -1,0 +1,67 @@
+/**
+ * ReSharper preset for macOS, matching IDEA's and Rider's "ReSharper OSX" keymap, which builds on
+ * the Visual Studio OSX one.
+ * Source: JetBrains `resharper-keymap/resources/keymaps/ReSharper OSX.xml` (plugins/keymaps in intellij-community).
+ * IDEA action ids are translated by `IDEA_ACTIONS`; actions without an OpenIDEA counterpart keep
+ * the parent's keys.
+ */
+import { visualStudioMacos } from "./visualstudio-macos";
+
+export const resharperMacos: Record<string, string[]> = {
+  ...visualStudioMacos,
+  "code.cleanup": ["Alt+Meta+F"],
+  "code.commentLine": ["Meta+/", "Meta+NumpadDivide"],
+  "code.completion": ["Ctrl+Space"],
+  "code.extendSelection": ["Alt+Up"],
+  "code.generate": ["Ctrl+Meta+N", "Alt+Insert"],
+  "code.insertLiveTemplate": ["Meta+J"],
+  "code.quickDocumentation": ["Ctrl+Q"],
+  "code.reformat": ["Alt+Meta+L"],
+  "code.shrinkSelection": ["Alt+Down"],
+  "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
+  "code.surroundWithLiveTemplate": ["Alt+Meta+J"],
+  "debug.attachToProcess": ["Ctrl+Alt+F5"],
+  "debug.viewBreakpoints": ["Shift+Meta+F8"],
+  "editor.toggleLocalWhitespaces": [],
+  "find.highlightUsages": ["Shift+Meta+F7"],
+  "find.showUsages": ["Alt+Meta+F7"],
+  "find.usages": ["Alt+F7"],
+  "navigate.callHierarchy": [],
+  "navigate.declaration": ["Meta+B"],
+  "navigate.fileStructure": ["Meta+F12"],
+  "navigate.gotoFile": ["Shift+Meta+N"],
+  "navigate.gotoSymbol": ["Alt+Shift+Meta+N"],
+  "navigate.headerSource": ["Ctrl+Meta+O"],
+  "navigate.implementation": ["Alt+Meta+B", "Alt+Meta+Button1"],
+  "navigate.lastEditLocation": ["Shift+Meta+Backspace"],
+  "navigate.navigationBar": ["Ctrl+Alt+Left", "Alt+Home"],
+  "navigate.nextBookmark": [],
+  "navigate.prevBookmark": [],
+  "navigate.prevError": ["Shift+F12"],
+  "navigate.recentFiles": ["Meta+E"],
+  "navigate.relatedSymbol": ["Alt+Shift+Meta+G"],
+  "navigate.searchEverywhere": ["Meta+N"],
+  "navigate.showBookmarks": ["Ctrl+`"],
+  "navigate.superMethod": ["Meta+U"],
+  "navigate.toggleBookmark": [],
+  "navigate.typeDeclaration": ["Shift+Meta+T"],
+  "navigate.typeHierarchy": ["Alt+Meta+H"],
+  "refactor.changeSignature": ["Meta+F6"],
+  "refactor.extractField": ["Alt+Meta+D"],
+  "refactor.extractMethod": ["Alt+Meta+M"],
+  "refactor.extractParameter": ["Alt+Meta+P"],
+  "refactor.extractVariable": ["Alt+Meta+V"],
+  "refactor.inline": ["Alt+Meta+N"],
+  "refactor.move": ["F6"],
+  "refactor.rename": ["F2"],
+  "refactor.safeDelete": ["Alt+Delete"],
+  "refactor.thisMenu": ["Shift+Meta+R"],
+  "toolwindow.find": ["Meta+3", "Alt+Meta+U"],
+  "toolwindow.project": ["Meta+1"],
+  "toolwindow.structure": ["Ctrl+F11"],
+  "vcs.commit": ["Meta+K"],
+  "vcs.nextChange": [],
+  "vcs.prevChange": [],
+  // Inherited keys this keymap gives to other actions.
+  "services.addService": [],
+};

@@ -24,7 +24,7 @@ const ATTRIBUTE_NAMES: Record<string, string> = {
   DEFAULT_GLOBAL_VARIABLE: "globalVariable",
   DEFAULT_CONSTANT: "constant",
   DEFAULT_INSTANCE_FIELD: "field",
-  DEFAULT_STATIC_FIELD: "constant",
+  DEFAULT_STATIC_FIELD: "staticField",
   DEFAULT_FUNCTION_DECLARATION: "functionDeclaration",
   DEFAULT_FUNCTION_CALL: "functionCall",
   DEFAULT_PREDEFINED_SYMBOL: "predefined",
@@ -138,6 +138,11 @@ Object.assign(ATTRIBUTE_NAMES, {
   KDOC_LINK: "kotlin.docCommentTagValue",
   CLASS_NAME_ATTRIBUTES: "className",
   ...JAVA_TYPE_KEYS,
+  // IntelliJ's Java › Class Fields.
+  INSTANCE_FIELD_ATTRIBUTES: "java.instanceField",
+  INSTANCE_FINAL_FIELD_ATTRIBUTES: "java.instanceFinalField",
+  STATIC_FIELD_ATTRIBUTES: "java.staticField",
+  STATIC_FINAL_FIELD_ATTRIBUTES: "java.staticFinalField",
   // IDEA DiffColors (Diff & Merge page): Import/export the four change types by their
   // exchange names, so a scheme exported here carries the same keys IDEA reads.
   DIFF_MODIFIED: "diffChanged",

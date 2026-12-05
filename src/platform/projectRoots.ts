@@ -179,7 +179,10 @@ export function projectModules(detected: readonly RootFolder[], projectName: str
   for (const r of detected) {
     if (!r.detectedFrom) continue;
     const i = r.detectedFrom.lastIndexOf("/");
-    dirs.add(i < 0 ? "" : r.detectedFrom.slice(0, i));
+    const dir = i < 0 ? "" : r.detectedFrom.slice(0, i);
+    // Standalone excluded directories (linked worktrees, virtualenvs) are not modules.
+    if (r.kind === "excluded" && r.path === dir) continue;
+    dirs.add(dir);
   }
   return [...dirs]
     .sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a < b ? -1 : a > b ? 1 : 0))

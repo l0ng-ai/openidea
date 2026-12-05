@@ -4,6 +4,7 @@ import {
   ATTRIBUTES,
   CLEAR_COLOR,
   SCHEMES,
+  inheritChain,
   _setSchemeSource,
   overrideDeclarations,
   resolvedAttribute,
@@ -62,6 +63,21 @@ describe("color schemes", () => {
     for (const scheme of ["dark", "light"]) {
       expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);
       expect(resolvedAttribute(scheme, "php.staticField").italic).toBe(true);
+    }
+  });
+
+  it("resolves Java's Class Fields through the static and instance field defaults (#7643)", () => {
+    const attr = (id: string) => ATTRIBUTES.find((a) => a.id === id)!;
+    expect(inheritChain(attr("java.staticFinalField"))).toEqual(["java-constant", "static-property", "property"]);
+    expect(inheritChain(attr("java.instanceFinalField"))).toEqual(["java-instance-final-field", "property"]);
+    for (const scheme of ["dark", "light"]) {
+      const field = resolvedAttribute(scheme, "field").foreground;
+      expect(field).toBeTruthy();
+      for (const id of ["java.staticFinalField", "java.staticField", "staticField"]) {
+        expect(resolvedAttribute(scheme, id)).toMatchObject({ foreground: field, italic: true });
+      }
+      expect(resolvedAttribute(scheme, "java.instanceFinalField")).toMatchObject({ foreground: field });
+      expect(resolvedAttribute(scheme, "java.instanceFinalField").italic).not.toBe(true);
     }
   });
 

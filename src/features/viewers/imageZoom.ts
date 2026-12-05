@@ -24,6 +24,16 @@ export function initialZoom(width: number, height: number, availW: number, avail
   return Math.min(1, fitZoom(width, height, availW, availH));
 }
 
+/**
+ * Zoom multiplier for one ⌘/Ctrl+wheel event. A mouse notch (~100 px, 3 lines or a page)
+ * zooms about 15%; trackpad pixel deltas zoom continuously. The clamp keeps a large delta
+ * (fast flick, high wheel speed or display scaling on Windows) from jumping too far.
+ */
+export function wheelZoomFactor(deltaY: number, deltaMode: number): number {
+  const speed = deltaMode === 0 ? 0.0015 : deltaMode === 1 ? 0.05 : 0.15;
+  return Math.min(1.5, Math.max(2 / 3, Math.exp(-deltaY * speed)));
+}
+
 export const zoomLabel = (zoom: number) => `${Math.round(zoom * 100)}%`;
 
 /** Pan/zoom state: image top-left offset (px, relative to the canvas) and scale. */

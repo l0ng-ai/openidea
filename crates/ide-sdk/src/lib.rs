@@ -26,6 +26,7 @@ pub mod locate;
 pub mod lombok;
 pub mod maven_profiles;
 mod mdx;
+pub mod msvc;
 mod npm;
 mod path_aliases;
 pub mod php;

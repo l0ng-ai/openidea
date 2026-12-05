@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "@/bindings";
+import { useProject } from "@/platform/project";
 import {
   DEFAULT_TREE_OPTIONS,
   buildModel,
@@ -66,6 +67,36 @@ describe("buildModel", () => {
       "README.md",
       "local.sqlite3",
     ]);
+  });
+
+  it("reuses file rows until the listing or the view settings change", () => {
+    const folder = "/r/files";
+    const first = entry(folder + "/first.txt", "file", { mtimeMs: 1 });
+    const second = entry(folder + "/second.txt", "file", { mtimeMs: 2 });
+    const other = "/r/other";
+    const original = listings({ "/r": [entry(folder, "dir"), entry(other, "dir")], [folder]: [first, second] });
+    const loaded = new Map(original).set(other, [entry(other + "/child.txt")]);
+    const before = buildModel(ROOT, original, DEFAULT_TREE_OPTIONS);
+    const after = buildModel(ROOT, loaded, DEFAULT_TREE_OPTIONS);
+    const sorted = buildModel(ROOT, loaded, { ...DEFAULT_TREE_OPTIONS, sortBy: "modified" });
+    const updated = buildModel(ROOT, new Map(loaded).set(folder, [second]), DEFAULT_TREE_OPTIONS);
+    const settings = useProject.getState().settings;
+    let filtered: ReturnType<typeof buildModel>;
+    try {
+      useProject.setState({ settings: { ...settings, files: { ...settings?.files, ignoredNames: ["second.txt"] } } });
+      filtered = buildModel(ROOT, loaded, DEFAULT_TREE_OPTIONS);
+    } finally {
+      useProject.setState({ settings });
+    }
+
+    expect(after.children.get(folder)).toBe(before.children.get(folder));
+    expect(after.byKey.get(first.path)).toBe(before.byKey.get(first.path));
+    expect(after.keyOfPath.get(first.path)).toBe(first.path);
+    expect(labels(sorted, folder)).toEqual(["second.txt", "first.txt"]);
+    expect(labels(updated, folder)).toEqual(["second.txt"]);
+    expect(updated.byKey.has(first.path)).toBe(false);
+    expect(labels(filtered, folder)).toEqual(["first.txt"]);
+    expect(filtered.keyOfPath.has(second.path)).toBe(false);
   });
 
   it("sorts names naturally, optionally mixing folders and files", () => {

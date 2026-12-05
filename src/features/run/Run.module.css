@@ -416,6 +416,7 @@
   /* Solid buttons need more room between them than the ghost ones. */
   margin-inline: 2px;
   color: var(--fg-on-accent, white);
+  --icon-color: currentColor;
 }
 .widgetFilledRun,
 .widgetFilledRun:hover:not(:disabled) {

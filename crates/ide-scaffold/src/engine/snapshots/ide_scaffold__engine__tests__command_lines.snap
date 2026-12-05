@@ -8,6 +8,10 @@ angular:
 astro:
   - npx --yes create-astro@latest my-app --template basics --no-install --no-git --skip-houston --yes
   - npm install
+cakephp:
+  - composer create-project cakephp/app my-app --prefer-dist --no-interaction
+codeigniter:
+  - composer create-project codeigniter4/appstarter my-app --prefer-dist --no-interaction
 dart:
   - dart create --template console --no-pub my_app
   - dart pub get
@@ -32,6 +36,9 @@ express:
 fastapi:
   - uv init --bare --name my-app --vcs none --no-workspace
   - "uv add fastapi[standard]"
+fastify:
+  - npx --yes create-fastify@latest my-app
+  - npm install
 flask:
   - uv init --bare --name my-app --vcs none --no-workspace
   - uv add flask

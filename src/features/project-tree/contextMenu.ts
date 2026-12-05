@@ -195,6 +195,21 @@ function isSourceRootNode(node: ProjectNode): boolean {
   return !!role && role !== "excluded";
 }
 
+/** Remove from Workspace (Detach Project for an attached one) of a workspace member's root, then a separator. */
+function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
+  const project = useProject.getState().project;
+  const workspace = project?.workspace;
+  if (!node || !workspace || node.path === project.root || !workspace.projects.includes(node.path)) return [];
+  return [
+    {
+      kind: "action",
+      action: workspace.projects[0] === project.root ? "project.detach" : "workspace.removeProject",
+      arg: node.path,
+    },
+    { kind: "separator" },
+  ];
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
   if (nodes.some((n) => n.readOnly))
@@ -206,6 +221,9 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
     const real = nodes.filter((n) => !n.group && !n.placeholder);
     if (!real.length) return [];
     const items: Entry[] = [
+      // A member whose folder is gone can still leave the workspace (IDEA offers to remove a
+      // module it cannot load); nothing else it offers works without the folder.
+      ...workspaceMemberItems(real.length === 1 ? real[0]! : null),
       copyPathItem(real, at, false),
       { kind: "separator" },
       {
@@ -233,24 +251,11 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   const items: MenuItem[] = [];
   const push = (...list: Entry[]) => list.forEach((i) => i && items.push(i));
 
-  if (
-    single &&
-    project?.workspace &&
-    single.path !== project.root &&
-    project.workspace.projects.includes(single.path)
-  ) {
-    push(
-      {
-        kind: "action",
-        action: project.workspace.projects[0] === project.root ? "project.detach" : "workspace.removeProject",
-        arg: single.path,
-      },
-      { kind: "separator" },
-    );
-  }
+  push(...workspaceMemberItems(single));
 
   push(
     { id: "new", label: "New", submenu: newMenuItems(folder) },
+    single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
   );

@@ -4,6 +4,12 @@ import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("keeps Rearrange code on save off unless switched on", () => {
+    expect(validateWorkflow({}).actionsOnSave).toEqual({ optimizeImports: false, rearrange: false, cleanup: false });
+    expect(validateWorkflow({ actionsOnSave: { rearrange: true } }).actionsOnSave.rearrange).toBe(true);
+    expect(validateWorkflow({ actionsOnSave: { rearrange: "yes" } }).actionsOnSave.rearrange).toBe(false);
+  });
+
   it("keeps Subversion's interactive mode on unless switched off", () => {
     expect(validateVcs({}).svn).toEqual({
       executable: "",

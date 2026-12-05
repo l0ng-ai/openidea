@@ -15,17 +15,26 @@ use tauri::{AppHandle, State, WebviewWindow, Window};
 
 /// Opens `path` in a new window (`new_window`) or tells the caller to open it
 /// itself (`current`). A project already open in some window is focused instead.
-/// `files` then open in that project's editor.
+/// `files` then open in that project's editor. When `in_tab` is true, the opened
+/// or focused window joins this window's tab group directly without flashing as
+/// a separate window.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn window_open_project(
     app: AppHandle,
+    window: WebviewWindow,
     path: PathBuf,
     new_window: bool,
     files: Vec<PathBuf>,
+    in_tab: bool,
 ) -> IdeResult<OpenOutcome> {
-    windows::open_project_window(&app, &path, new_window, files)
+    let tab_anchor = in_tab.then(|| window.label());
+    let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
+    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+        crate::window_groups::persist(&app).await?;
+    }
+    Ok(outcome)
 }
 
 /// Loose `files` opened from a window without a local project: a file inside a local project
@@ -64,11 +73,18 @@ pub async fn window_open_file_in_new_window(
 #[specta::specta]
 pub async fn window_open_remote(
     app: AppHandle,
+    window: WebviewWindow,
     target: crate::remote_dev::RemoteTarget,
     path: String,
     new_window: bool,
+    in_tab: bool,
 ) -> IdeResult<OpenOutcome> {
-    windows::open_remote_window(&app, &target, &path, new_window)
+    let tab_anchor = in_tab.then(|| window.label());
+    let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
+    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+        crate::window_groups::persist(&app).await?;
+    }
+    Ok(outcome)
 }
 
 /// Opens an empty (welcome) window; returns its label.
@@ -527,13 +543,13 @@ pub fn menu_set_remote_recent(
 #[tauri::command]
 #[specta::specta]
 pub fn menu_set_disabled(window: WebviewWindow, app: AppHandle, menu_state: State<'_, MenuState>, ids: Vec<String>) {
-    // The window whose menu runs: a project window also while its Settings window is focused.
-    if menu::native_menu_bar()
-        && windows::target_window(&app).is_some_and(|target| !owns_menu_config(window.label(), target.label()))
-    {
-        return;
-    }
-    let disabled: std::collections::HashSet<String> = ids.into_iter().collect();
+    let source = window.label().to_owned();
+    let focused = windows::target_window(&app).map(|w| w.label().to_owned()).unwrap_or_else(|| source.clone());
+    let disabled = {
+        let mut by_window = menu_state.disabled_by_window.lock();
+        by_window.insert(source, ids.into_iter().collect());
+        windows::effective_menu_disabled(&focused, &by_window)
+    };
     if *menu_state.disabled.lock() == disabled {
         return;
     }
