@@ -1,7 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { viewShown, type EditorDocContext } from "@/editor/api";
+import { _emitEditorEvent, viewShown, type EditorDocContext } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import type { LineMarkerInfo, PluginEvent } from "@/bindings";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
@@ -9,13 +10,17 @@ import { pluginIconName } from "./pluginIcon";
 import { projectMarkerIcon } from "./markerIcons";
 const mock = vi.hoisted(() => ({
   markers: vi.fn(),
+  languages: vi.fn(),
   assets: vi.fn(),
   event: undefined as ((event: PluginEvent) => void) | undefined,
   off: vi.fn(),
 }));
 vi.mock(import("@/platform/ipc"), async (original) => {
   const actual = await original();
-  return { ...actual, commands: { ...actual.commands, pluginLineMarkers: mock.markers } };
+  return {
+    ...actual,
+    commands: { ...actual.commands, pluginLineMarkers: mock.markers, pluginLineMarkerLanguages: mock.languages },
+  };
 });
 vi.mock("./backend", () => ({
   pluginsBackend: () => ({
@@ -297,4 +302,151 @@ it("does not show an older answer over a newer one asked while the tab was hidde
   older(answer([marker("test", "stale")]));
   await vi.advanceTimersByTimeAsync(0);
   expect(labels(view)).toEqual([]);
+});
+
+// MyBatis: a statement's markers in the XML come from the Java mapper's methods.
+const covered = (languages: string[]) => mock.languages.mockResolvedValue({ status: "ok", data: languages });
+const save = async (path = "/w/a/Mapper.java") => {
+  _emitEditorEvent({ type: "docSaved", doc: 1, path });
+  await vi.advanceTimersByTimeAsync(450);
+};
+function xmlEditor(path = "/w/a/Mapper.xml", doc = 2) {
+  return new EditorView({
+    parent: document.body,
+    state: EditorState.create({
+      doc: "<select/>",
+      extensions: [iconAreaExtension, pluginLineMarkerGutter({ doc, path, language: "xml" } as EditorDocContext)],
+    }),
+  });
+}
+async function xmlShowing(path?: string, doc?: number) {
+  covered(["java", "xml"]);
+  mock.markers.mockResolvedValue(answer([marker("mybatis", "old")]));
+  const created = xmlEditor(path, doc);
+  await vi.advanceTimersByTimeAsync(450);
+  expect(labels(created)).toEqual(["old"]);
+  return created;
+}
+function inProject(project: object) {
+  const before = useProject.getState().project;
+  useProject.setState({ project: project as never });
+  onTestFinished(() => useProject.setState({ project: before }));
+}
+
+it("asks again in the editor beside the one saved, keeping its markers until the answer", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing();
+  const java = new EditorView({
+    parent: document.body,
+    state: EditorState.create({
+      doc: "interface Mapper {}",
+      extensions: [
+        iconAreaExtension,
+        pluginLineMarkerGutter({ doc: 1, path: "/w/a/Mapper.java", language: "java" } as EditorDocContext),
+      ],
+    }),
+  });
+  await vi.advanceTimersByTimeAsync(450);
+  onTestFinished(() => java.destroy());
+  mock.markers.mockClear();
+  let reply!: (value: unknown) => void;
+  mock.markers.mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  // The icon area is as wide as its spacer's icons.
+  const width = () => view!.dom.querySelectorAll(".cm-openidea-iconSpacer").length;
+  expect(width()).toBe(1);
+  await save();
+  // The languages are those of the saved file's plugins; both editors ask.
+  expect(mock.languages).toHaveBeenCalledWith("/w/a/Mapper.java");
+  expect(mock.markers.mock.calls).toEqual([[2], [1]]);
+  // Pending: the old markers hold the icon area open.
+  expect(labels(view)).toEqual(["old"]);
+  expect(width()).toBe(1);
+  reply(answer([marker("mybatis", "new")]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(labels(view)).toEqual(["new"]);
+});
+
+it("asks a kept tab hidden during the save once it is shown again", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing();
+  view.dom.remove();
+  mock.markers.mockResolvedValue(answer([marker("mybatis", "new")]));
+  await save();
+  await save();
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+  await showAgain(view);
+  expect(mock.markers).toHaveBeenCalledTimes(2);
+  expect(labels(view)).toEqual(["new"]);
+});
+
+it("does not ask again for a save no plugin of the editor's language covers", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing();
+  covered(["markdown"]);
+  await save("/w/a/README.md");
+  covered([]);
+  await save("/w/a/notes.txt");
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+});
+
+it("asks again for a save a plugin of every language covers", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing();
+  covered(["*"]);
+  await save("/w/a/README.md");
+  expect(mock.markers).toHaveBeenCalledTimes(2);
+});
+
+it("does not ask again for a save in another project root of the workspace", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w", workspace: { projects: ["/w/a", "/w/b"] } });
+  view = await xmlShowing();
+  await save("/w/b/Mapper.java");
+  // Outside every member: no root to share.
+  await save("/w/other/Mapper.java");
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+  await save("/w/a/Mapper.java");
+  expect(mock.markers).toHaveBeenCalledTimes(2);
+});
+
+it("does not ask again for a save outside a single-folder project", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/repo/app" });
+  view = await xmlShowing("/repo/app/Mapper.xml");
+  await save("/repo/shared/Other.java");
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+});
+
+it("does not reject when the languages can't be asked", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing();
+  mock.languages.mockRejectedValue(new Error("no backend"));
+  await save();
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+});
+
+it("asks again in the editor of the saved document", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing("/w/a/Mapper.xml", 1);
+  await save("/w/a/Mapper.xml");
+  expect(mock.markers).toHaveBeenCalledTimes(2);
+});
+
+it("does not ask a tab hidden before the save's request goes out until it is shown again", async () => {
+  vi.useFakeTimers();
+  inProject({ root: "/w/a" });
+  view = await xmlShowing();
+  _emitEditorEvent({ type: "docSaved", doc: 1, path: "/w/a/Mapper.java" });
+  await vi.advanceTimersByTimeAsync(100);
+  view.dom.remove();
+  await vi.advanceTimersByTimeAsync(450);
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+  await showAgain(view);
+  expect(mock.markers).toHaveBeenCalledTimes(2);
 });
