@@ -99,6 +99,8 @@ export interface DocBackend {
   onEncoding?(
     handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
   ): () => void;
+  /** An open file was made read-only or writable outside the IDE. */
+  onReadOnly?(handler: (e: { doc: DocId; readOnly: boolean }) => void): () => void;
 }
 
 export const ipcBackend: DocBackend = {
@@ -135,6 +137,7 @@ export const ipcBackend: DocBackend = {
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
   onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
+  onReadOnly: (h) => onIdeEvent("docReadOnly", (e) => h(e)),
 };
 
 // ---------------------------------------------------------------------------
