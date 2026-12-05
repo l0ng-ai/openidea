@@ -81,6 +81,29 @@ pub fn prepare(
     env: Option<&str>,
     base_dir: Option<&Path>,
 ) -> IdeResult<PreparedRequest> {
+    prepare_impl(raw, file_vars, envs, env, base_dir, None)
+}
+
+/// [`prepare`], with every included body file confined to `body_root`.
+pub fn prepare_confined(
+    raw: &RawRequest,
+    file_vars: &[(String, String)],
+    envs: &Environments,
+    env: Option<&str>,
+    base_dir: Option<&Path>,
+    body_root: &Path,
+) -> IdeResult<PreparedRequest> {
+    prepare_impl(raw, file_vars, envs, env, base_dir, Some(body_root))
+}
+
+fn prepare_impl(
+    raw: &RawRequest,
+    file_vars: &[(String, String)],
+    envs: &Environments,
+    env: Option<&str>,
+    base_dir: Option<&Path>,
+    body_root: Option<&Path>,
+) -> IdeResult<PreparedRequest> {
     let resolver = Resolver { file_vars, env: envs.variables(env), env_first: env.is_some() };
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
@@ -113,8 +136,11 @@ pub fn prepare(
                     Some(d) if Path::new(&p).is_relative() => d.join(&p),
                     _ => p.clone().into(),
                 };
-                let bytes = std::fs::read(&path)
-                    .map_err(|e| IdeError::not_found(format!("cannot read body file {}: {e}", path.display())))?;
+                let bytes = match body_root {
+                    Some(root) => read_confined_body_file(&path, root)?,
+                    None => std::fs::read(&path)
+                        .map_err(|e| IdeError::not_found(format!("cannot read body file {}: {e}", path.display())))?,
+                };
                 body.push_file(&p, bytes);
             }
         }
@@ -140,6 +166,61 @@ pub fn prepare(
         headers,
         body: (!raw.body.is_empty()).then_some(body),
     })
+}
+
+/// Reads a body file after proving the opened file is under `root`. The post-open
+/// check uses the open handle on Linux; elsewhere `O_NOFOLLOW` (Unix) and a second
+/// canonicalization narrow the swap window as far as the platform's std API allows.
+fn read_confined_body_file(path: &Path, root: &Path) -> IdeResult<Vec<u8>> {
+    use std::io::Read;
+
+    if path.to_string_lossy().contains("{{") {
+        return Err(IdeError::invalid(format!(
+            "body file {} cannot be checked because it contains a variable",
+            path.display()
+        )));
+    }
+    let root = std::fs::canonicalize(root)
+        .map_err(|e| IdeError::invalid(format!("cannot resolve the project root {}: {e}", root.display())))?;
+    let resolved = std::fs::canonicalize(path).map_err(|e| {
+        IdeError::not_found(format!("body file {} is not found or cannot be resolved: {e}", path.display()))
+    })?;
+    if !resolved.starts_with(&root) {
+        return Err(IdeError::invalid(format!("body file `{}` is outside the project", path.display())));
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    // Open the resolved path so a symlink inside the project remains valid; `O_NOFOLLOW`
+    // then only rejects a final component swapped in after the check above.
+    let mut file = options
+        .open(&resolved)
+        .map_err(|e| IdeError::not_found(format!("cannot read body file {}: {e}", path.display())))?;
+    let opened = opened_file_path(&file, &resolved)
+        .ok_or_else(|| IdeError::invalid(format!("body file {} cannot be checked", path.display())))?;
+    if !opened.starts_with(&root) {
+        return Err(IdeError::invalid(format!("body file `{}` is outside the project", path.display())));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| IdeError::not_found(format!("cannot read body file {}: {e}", path.display())))?;
+    Ok(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn opened_file_path(file: &std::fs::File, _path: &Path) -> Option<std::path::PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn opened_file_path(_file: &std::fs::File, path: &Path) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(path).ok()
 }
 
 /// `Basic user password` encoded for the wire, as IntelliJ's HTTP Client does. Split before
@@ -324,6 +405,41 @@ mod tests {
         assert_eq!(p.headers, vec![("Authorization".into(), "Bearer abc".into())]);
         // Included files are inserted verbatim (no substitution inside them).
         assert_eq!(p.body, Some("{\"id\": \"{{id}}\"}\n".into()));
+    }
+
+    #[test]
+    fn confined_body_includes_stay_in_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("secret.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("body.json"), "{}").unwrap();
+        std::fs::write(&outside, "key").unwrap();
+        let envs = Environments::default();
+        let run = |include: String| {
+            let f = parse(&format!("POST https://api.test\n\n< {include}\n"));
+            prepare_confined(&f.requests[0], &f.variables, &envs, None, Some(&root), &root)
+        };
+
+        assert_eq!(run("body.json".into()).unwrap().body, Some("{}".into()));
+        assert!(run("../secret.txt".into()).unwrap_err().message.contains("outside the project"));
+        assert!(run(outside.to_string_lossy().into_owned()).unwrap_err().message.contains("outside the project"));
+        assert!(run("{{file}}".into()).unwrap_err().message.contains("contains a variable"));
+        assert!(run("missing.json".into()).unwrap_err().message.contains("not found"));
+        #[cfg(unix)]
+        {
+            std::fs::write(root.join("inside-target.json"), "inside").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
+            std::os::unix::fs::symlink(root.join("inside-target.json"), root.join("internal-link.json")).unwrap();
+            assert!(run("link.json".into()).unwrap_err().message.contains("outside the project"));
+            assert_eq!(run("internal-link.json".into()).unwrap().body, Some("inside".into()));
+        }
+
+        let f = parse("@file = body.json\nPOST https://api.test\n\n< {{file}}\n");
+        assert_eq!(
+            prepare_confined(&f.requests[0], &f.variables, &envs, None, Some(&root), &root).unwrap().body,
+            Some("{}".into())
+        );
     }
 
     #[test]

@@ -85,12 +85,42 @@ pub async fn send(
 /// Request `index` of `text` with its variables substituted and includes read.
 pub fn prepare(input: &RunInput<'_>) -> IdeResult<PreparedRequest> {
     let parsed = parse::parse(input.text);
+    prepare_parsed(input, &parsed)
+}
+
+/// [`prepare`] for a caller that already parsed the file.
+pub fn prepare_parsed(input: &RunInput<'_>, parsed: &parse::HttpFile) -> IdeResult<PreparedRequest> {
+    prepare_impl(input, parsed, false)
+}
+
+/// [`prepare_parsed`], with every body include confined to `input.root`.
+pub fn prepare_confined_parsed(input: &RunInput<'_>, parsed: &parse::HttpFile) -> IdeResult<PreparedRequest> {
+    prepare_impl(input, parsed, true)
+}
+
+fn prepare_impl(input: &RunInput<'_>, parsed: &parse::HttpFile, confined: bool) -> IdeResult<PreparedRequest> {
     let raw = parsed
         .requests
         .get(input.index as usize)
         .ok_or_else(|| IdeError::not_found(format!("no request #{}", input.index + 1)))?;
     let envs = Environments::load(input.file, input.root)?;
-    exec::prepare(raw, &parsed.variables, &envs, input.env, input.file.and_then(Path::parent))
+    let base = input.file.and_then(Path::parent);
+    match (confined, input.root) {
+        (true, Some(root)) => exec::prepare_confined(raw, &parsed.variables, &envs, input.env, base, root),
+        (true, None) => Err(IdeError::invalid("a project root is required to confine body files")),
+        (false, _) => exec::prepare(raw, &parsed.variables, &envs, input.env, base),
+    }
+}
+
+/// Raw `< file` include paths of `raw`, as written (unsubstituted).
+pub fn body_files(raw: &parse::RawRequest) -> Vec<String> {
+    raw.body
+        .iter()
+        .filter_map(|p| match p {
+            parse::BodyPart::File(f) => Some(f.clone()),
+            parse::BodyPart::Text(_) => None,
+        })
+        .collect()
 }
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.

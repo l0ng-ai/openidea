@@ -140,9 +140,12 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let index = index as u32;
             let env = call.opt_str("env")?;
             let text = crate::ops::fs::fs_read_text(&call.host(), call.window(), path.clone()).await?;
-            let blocks = ide_http::parse::requests(&text);
-            let block =
-                blocks.get(index as usize).ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+            let parsed = ide_http::parse::parse(&text);
+            let raw = parsed
+                .requests
+                .get(index as usize)
+                .ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+            let block = &raw.block;
 
             let input = ide_http::RunInput {
                 text: &text,
@@ -151,8 +154,10 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 root: Some(call.root()),
                 env: env.as_deref(),
             };
+            // Includes are read and sent as the request body: preparation confines them to the project.
+            let includes = ide_http::body_files(raw);
             // Prepare before confirm so the dialog shows the real destination (after env substitution).
-            let prepared = ide_http::prepare(&input)?;
+            let prepared = ide_http::prepare_confined_parsed(&input, &parsed)?;
             let subject = prepared.name.clone().unwrap_or_else(|| format!("{} {}", prepared.method, prepared.url));
             let headers: Vec<_> = prepared.headers.iter().map(|(k, _)| k.as_str()).collect();
             let mut detail = format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.method, prepared.url);
@@ -164,6 +169,9 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             }
             if prepared.body.is_some() {
                 detail.push_str("\nBody: present");
+            }
+            if !includes.is_empty() {
+                detail.push_str(&format!("\nBody files: {}", includes.join(", ")));
             }
             call.confirm(&subject, Some(detail)).await?;
 

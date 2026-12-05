@@ -592,7 +592,7 @@ impl Tools {
     }
 
     pub(crate) fn http(&self) -> IdeResult<Http> {
-        Ok(Http::new(&self.system_path)?.with_gh_from(&self.child_path))
+        Ok(Http::new_secure(&self.system_path)?.with_gh_from(&self.child_path))
     }
 
     /// [`Tools::command`] in the project directory.
@@ -2027,7 +2027,9 @@ fn expected_sha256(http: &Http, dl: &sources::Download, cancel: &CancellationTok
         (None, Some(url)) => match http.get_text(url, cancel) {
             Ok(text) => Ok(sources::parse_checksum(&text, &dl.name)),
             Err(e) if e.kind == ErrorKind::Cancelled => Err(e),
-            Err(_) => Ok(None),
+            Err(e) => {
+                Err(IdeError::new(ErrorKind::Io, format!("cannot fetch the checksum for {}: {}", dl.name, e.message)))
+            }
         },
         (None, None) => Ok(None),
     }

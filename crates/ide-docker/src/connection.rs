@@ -302,15 +302,15 @@ pub(crate) struct TempConfig {
 
 impl TempConfig {
     pub fn new() -> IdeResult<Self> {
-        let nanos =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("openidea-docker-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
+        // Random, retried on collision and owner-only from creation: the temp dir is shared.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("openidea-docker-");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
+        let dir = builder.tempdir()?.keep();
         if let Some(contexts) = user_config_dir().map(|d| d.join("contexts")).filter(|d| d.is_dir()) {
             let _ = copy_dir(&contexts, &dir.join("contexts"));
         }
@@ -348,6 +348,17 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_config_is_owner_only_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let config = TempConfig::new().unwrap();
+        let dir = config.dir.clone();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(config);
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn an_unresolved_ssh_endpoint_never_falls_back_to_another_daemon() {
