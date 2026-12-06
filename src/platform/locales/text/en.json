@@ -6322,7 +6322,6 @@
   "Stop Test Discovery": "Stop Test Discovery",
   "Queued": "Queued",
   "Succeeded": "Succeeded",
-  "Failed": "Failed",
   "Running: {time}": "Running: {time}",
   "Executed at {time}": "Executed at {time}",
   "Failed at {time}": "Failed at {time}",
@@ -6638,5 +6637,8 @@
   "Open in another window": "Open in another window",
   "Could not open the worktree window": "Could not open the worktree window",
   "Navigate": "Navigate",
-  "Open this task in its project window": "Open this task in its project window"
+  "Open this task in its project window": "Open this task in its project window",
+  "Agent notice: error": "Error",
+  "Agent notice: warning": "Warning",
+  "Agent notice: information": "Information"
 }
