@@ -50,13 +50,23 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
         (Some(p), SdkKind::Python) => ide_sdk::apply::python_interpreter(&p.root, &p.settings.effective()),
         _ => None,
     };
+    // Explicitly added interpreters belong to the user, not to the project being opened.
+    // Include them in discovery for every selector, even after a different interpreter is chosen.
+    let registered = if kind == SdkKind::Python {
+        host.global_settings.effective().languages.python.interpreters
+    } else {
+        Vec::new()
+    };
     blocking_value(move || {
         let mut sdks = ide_sdk::detect(kind, root.as_deref());
-        if let Some(path) = current
-            && !sdks.iter().any(|s| *s.path == *path)
-            && let Some(sdk) = ide_sdk::python_interpreter_sdk(&path, root.as_deref())
-        {
-            sdks.push(sdk);
+        let registered = registered.into_iter().map(PathBuf::from).filter(|path| path.is_absolute());
+        for path in current.into_iter().chain(registered) {
+            if !sdks.iter().any(|s| *s.path == *path)
+                && let Some(sdk) = ide_sdk::python_interpreter_sdk(&path, root.as_deref())
+                && !sdks.iter().any(|s| s.path == sdk.path)
+            {
+                sdks.push(sdk);
+            }
         }
         sdks
     })
@@ -408,10 +418,12 @@ pub async fn sdk_locate_tools(
     near: Option<PathBuf>,
 ) -> IdeResult<LocatedTools> {
     host.require_trust_if_project(window)?;
-    blocking_value(move || LocatedTools {
-        tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
-        compile_dir: ide_sdk::locate::compile_dir().into(),
-        macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
+    blocking(move || {
+        Ok(LocatedTools {
+            tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
+            compile_dir: ide_sdk::locate::compile_dir()?.into(),
+            macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
+        })
     })
     .await
 }
@@ -669,6 +681,45 @@ mod tests {
         assert!(detected.iter().any(|s| s.path == sdk.path && s.name == sdk.name));
         assert_eq!(sdk_python_effective(&host, "main", None).await.unwrap(), Some(sdk.path));
         assert!(sdk_python_interpreter(&host, "main", root.join("README.md")).await.unwrap().is_none());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_python_interpreters_remain_detectable_after_switch_and_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let a = fake_venv(&root, ".venv");
+        let b = fake_venv(&root, ".venv-alt");
+        let missing = root.join("missing/bin/python");
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::SettingsScope::Global,
+                "languages.python.interpreters",
+                serde_json::json!([a, b, b, missing]),
+            )
+            .unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        for python in [&b, &a] {
+            project
+                .settings
+                .set(
+                    ide_workspace::SettingsScope::Project,
+                    "languages.python.interpreter",
+                    serde_json::to_value(python).unwrap(),
+                )
+                .unwrap();
+        }
+        host.close_project("main");
+        host.open_project("main", &root).unwrap();
+        let detected = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert_eq!(detected.iter().filter(|s| *s.path == a).count(), 1);
+        assert_eq!(detected.iter().filter(|s| *s.path == b).count(), 1);
+        assert!(!detected.iter().any(|s| *s.path == missing));
+        assert_eq!(sdk_python_effective(&host, "main", None).await.unwrap(), Some(a.into()));
         host.close_project("main");
     }
 
