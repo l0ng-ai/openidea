@@ -51,9 +51,9 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
     {
         // Left click opens the app; the menu stays on the right click. macOS shows the menu
         // on click already, so it keeps the default.
-        builder = builder.show_menu_on_left_click(false).on_tray_icon_event(|app, event| {
+        builder = builder.show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                open_app(app);
+                open_app(tray.app_handle());
             }
         });
     }
