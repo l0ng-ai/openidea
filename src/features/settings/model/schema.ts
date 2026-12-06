@@ -184,6 +184,14 @@ export interface ValidSettings extends WorkflowSettings {
     /** Background projects loaded at once. */
     backgroundProjectLimit: number;
   };
+  /** Remote Development › Web Server (global). */
+  webServer: {
+    username: string;
+    password: string;
+    token: string;
+    port: number;
+    host: string;
+  };
 }
 
 /** One `languageServers.<name>` entry; every field optional, like in settings.toml. */
@@ -310,6 +318,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     defaults: {},
     mcpServers: {},
     mcpRegistryUrl: "",
+    defaultAgent: "",
     skills: {},
     memory: {
       providers: {},
@@ -327,6 +336,22 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       autoCleanWorktrees: true,
       maxDirtyWorktrees: 5,
     },
+    statusBar: {
+      show: true,
+      onlyWhenActive: false,
+      scope: "current",
+    },
+    placement: {
+      topMenu: "current",
+      panel: "current",
+    },
+    navigation: {
+      click: "window",
+      followWorktree: true,
+    },
+    panel: {
+      scope: "all",
+    },
   },
   mcpServer: {
     enabled: false,
@@ -341,6 +366,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectPaths: [],
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
+  },
+  webServer: {
+    username: "user",
+    password: "user",
+    token: "",
+    port: 8080,
+    host: "127.0.0.1",
   },
   ...DEFAULT_WORKFLOW,
 };
@@ -449,6 +481,42 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
     misfirePolicy: oneOf(a.misfirePolicy, ["runOnce", "skip"] as const, d.misfirePolicy ?? "runOnce"),
     autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
     maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
+  };
+}
+
+function agentStatusBarSettings(v: unknown): Required<Required<AgentSettings>["statusBar"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.statusBar;
+  return {
+    show: bool(a.show, d.show ?? true),
+    onlyWhenActive: bool(a.onlyWhenActive, d.onlyWhenActive ?? false),
+    scope: oneOf(a.scope, ["current", "all"] as const, d.scope ?? "current"),
+  };
+}
+
+function agentPlacementSettings(v: unknown): Required<Required<AgentSettings>["placement"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.placement;
+  return {
+    topMenu: oneOf(a.topMenu, ["left-before-project", "current"] as const, d.topMenu ?? "current"),
+    panel: oneOf(a.panel, ["left", "current"] as const, d.panel ?? "current"),
+  };
+}
+
+function agentNavigationSettings(v: unknown): Required<Required<AgentSettings>["navigation"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.navigation;
+  return {
+    click: oneOf(a.click, ["window", "project"] as const, d.click ?? "window"),
+    followWorktree: bool(a.followWorktree, d.followWorktree ?? true),
+  };
+}
+
+function agentPanelSettings(v: unknown): Required<Required<AgentSettings>["panel"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.panel;
+  return {
+    scope: oneOf(a.scope, ["current", "all"] as const, d.scope ?? "all"),
   };
 }
 
@@ -623,10 +691,15 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
+      defaultAgent: typeof agents.defaultAgent === "string" ? agents.defaultAgent.trim() : "",
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
+      statusBar: agentStatusBarSettings(agents.statusBar),
+      placement: agentPlacementSettings(agents.placement),
+      navigation: agentNavigationSettings(agents.navigation),
+      panel: agentPanelSettings(agents.panel),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
@@ -656,6 +729,16 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         true,
       ),
     },
+    webServer: (() => {
+      const ws = obj(root.webServer);
+      return {
+        username: str(ws.username, d.webServer.username),
+        password: str(ws.password, d.webServer.password),
+        token: typeof ws.token === "string" ? ws.token : "",
+        port: num(ws.port, d.webServer.port, { min: 1, max: 65535 }, true),
+        host: str(ws.host, d.webServer.host),
+      };
+    })(),
     ...validateWorkflow(root),
   };
 }

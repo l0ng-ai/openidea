@@ -46,6 +46,8 @@ export function stashTabs({ combine, shelfCount, stashCount, tab, noGit }: Stash
 /** Title of a log tab of its own. */
 export function logTabLabel(t: LogTab): string {
   if (t.kind === "update") return tx`Update Info: ${t.target}`;
+  // A worktree's log (an agent task's, opened read-only) names its folder, not its full path.
+  if (t.kind === "external") return tx`Log: ${baseName(t.target.replace(/\/+$/, ""))}`;
   return t.kind === "history" ? tx`History: ${baseName(t.target)}` : tx`Log: ${t.target}`;
 }
 

@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import { useTx } from "@/platform/i18n";
 import { Button, Icon, Popup, Spinner, T } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { notifications, toolWindowService } from "@/workbench/contributions";
 import {
   defaultAutomationsBackend,
   formatShortTimestamp,
@@ -11,27 +11,42 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "./automationsModel";
-import { isInterrupted } from "./model";
-import { openTask, useAgents } from "./store";
+import { isInterrupted, TOOL_WINDOW } from "./model";
+import { useAgents } from "./store";
+import { useAgentSettings } from "./agentSettings";
+import { mirrorTasks, useCrossTasksSubscription } from "./crossTasks";
+import { jumpToTask } from "./taskSwitcher/jump";
 import styles from "./Agents.module.css";
 import autoStyles from "./Automations.module.css";
 
 export function AgentsStatus() {
   useAutomationsSync();
   const tx = useTx();
+  const statusBar = useAgentSettings().statusBar;
   const tasks = useAgents((s) => s.tasks);
   const unread = useAgents((s) => s.unread);
   const host = useAutomations((s) => s.snapshot.host);
   const schedulerBtnRef = useRef<HTMLButtonElement>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  // The cross-project mirror is only live while the item counts it (scope=all, shown).
+  const mirrorVersion = useCrossTasksSubscription(statusBar.show && statusBar.scope === "all");
+  if (!statusBar.show) return null;
 
   const list = [...tasks.values()];
-  const unseen = list.filter((t) => unread.has(t.id)).sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
+  if (statusBar.scope === "all") {
+    void mirrorVersion;
+    const localIds = new Set(list.map((t) => t.id));
+    for (const t of mirrorTasks()) if (!localIds.has(t.id)) list.push(t);
+  }
+  const unseen = list
+    .filter((t) => unread.has(t.id) || t.unread)
+    .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
   const input = list.filter((t) => t.status === "needsInput");
   const interrupted = list.filter(isInterrupted).sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
   const running = list.filter((t) => t.status === "running" || t.status === "starting").length;
   const hasTasks = !!(input.length || interrupted.length || running || unseen.length);
   const hasSchedules = host.activeSchedules > 0 || host.unreadRuns > 0 || host.needsInputRuns > 0;
+  if (statusBar.onlyWhenActive && !input.length && !interrupted.length && !unseen.length && !running) return null;
   if (!hasTasks && !hasSchedules) return null;
 
   const target =
@@ -40,7 +55,23 @@ export function AgentsStatus() {
   return (
     <>
       {hasTasks && (
-        <button type="button" className={styles.statusItem} onClick={() => target && openTask(target.id)}>
+        <button
+          type="button"
+          className={styles.statusItem}
+          onClick={() =>
+            target
+              ? // Counts from every project: a mirrored task goes through the jump rules
+                // (focus its window, or switch this window's project); local ones open here.
+                jumpToTask({
+                  task: target,
+                  local: tasks.has(target.id),
+                  remote: !tasks.has(target.id),
+                  windowLabel: null,
+                  unread: unread.has(target.id) || !!target.unread,
+                })
+              : toolWindowService().show(TOOL_WINDOW, true)
+          }
+        >
           {input.length > 0 && (
             <span className={styles.statusPart}>
               <Icon name="warning" size={13} />

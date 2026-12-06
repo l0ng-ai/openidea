@@ -28,9 +28,10 @@ pub async fn window_open_project(
     new_window: bool,
     files: Vec<PathBuf>,
     in_tab: bool,
+    task: Option<String>,
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
-    let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
+    let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor, task)?;
     if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
         crate::window_groups::persist(&app).await?;
     }

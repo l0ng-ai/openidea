@@ -9,7 +9,11 @@ import { commands } from "@/platform/ipc";
 const windowOpenRemote = vi.fn();
 const windowGroupJoin = vi.fn();
 const remoteWindow = vi.hoisted(() => ({ value: false }));
+const webMode = vi.hoisted(() => ({ value: false }));
 vi.mock("./messages", () => ({ ask: vi.fn() }));
+vi.mock("@/platform/webBridge", () => ({
+  isWebMode: () => webMode.value,
+}));
 vi.mock("@/platform/remote", () => ({
   isRemoteWindow: () => remoteWindow.value,
   connectRemote: vi.fn(),
@@ -26,27 +30,26 @@ vi.mock("@/platform/ipc", () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   remoteWindow.value = false;
+  webMode.value = false;
   useProject.setState({
     project: { root: "/a", name: "A", settings: {}, trusted: true, isGit: false },
     settings: {},
     lightEdit: false,
   });
 });
-it("offers attach for this open without remembering it", async () => {
+it("offers attach for this open; Don't ask again remembers it", async () => {
   const button = "attach";
   vi.mocked(ask).mockResolvedValue({ button, checked: true });
   expect(await chooseProjectWindow("B")).toBe(button);
   const prompt = vi.mocked(ask).mock.calls[0]![0];
   expect(prompt.buttons.map((b) => b.id)).toEqual(["cancel", "attach", "tab", "new", "same"]);
   expect(prompt.buttons.filter((b) => b.primary).map((b) => b.id)).toEqual(["same"]);
-  expect(commands.settingsSet).not.toHaveBeenCalled();
-  expect(openPolicy()).toBe("ask");
-  expect(await chooseProjectWindow("C")).toBe(button);
-  expect(ask).toHaveBeenCalledTimes(2);
+  expect(commands.settingsSet).toHaveBeenCalledWith("global", "general.openProjectIn", JSON.stringify("attach"));
+  expect(openPolicy()).toBe("attach");
 });
 it("offers a new tab but no attach for a remote project or from a remote window", async () => {
   useProject.setState({
-    settings: { general: { openProjectIn: "attach" } } as never,
+    settings: { general: { openProjectIn: "ask" } } as never,
   });
   vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
   expect(await chooseProjectWindow("remote", false)).toBeNull();
@@ -61,14 +64,38 @@ it("offers a new tab but no attach for a remote project or from a remote window"
   expect(await chooseProjectWindow("B")).toBe("same");
 });
 
-it("treats a stored attach policy as ask", () => {
-  useProject.setState({ settings: { general: { openProjectIn: "attach" } } } as never);
-  expect(openPolicy()).toBe("ask");
-});
-it.each(["new", "same", "tab"] as const)("remembers %s", async (mode) => {
-  vi.mocked(ask).mockResolvedValue({ button: mode, checked: true });
+it("names the in-app tab differently from the browser tab in web mode", async () => {
+  webMode.value = true;
+  vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
   await chooseProjectWindow("B");
-  expect(commands.settingsSet).toHaveBeenCalledWith("global", "general.openProjectIn", JSON.stringify(mode));
+  const labels = vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.label);
+  const ids = vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.id);
+  expect(ids).toEqual(["cancel", "attach", "tab", "new", "same"]);
+  expect(labels[ids.indexOf("tab")]).not.toBe(labels[ids.indexOf("new")]);
+  expect(new Set(labels).size).toBe(labels.length);
+  webMode.value = false;
+  await chooseProjectWindow("B");
+  const desktop = vi.mocked(ask).mock.calls[1]![0].buttons.map((b) => b.label);
+  expect(desktop[ids.indexOf("tab")]).toBe("New Tab");
+});
+
+it("attaches by policy without asking, or falls back to this window where it can't attach", async () => {
+  useProject.setState({ settings: { general: { openProjectIn: "attach" } } } as never);
+  expect(openPolicy()).toBe("attach");
+  expect(await chooseProjectWindow("B")).toBe("attach");
+  expect(ask).not.toHaveBeenCalled();
+  remoteWindow.value = true;
+  expect(await chooseProjectWindow("B")).toBe("same");
+  remoteWindow.value = false;
+  useProject.setState({ project: null, lightEdit: true });
+  expect(await chooseProjectWindow("B")).toBe("same");
+  expect(ask).not.toHaveBeenCalled();
+  useProject.setState({ project: null, lightEdit: false });
+});
+it("attaches from the ask dialog and remembers it", async () => {
+  vi.mocked(ask).mockResolvedValue({ button: "attach", checked: true });
+  expect(await chooseProjectWindow("B")).toBe("attach");
+  expect(commands.settingsSet).toHaveBeenCalledWith("global", "general.openProjectIn", JSON.stringify("attach"));
 });
 
 it("opens a project tab by policy, or a new window when this one can't take one", async () => {

@@ -254,9 +254,10 @@ describe("appearance & behavior settings", () => {
   });
 });
 
-it("loads an old attach setting as ask", () => {
-  expect(validateGeneralExtras({ openProjectIn: "attach" }).openProjectIn).toBe("ask");
+it("keeps every openProjectIn value, attach included", () => {
+  expect(validateGeneralExtras({ openProjectIn: "attach" }).openProjectIn).toBe("attach");
   expect(validateGeneralExtras({ openProjectIn: "tab" }).openProjectIn).toBe("tab");
+  expect(validateGeneralExtras({ openProjectIn: "nonsense" }).openProjectIn).toBe("ask");
 });
 
 it("clamps projectColorStrength to 10–70% and scales the header wash only when it leaves the 22% default", () => {

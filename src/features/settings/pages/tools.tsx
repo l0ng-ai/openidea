@@ -1068,6 +1068,91 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Navigation",
+        options: [
+          {
+            kind: "select",
+            key: "agents.navigation.click",
+            label: "Clicking a task in another project",
+            hint: "Focus the window already showing it, or switch this window to its project.",
+            options: [
+              { value: "window", label: "Focus its window" },
+              { value: "project", label: "Switch this window to its project" },
+            ],
+          },
+          {
+            kind: "toggle",
+            key: "agents.navigation.followWorktree",
+            label: "Follow agent worktree",
+            hint: "Follow the active agent task's worktree in the Projects explorer and Git views",
+          },
+        ],
+      },
+      {
+        title: "Status Bar",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.statusBar.show",
+            label: "Show agents in the status bar",
+          },
+          {
+            kind: "toggle",
+            key: "agents.statusBar.onlyWhenActive",
+            label: "Only while agents are active",
+            hint: "Hide the item when no task needs attention or is running.",
+          },
+          {
+            kind: "select",
+            key: "agents.statusBar.scope",
+            label: "Count tasks from",
+            options: [
+              { value: "current", label: "This project" },
+              { value: "all", label: "All projects" },
+            ],
+          },
+        ],
+      },
+      {
+        title: "Panel",
+        options: [
+          {
+            kind: "select",
+            key: "agents.panel.scope",
+            label: "Agents panel lists tasks from",
+            options: [
+              { value: "current", label: "This project" },
+              { value: "all", label: "All projects" },
+            ],
+          },
+        ],
+      },
+      {
+        title: "Placement",
+        options: [
+          {
+            kind: "select",
+            key: "agents.placement.topMenu",
+            label: "Agents menu in the top bar",
+            options: [
+              { value: "left-before-project", label: "Before the project selector" },
+              { value: "current", label: "Right side (current)" },
+            ],
+            hint: "Applies until you drag it somewhere else; a saved toolbar layout always wins.",
+          },
+          {
+            kind: "select",
+            key: "agents.placement.panel",
+            label: "Agents panel side",
+            options: [
+              { value: "left", label: "Left" },
+              { value: "current", label: "Right (current)" },
+            ],
+            hint: "Applies to projects where you have not moved the panel yourself.",
+          },
+        ],
+      },
+      {
         title: "Font",
         options: [
           {

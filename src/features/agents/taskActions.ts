@@ -5,6 +5,8 @@ import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
+import { openTaskInWorktreeWindow } from "./taskSwitcher/worktreeWindow";
+import { showTaskSwitcher } from "./taskSwitcher/switcherStore";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
@@ -46,10 +48,25 @@ export function useAgentsHeaderMenu(): MenuItem[] {
   const runFilter = useAutomations((s) => s.automatedRunFilter);
   return [
     // A radio pair: check marks only, no action icons beside them.
-    { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
-    { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
+    {
+      kind: "action",
+      action: "agents.useToolWindow",
+      icon: "",
+      checked: location === "toolWindow",
+    },
+    {
+      kind: "action",
+      action: "agents.useEditor",
+      icon: "",
+      checked: location === "editor",
+    },
     { kind: "separator" },
-    { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    {
+      kind: "action",
+      action: "agents.automations",
+      label: "Automations…",
+      icon: "clock",
+    },
     {
       kind: "item",
       id: "automated-runs-filter",
@@ -79,7 +96,12 @@ export function useAgentsHeaderMenu(): MenuItem[] {
       ],
     },
     { kind: "separator" },
-    { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
+    {
+      kind: "action",
+      action: "agents.newTaskGroup",
+      label: "New Group…",
+      icon: "plus",
+    },
     { kind: "action", action: "agents.importSessions", icon: "download" },
   ];
 }
@@ -249,7 +271,13 @@ function groupSubmenu(ids: string[], groups: OrganizeGroup[], current: Array<str
       run: () => moveTasksToGroup(ids, group.id),
     })),
     ...(groups.length ? ([{ kind: "separator" }] satisfies MenuItem[]) : []),
-    { kind: "item", id: "group:new", label: "New Group…", icon: "plus", run: () => void promptNewGroup(ids) },
+    {
+      kind: "item",
+      id: "group:new",
+      label: "New Group…",
+      icon: "plus",
+      run: () => void promptNewGroup(ids),
+    },
     ...(current.some(Boolean)
       ? ([
           {
@@ -266,15 +294,33 @@ function groupSubmenu(ids: string[], groups: OrganizeGroup[], current: Array<str
 /** A user group's row menu. */
 export function groupMenu(group: OrganizeGroup): MenuItem[] {
   return [
-    { kind: "action", action: "agents.renameTaskGroup", label: "Rename Group…", icon: "edit", arg: group.id },
-    { kind: "action", action: "agents.removeTaskGroup", label: "Remove Group", icon: "close", arg: group.id },
+    {
+      kind: "action",
+      action: "agents.renameTaskGroup",
+      label: "Rename Group…",
+      icon: "edit",
+      arg: group.id,
+    },
+    {
+      kind: "action",
+      action: "agents.removeTaskGroup",
+      label: "Remove Group",
+      icon: "close",
+      arg: group.id,
+    },
   ];
 }
 
 /** The `Automations` status group header's context menu. */
 export function automationsGroupMenu(): MenuItem[] {
   return [
-    { kind: "item", id: "automations:open", label: "Open Automations", icon: "clock", run: () => openAutomations() },
+    {
+      kind: "item",
+      id: "automations:open",
+      label: "Open Automations",
+      icon: "clock",
+      run: () => openAutomations(),
+    },
     {
       kind: "item",
       id: "automations:new",
@@ -327,6 +373,25 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       if (typeof arg === "string") openTaskInEditorLocation(arg);
+    },
+  },
+  {
+    id: "agents.taskSwitcher",
+    title: "Task Switcher",
+    category: "Agents",
+    icon: "toolwindow-agents",
+    keywords: ["switch", "tasks", "windows", "jump", "worktrees"],
+    run: () => showTaskSwitcher(),
+  },
+  {
+    id: "agents.openTaskInWorktreeWindow",
+    title: "Open Worktree in New Window",
+    category: "Agents",
+    icon: "folder-open",
+    hidden: true,
+    run: ({ arg }) => {
+      const task = resolveTasks([arg])[0];
+      if (task) return openTaskInWorktreeWindow(task);
     },
   },
   {
@@ -591,7 +656,13 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
     ...pinMenu(tasks),
     ...(!multiple
       ? ([
-          { kind: "action", action: "agents.renameTask", label: "Rename…", icon: "edit", arg: task.id },
+          {
+            kind: "action",
+            action: "agents.renameTask",
+            label: "Rename…",
+            icon: "edit",
+            arg: task.id,
+          },
         ] satisfies MenuItem[])
       : []),
     ...unreadMenu(ids),

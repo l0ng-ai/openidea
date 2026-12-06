@@ -165,6 +165,10 @@ pub struct AgentSettings {
     /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_registry_url: String,
+    /// Provider new tasks start with (`agents.defaultAgent`); empty = the last used one.
+    /// User settings only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_agent: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
     #[serde(deserialize_with = "or_default")]
@@ -184,6 +188,137 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
+    /// Status bar item behaviour (`[agents.statusBar]`): visibility and which tasks it counts.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentStatusBarSettings)]
+    pub status_bar: AgentStatusBarSettings,
+    /// Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPlacementSettings)]
+    pub placement: AgentPlacementSettings,
+    /// Clicking a task of another project (`[agents.navigation]`): focus its window, or
+    /// switch this window's project to it. User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentNavigationSettings)]
+    pub navigation: AgentNavigationSettings,
+    /// Which projects the Agents panel lists (`[agents.panel]`). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPanelSettings)]
+    pub panel: AgentPanelSettings,
+}
+
+/// Which tasks the agents status bar item counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentStatusBarScope {
+    /// Only the current project's tasks.
+    #[default]
+    Current,
+    /// Tasks across all open projects.
+    All,
+}
+
+/// Status bar item behaviour (`[agents.statusBar]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentStatusBarSettings {
+    /// Show the agents item in the status bar.
+    pub show: bool,
+    /// Show it only while some agent task needs attention or is running.
+    pub only_when_active: bool,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentStatusBarScope)]
+    pub scope: AgentStatusBarScope,
+}
+
+impl Default for AgentStatusBarSettings {
+    fn default() -> Self {
+        Self { show: true, only_when_active: false, scope: AgentStatusBarScope::Current }
+    }
+}
+
+/// Where the agents menu sits in the top bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentsTopMenuPlacement {
+    /// Left side, before the project selector.
+    LeftBeforeProject,
+    /// Today's right-side new task button.
+    #[default]
+    Current,
+}
+
+/// Where the agents panel is docked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentsPanelSide {
+    /// Docked on the left.
+    Left,
+    /// Docked on the right, as before.
+    #[default]
+    Current,
+}
+
+/// Where agents UI is placed (`[agents.placement]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPlacementSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentsTopMenuPlacement)]
+    pub top_menu: AgentsTopMenuPlacement,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentsPanelSide)]
+    pub panel: AgentsPanelSide,
+}
+
+impl Default for AgentPlacementSettings {
+    fn default() -> Self {
+        Self { top_menu: AgentsTopMenuPlacement::Current, panel: AgentsPanelSide::Current }
+    }
+}
+
+/// What clicking another project's task does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentNavigationClick {
+    /// Focus (or open) the window bound to the task's project.
+    #[default]
+    Window,
+    /// Switch this window's project to the task's.
+    Project,
+}
+
+/// Clicking a task of another project (`[agents.navigation]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentNavigationSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentNavigationClick)]
+    pub click: AgentNavigationClick,
+    /// Move the Projects view and Git views to the active worktree task's folder.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = bool)]
+    pub follow_worktree: bool,
+}
+
+/// Which projects the Agents panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentPanelScope {
+    /// Only the current project's tasks.
+    Current,
+    /// Every open project's tasks.
+    #[default]
+    All,
+}
+
+/// Which projects the Agents panel lists (`[agents.panel]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPanelSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPanelScope)]
+    pub scope: AgentPanelScope,
 }
 
 impl Default for AgentSettings {
@@ -215,10 +350,15 @@ impl Default for AgentSettings {
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
+            default_agent: String::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
+            status_bar: AgentStatusBarSettings::default(),
+            placement: AgentPlacementSettings::default(),
+            navigation: AgentNavigationSettings::default(),
+            panel: AgentPanelSettings::default(),
         }
     }
 }
@@ -2757,6 +2897,37 @@ mod tests {
         // Explicit `null` reads back as unset.
         let cleared: Settings = serde_json::from_str(r#"{"vcs":{"commit":{"doubleClickOpensDiff":null}}}"#).unwrap();
         assert_eq!(cleared.vcs.commit.double_click_opens_diff, None);
+    }
+
+    #[test]
+    fn diff_viewer_mode_defaults_split_and_round_trips() {
+        // The reference's default layout is split (DEFAULT_DIFF_OPTIONS,
+        // diffOptions.ts:41); an older settings file without the key reads
+        // that default too (serde default).
+        let old: Settings = serde_json::from_str(r#"{"vcs":{"limitHistory":true}}"#).unwrap();
+        assert_eq!(old.vcs.diff.viewer_mode, "split");
+        assert_eq!(old.vcs.diff.ignore_whitespace, "none", "the ignore default is none (diffOptions.ts:43)");
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
+        assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], "none");
+        for mode in ["split", "unified"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.viewer_mode = mode.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["viewerMode"], mode);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.viewer_mode, mode);
+        }
+        // The ignore policy round-trips its four spellings (IGNORE_OPTIONS,
+        // diffOptions.ts:33-38).
+        for ignore in ["none", "trim", "whitespace", "whitespaceAndLines"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.ignore_whitespace = ignore.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], ignore);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.ignore_whitespace, ignore);
+        }
     }
 
     #[test]

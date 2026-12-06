@@ -1209,7 +1209,7 @@ describe("scrolling", () => {
     fireEvent.pointerDown(el);
     act(() =>
       useAgents.setState({
-        entries: new Map([["A", [...entries, ...entries.map((e, i) => ({ ...e, text: `New ${i}` }))]]]),
+        entries: new Map([["A", [...entries, ...entries.map((e, i) => ({ ...e, text: `New ${i}` }) as AgentEntry)]]]),
       }),
     );
     el.scrollTop = 20;
@@ -1482,7 +1482,11 @@ describe("an asynchronous Codex question", () => {
     } as AgentEntry;
     act(() => useAgents.setState({ entries: new Map([["A", [asyncEntry, blocking]]]) }));
     expect(await screen.findByRole("form", { name: "Blocking question" })).toBeInTheDocument();
-    act(() => useAgents.setState({ entries: new Map([["A", [asyncEntry, { ...blocking, chosen: "Cancelled" }]]]) }));
+    act(() =>
+      useAgents.setState({
+        entries: new Map([["A", [asyncEntry, { ...blocking, chosen: "Cancelled" } as AgentEntry]]]),
+      }),
+    );
     const restored = await screen.findByRole("form", { name: "What deadline?" });
     expect(within(restored).getByPlaceholderText("Type your answer")).toHaveValue("Tomorrow");
   });

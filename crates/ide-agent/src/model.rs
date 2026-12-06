@@ -649,6 +649,10 @@ pub enum AgentEntry {
         /// One-based automatic retry number for this continuation.
         #[serde(default)]
         retry_attempt: Option<u32>,
+        /// What the turn this message started changed; recorded when it ended, `None` when
+        /// it touched no files (and in tasks saved before this was kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_summary: Option<AgentTurnSummary>,
     },
     Agent {
         text: String,
@@ -737,6 +741,13 @@ pub enum AgentEntry {
         form: Option<AgentForm>,
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
+    },
+    /// An informational notice from the agent (ACP `notice` update), shown as a muted row.
+    Notice {
+        title: String,
+        description: String,
+        /// `info` today; `warning`/`error` if an agent sends them.
+        severity: String,
     },
     Error {
         message: String,
@@ -928,6 +939,16 @@ pub struct AgentCommit {
     pub files: Vec<AgentChange>,
 }
 
+/// What one turn changed, recorded when it ends: how many files, and the lines it added
+/// and removed among them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnSummary {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
 /// Which comparison a rollback of the task's changes uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1015,6 +1036,17 @@ pub enum AgentEvent {
     /// A model lookup started or completed, including unsuccessful lookups.
     ModelCatalog {
         catalog: AgentModelCatalog,
+    },
+    /// A project's tasks started (or resumed) being part of a cross-project subscription
+    /// (the Agents panel of every open project): its full snapshot follows as `Task` events
+    /// right after it.
+    Subscribed {
+        root: String,
+    },
+    /// A project stopped being part of a cross-project subscription (it closed); no further
+    /// events arrive for its tasks.
+    Unsubscribed {
+        root: String,
     },
     /// The installed or configured agent providers changed.
     Providers,

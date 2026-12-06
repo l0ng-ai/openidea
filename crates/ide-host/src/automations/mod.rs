@@ -98,6 +98,19 @@ pub struct AutomationTaskScope {
     pub include_chat_only: bool,
 }
 
+/// One window's cross-project agent event subscription (`agent_subscribe_all`): the sink its
+/// events stream to, the key its sinks are registered under on each manager, and the distinct
+/// managers it hears (a shared one appears once).
+struct AllSubscription {
+    sub_key: String,
+    sink: ide_agent::AgentSink,
+    managers: Vec<Arc<AgentManager>>,
+}
+
+fn all_sub_key(subscriber: &str) -> String {
+    format!("__all_win_{subscriber}")
+}
+
 impl AutomationTaskScope {
     pub fn for_window(host: &Host, window: &str) -> Self {
         if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
@@ -126,7 +139,14 @@ pub struct AutomationService {
     in_flight: Mutex<InFlightClaims>,
     lease_file: Mutex<Option<std::fs::File>>,
     headless_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>,
+    /// Agent managers shared across windows on agent-owned worktrees, keyed by the canonical owner
+    /// root. Never removed on window close: the manager outlives windows until the host exits, so a
+    /// second worktree window never races a shutdown another window started.
+    shared_owner_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>,
     chat_agents: Mutex<Option<Arc<AgentManager>>>,
+    /// Cross-project agent event subscriptions (`agent_subscribe_all`): one per window, keyed
+    /// by the `subscriber` string its view chose.
+    all_subscriptions: Mutex<HashMap<String, AllSubscription>>,
     owner: Arc<OwnerNode>,
     pub boot: BootServiceManager,
     notify: Notify,
@@ -159,7 +179,9 @@ impl AutomationService {
             in_flight: Mutex::new(InFlightClaims::default()),
             lease_file: Mutex::new(None),
             headless_agents: Mutex::new(HashMap::new()),
+            shared_owner_agents: Mutex::new(HashMap::new()),
             chat_agents: Mutex::new(None),
+            all_subscriptions: Mutex::new(HashMap::new()),
             owner: Arc::new(OwnerNode::new(instance_id)),
             boot: BootServiceManager::with_override_dir(boot_override_dir),
             notify: Notify::new(),
@@ -442,6 +464,13 @@ impl AutomationService {
     }
 
     /// Adopts an existing headless [`AgentManager`] when opening a project window, or constructs a new one.
+    ///
+    /// An agent-owned worktree window shares its owner root's manager: tasks persist under the
+    /// owner's `project_key`, so both windows converge on the same task files. Lookup order: an
+    /// open project on the owner root, then `shared_owner_agents` (the owner may never be open;
+    /// its manager is built eagerly and cached), then `headless_agents`. When the owner root
+    /// itself opens later, the same manager is adopted from the registry, mirroring the
+    /// `headless_agents` removal below.
     pub(crate) fn take_or_build_project_agents(
         &self,
         host: &Host,
@@ -454,7 +483,61 @@ impl AutomationService {
         if let Some(existing) = self.headless_agents.lock().remove(&canon) {
             return existing;
         }
+        // The owner root itself: adopt the manager a worktree window built earlier. Kept in
+        // the registry (never removed): a closing window must not tear down a manager another
+        // window still uses, so the manager dies with the host process.
+        if let Some(existing) = self.shared_owner_agents.lock().get(&canon) {
+            return existing.clone();
+        }
+        if let Some(owner) = self.shared_owner_agents(host, root, sink) {
+            return owner;
+        }
         host.create_agent_manager(root, project_key, settings, sink, None)
+    }
+
+    /// The shared manager for the owner root of an agent-owned worktree at `root`, if any.
+    fn shared_owner_agents(&self, host: &Host, root: &Path, sink: &ide_core::SharedSink) -> Option<Arc<AgentManager>> {
+        let owned = ide_agent::ownership_of(root).ok()??;
+        let owner_root = canonical(&owned.repo_root);
+        // An open project on the owner root already holds the manager; register it so later
+        // windows (and the owner project itself reopening) find the same instance.
+        for project in host.projects() {
+            if !project.light && canonical(&project.root) == owner_root {
+                self.shared_owner_agents.lock().insert(owner_root.clone(), project.agents.clone());
+                return Some(project.agents.clone());
+            }
+        }
+        if let Some(existing) = self.shared_owner_agents.lock().get(&owner_root) {
+            return Some(existing.clone());
+        }
+        if let Some(existing) = self.headless_agents.lock().remove(&owner_root) {
+            self.shared_owner_agents.lock().insert(owner_root.clone(), existing.clone());
+            return Some(existing);
+        }
+        // The worktree project's settings/sink are the worktree's own; the owner manager gets
+        // the owner root's settings. `sink` only carries transient boot events here: each window
+        // registers its own sink via `agent_subscribe`.
+        let owner_settings = Arc::new(ide_workspace::SettingsStore::load(&host.config_dir, Some(&owner_root)));
+        let manager = host.create_agent_manager(
+            &owner_root,
+            &crate::project::project_key(&owner_root),
+            &owner_settings,
+            sink,
+            None,
+        );
+        self.shared_owner_agents.lock().insert(owner_root, manager.clone());
+        Some(manager)
+    }
+
+    /// Whether `agents` is a shared owner-root manager (a project on the owner root or one of its
+    /// agent-owned worktrees): window close must not shut it down while another window uses it.
+    pub(crate) fn is_shared_owner_manager(&self, root: &Path, agents: &Arc<AgentManager>) -> bool {
+        let canon = canonical(root);
+        let shared = self.shared_owner_agents.lock();
+        if shared.get(&canon).is_some_and(|m| Arc::ptr_eq(m, agents)) {
+            return true;
+        }
+        shared.values().any(|m| Arc::ptr_eq(m, agents))
     }
 
     /// Retains a closing window's [`AgentManager`] headlessly when an automation run or session loop is active.
@@ -2767,6 +2850,101 @@ impl AutomationService {
         self.owner.unsubscribe(subscriber);
         if let Some(chat) = self.chat_agents.lock().clone() {
             chat.unsubscribe(&format!("__chat_win_{subscriber}"));
+        }
+    }
+
+    /// Subscribes `subscriber` (a window's cross-project view) to the live agent events of
+    /// every open project's `AgentManager`, one sink per subscription registered on each
+    /// distinct manager (a shared one, the owner root of agent-owned worktrees, only once,
+    /// so a task is never delivered twice) under the subscription's key. Announces each root
+    /// that joined on the sink, after its sinks are registered; later joins
+    /// (`project_opened_for_all`) and leaves (`project_closed_for_all`) are announced the same
+    /// way. Re-subscribing replaces the previous subscription. Returns the deduped task
+    /// snapshot, ordered as `agent_all_tasks`.
+    pub fn subscribe_all(
+        self: &Arc<Self>,
+        host: &Host,
+        subscriber: &str,
+        sink: ide_agent::AgentSink,
+    ) -> Vec<AgentTask> {
+        let sub_key = all_sub_key(subscriber);
+        // Held across the sweep so a project opened concurrently joins through
+        // `project_opened_for_all` instead of being announced twice here.
+        let mut all = self.all_subscriptions.lock();
+        if let Some(existing) = all.get(subscriber) {
+            for mgr in &existing.managers {
+                mgr.detach_sink(&existing.sub_key);
+            }
+        }
+        let mut managers: Vec<Arc<AgentManager>> = Vec::new();
+        let mut by_id: HashMap<String, AgentTask> = HashMap::new();
+        let mut joined: Vec<String> = Vec::new();
+        for project in host.projects() {
+            if project.light {
+                continue;
+            }
+            let root = canonical(&project.root).to_string_lossy().into_owned();
+            let mgr = project.agents.clone();
+            for t in mgr.subscribe_as(&sub_key, sink.clone()) {
+                by_id.entry(t.id.clone()).or_insert(t);
+            }
+            if !managers.iter().any(|m| Arc::ptr_eq(m, &mgr)) {
+                managers.push(mgr);
+            }
+            if !joined.contains(&root) {
+                joined.push(root);
+            }
+        }
+        all.insert(subscriber.to_owned(), AllSubscription { sub_key, sink: sink.clone(), managers });
+        drop(all);
+        for root in joined {
+            sink(ide_agent::AgentEvent::Subscribed { root });
+        }
+        let mut out: Vec<AgentTask> = by_id.into_values().collect();
+        out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        out
+    }
+
+    /// A project opened: every cross-project subscription that does not know the manager yet
+    /// gets it (a shared one, already known from another window on the same owner root, hears
+    /// only the `Subscribed` announcement for this root). Announcements and task snapshots go
+    /// through each subscription's own sink, so they cannot fire before it exists. A re-open
+    /// of a known root is announced too, so the view can refresh.
+    pub fn project_opened_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
+        let root_str = canonical(root).to_string_lossy().into_owned();
+        let mut all = self.all_subscriptions.lock();
+        for sub in all.values_mut() {
+            let known = sub.managers.iter().any(|m| Arc::ptr_eq(m, agents));
+            if !known {
+                sub.managers.push(agents.clone());
+                agents.subscribe_as(&sub.sub_key, sub.sink.clone());
+            }
+            (sub.sink)(ide_agent::AgentEvent::Subscribed { root: root_str.clone() });
+            for t in agents.list_tasks() {
+                (sub.sink)(ide_agent::AgentEvent::Task { task: Box::new(t) });
+            }
+        }
+    }
+
+    /// A project closed: every cross-project subscription that knew the manager hears
+    /// `Unsubscribed` for the root on its own sink, and the manager leaves the sets that no
+    /// longer reference it (a shared one another root still uses stays).
+    pub fn project_closed_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
+        let root_str = canonical(root).to_string_lossy().into_owned();
+        let mut all = self.all_subscriptions.lock();
+        for sub in all.values_mut() {
+            if sub.managers.iter().any(|m| Arc::ptr_eq(m, agents)) {
+                (sub.sink)(ide_agent::AgentEvent::Unsubscribed { root: root_str.clone() });
+                sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
+            }
+        }
+    }
+
+    /// Detaches `subscriber`'s cross-project subscription (its window closed or unsubscribed).
+    pub fn unsubscribe_all(&self, subscriber: &str) {
+        let Some(sub) = self.all_subscriptions.lock().remove(subscriber) else { return };
+        for mgr in &sub.managers {
+            mgr.detach_sink(&sub.sub_key);
         }
     }
 

@@ -56,6 +56,8 @@ export interface VcsState {
   heads: Record<string, RepoHead>;
   /** Root → the version control system holding it (Git unless a non-Git backend found it). */
   kinds: Record<string, VcsKind>;
+  /** Roots opened read-only through an external log (agent worktrees), not project repositories. */
+  externalRoots: ReadonlySet<string>;
   /** The selected repository's root (branch widget, log, push…). */
   repo: string | null;
   status: FileStatus[];
@@ -93,6 +95,7 @@ const initial: VcsState = {
   operations: {},
   heads: {},
   kinds: {},
+  externalRoots: new Set(),
   repo: null,
   status: [],
   resolvedConflicts: new Set(),
@@ -466,6 +469,7 @@ function refreshStatus(checkRefs: boolean): Promise<void> {
       const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
       const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
       const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
+      const externalRoots = new Set(vcsRoots.filter((r) => r.external === true).map((r) => r.root));
       useVcs.setState({
         unavailableRoots: nextUnavailable,
         operations,
@@ -474,6 +478,7 @@ function refreshStatus(checkRefs: boolean): Promise<void> {
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
             ? s.kinds
             : kinds,
+        externalRoots,
         resolvedConflicts,
         branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });

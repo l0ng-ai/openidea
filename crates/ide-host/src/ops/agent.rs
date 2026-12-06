@@ -77,6 +77,28 @@ pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeRe
     Ok(())
 }
 
+/// Streams the agent events of EVERY open project to `subscriber` (a window's cross-project
+/// view), a shared manager's tasks only once, and announces roots joining and leaving with
+/// `Subscribed`/`Unsubscribed`; returns the deduped task snapshot of all projects.
+#[command(trust = always)]
+pub fn agent_subscribe_all(
+    host: &Host,
+    subscriber: String,
+    on_event: Channel<AgentEvent>,
+) -> IdeResult<Vec<AgentTask>> {
+    let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    Ok(host.automations.subscribe_all(host, &subscriber, sink))
+}
+
+/// Stops a window's cross-project agent events (its view closed, or the window did).
+#[command(trust = always)]
+pub fn agent_unsubscribe_all(host: &Host, subscriber: String) -> IdeResult<()> {
+    host.automations.unsubscribe_all(&subscriber);
+    Ok(())
+}
+
 /// Reads the ACP registry's install state for every provider from disk, so it runs on the
 /// blocking pool.
 #[command(trust = trusted)]
@@ -2932,11 +2954,35 @@ mod tests {
     }
 }
 
+/// Every task of every open project, newest first, for the global task switcher. Read-only:
+/// task summaries only, no sink, so it is trusted like `agent_subscribe`. Windows on the same
+/// agent-owned worktree share one manager, so tasks are deduplicated by id. `window` only
+/// scopes the caller's identity; every open project is listed.
+#[command(trust = always)]
+pub fn agent_all_tasks(host: &Host, window: &str) -> IdeResult<Vec<AgentTask>> {
+    let _ = window;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut tasks: Vec<AgentTask> = Vec::new();
+    for project in host.projects() {
+        if project.light {
+            continue;
+        }
+        for task in project.agents.list_tasks() {
+            if seen.insert(task.id.clone()) {
+                tasks.push(task);
+            }
+        }
+    }
+    tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    Ok(tasks)
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
     agent_answer_question,
     agent_archive,
+    agent_all_tasks,
     agent_base_text,
     agent_cancel,
     agent_context_usage,
@@ -3035,7 +3081,9 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_subscribe_all,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,
+    agent_unsubscribe_all,
 );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -18,8 +18,9 @@ import {
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import type { RunConfig } from "@/platform/ipc";
+import { configsForActiveRoot } from "./activeRootFilter";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { useDebugRunSessions } from "@/workbench/contributions";
+import { maybeEditorService, useDebugRunSessions } from "@/workbench/contributions";
 import { commandLine, configIcon, groupConfigs } from "./configs";
 import { targetName } from "./remote";
 import {
@@ -166,7 +167,13 @@ export function mnemonics(rows: readonly Row[]): Map<string, number> {
 function ConfigChooser() {
   const mode = useRun((s) => s.chooserMode);
   const rowHeight = useRowHeight(ROW);
-  const configs = useRun((s) => s.configs);
+  const allConfigs = useRun((s) => s.configs);
+  // A multi-root workspace lists the configurations of the root the active file is in.
+  const activePath = useSyncExternalStore(
+    (fn: () => void) => maybeEditorService()?.onActiveInputChange?.(() => fn()) ?? (() => {}),
+    () => maybeEditorService()?.activePath() ?? null,
+  );
+  const configs = useMemo(() => configsForActiveRoot(allConfigs, activePath), [allConfigs, activePath]);
   const selectedId = useRun((s) => s.selectedId);
   const temporary = useRun((s) => s.temporary);
   const pinned = useRun((s) => s.pinned);

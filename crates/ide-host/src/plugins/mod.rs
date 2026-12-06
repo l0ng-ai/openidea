@@ -21,6 +21,7 @@ mod build_graph;
 pub mod commands;
 pub mod commit;
 mod console_rules;
+mod construct;
 mod database;
 mod dependencies;
 pub mod devices;
@@ -72,6 +73,7 @@ mod websocket;
 
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
+pub use construct::{PluginHostConfig, PluginHostTiming, construct};
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
 pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;

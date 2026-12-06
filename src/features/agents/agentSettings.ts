@@ -3,7 +3,9 @@ import { useMemo } from "react";
 import type { AgentSettings } from "@/bindings";
 import { useProject } from "@/platform/project";
 
-export type ResolvedAgentSettings = Required<AgentSettings>;
+export type ResolvedAgentSettings = Required<AgentSettings> & {
+  navigation: Required<Required<AgentSettings>["navigation"]> & { followWorktree: boolean };
+};
 
 export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   showContextUsage: true,
@@ -32,6 +34,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   defaults: {},
   mcpServers: {},
   mcpRegistryUrl: "",
+  defaultAgent: "",
   skills: {},
   memory: {
     providers: {},
@@ -49,6 +52,22 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     autoCleanWorktrees: true,
     maxDirtyWorktrees: 5,
   },
+  statusBar: {
+    show: true,
+    onlyWhenActive: false,
+    scope: "current",
+  },
+  placement: {
+    topMenu: "current",
+    panel: "current",
+  },
+  navigation: {
+    click: "window",
+    followWorktree: true,
+  },
+  panel: {
+    scope: "all",
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -59,6 +78,24 @@ export function resolveAgentSettings(s: AgentSettings | null | undefined): Resol
     automations: {
       ...AGENT_SETTINGS_DEFAULTS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    statusBar: {
+      ...AGENT_SETTINGS_DEFAULTS.statusBar,
+      ...Object.fromEntries(Object.entries(s?.statusBar ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    placement: {
+      ...AGENT_SETTINGS_DEFAULTS.placement,
+      ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    navigation: {
+      ...AGENT_SETTINGS_DEFAULTS.navigation,
+      ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+      followWorktree:
+        s?.navigation?.followWorktree === false ? false : AGENT_SETTINGS_DEFAULTS.navigation.followWorktree,
+    },
+    panel: {
+      ...AGENT_SETTINGS_DEFAULTS.panel,
+      ...Object.fromEntries(Object.entries(s?.panel ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }

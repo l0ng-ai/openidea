@@ -1065,6 +1065,7 @@ impl Host {
         // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
+        self.automations.project_opened_for_all(&project.root, &project.agents);
         for (key, text, dirty) in &carried {
             let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
         }
@@ -3954,6 +3955,69 @@ mod content_roots_tests {
         let members = member_excludes(&store(&ws), &ws);
         assert_eq!(members[&other], ["/dist", "/gen"]);
         assert_eq!(members[&root], ["/dist", "/target"]);
+    }
+}
+
+#[cfg(test)]
+mod shared_owner_agent_tests {
+    use crate::{Host, HostConfig};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A project window opened on an agent-owned worktree shares the owning project's
+    /// AgentManager, and the owner window later opens onto the same instance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worktree_window_shares_the_owner_projects_agent_manager() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let repo = base.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        // A linked worktree with OpenIDEA's ownership marker, the way a task creates one.
+        let worktrees = base.join("wt");
+        git(&repo, &["worktree", "add", "-q", "-b", "agent/fix-lexer", worktrees.join("fix-lexer").to_str().unwrap()]);
+        let worktree_cwd = worktrees.join("fix-lexer");
+        let [git_dir, _] = ide_vcs::Repo::discover(&worktree_cwd).unwrap().unwrap().metadata_dirs().unwrap();
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({
+                "owner": "openidea-agent",
+                "taskId": "task-1",
+                "worktreeRoot": worktrees.join("fix-lexer"),
+                "repoRoot": repo,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let wt_project = host.open_project("wt", &worktree_cwd).unwrap();
+        let owner_project = host.open_project("owner", &repo).unwrap();
+        assert!(
+            Arc::ptr_eq(&wt_project.agents, &owner_project.agents),
+            "worktree window and owner window share one manager"
+        );
+
+        // Closing the worktree window must not tear down the shared manager.
+        host.close_project("wt");
+        let reopened = host.open_project("wt2", &worktree_cwd).unwrap();
+        assert!(
+            Arc::ptr_eq(&reopened.agents, &owner_project.agents),
+            "shared manager survives a worktree window close"
+        );
+        host.close_project("wt2");
+        host.close_project("owner");
     }
 }
 

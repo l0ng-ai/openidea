@@ -151,7 +151,7 @@ import {
   selectPreviewFile,
   useChangesPreview,
 } from "./changesPreview";
-import { KIND_COLOR, KIND_LABEL, fileCount, stripSlash } from "./model";
+import { KIND_COLOR, KIND_LABEL, fileCount, rootOf, stripSlash } from "./model";
 import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
@@ -652,6 +652,9 @@ export function stageOperation(n: ChangeNode): { label: string; icon: "plus" | "
 
 function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: boolean }) {
   const op = stageOperation(node);
+  const externalRoots = useVcs((s) => s.externalRoots);
+  // An external repository (an agent task's worktree) is read-only here: no staging from the project window.
+  const external = node.files.some((f) => rootOf(f.path, [...externalRoots]) !== null);
   if (!op) return null;
   const { label, icon, paths } = op;
   const count = node.files.length;
@@ -660,6 +663,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       icon={icon}
       title={label}
       size="small"
+      disabled={external}
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -935,6 +939,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const detectedRoots = useDetectedRoots();
   const attachedProjects = useProjectRoots((s) => (s.root === projectRoot ? s.attached : EMPTY_ATTACHED));
   const buildPresentation = useProjectPresentation();
+  const externalRoots = useVcs((s) => s.externalRoots);
   const roots = useMemo(() => {
     const changes = buildChangeTree(
       shown,
@@ -950,6 +955,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
       changeModules,
       groupByModule,
       (path) => hasIndex(path, { roots: repos, kinds }),
+      externalRoots,
     );
     return amended ? [amended, ...changes] : changes;
   }, [
@@ -967,6 +973,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     groupByModule,
     amended,
     kinds,
+    externalRoots,
   ]);
   const [byKey, parents] = useMemo(() => {
     const m = new Map<string, ChangeNode>();
@@ -1468,6 +1475,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 )}
                 {n.detail && n.detailIcon && <Icon name={n.detailIcon} size={14} className={styles.detailIcon} />}
                 {n.detail && <span className={styles.detail}>{n.detail}</span>}
+                {n.readOnly && <span className={styles.detail}>{tx("Read only")}</span>}
                 {staging && <StageButton node={n} leadSelected={st.selected && st.lead} />}
               </span>
             );
@@ -1544,6 +1552,11 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+  // An external repository (an agent task's worktree) cannot be committed from here: its files
+  // are read-only, so a plan made only of them has nothing to commit.
+  const externalRoots = useVcs((s) => s.externalRoots);
+  const includedFiles = useIncludedFiles();
+  const hasCommittable = includedFiles.some((f) => rootOf(f.path, [...externalRoots]) === null);
   const run = async (push: boolean, rebaseFixup = false) => {
     if (!hasAvailableRepo || useCommit.getState().operation) return;
     const fixup = rebaseFixup ? pendingFixup(useCommit.getState().message, useCommit.getState().fixupTarget) : null;
@@ -1556,7 +1569,13 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   return {
     emptyError,
     clearEmptyError: () => setEmptyError(false),
-    canCommit: hasAvailableRepo && hasRepository && (included > 0 || amend || merging) && !busy && !loadingAmend,
+    canCommit:
+      hasAvailableRepo &&
+      hasRepository &&
+      hasCommittable &&
+      (included > 0 || amend || merging) &&
+      !busy &&
+      !loadingAmend,
     run,
   };
 }

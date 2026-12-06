@@ -926,6 +926,27 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    // The no-capability fallback: jcode without `session.notices` sends a plain chunk.
+    *agent.startup_notice.lock() = Some("[Jcode memory injected: 3 memories, 2100 chars]".into());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(
+        entries.contains(&AgentEntry::Agent { text: "[Jcode memory injected: 3 memories, 2100 chars]".into() }),
+        "{entries:?}"
+    );
+    assert!(!entries.iter().any(|e| matches!(e, AgentEntry::Notice { .. })));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn archiving_a_task_keeps_the_permission_answer_that_is_settling() {
     let tmp = tempfile::tempdir().unwrap();
     let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
@@ -6148,6 +6169,76 @@ async fn a_task_lists_what_it_changed_in_a_nested_repository() {
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
     assert!(!root.join("libs/validation/b.txt").exists());
     mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_records_the_summary_of_what_it_changed() {
+    for isolation in [Isolation::Local, Isolation::Worktree] {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a.txt", "base\n");
+        repo.commit("init");
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask { prompt: text("Hello"), provider: "claude".into(), isolation, ..Default::default() })
+            .await
+            .unwrap();
+        let cwd = task.cwd.0.clone();
+        let summary_of = |mgr: &AgentManager, id: &str| {
+            mgr.entries(id, None)
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    AgentEntry::User { turn_summary, .. } => Some(*turn_summary),
+                    _ => None,
+                })
+                .flatten()
+        };
+        assert_eq!(summary_of(&mgr, &task.id), None);
+
+        one_turn(&mgr, &task.id, None, || {
+            std::fs::write(cwd.join("a.txt"), "base\nturn 1\n").unwrap();
+            std::fs::write(cwd.join("one.txt"), "one\n").unwrap();
+            std::fs::write(cwd.join("gone.txt"), "base\n").unwrap();
+        })
+        .await;
+        assert_eq!(
+            summary_of(&mgr, &task.id),
+            Some(AgentTurnSummary { files: 3, added: 3, removed: 0 }),
+            "{isolation:?}"
+        );
+
+        // A turn that touches nothing leaves the message without a summary.
+        one_turn(&mgr, &task.id, Some("more"), || {}).await;
+        assert_eq!(
+            mgr.entries(&task.id, None)
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    AgentEntry::User { turn_summary, steered: false, .. } => Some(*turn_summary),
+                    _ => None,
+                })
+                .flatten(),
+            None,
+            "{isolation:?}: the no-change turn has no summary"
+        );
+
+        // It survives a restart, on the turn's own message.
+        mgr.shutdown();
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let users: Vec<_> = mgr
+            .entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .map(|e| match e {
+                AgentEntry::User { turn_summary, .. } => *turn_summary,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users.iter().filter(|s| s.is_some()).count(), 1, "{isolation:?}: {users:?}");
+        mgr.delete(&task.id, true).await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

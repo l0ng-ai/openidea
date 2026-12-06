@@ -40,6 +40,20 @@ describe("main toolbar layout", () => {
     ]);
   });
 
+  it("places a left-aligned agents menu before the project selector, saved layouts untouched", () => {
+    const leftAgents = [...items, item("agents.newTask", "left", 10)];
+    expect(defaultToolbar(leftAgents).left).toEqual(["agents.newTask", "project", VCS_WIDGET]);
+    // A layout saved before the setting existed gains the widget at its default slot.
+    const saved = { left: ["project", VCS_WIDGET], right: [SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(saved, leftAgents).left).toEqual(["agents.newTask", "project", VCS_WIDGET]);
+    // Saved with the agents widget hidden keeps it hidden.
+    const hidden = { left: ["project"], right: [SEARCH_ENTRY], hidden: ["agents.newTask", VCS_WIDGET] };
+    expect(resolveToolbar(hidden, leftAgents).left).toEqual(["project"]);
+    // A user who dragged the widget after the project selector keeps that order.
+    const dragged = { left: ["project", "agents.newTask", VCS_WIDGET], right: [SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(dragged, leftAgents).left).toEqual(["project", "agents.newTask", VCS_WIDGET]);
+  });
+
   it("keeps widgets moved to the Center group there, and hides them from it", () => {
     const saved = { left: [], center: ["project", VCS_WIDGET], right: [SEARCH_ENTRY], hidden: [] };
     const shown = resolveToolbar(saved, items);

@@ -529,6 +529,7 @@ export const intellijMacos: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Meta+Shift+E"],
+  "agents.taskSwitcher": ["Alt+Shift+T"],
   "agents.deleteTasks": ["Delete", "Meta+Backspace"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Meta+Shift+L"],
