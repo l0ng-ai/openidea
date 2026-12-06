@@ -112,12 +112,12 @@ export function isRouteSource(path: string): boolean {
   return /\.(java|kt|kts)$/i.test(path);
 }
 
-/** The backend's generated-source folders (`ide_vfs::is_generated_source`). */
+/** Inside the generated-source folders the scan reads (`SPRING.generated` in `ops/routes.rs`). */
 function isGenerated(path: string): boolean {
   const parts = path.split("/");
   return parts.some(
     (p, i) =>
-      p === "generated-sources" || p === "generated-test-sources" || (p === "build" && parts[i + 1] === "generated"),
+      (p === "target" && parts[i + 1] === "generated-sources") || (p === "build" && parts[i + 1] === "generated"),
   );
 }
 

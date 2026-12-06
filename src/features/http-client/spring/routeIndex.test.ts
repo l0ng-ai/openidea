@@ -503,6 +503,34 @@ describe("the Spring index after a change", () => {
     expect(await urls()).toEqual([]);
   });
 
+  it("leaves out generated test sources in an ignored folder, which the scan does not read", async () => {
+    scanSources.mockResolvedValue({ status: "ok", data: [] });
+    dispose = registerSpringEndpointProvider();
+    await urls();
+    const api = {
+      path: "/p/target/generated-test-sources/openapi/OwnersApi.java",
+      text: `package com.acme;\n@RestController public class OwnersApi { @GetMapping("/owners") String list() { return ""; } }`,
+    };
+    onDisk({ [api.path]: api.text });
+    vi.spyOn(commands, "fsReadDir").mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        {
+          path: api.path,
+          name: "OwnersApi.java",
+          kind: "file",
+          size: 1,
+          mtimeMs: 0,
+          ignored: true,
+          excluded: true,
+          hidden: false,
+        },
+      ],
+    });
+    routeSourceTouched(api.path);
+    expect(await urls()).toEqual([]);
+  });
+
   it("keeps the full scan's order, which decides between interfaces of the same name", async () => {
     const api = (dir: string) => ({
       path: `/p/${dir}/Api.java`,
