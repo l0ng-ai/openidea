@@ -527,6 +527,34 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_styled(path, set, &items).map_err(error)
     }
+    pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::ActionableDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                actions: d
+                    .actions
+                    .iter()
+                    .map(|a| wit::types::CardAction {
+                        icon: a.icon.clone(),
+                        label: a.label.clone(),
+                        tooltip: a.tooltip.clone(),
+                        command: a.command.clone(),
+                        argument: a.argument.clone(),
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_actionable(path, set, &items).map_err(error)
+    }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
     }
@@ -683,6 +711,14 @@ mod imp {
 
     pub fn unsubscribe(k: EventKind) {
         wit::events::unsubscribe(k.name())
+    }
+
+    pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+        wit::events::schedule(id, after_ms).map_err(error)
+    }
+
+    pub fn cancel_schedule(id: &str) {
+        wit::events::cancel_schedule(id)
     }
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
@@ -1420,6 +1456,17 @@ mod imp {
 
     pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
         wit::agents::fork_session(agent, session_id, cwd).map_err(error)
+    }
+    pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+        wit::agents::start_task(&wit::agents::NewTask {
+            provider: task.provider.clone(),
+            prompt: task.prompt.clone(),
+            fork: task
+                .fork
+                .as_ref()
+                .map(|f| wit::agents::RecordedSession { session_id: f.session_id.clone(), cwd: f.cwd.clone() }),
+        })
+        .map_err(error)
     }
 
     pub fn run_process(
@@ -2457,6 +2504,24 @@ pub fn watch_paths(paths: &[&str]) -> Result<(), Error> {
     imp::watch_paths(paths)
 }
 
+/// Wakes this plugin once, `after_ms` milliseconds from now (API 1.21): an
+/// [`crate::Event::Timer`] with `id` arrives in the window of the call that set it.
+/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next
+/// delay when the timer fires. An idle plugin is activated for it.
+///
+/// `after_ms` is 250 to 86,400,000 (a day); `id` is 1-128 bytes without control
+/// characters; at most 16 timers are pending per plugin (`Invalid` past that). Timers
+/// end when they fire, on [`cancel_schedule`], when the window closes, or when the
+/// plugin stops; idle reclaim keeps them. Needs no capability.
+pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+    imp::schedule(id, after_ms)
+}
+
+/// Cancels the pending [`schedule`] timer `id` (API 1.21); an unknown id does nothing.
+pub fn cancel_schedule(id: &str) {
+    imp::cancel_schedule(id)
+}
+
 /// Files outside the open projects, for a program the plugin integrates with
 /// or a tool installed elsewhere. Outside [`fs::plugin_dir`] and the plugin's
 /// install directory (read-only), paths need an `fs.read:<path>` (reading) or
@@ -2718,6 +2783,13 @@ pub fn set_markdown_decorations(path: &str, set: &str, items: &[MarkdownDecorati
 pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration]) -> Result<(), Error> {
     imp::set_styled_decorations(path, set, items)
 }
+/// Replace a file's editor decorations with items whose Markdown hover cards carry action
+/// buttons (API 1.21). Each action runs one of this plugin's declared commands as if from
+/// Find Action and closes the card; an undeclared command fails the call.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+    imp::set_actionable_decorations(path, set, items)
+}
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {
     imp::clear_decorations(set)
@@ -2851,4 +2923,15 @@ pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, 
 /// recording as the agent's own fork. Needs `engines.openidea = "^1.18"`.
 pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
     imp::fork_agent_session(agent, session_id, cwd)
+}
+/// Start a new agent task in the invoking window's project, returning its id (API 1.21).
+/// Requires the `agents` capability and an invoking window. The host does NOT send the
+/// prompt: the task opens in the Agents window with the provider selected and the prompt
+/// in its message field, focused, for the user to review and send. With `fork`, the
+/// recorded session is validated and continued exactly as [`fork_agent_session`] does;
+/// the host builds the invocation, so a plugin never supplies the agent's command line.
+/// Without `fork`, the prompt must be non-empty.
+/// Needs `engines.openidea = "^1.21"`.
+pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+    imp::start_agent_task(task)
 }

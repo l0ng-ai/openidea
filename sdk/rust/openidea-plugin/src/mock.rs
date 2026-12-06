@@ -144,6 +144,8 @@ struct State {
     project_generations: BTreeMap<String, u64>,
     debounce_ms: BTreeMap<String, u32>,
     watched_paths: Vec<String>,
+    /// Pending [`crate::host::schedule`] timers: id → delay in milliseconds.
+    timers: BTreeMap<String, u32>,
     tasks: Vec<MockTask>,
     vcs: Option<RepositoryStatus>,
     repositories: Vec<RepositoryInfo>,
@@ -180,6 +182,7 @@ struct State {
     decorations: BTreeMap<(String, String), Vec<Decoration>>,
     markdown_decorations: BTreeMap<(String, String), Vec<MarkdownDecoration>>,
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
+    actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -241,6 +244,8 @@ struct State {
     opened_edit_configs: Vec<Option<String>>,
     /// `(agent, session_id, cwd)` of each `fork_agent_session` call.
     agent_forks: Vec<(String, String, String)>,
+    /// Each `start_agent_task` call's task (API 1.21).
+    agent_tasks: Vec<NewTask>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
@@ -418,6 +423,9 @@ impl MockHost {
     /// Styled decoration snapshots (API 1.17) keyed by (set id, absolute path), colors normalized.
     pub fn styled_decorations(&self) -> BTreeMap<(String, String), Vec<StyledDecoration>> {
         self.state.borrow().styled_decorations.clone()
+    }
+    pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
+        self.state.borrow().actionable_decorations.clone()
     }
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
@@ -656,6 +664,17 @@ impl MockHost {
     /// What [`crate::host::watch_paths`] last asked to watch.
     pub fn watched_paths(&self) -> Vec<String> {
         self.state.borrow().watched_paths.clone()
+    }
+
+    /// The pending [`crate::host::schedule`] timers: id → the delay they were set with.
+    pub fn timers(&self) -> BTreeMap<String, u32> {
+        self.state.borrow().timers.clone()
+    }
+
+    /// Fires timer `id` as the IDE would: it is no longer pending, and the event to hand
+    /// to the plugin's handler is returned (`None` when no such timer is pending).
+    pub fn fire_timer(&self, id: &str) -> Option<crate::Event> {
+        self.state.borrow_mut().timers.remove(id).map(|_| crate::Event::Timer(id.to_owned()))
     }
 
     pub fn subscriptions(&self) -> BTreeSet<EventKind> {
@@ -927,6 +946,10 @@ impl MockHost {
     /// Recorded `fork_agent_session` calls as `(agent, session_id, cwd)` (API 1.18).
     pub fn agent_forks(&self) -> Vec<(String, String, String)> {
         self.state.borrow().agent_forks.clone()
+    }
+    /// Recorded `start_agent_task` calls (API 1.21).
+    pub fn agent_tasks(&self) -> Vec<NewTask> {
+        self.state.borrow().agent_tasks.clone()
     }
     /// Makes the language server `server` run and answer `method` with `result` (JSON).
     /// A server with no answer set is not running: requests to it are not-found.
@@ -2161,8 +2184,8 @@ pub mod current {
                 | "muted"
         )
     }
-    /// Plain, Markdown and styled sets share the set-id namespace and the per-file limit: the last
-    /// call for a (set, path) replaces whichever kind was there.
+    /// Plain, Markdown, styled and actionable sets share the set-id namespace and the per-file
+    /// limit: the last call for a (set, path) replaces whichever kind was there.
     fn replace_decorations(
         s: &mut State,
         set: &str,
@@ -2173,22 +2196,30 @@ pub mod current {
             map.iter().filter(|((_, p), _)| p == path).map(|(_, i)| i.len()).sum()
         }
         let key = (set.to_owned(), path.to_owned());
-        let saved = (s.decorations.clone(), s.markdown_decorations.clone(), s.styled_decorations.clone());
+        let saved = (
+            s.decorations.clone(),
+            s.markdown_decorations.clone(),
+            s.styled_decorations.clone(),
+            s.actionable_decorations.clone(),
+        );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
+        s.actionable_decorations.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
+            .chain(s.actionable_decorations.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
         let count = per_file(&s.decorations, path)
             + per_file(&s.markdown_decorations, path)
-            + per_file(&s.styled_decorations, path);
+            + per_file(&s.styled_decorations, path)
+            + per_file(&s.actionable_decorations, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations) = saved;
+            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations) = saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2243,12 +2274,53 @@ pub mod current {
             })
         })
     }
+    /// The host's checks, except that the commands are declared (the mock has no manifest).
+    pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                check_card_actions(&item.actions)?;
+                if style(&item.style) || (item.style.is_empty() && item.colors.is_some()) {
+                    kept.push(item);
+                }
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.actionable_decorations.insert(key, kept);
+            })
+        })
+    }
+    fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
+        if actions.len() > 4 {
+            return Err(Error::Invalid("at most 4 actions per decoration".into()));
+        }
+        for a in actions {
+            if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+                return Err(Error::Invalid("action label must be 1-64 bytes without control characters".into()));
+            }
+            if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+                return Err(Error::Invalid("action tooltip is at most 256 bytes".into()));
+            }
+            if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+                return Err(Error::Invalid("action argument is at most 4 KiB".into()));
+            }
+        }
+        Ok(())
+    }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         with(|s| {
             require(s, "project.read")?;
             s.decorations.retain(|(id, _), _| id != set);
             s.markdown_decorations.retain(|(id, _), _| id != set);
             s.styled_decorations.retain(|(id, _), _| id != set);
+            s.actionable_decorations.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -2616,6 +2688,28 @@ pub mod current {
         with(|s| {
             s.path_subscriptions.remove(kind.name());
             s.subscriptions.remove(&kind);
+        });
+    }
+
+    pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+        with(|s| {
+            if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                return Err(Error::Invalid("timer id must be 1-128 bytes without control characters".into()));
+            }
+            if !(250..=86_400_000).contains(&after_ms) {
+                return Err(Error::Invalid("a timer fires 250 ms to 86400000 ms from now".into()));
+            }
+            if !s.timers.contains_key(id) && s.timers.len() >= 16 {
+                return Err(Error::Invalid("at most 16 timers may be pending: cancel one first".into()));
+            }
+            s.timers.insert(id.to_owned(), after_ms);
+            Ok(())
+        })
+    }
+
+    pub fn cancel_schedule(id: &str) {
+        with(|s| {
+            s.timers.remove(id);
         });
     }
 
@@ -3332,6 +3426,14 @@ pub mod current {
             require(s, "agents")?;
             let id = format!("mock-agent-task-{}", s.agent_forks.len());
             s.agent_forks.push((agent.into(), session_id.into(), cwd.into()));
+            Ok(id)
+        })
+    }
+    pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+        with(|s| {
+            require(s, "agents")?;
+            let id = format!("mock-agent-task-{}", s.agent_tasks.len());
+            s.agent_tasks.push(task.clone());
             Ok(id)
         })
     }

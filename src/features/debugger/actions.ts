@@ -135,6 +135,8 @@ function isAttachableTarget(arg: unknown): arg is {
   show?: boolean;
   /** Merged into the attach request's arguments (Xcode's `sourceMap`). */
   extra?: Record<string, unknown>;
+  /** Re-runs the full launch + attach flow after installing a missing adapter. */
+  retry?: () => void;
 } {
   const a = (arg && typeof arg === "object" ? arg : {}) as { attachable?: Partial<AttachableProcess> };
   return typeof a.attachable?.pid === "number" && typeof a.attachable.kind === "string";
@@ -790,13 +792,14 @@ export function registerDebugActions(): () => void {
             // Another JVM of the same run (a Gradle test worker, the one just detached) keeps it.
             const shared =
               process != null &&
-              (justDetached(process) ||
+              (justDetached(process, launch.adapter) ||
                 Object.values(useDebug.getState().sessions).some((s) => s.process === process && isLive(s)));
             const session = await startSession(launch, {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
               show: (arg as { show?: boolean }).show,
+              ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
             // The process was started for this debugger and waits for it (`suspend=y`): without
             // the attach it would never go on, and Stop on the finished session can't reach it.

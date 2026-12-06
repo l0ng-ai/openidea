@@ -6,7 +6,12 @@
  */
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
-import { providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
+import {
+  onProjectViewExpanded,
+  projectViewExpanded,
+  providePluginTestParser,
+  providePluginTestSelector,
+} from "@/workbench/contributions";
 import {
   contentTabData,
   contentTabKey,
@@ -51,6 +56,7 @@ import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
 import {
   notifications,
+  maybeAgentsService,
   maybeCommitService,
   maybeDatabaseService,
   maybeEditorService,
@@ -453,6 +459,8 @@ export function refreshEventKinds() {
     .then((kinds) => {
       wanted = new Set(kinds);
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
+      // A plugin that just subscribed learns the folders already open.
+      postProjectTreeExpanded(projectViewExpanded());
     })
     .catch(() => {});
 }
@@ -474,6 +482,12 @@ function post(event: WorkbenchEvent) {
   }
   postDue = due;
   postTimer = setTimeout(flush, delay);
+}
+
+/** Project view folders whose contents just became visible (absolute paths). */
+function postProjectTreeExpanded(paths: readonly string[]) {
+  if (!wanted.has("project-tree-expanded") || !paths.length) return;
+  post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
@@ -736,6 +750,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "openDatabaseTable":
       maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
       return true;
+    case "openAgentTask":
+      maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);
+      return true;
     case "consoleLinksChanged":
       setPluginConsoleLinks(e.pluginId, e.rules);
       return true;
@@ -969,6 +986,7 @@ export function startRuntimeUi(): () => void {
     projectStatusItems(),
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
+    onProjectViewExpanded(postProjectTreeExpanded),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

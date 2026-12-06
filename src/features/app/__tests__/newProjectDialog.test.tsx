@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
   tauri: false,
   xcodeIcon: vi.fn(),
+  requirements: vi.fn(),
 }));
 const empty: GeneratorInfo = {
   id: "empty",
@@ -93,7 +94,7 @@ vi.mock("@/platform/ipc", async (original) => {
       ...actual.commands,
       scaffoldCatalog: () => Promise.resolve([empty, dotnet, appleApp, appleFramework]),
       sdkDetect: mocks.detect,
-      scaffoldRequirements: () => Promise.resolve({ status: "ok", data: [] }),
+      scaffoldRequirements: mocks.requirements,
       scaffoldFreeName: mocks.freeName,
       scaffoldTargetTaken: mocks.taken,
       scaffoldCreate: mocks.create,
@@ -107,6 +108,9 @@ vi.mock("../windows", async (original) => ({
 }));
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
+beforeEach(() => {
+  mocks.requirements.mockImplementation(() => ok([]));
+});
 const nameInput = () => screen.getByLabelText("Name:");
 const createButton = () => screen.getByRole("button", { name: "Create" });
 
@@ -122,6 +126,21 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it("drops the previous generator's missing-tool warning as soon as another generator is chosen", async () => {
+    let pending = false;
+    mocks.requirements.mockImplementation((id: string) => {
+      if (id !== "dotnet") return pending ? new Promise(() => {}) : ok([]);
+      return ok([{ program: "dotnet", min: null, found: null, satisfied: false, hint: "" }]);
+    });
+    render(<NewProjectOverlay />);
+    act(() => showNewProject());
+    fireEvent.click(await screen.findByRole("option", { name: ".NET" }));
+    expect(await screen.findByText(/dotnet is not installed/)).toBeInTheDocument();
+    pending = true;
+    fireEvent.click(screen.getByRole("option", { name: "Empty Project" }));
+    expect(screen.queryByText(/dotnet is not installed/)).toBeNull();
   });
 
   it("starts where the last project was created, named after the first free untitled folder", async () => {

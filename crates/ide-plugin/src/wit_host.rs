@@ -1824,7 +1824,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput)
+        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));
@@ -1895,6 +1895,32 @@ impl events::Host for StoreData {
         Ok(())
     }
 
+    fn schedule(&mut self, id: String, after_ms: u32) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("events.schedule", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+            return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
+        }
+        if !(MIN_TIMER_MS..=MAX_TIMER_MS).contains(&after_ms) {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "a timer fires {MIN_TIMER_MS} ms to {MAX_TIMER_MS} ms from now"
+            ))));
+        }
+        let client = self.client().map(str::to_owned);
+        Ok(self
+            .host
+            .schedule(client.as_deref(), &id, std::time::Duration::from_millis(u64::from(after_ms)))
+            .map_err(to_wit))
+    }
+
+    fn cancel_schedule(&mut self, id: String) -> wasmtime::Result<()> {
+        if self.host.require_api("events.schedule", 21).is_ok() {
+            self.host.cancel_schedule(&id);
+        }
+        Ok(())
+    }
+
     fn watch_paths(&mut self, paths: Vec<String>) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Events) {
             return Ok(Err(e));
@@ -1934,6 +1960,9 @@ impl events::Host for StoreData {
 
 /// The most paths one plugin watches outside one project (`events.watch-paths`).
 const MAX_WATCHED_PATHS: usize = 32;
+/// Bounds of `events.schedule`: the event loop's own period, and a day.
+const MIN_TIMER_MS: u32 = 250;
+const MAX_TIMER_MS: u32 = 24 * 60 * 60 * 1000;
 
 impl tasks::Host for StoreData {
     fn begin(&mut self, title: String, cancellable: bool) -> wasmtime::Result<Resource<TaskRes>> {
@@ -3522,6 +3551,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: None,
                 colors: None,
+                actions: vec![],
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3541,6 +3571,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: d.markdown_hover,
                 colors: None,
+                actions: vec![],
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3562,6 +3593,42 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: d
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: vec![],
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_actionable(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::ActionableDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-actionable", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4158,6 +4225,20 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         }
         let client = self.invocation.client.clone().unwrap_or_default();
         Ok(self.host.fork_agent_session(&client, &agent, &session_id, Path::new(&cwd)).map_err(to_wit))
+    }
+    fn start_task(&mut self, task: bindings::openidea::plugin::agents::NewTask) -> Fallible<String> {
+        if let Err(e) = self.host.require_api("agents.start-task", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::Agents) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let fork = task.fork.as_ref().map(|f| (f.session_id.as_str(), Path::new(&f.cwd)));
+        Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
     }
 }
 

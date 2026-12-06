@@ -355,37 +355,37 @@ installing (or when a new version asks for more). Low-risk capabilities are
 listed; high-risk ones are called out as equivalent to running code on the
 machine. Users can revoke optional capabilities in Settings › Plugins.
 
-| Capability               | Risk   | Unlocks today                                                                                                                                                                       |
-| ------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                  |
-| `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                       |
-| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations             |
-| `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                    |
-| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                   |
-| `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                                |
-| `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                          |
-| `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                           |
-| `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                    |
-| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                            |
-| `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only |
-| `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                        |
-| `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                        |
-| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                                  |
-| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                      |
-| `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                 |
-| `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                             |
-| `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                   |
-| `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                      |
-| `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                               |
-| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                 |
-| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                      |
-| `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                           |
-| `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                        |
-| `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                           |
-| `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
-| `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
-| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                |
-| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                          |
+| Capability               | Risk   | Unlocks today                                                                                                                                                                                                          |
+| ------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                                                     |
+| `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                                                          |
+| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                |
+| `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                                                       |
+| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                                                      |
+| `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                                                                   |
+| `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                                                             |
+| `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                                                              |
+| `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                                                       |
+| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                                                               |
+| `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only                                    |
+| `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                           |
+| `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                           |
+| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                                                                     |
+| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                         |
+| `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                    |
+| `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                |
+| `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                      |
+| `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                                                         |
+| `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                                                                  |
+| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                                                    |
+| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                                                         |
+| `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                                                              |
+| `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                                                           |
+| `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                              |
+| `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                                                       |
+| `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; API 1.21: `host::start_agent_task`, create an unsent task the user reviews and sends; trusted projects only |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                   |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                             |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -487,6 +487,18 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   opens the IDE's Query Console with `sql` filled in, not run, and
   `Project::database_open_table_data(&table)` (`database.query`) opens a
   table's data grid; both only from a command the user invoked.
+- **Hover-card actions (`decorations.set-actionable`).**
+  `host::set_actionable_decorations` draws the same items as
+  `set_styled_decorations` with up to 4 `actions` on each Markdown hover card.
+  An action runs one of the plugin's declared commands as if from Find Action
+  (the same budget and grants, no new capability) and closes the card.
+  Requires `project.read`. See [Editor decorations](#editor-and-project-snapshots-api-14).
+- **Starting agent tasks (`agents.start-task`).**
+  `host::start_agent_task` creates a new task in the invoking window's project
+  and returns its id, unsent: it opens in the Agents window with the prompt
+  prefilled, focused, for the user to review and send. An optional `fork`
+  continues a recorded native session exactly like `fork_agent_session`.
+  Requires the `agents` capability and a trusted project. See _Forking agent sessions_.
 
 ### API 1.19
 
@@ -988,6 +1000,7 @@ then run `openidea-plugin check`.
 | `host::set_decorations`, `clear_decorations`                                                                   | `decorations.{set,clear}`                    | API 1.4: project-scoped editor annotations cleared on plugin stop. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                 |
 | `host::set_markdown_decorations`                                                                               | `decorations.set-markdown`                   | API 1.16: the same sets with `markdown_hover` cards; shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                                                                             |
 | `host::set_styled_decorations`                                                                                 | `decorations.set-styled`                     | API 1.17: those items with their own `#rrggbb` / `#rrggbbaa` `colors`; `style` may be empty when colors are set; shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                 |
+| `host::set_actionable_decorations`                                                                             | `decorations.set-actionable`                 | API 1.21: those items with up to 4 hover-card `actions` per item; each runs one of the plugin's declared commands as if from Find Action and closes the card. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                    |
 | `host::set_file_decoration`, `clear_file_decorations`                                                          | `decorations.{set-file,clear-file}`          | API 1.4: project-tree badges/styles. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                               |
 | `host::set_file_note`                                                                                          | `decorations.set-file-note`                  | API 1.7: a note after the name in the project tree (one line, at most 200 characters). Requires `project.read`.                                                                                                                                                                                                                                                                                                                             |
 | `host::set_file_icon`, `set_file_icons`                                                                        | `decorations.{set-file-icon,set-file-icons}` | API 1.8: assign one of the plugin's declared `[[contributes.fileIcons]]` icons to a file or plain folder by path (individually or up to 10,000 entries per set). Requires `project.read`.                                                                                                                                                                                                                                                   |
@@ -1066,6 +1079,7 @@ then run `openidea-plugin check`.
 | `host::setting(key)`, `setting_bool`, `setting_string`, `setting_number`                                       | `settings.get`                               | The user's value (project over global) or the schema's default.                                                                                                                                                                                                                                                                                                                                                                             |
 | `host::open_settings(page)`, `open_permissions()`                                                              | `settings.open`, `settings.open-permissions` | API 1.19: Settings at the plugin's node (`None`) or one of its pages; at its permissions in Settings › Plugins. Commands and events only.                                                                                                                                                                                                                                                                                                   |
 | `host::fork_agent_session(agent, session_id, cwd)` → `String`                                                  | `agents.fork-session`                        | API 1.18: fork a recorded native agent session (`claude`, `codex`, or `copilot`) into a new task in the invoking window's project, returning the new task id. Requires the `agents` capability and project trust; the session must belong to the project and have been recorded in `cwd`. The host builds the fork invocation; Claude forks under a host-chosen id, while Codex and Copilot assign their own. See _Forking agent sessions_. |
+| `host::start_agent_task(task)` → `String`                                                                      | `agents.start-task`                          | API 1.21: create a new task in the invoking window's project, returning its id. The task is unsent: it opens in the Agents window with the provider selected and the prompt prefilled, focused, for the user to review and send. `task.fork` continues a recorded session exactly like `fork-session`. Requires the `agents` capability and project trust. See _Forking agent sessions_.                                                    |
 
 `Project::symbols` reads the current in-memory index: results may be partial
 while indexing, and locations can lag unsaved edits. Normal saves and filesystem
@@ -1382,6 +1396,15 @@ its purpose) and a trusted project. Without the grant the call returns `error::d
 An unknown session, a malformed id, a session another task already holds, or a `cwd` that
 does not match the recording is an invalid or not-found error, not a fork.
 
+API 1.21 adds `host::start_agent_task(&NewTask)` (`agents.start-task`): a new task in the
+invoking window's project, returning its id. The host does not send the prompt. The task is
+created unsent and opens in the Agents window with the provider selected and the prompt in
+its message field, focused, for the user to review and send. `NewTask` carries `provider`,
+`prompt` and an optional `fork` (`RecordedSession { session_id, cwd }`); with `fork`, the
+recorded session is validated and continued exactly as `fork_agent_session` does, the host
+building the invocation itself. The same `agents` capability and a trusted project are
+required; without the grant the call returns `error::denied`.
+
 ### Database table menus and schema inspection (API 1.20)
 
 With `engines.openidea = "^1.20"`, contribute a command to
@@ -1591,6 +1614,16 @@ labels when a file is opened or focused should subscribe to
 `file-opened`/`editor-focused` and call `clear_decorations` when its data no
 longer applies; the host already bounds what a set can carry.
 
+API 1.21 adds `set_actionable_decorations`: those items plus `actions`, up to 4 buttons on
+the Markdown hover card. Each action names one of the plugin's declared commands and runs it
+exactly as if the user ran it from Find Action — the same budget and already-granted
+capabilities, no new capability — then closes the card; an action whose document, project or
+plugin snapshot changed since the card was placed (or last republished) does not run, and an
+undeclared command fails the call. A `label` is 1–64 bytes without control characters, a
+`tooltip` at most 256 bytes, an `argument` at most 4 KiB; `icon` is a registered icon name or
+a declared manifest SVG path. Set ids, limits and `clear_decorations` are shared with
+`set_decorations`.
+
 The new Git reads run on the project machine, require a trusted open project and
 `vcs.read`, and disable repository-configured helpers, textconv and external diff
 programs. `vcs_log` returns commit ids, author/email, Unix seconds, subject/body
@@ -1602,23 +1635,24 @@ log/blame return empty lists and diff returns `None`.
 
 ### Events
 
-| Kind                    | Capability     | Delivered                                                                                                                                  |
-| ----------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `document-changed`      | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`      |
-| `websocket-ready`       | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                         |
-| `file-opened`           | `events`       | a file opens in an editor                                                                                                                  |
-| `file-closed`           | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                  |
-| `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                               |
-| `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                          |
-| `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections |
-| `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                   |
-| `file-saved`            | `events`       | after the file is written                                                                                                                  |
-| `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                 |
-| `vcs-changed`           | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                          |
-| `action-performed`      | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                  |
-| `project-closed`        | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                 |
-| `watched-files-changed` | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)     |
-| `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                           |
+| Kind                    | Capability     | Delivered                                                                                                                                                  |
+| ----------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document-changed`      | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
+| `websocket-ready`       | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                         |
+| `file-opened`           | `events`       | a file opens in an editor                                                                                                                                  |
+| `file-closed`           | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                  |
+| `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
+| `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
+| `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
+| `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
+| `file-saved`            | `events`       | after the file is written                                                                                                                                  |
+| `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                                 |
+| `vcs-changed`           | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                          |
+| `action-performed`      | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                  |
+| `project-closed`        | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
+| `watched-files-changed` | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
+| `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
+| `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Events are batched: a running plugin gets them within a fraction of a second,
 an idle one collects them for 2 s before it is woken, so frequent events
@@ -1900,7 +1934,13 @@ the tool that found them (`source`) and be `unnecessary` (faded) or
 `deprecated` (struck through).
 Editor providers run under the edit-path budget: 50 ms, after which the
 result is dropped, and an interruption at 500 ms. Every plugin providing a
-kind is asked at the same time, so each has the whole budget.
+kind is asked at the same time, so each has the whole budget. When a
+plugin's `line-markers` call is dropped, the editor keeps the markers it
+shows from that plugin until the next edit or plugin event asks it again. Saving
+a file also asks `line-markers` again in the visible editors of the same
+project root whose language a plugin declares along with the saved file's
+(hidden tabs ask once shown), so markers built from other files follow their
+saved changes.
 
 Providers run in the plugin's one instance, with its commands, events and
 views: they see the same memory (Checkstyle answers quick fixes from the

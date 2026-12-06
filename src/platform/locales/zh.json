@@ -1,5 +1,6 @@
 {
   "vcs.imageDiff.changedPixels": "{count} 个像素发生更改",
+  "vcs.svn.updateInfo.view": "查看",
   "app.about.build": "构建",
   "app.about.configDir": "配置目录",
   "app.about.copyInfo": "复制信息",

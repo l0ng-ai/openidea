@@ -419,6 +419,16 @@ pub trait HostApi: Send + Sync {
     /// Fork a recorded native agent session into a new task in the invoking
     /// window's project, returning the new task id (API 1.18).
     fn fork_agent_session(&self, client: &str, agent: &str, session_id: &str, cwd: &Path) -> Result<String, HostError>;
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21). `fork` (session id,
+    /// cwd) continues a recorded native session exactly like `fork_agent_session`.
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError>;
     /// Trusted repository history.
     fn vcs_log(
         &self,
@@ -683,6 +693,13 @@ pub trait HostApi: Send + Sync {
         Err(HostError::Failed("watching paths is unavailable here".into()))
     }
     fn unsubscribe(&self, kind: &str);
+    /// Wakes this plugin with a `timer` event `id` after `after`, in window `client`
+    /// (API 1.21); replaces a pending timer with the same id. `id` and `after` are checked.
+    fn schedule(&self, _client: Option<&str>, _id: &str, _after: std::time::Duration) -> Result<(), HostError> {
+        Err(HostError::Failed("timers are unavailable here".into()))
+    }
+    /// Cancels this plugin's pending timer `id`, if any (API 1.21).
+    fn cancel_schedule(&self, _id: &str) {}
     /// Starts `cmd` and returns the handle to it without waiting.
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError>;
     /// Starts `cmd` with streaming options (API 1.15).
@@ -1264,7 +1281,15 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "project-closed".into(),
             data: serde_json::to_string(&p).expect("path serializes"),
         }),
+        WorkbenchEvent::ProjectTreeExpanded(paths) => wit_events::Event::Other(wit_types::Extension {
+            kind: "project-tree-expanded".into(),
+            data: serde_json::to_string(&paths).expect("paths serialize"),
+        }),
         WorkbenchEvent::Scheduled => wit_events::Event::Scheduled,
+        WorkbenchEvent::Timer(id) => wit_events::Event::Other(wit_types::Extension {
+            kind: "timer".into(),
+            data: serde_json::to_string(&id).expect("id serializes"),
+        }),
         WorkbenchEvent::ActionPerformed(a) => wit_events::Event::ActionPerformed(wit_events::ActionPerformed {
             action: a.action,
             title: a.title,

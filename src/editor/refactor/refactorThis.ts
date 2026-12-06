@@ -23,6 +23,7 @@ import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupSt
 import { applyCodeAction } from "@/editor/lsp/intentions";
 import { planLocalRename } from "@/editor/lsp/syntaxFallback";
 import { startPythonMove } from "./pythonMove";
+import { startJavaMove } from "./javaMove";
 import {
   HIERARCHY_REFACTORINGS,
   REFACTORINGS,
@@ -202,6 +203,9 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
   }
   if (id === "move" && ctx.language === "python") {
     await startPythonMove(view);
+    return;
+  }
+  if (id === "move" && ctx.language === "java" && (await startJavaMove(view))) {
     return;
   }
   if (id === "extractInterface" && EXTRACT_INTERFACE_LANGUAGES.has(ctx.language)) {

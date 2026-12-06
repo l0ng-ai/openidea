@@ -31,6 +31,20 @@ pub enum DbDriver {
 }
 
 impl DbDriver {
+    /// The driver's name in messages and tool output.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            DbDriver::Sqlite => "SQLite",
+            DbDriver::Postgres => "PostgreSQL",
+            DbDriver::Mysql => "MySQL",
+            DbDriver::SqlServer => "SQL Server",
+            DbDriver::Clickhouse => "ClickHouse",
+            DbDriver::Oracle => "Oracle",
+            DbDriver::Snowflake => "Snowflake",
+            DbDriver::Jdbc => "JDBC",
+        }
+    }
+
     pub fn default_port(self) -> Option<u16> {
         match self {
             DbDriver::Sqlite | DbDriver::Jdbc => None,
@@ -766,9 +780,15 @@ fn read(path: &Path) -> IdeResult<Vec<DataSource>> {
 }
 
 fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
+    let mut ids = HashSet::new();
     for s in sources {
         if s.id.is_empty() || s.name.trim().is_empty() {
             return Err(IdeError::invalid("every data source needs an id and a name"));
+        }
+        // A connection target resolves an id to the first source with it; duplicates make that
+        // ambiguous (and a crafted file must not redirect a console or a tool to another entry).
+        if !ids.insert(s.id.as_str()) {
+            return Err(IdeError::invalid(format!("duplicate data source id '{}'", s.id)));
         }
     }
     if let Some(dir) = path.parent() {
@@ -981,6 +1001,15 @@ mod tests {
         };
         save(tmp.path(), std::slice::from_ref(&s)).unwrap();
         assert_eq!(load(tmp.path()).unwrap(), vec![s]);
+    }
+
+    #[test]
+    fn saving_refuses_duplicate_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = DataSource { id: "a".into(), name: "one".into(), ..Default::default() };
+        let duplicate = vec![source.clone(), DataSource { name: "two".into(), ..source }];
+        let error = save(tmp.path(), &duplicate).unwrap_err();
+        assert!(error.message.contains("duplicate data source id 'a'"), "{}", error.message);
     }
 
     #[test]

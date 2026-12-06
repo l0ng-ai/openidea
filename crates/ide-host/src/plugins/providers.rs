@@ -128,6 +128,29 @@ impl Providers {
         out
     }
 
+    /// Each plugin's languages declared for `kind`, in declaration order.
+    fn languages_by_plugin(&self, kind: ProviderKind) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for (_, plugin, kinds, languages) in self.items.read().iter() {
+            if !kinds.contains(&kind) {
+                continue;
+            }
+            let at = match out.iter().position(|(id, _)| id == plugin) {
+                Some(at) => at,
+                None => {
+                    out.push((plugin.clone(), Vec::new()));
+                    out.len() - 1
+                }
+            };
+            for language in languages {
+                if !out[at].1.contains(language) {
+                    out[at].1.push(language.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// One coherent declaration snapshot, preserving the first match per plugin.
     fn matching<T: FromIterator<(String, u64)>>(&self, kind: ProviderKind, language: &str) -> T {
         let items = self.items.read();
@@ -301,6 +324,11 @@ use std::collections::BTreeSet;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
+fn usable_provider(p: &LoadedPlugin) -> bool {
+    let m = p.meta.lock();
+    matches!(m.status, PluginStatus::Active | PluginStatus::Inactive) && m.pending.is_empty()
+}
+
 /// What the plugins answered for completion in the editor.
 #[derive(Debug, Default)]
 pub(crate) struct EditorCompletion {
@@ -342,11 +370,27 @@ impl PluginHost {
             .plugins_for(kind, language)
             .into_iter()
             .filter_map(|id| self.get(&id).ok())
-            .filter(|p| {
-                let m = p.meta.lock();
-                matches!(m.status, PluginStatus::Active | PluginStatus::Inactive) && m.pending.is_empty()
-            })
+            .filter(|p| usable_provider(p))
             .collect()
+    }
+
+    /// The languages a usable plugin declares for `line-markers` along with `language` (`"*"` for
+    /// every language), without loading any plugin: a saved file of `language` can change the
+    /// markers of the files of these languages.
+    pub fn line_marker_languages_with(&self, language: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (id, languages) in self.providers.languages_by_plugin(ProviderKind::LineMarkers) {
+            let covers = languages.iter().any(|l| l == "*" || l == language);
+            if !covers || !self.get(&id).is_ok_and(|p| usable_provider(&p)) {
+                continue;
+            }
+            for l in languages {
+                if !out.contains(&l) {
+                    out.push(l);
+                }
+            }
+        }
+        out
     }
 
     /// Edit-path calls (soft / hard deadline) to every usable plugin that
@@ -399,6 +443,14 @@ impl PluginHost {
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        self.edit_calls_plugins_late(plugins, f).0
+    }
+    /// [`Self::edit_calls_plugins`], plus the ids of the plugins whose call was dropped as late.
+    fn edit_calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
         let queued: Vec<_> = plugins
             .into_iter()
@@ -413,13 +465,18 @@ impl PluginHost {
                 Some((plugin, actor, started, call))
             })
             .collect();
-        queued
+        let mut late = Vec::new();
+        let answers = queued
             .into_iter()
             .filter_map(|(plugin, actor, started, call)| {
                 let result = call.and_then(Pending::wait);
+                if matches!(result, Err(ActorError::SoftTimeout)) {
+                    late.push(plugin.id().to_owned());
+                }
                 self.finish_provider_call(&plugin, &actor, started, result).map(|r| (plugin, r))
             })
-            .collect()
+            .collect();
+        (answers, late)
     }
 
     fn edit_calls_cancellable<R: Send + 'static>(
@@ -663,14 +720,18 @@ impl PluginHost {
         })
     }
 
-    pub fn provide_line_markers(&self, doc: &ProviderDocument) -> Vec<(String, LineMarker)> {
+    /// The markers by plugin id, and the ids of the plugins too late to answer: they gave no
+    /// answer, not "no markers".
+    pub fn provide_line_markers(&self, doc: &ProviderDocument) -> (Vec<(String, LineMarker)>, Vec<String>) {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::LineMarkers, &doc.language, move |rt, timeout| {
-            rt.provide_line_markers(&d, timeout)
-        })
-        .into_iter()
-        .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
-        .collect()
+        let plugins = self.provider_plugins(ProviderKind::LineMarkers, &doc.language);
+        let (answers, late) =
+            self.edit_calls_plugins_late(plugins, move |rt, timeout| rt.provide_line_markers(&d, timeout));
+        let markers = answers
+            .into_iter()
+            .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
+            .collect();
+        (markers, late)
     }
 
     pub fn provide_semantic_tokens(&self, doc: &ProviderDocument) -> Vec<SemanticToken> {

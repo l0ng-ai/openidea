@@ -351,7 +351,11 @@ export function NewProjectDialog({
   const [edited, setEdited] = useState<Record<string, Values>>({});
   const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
-  const [requirements, setRequirements] = useState<Requirement[]>([]);
+  // Tagged with their generator, so another generator's warnings don't linger until its own check returns.
+  const [requirements, setRequirements] = useState<{ generator: string; list: Requirement[] }>({
+    generator: "",
+    list: [],
+  });
   /** Installed SDKs by kind, once detected. */
   const [sdks, setSdks] = useState<Partial<Record<string, Sdk[]>>>({});
   const detecting = useRef(new Set<string>());
@@ -427,8 +431,8 @@ export function NewProjectDialog({
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldRequirements(generator.id, JSON.parse(valuesKey) as Values))
-        .then((r) => live && setRequirements(r))
-        .catch(() => live && setRequirements([]));
+        .then((list) => live && setRequirements({ generator: generator.id, list }))
+        .catch(() => live && setRequirements({ generator: generator.id, list: [] }));
     }, 300);
     return () => {
       live = false;
@@ -492,7 +496,7 @@ export function NewProjectDialog({
   }, [path]);
   const visibleFields = fields.filter((f) => isVisible(f, values));
   const invalidField = visibleFields.find((f) => fieldError(f, values[f.id] ?? ""));
-  const missing = requirements.filter((r) => !r.satisfied);
+  const missing = requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
   const loadingDynamic = !!generator?.dynamic && !dynamicFields.length && !dynamicError;
   const invalid =
     !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;

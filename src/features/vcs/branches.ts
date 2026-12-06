@@ -453,6 +453,38 @@ export function buildLineTree(lines: readonly Branch[], favorites: readonly stri
   return [...top.map((b) => leaf(b, b.name)), ...folder("branches"), ...folder("tags")];
 }
 
+// git's rules for a short ref name, in the order `git rev-parse` tries them after a full ref name
+// (its `%s` rule, which also reads files such as HEAD).
+const REF_RULES: readonly [string, string][] = [
+  ["refs/", ""],
+  ["refs/tags/", ""],
+  ["refs/heads/", ""],
+  ["refs/remotes/", ""],
+  ["refs/remotes/", "/HEAD"],
+];
+
+/** The full ref the short name `name` resolves to among `refs` (full names), as `git rev-parse` does. */
+export function resolveRefName(name: string, refs: { has(name: string): boolean }): string | undefined {
+  if (name.startsWith("refs/") && refs.has(name)) return name;
+  for (const [prefix, suffix] of REF_RULES) if (refs.has(prefix + name + suffix)) return prefix + name + suffix;
+  return undefined;
+}
+
+/**
+ * git's shortest name for the full ref `full` that no other ref of `refs` takes
+ * (`git rev-parse --abbrev-ref=strict`): `main`, or `tags/release` beside a branch `release`.
+ */
+export function shortRefName(full: string, refs: { has(name: string): boolean }): string {
+  for (let i = REF_RULES.length - 1; i >= 0; i--) {
+    const [prefix, suffix] = REF_RULES[i]!;
+    if (!full.startsWith(prefix) || !full.endsWith(suffix) || full.length <= prefix.length + suffix.length) continue;
+    const short = full.slice(prefix.length, full.length - suffix.length);
+    // A short name that is itself a full ref (a tag `refs/heads/x`) resolves to that ref first.
+    if (!refs.has(short) && REF_RULES.every(([p, s], j) => j === i || !refs.has(p + short + s))) return short;
+  }
+  return full;
+}
+
 /** A Subversion line that is a tag (`tags/…`): shown with the tag icon. */
 export function isTagLine(name: string | null | undefined): boolean {
   return !!name?.startsWith("tags/");
@@ -577,16 +609,48 @@ export function buildRepositoryBranchTree(
       label,
       kind: "group",
       ref: null,
-      children: trees.map((r) => ({
-        key: `${key}:${r.root}`,
-        label: r.name,
-        kind: "repository",
-        ref: null,
-        repo: r.root,
-        children: scope(r.nodes.find((n) => n.key === key)?.children ?? [], r.root),
-      })),
+      children: byDirectory(
+        trees.map((r) => ({
+          path: r.name.split("/"),
+          node: {
+            key: `${key}:${r.root}`,
+            label: r.name,
+            kind: "repository",
+            ref: null,
+            repo: r.root,
+            children: scope(r.nodes.find((n) => n.key === key)?.children ?? [], r.root),
+          },
+        })),
+        `${key}:dir:`,
+      ),
     })),
   ];
+}
+
+/**
+ * Repositories under the directories their names share. A directory holding one repository
+ * or one directory joins its name to the child's, so repositories without shared directories
+ * keep their full name on one row.
+ */
+function byDirectory(entries: readonly { path: string[]; node: BranchTreeNode }[], key: string): BranchTreeNode[] {
+  const rows = new Map<string, { path: string[]; node: BranchTreeNode }[]>();
+  entries.forEach((e, i) => {
+    const row = e.path.length > 1 ? `d:${e.path[0]}` : `r:${i}`;
+    rows.set(row, [...(rows.get(row) ?? []), e]);
+  });
+  return [...rows].map(([row, inside]): BranchTreeNode => {
+    const dir = inside[0]!.path[0]!;
+    if (row.startsWith("r:")) return { ...inside[0]!.node, label: dir };
+    const dirKey = `${key}${dir}`;
+    const children = byDirectory(
+      inside.map((e) => ({ ...e, path: e.path.slice(1) })),
+      `${dirKey}/`,
+    );
+    const only = children.length === 1 ? children[0]! : null;
+    return only
+      ? { ...only, label: `${dir}/${only.label}` }
+      : { key: dirKey, label: dir, kind: "folder", ref: null, children };
+  });
 }
 
 /**

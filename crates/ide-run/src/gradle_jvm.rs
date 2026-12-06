@@ -21,18 +21,35 @@ fn groovy_string(s: &str) -> String {
     out
 }
 
+const HEADER: &str = r#"// Written by OpenIDEA: VM options of the run configuration.
+import org.gradle.util.GradleVersion
+// `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
+def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+"#;
+
 /// The init script adding `jvm_args` (one argument each) to the forked JVMs.
 pub fn init_script(jvm_args: &[String]) -> String {
     let list = jvm_args.iter().map(|a| groovy_string(a)).collect::<Vec<_>>().join(", ");
     format!(
-        "// Written by OpenIDEA: VM options of the run configuration.\n\
-         import org.gradle.util.GradleVersion\n\
-         // `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.\n\
-         def each = {{ tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? \
-         tasks.configureEach(action) : tasks.all(action) }}\n\
-         allprojects {{\n    \
-             each(tasks.withType(JavaExec)) {{ t -> t.jvmArgs([{list}]) }}\n    \
-             each(tasks.withType(Test)) {{ t -> t.jvmArgs([{list}]) }}\n\
+        "{HEADER}eachProject {{ p ->\n    \
+             each(p.tasks.withType(JavaExec)) {{ t -> t.jvmArgs([{list}]) }}\n    \
+             each(p.tasks.withType(Test)) {{ t -> t.jvmArgs([{list}]) }}\n\
          }}\n"
     )
 }
@@ -79,8 +96,8 @@ mod tests {
     fn adds_each_argument_to_java_exec_and_test_tasks() {
         let script = init_script(&args(&["-Ddemo.flag=on", "--add-opens", "java.base/java.lang=ALL-UNNAMED"]));
         let list = "['-Ddemo.flag=on', '--add-opens', 'java.base/java.lang=ALL-UNNAMED']";
-        assert!(script.contains(&format!("each(tasks.withType(JavaExec)) {{ t -> t.jvmArgs({list}) }}")), "{script}");
-        assert!(script.contains(&format!("each(tasks.withType(Test)) {{ t -> t.jvmArgs({list}) }}")), "{script}");
+        assert!(script.contains(&format!("each(p.tasks.withType(JavaExec)) {{ t -> t.jvmArgs({list}) }}")), "{script}");
+        assert!(script.contains(&format!("each(p.tasks.withType(Test)) {{ t -> t.jvmArgs({list}) }}")), "{script}");
         // Gradle before 4.9 has no `configureEach` (#3864).
         assert!(script.contains("? tasks.configureEach(action) : tasks.all(action)"), "{script}");
     }

@@ -362,7 +362,8 @@
   flex: none;
   width: 30px;
   overflow: hidden;
-  background: var(--bg-app);
+  /* Between the two panes: their surface, which a colour scheme changes. */
+  background: var(--bg-editor, var(--bg-app));
   border-left: 1px solid var(--border);
   border-right: 1px solid var(--border);
   cursor: col-resize;

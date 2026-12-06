@@ -387,17 +387,24 @@ export function dotnetTestArgs(
 export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
-  let project = await evaluateProject(
-    dotnetAbsolutePath(root, config.params.project),
-    config.params.configuration,
-    config.params.framework,
-  );
+  const path = dotnetAbsolutePath(root, config.params.project);
+  if (!/\.(?:cs|fs|vb)proj$/i.test(path)) {
+    const runner = await runnerMode(dirname(path));
+    return { ...config, params: { ...config.params, runner } };
+  }
+  let project = await evaluateProject(path, config.params.configuration, config.params.framework);
   if (project.runner !== "vstest" && !project.platformVersion) {
     await dotnet(["restore", project.path], dirname(project.path));
     project = await evaluateProject(project.path, config.params.configuration, config.params.framework);
   }
   return {
     ...config,
-    params: { ...config.params, runner: project.runner, adapter: project.adapter, trx: String(project.trx) },
+    params: {
+      ...config.params,
+      ...(config.params.frameworks || !project.frameworks.length ? {} : { frameworks: project.frameworks.join(";") }),
+      runner: project.runner,
+      adapter: project.adapter,
+      trx: String(project.trx),
+    },
   };
 }

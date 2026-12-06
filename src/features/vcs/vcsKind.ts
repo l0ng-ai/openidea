@@ -18,6 +18,8 @@ const ANY_GIT = "vcsAnyGit != false";
 const SHELF = "vcsKind != perforce";
 const ANY_SHELF = "(vcsAnyGit != false || vcsKind == subversion)";
 export const SUBVERSION = "vcsKind == subversion";
+/** The project has a Subversion working copy, whichever root is selected (Git + SVN projects). */
+export const ANY_SUBVERSION = "vcsAnySvn == true";
 
 /** Git concepts: remotes, the index, rewriting history, tags, submodules, LFS. */
 const GIT_ONLY = new Set([

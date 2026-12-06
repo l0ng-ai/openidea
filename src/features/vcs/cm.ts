@@ -403,8 +403,10 @@ export const viewerTheme = EditorView.theme(
     ...overviewStyles,
     "&.cm-editor": { height: "100%" },
     "&": {
-      backgroundColor: "var(--bg-app)",
-      color: "var(--fg)",
+      // The editor colour scheme's surface and text, as the regular editor (a scheme other than
+      // the theme's own changes these, not the UI's `--bg-app` / `--fg`).
+      backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
+      color: "var(--fg-editor, var(--fg))",
       fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
       ...findLocals,
     },
@@ -436,7 +438,7 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-activeLine": { backgroundColor: "var(--bg-current-line)" },
     ".cm-gutters": {
-      backgroundColor: "var(--bg-app)",
+      backgroundColor: "var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))))",
       color: "var(--fg-gutter)",
       border: "none",
     },
@@ -473,7 +475,7 @@ export const viewerTheme = EditorView.theme(
         },
         {
           [`.cm-diffGutter-fine.cm-diffGutter-${k}`]: {
-            backgroundColor: `color-mix(in srgb, var(--diff-${k}) 40%, var(--bg-app))`,
+            backgroundColor: `color-mix(in srgb, var(--diff-${k}) 40%, var(--bg-editor, var(--bg-app)))`,
           },
         },
       ]),

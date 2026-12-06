@@ -739,6 +739,33 @@ mod tests {
         assert!(cmd.status().unwrap().success(), "{cmd:?}");
     }
 
+    /// The Git Log filters a short name that is both a tag and a local branch by git's own
+    /// disambiguated forms (`git rev-parse --abbrev-ref=strict`): `tags/<name>`, `heads/<name>`,
+    /// or the full ref when another ref takes those.
+    #[test]
+    fn resolves_disambiguated_short_names_of_a_tag_and_branch_sharing_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        run(Command::new("git").args(["init", "-q", "-b", "main"]).arg(&root));
+        let git = |args: &[&str]| {
+            let out = Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        for message in ["one", "two"] {
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        }
+        git(&["tag", "release"]);
+        git(&["branch", "release", "HEAD~1"]);
+        let tag = git(&["rev-parse", "refs/tags/release"]);
+        let branch = git(&["rev-parse", "refs/heads/release"]);
+        assert_ne!(tag, branch);
+        let repo = discover(&root).unwrap().unwrap().gix().unwrap();
+        assert_eq!(resolve(&repo, "tags/release").unwrap().to_string(), tag);
+        assert_eq!(resolve(&repo, "heads/release").unwrap().to_string(), branch);
+        assert_eq!(resolve(&repo, "refs/heads/release").unwrap().to_string(), branch);
+    }
+
     /// More pack indices than the 32 slots `gix` gives a repository another user owns (#7138). The
     /// owner can't be changed in a test, so this pins that discovery opens with slots sized by the
     /// pack directory: objects in every pack stay readable through the cached handle.

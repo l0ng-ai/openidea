@@ -1,11 +1,11 @@
-import "@testing-library/jest-dom/vitest";
-import { afterEach } from "vitest";
-import { cleanup } from "@testing-library/react";
-
-afterEach(() => cleanup());
+export {};
 
 // jsdom has no layout: give elements a size so virtualized lists render rows.
+// Skip DOM/React testing imports for `// @vitest-environment node` files.
 if (typeof window !== "undefined") {
+  await import("@testing-library/jest-dom/vitest");
+  const [{ afterEach }, { cleanup }] = await Promise.all([import("vitest"), import("@testing-library/react")]);
+  afterEach(() => cleanup());
   // jsdom's user agent names the host OS; tests are written for macOS (⌘ keymaps) and opt into Windows explicitly.
   Object.defineProperty(window.navigator, "userAgent", {
     configurable: true,

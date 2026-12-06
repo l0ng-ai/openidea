@@ -14,7 +14,7 @@ mod xml;
 
 pub use cli::{
     BranchConfig, MIN_VERSION, Prompt, PromptHandler, Settings, SvnContext, detect as detected_executable,
-    is_login_required, with_credentials,
+    is_login_required, quietly, with_credentials,
 };
 pub use ops::{
     BranchCompareEntry, BranchEntry, BranchLayout, CleanupOptions, Depth, EligibleRevision, EligibleRevisionsPage,

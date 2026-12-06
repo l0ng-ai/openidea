@@ -138,6 +138,7 @@ export function activate() {
       ...(["build", "restore", "clean"] as const).map((op) => ({
         id: `dotnet.${op}`,
         title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
+        ...(op === "restore" ? { icon: "project-dotnet" } : {}),
         category: "Build",
         when: "projectOpen",
         run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
@@ -284,7 +285,7 @@ export function activate() {
         if (!path || !(isDotnetProjectPath(path) || isDotnetSolutionPath(path))) return [];
         return [
           { kind: "action", action: "dotnet.build", arg: path },
-          { kind: "action", action: "dotnet.restore", arg: path },
+          // Restore is the project view's shared install item (`run.installDependencies`).
           { kind: "action", action: "dotnet.clean", arg: path },
           ...(isDotnetFormatPath(path)
             ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({

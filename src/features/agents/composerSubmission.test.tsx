@@ -160,6 +160,16 @@ const paths = [
   { name: "new task", key: HOME, send: () => startTask(), mock: backend.create },
 ];
 
+describe("new task agent", () => {
+  it("starts with the agent the composer shows when the draft names a removed agent", async () => {
+    updateDraft({ provider: "removed-agent" });
+    updateComposer(HOME, { ...emptyDraft(), text: "hello" });
+    backend.create.mockResolvedValueOnce(ok(task("created")));
+    await startTask();
+    expect(backend.create).toHaveBeenCalledWith(expect.objectContaining({ provider: "codex" }));
+  });
+});
+
 describe.each(paths)("$name acknowledgement", (path) => {
   function begin() {
     const response = deferred();

@@ -542,6 +542,10 @@ pub enum ProblemSeverity {
 pub struct RefactoringProblem {
     pub severity: ProblemSeverity,
     pub message: String,
+    /// Where the problem was found, when the server can say.
+    #[serde(default)]
+    #[specta(optional)]
+    pub location: Option<Location>,
 }
 
 /// A checked refactoring: what the server found, and the edit unless a problem is fatal.
@@ -550,6 +554,55 @@ pub struct RefactoringProblem {
 pub struct HierarchyRefactored {
     pub problems: Vec<RefactoringProblem>,
     pub edit: Option<WorkspaceEdit>,
+}
+
+/// The kind of element Move (F6) would move, as java-analyzer reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveKind {
+    Type,
+    StaticMember,
+    InstanceMethod,
+}
+
+/// One destination Move can go to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveDestination {
+    /// `package`, `class`, `newFile`, `field` or `parameter`.
+    pub kind: String,
+    /// Server-owned identity, passed back unchanged.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub qualified_name: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub current: bool,
+    /// For field/parameter destinations: the type of the field or parameter.
+    #[serde(default)]
+    pub target_type: String,
+    #[serde(default)]
+    pub is_field: bool,
+}
+
+/// The element at a position and where Move can take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveInfo {
+    pub kind: MoveKind,
+    /// The element being moved, as the server renders it.
+    pub label: String,
+    pub destinations: Vec<MoveDestination>,
+}
+
+/// A Move destination choice, as the dialog sends it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveChoice {
+    pub kind: String,
+    pub id: String,
 }
 
 /// A parameter in Change Signature: its type, name, the value passed at existing calls when it is
@@ -786,4 +839,47 @@ pub struct SpringBeanTarget {
 pub enum SpringBeanResolution {
     Resolved,
     Candidate,
+}
+
+/// A Spring AOP marker on a Java method: an advised method (`ToAdvice`) or an advice
+/// method (`ToAdvised`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringAopMarker {
+    /// The method's name range.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringAopDirection,
+    /// Never empty.
+    pub targets: Vec<SpringAopTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringAopDirection {
+    /// On an advised method: its targets are the advices applied to it.
+    ToAdvice,
+    /// On an advice method: its targets are the methods it advises.
+    ToAdvised,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringAopTarget {
+    pub location: Location,
+    pub label: String,
+    /// Set on an advice target; `None` on an advised method.
+    pub advice_kind: Option<SpringAopAdviceKind>,
+    /// The advice's Spring `order`; `None` when it has none.
+    pub order: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringAopAdviceKind {
+    Before,
+    After,
+    AfterReturning,
+    AfterThrowing,
+    Around,
 }

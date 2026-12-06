@@ -483,11 +483,8 @@ export function draftModelSettings(
 }
 
 export function setDraftOption(id: string, value: string) {
-  const { draft, providers } = useAgents.getState();
-  const config = draftConfig(
-    providers.find((p) => p.id === draft.provider),
-    draft,
-  );
+  const { draft } = useAgents.getState();
+  const config = draftConfig(selectedProvider(), draft);
   const model = config.find((o) => o.category === "model")?.current;
   const target = config.find((o) => o.id === id);
   if (model && target && isPerModelOption(target)) {
@@ -1601,15 +1598,15 @@ export async function startTask(
   projectRoot: string | null = null,
   worktreePath?: string | null,
 ): Promise<void> {
-  const { draft, providers } = useAgents.getState();
+  const { draft } = useAgents.getState();
   const composer = composerDraft(HOME);
   if (!canSend(composer)) return;
   const started = generation;
   const command = shellCommand(composer);
-  const options = draftConfig(
-    providers.find((p) => p.id === draft.provider),
-    draft,
-  );
+  // The agent the composer shows: a draft naming a removed agent falls back to the first one.
+  const provider = selectedProvider();
+  const providerId = provider?.id ?? draft.provider;
+  const options = draftConfig(provider, draft);
   if (
     options.some(
       (o) =>
@@ -1620,7 +1617,7 @@ export async function startTask(
   )
     return;
   const model = options.find((o) => o.category === "model")?.current;
-  const defaults = providerDefaults(draft.provider);
+  const defaults = providerDefaults(providerId);
   const config = options.flatMap((o) => {
     // An untouched Codex tier inherits the runtime's default; explicit Off must still be sent.
     const value =
@@ -1636,7 +1633,7 @@ export async function startTask(
       commands.agentCreate({
         projectRoot,
         prompt: promptOf(HOME, composer),
-        provider: draft.provider,
+        provider: providerId,
         config,
         isolation,
         base: isolation === "worktree" && !reusedWorktree ? draft.base : null,
@@ -2045,6 +2042,13 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
 /** Moves the caret to the end of composer `key`. */
 export function focusComposer(key: string) {
   useAgents.setState((s) => ({ focus: { key, seq: (s.focus?.seq ?? 0) + 1 } }));
+}
+
+/** Opens an existing task with `prompt` in its message field, focused, for review before sending. */
+export function openTaskWithPrompt(task: string, prompt: string) {
+  openTask(task);
+  updateComposer(task, { text: prompt });
+  focusComposer(task);
 }
 
 /** Quotes `text` (a selection of the conversation) in the task's composer, to reply to it. */
