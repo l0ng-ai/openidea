@@ -54,6 +54,24 @@ fn isolated_projects(dir: &Path, user_home: Option<&Path>) -> bool {
     values.contains(&true) && !values.contains(&false)
 }
 
+/// Groovy for init scripts that add a task to one project (needs `GradleVersion` imported): `isolated`
+/// is whether the build enables Isolated Projects on Gradle 8.8+, where such a script must register
+/// it from `gradle.lifecycle` instead of reading the project from the root. `BuildFeatures` (8.5+) is
+/// only injected, so a class compiled at run time reads it.
+pub(crate) const ISOLATED_PROJECTS_SCRIPT: &str = r#"def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+"#;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GradleModel {
@@ -1164,6 +1182,70 @@ pub fn parse_tasks(output: &str) -> Vec<(String, GradleTask)> {
 pub(crate) fn has_war_plugin(script: &str) -> bool {
     let script = strip_comments(script);
     script.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "war")
+}
+
+/// A real Gradle for tests (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path) and its
+/// version as (major, minor); `None` without it or without `JAVA_HOME`.
+#[cfg(test)]
+pub(crate) fn test_gradle() -> Option<(PathBuf, (u32, u32))> {
+    std::env::var_os("JAVA_HOME")?;
+    let gradle = std::env::var_os("OPENIDEA_TEST_GRADLE")
+        .map(PathBuf::from)
+        .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()))?;
+    let out = std::process::Command::new(&gradle).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let version = text.lines().find_map(|l| l.strip_prefix("Gradle "))?.trim().to_owned();
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    Some((gradle.clone(), (parts.next()?, parts.next().unwrap_or(0))))
+}
+
+/// Runs a planned Gradle command in `root`; its output, or the failure with it.
+#[cfg(test)]
+pub(crate) fn run_test_gradle(root: &Path, cwd: &str, command: &str, args: &[String]) -> Result<String, String> {
+    let out = std::process::Command::new(command).args(args).current_dir(root.join(cwd)).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() { Ok(text) } else { Err(text) }
+}
+
+/// Two builds for init-script tests, each with `files` under `app`: one in the Groovy DSL without
+/// Isolated Projects, one in the Kotlin DSL with it (and so the configuration cache).
+#[cfg(test)]
+pub(crate) fn write_test_builds(
+    base: &Path,
+    groovy: &str,
+    kotlin: &str,
+    files: &[(&str, &str)],
+) -> [(PathBuf, bool); 2] {
+    let plain = base.join("plain");
+    let isolated = base.join("isolated");
+    let mut all = vec![
+        (plain.join("gradle.properties"), "org.gradle.daemon=false\n".to_owned()),
+        (plain.join("settings.gradle"), "rootProject.name = 'plain'\ninclude 'app'\n".to_owned()),
+        (plain.join("app/build.gradle"), groovy.to_owned()),
+        (
+            isolated.join("gradle.properties"),
+            "org.gradle.daemon=false\norg.gradle.configuration-cache=true\n\
+             org.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n"
+                .to_owned(),
+        ),
+        (
+            isolated.join("settings.gradle.kts"),
+            "rootProject.name = \"isolated\"\ninclude(\"app\")\nincludeBuild(\"inc\")\n".to_owned(),
+        ),
+        // An included build with a project at the same path, whose tasks are realized early.
+        (isolated.join("inc/settings.gradle.kts"), "rootProject.name = \"inc\"\ninclude(\"app\")\n".to_owned()),
+        (isolated.join("inc/app/build.gradle.kts"), "plugins { java }\ntasks.all {}\n".to_owned()),
+        (isolated.join("app/build.gradle.kts"), kotlin.to_owned()),
+    ];
+    for (rel, text) in files {
+        all.push((plain.join("app").join(rel), text.to_string()));
+        all.push((isolated.join("app").join(rel), text.to_string()));
+    }
+    for (path, text) in all {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    [(plain, false), (isolated, true)]
 }
 
 #[cfg(test)]

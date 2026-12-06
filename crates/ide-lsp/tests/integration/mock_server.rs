@@ -11014,3 +11014,87 @@ async fn move_without_the_pair_on_java_analyzer_says_so() {
     assert!(err.message.starts_with("java-analyzer doesn't support Move"), "{}", err.message);
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_come_from_the_server_that_declares_them() {
+    let mut caps = incremental_caps();
+    caps["positionEncoding"] = json!("utf-8");
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    let h = harness(&[("aop", caps), ("plain", incremental_caps())]);
+    // "é😀" is 3 UTF-16 units and 6 bytes before `clock`.
+    let (doc, path) = h.open("a.mk", "é😀clock;\nclass App {}\n");
+    for name in ["aop", "plain"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (aop, plain) = (h.launcher.state("aop"), h.launcher.state("plain"));
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    let init = &aop.requested("initialize")[0];
+    assert_eq!(init["capabilities"]["experimental"]["java-analyzer/springAopMarkersChanged"], true);
+    let at = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    aop.respond(
+        "java-analyzer/springAopMarkers",
+        json!({ "markers": [
+            { "range": at(0, 6, 11), "name": "clock", "direction": "toAdvice", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "logBefore", "adviceKind": "before", "order": 1 },
+                { "location": { "uri": uri_of(&path), "range": at(0, 0, 2) }, "label": "é", "adviceKind": "around", "order": null },
+            ] },
+            { "range": at(1, 6, 9), "name": "App", "direction": "toAdvised", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(0, 3, 8) }, "label": "clock", "adviceKind": null, "order": null },
+            ] },
+            { "range": at(1, 0, 3), "name": "App", "direction": "toAdvised", "targets": [] },
+        ] }),
+    );
+    let markers = h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap().unwrap();
+    assert_eq!(aop.requested("java-analyzer/springAopMarkers")[0], json!({ "textDocument": { "uri": uri_of(&path) } }));
+    assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
+    // The marker without targets is dropped; positions are UTF-16 in every file.
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0].range, rng(0, 3, 0, 8));
+    assert_eq!(markers[0].direction, SpringAopDirection::ToAdvice);
+    assert_eq!(markers[0].targets[0].location.range, rng(1, 6, 1, 9));
+    assert_eq!(markers[0].targets[0].advice_kind, Some(SpringAopAdviceKind::Before));
+    assert_eq!(markers[0].targets[0].order, Some(1));
+    assert_eq!(markers[0].targets[1].location.range, rng(0, 0, 0, 1));
+    assert_eq!(markers[0].targets[1].advice_kind, Some(SpringAopAdviceKind::Around));
+    assert_eq!(markers[0].targets[1].order, None);
+    assert_eq!(markers[1].direction, SpringAopDirection::ToAdvised);
+    assert_eq!(markers[1].targets[0].advice_kind, None);
+    assert_eq!(markers[1].targets[0].order, None);
+
+    let refreshes = || {
+        h.events
+            .lock()
+            .iter()
+            .filter(|e| matches!(e, IdeEvent::LspRefresh { kind: LspRefreshKind::SpringAopMarkers, .. }))
+            .count()
+    };
+    aop.peer().notify("java-analyzer/springAopMarkersChanged", json!({})).unwrap();
+    eventually(|| refreshes() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_ask_no_server_without_the_capability() {
+    let h = harness(&[("plain", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    // Not ready yet: no wait for it to start.
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    h.wait_status("plain", ServerStatus::Ready).await;
+    let plain = h.launcher.state("plain");
+    eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_follow_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    // Used for diagnostics only: no navigation from it, AOP markers included.
+    let h = harness_configured("mock", "mk", &[("aop", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("aop", ServerStatus::Ready).await;
+    let aop = h.launcher.state("aop");
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(aop.requested("java-analyzer/springAopMarkers").is_empty());
+}
