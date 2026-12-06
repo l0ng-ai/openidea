@@ -5925,7 +5925,6 @@
   "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
   "Other files ({count})": "Other files ({count})",
-  "Other files ({count})": "Other files ({count})",
   "Agent": "Agent",
   "Default": "Default",
   "Describe a task. @ for files, / for commands": "Describe a task. @ for files, / for commands",
