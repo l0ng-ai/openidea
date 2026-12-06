@@ -10057,6 +10057,7 @@
   "Choose Injection Point of {name} ({count} found)": "选择 {name} 的注入点（找到 {count} 个）",
   "Navigate to AOP Advices": "导航到 AOP 通知",
   "Navigate to Advised Methods": "导航到被通知的方法",
+  "Navigate to Advised Methods ({count} found)": "导航到被通知的方法（找到 {count} 个）",
   "Before advice": "前置通知",
   "After advice": "后置通知",
   "After returning advice": "返回通知",

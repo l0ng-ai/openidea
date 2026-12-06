@@ -3292,6 +3292,7 @@
   "Choose Injection Point of {name} ({count} found)": "Choose Injection Point of {name} ({count} found)",
   "Navigate to AOP Advices": "Navigate to AOP Advices",
   "Navigate to Advised Methods": "Navigate to Advised Methods",
+  "Navigate to Advised Methods ({count} found)": "Navigate to Advised Methods ({count} found)",
   "Before advice": "Before advice",
   "After advice": "After advice",
   "After returning advice": "After returning advice",

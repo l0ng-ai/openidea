@@ -44,8 +44,8 @@ export interface MarkerGutterOptions<M> {
   refreshKind: LspRefreshKind;
   /** Markers to show, left to right within a line. */
   place: (doc: Text, markers: readonly M[]) => PlacedMarker<M>[];
-  /** The gutter icon (a button) for one placed marker. */
-  marker: (value: M) => GutterMarker;
+  /** The gutter icon (a button) for one placed marker, at the start of the line it is shown on. */
+  marker: (value: M, lineStart: number, view: EditorView) => GutterMarker;
   /** Position in the shared icon area, after the inheritance icons (50). */
   order: number;
 }
@@ -102,17 +102,19 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     },
   });
 
-  /** Marker sets by field value: the icon area asks on every view update (caret moves, scrolling). */
-  const markerSets = new WeakMap<readonly PlacedMarker<M>[], RangeSet<GutterMarker>>();
+  /** Marker sets by view and field value: the icon area asks on every view update (caret moves, scrolling). */
+  const markerSets = new WeakMap<EditorView, WeakMap<readonly PlacedMarker<M>[], RangeSet<GutterMarker>>>();
 
-  function placedSet(placed: readonly PlacedMarker<M>[]): RangeSet<GutterMarker> {
-    let set = markerSets.get(placed);
+  function placedSet(placed: readonly PlacedMarker<M>[], view: EditorView): RangeSet<GutterMarker> {
+    let byValue = markerSets.get(view);
+    if (!byValue) markerSets.set(view, (byValue = new WeakMap()));
+    let set = byValue.get(placed);
     if (!set) {
       set = RangeSet.of(
-        placed.map(({ marker, pos }) => options.marker(marker).range(pos)),
+        placed.map(({ marker, pos }) => options.marker(marker, pos, view).range(pos)),
         true,
       );
-      markerSets.set(placed, set);
+      byValue.set(placed, set);
     }
     return set;
   }
@@ -229,7 +231,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     // In the shared icon area, beside the inheritance icons and the other language markers.
     iconAreaSource.of({
       order: options.order,
-      markers: (view) => (gutterIconsOn(view.state) ? placedSet(view.state.field(field)) : RangeSet.empty),
+      markers: (view) => (gutterIconsOn(view.state) ? placedSet(view.state.field(field), view) : RangeSet.empty),
     }),
   ];
 }

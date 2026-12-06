@@ -791,8 +791,8 @@ pub async fn lsp_spring_bean_markers(
 }
 
 /// The document's Spring AOP markers (advised methods with their advices, advice methods with
-/// the methods they advise); `None` when no server attached to it provides them. Cancel with
-/// `cancel_request(request)`.
+/// the number of the methods they advise); `None` when no server attached to it provides them.
+/// Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn lsp_spring_aop_markers(
     host: &Host,
@@ -804,6 +804,27 @@ pub async fn lsp_spring_aop_markers(
     let cancel = host.begin_request(request);
     let result = tokio::select! {
         result = lsp.spring_aop_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
+/// The methods an advice at `pos` (its name) advises, fetched lazily when its marker is clicked;
+/// `None` when no server attached to the document provides them. Cancel with
+/// `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_aop_advised(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+) -> IdeResult<Option<Vec<SpringAopTarget>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_aop_advised(doc, pos, cancel.clone()) => result,
         _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
     };
     host.end_request(request);
@@ -3840,6 +3861,7 @@ ide_command::domain!(
     lsp_file_references,
     lsp_spring_bean_markers,
     lsp_spring_aop_markers,
+    lsp_spring_aop_advised,
     lsp_switch_source_header,
     lsp_source_definition,
     lsp_open_typescript_file,
