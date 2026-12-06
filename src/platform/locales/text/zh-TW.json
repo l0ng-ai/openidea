@@ -6676,7 +6676,6 @@
   "Architecture": "架構",
   "Compiler": "編譯器",
   "No CMake executable target for this file": "此檔案沒有對應的 CMake 可執行目標",
-  "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.": "請從執行選擇器執行 CMake Configure，然後選擇可執行目標。CMake 專案中的檔案由所屬目標建置，不會單獨編譯。",
   "Cannot check deployment mappings": "無法檢查部署對映",
   "No selected paths can be deployed to {server}": "所選路徑均無法部署到 {server}",
   "No deployment server covers the selected paths": "沒有部署伺服器覆蓋所選路徑",

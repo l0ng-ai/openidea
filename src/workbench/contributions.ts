@@ -129,9 +129,13 @@ export interface TitleItemContribution {
   /** Higher = further from the centre (closer to the window edge). */
   priority: number;
   component: ComponentType;
+  /** Render in the next widget's action row when it has this id. */
+  beforeActionsOf?: string;
   /** Name in Customize Main Toolbar (defaults to the id). */
   title?: string;
 }
+
+export const TitleItemBeforeActions = createContext<ReactNode>(null);
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
 export interface OverlayContribution {
