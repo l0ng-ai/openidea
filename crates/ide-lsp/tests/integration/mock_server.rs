@@ -511,6 +511,29 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+// jdtls never rebinds a file opened before the Maven import to the imported project: its
+// changes drop and its diagnostics go stale. ServiceReady reopens the open Java files.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, main) = h.open("Main.java", "class Main { String s = Helper.greet(); }");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let closed =
+        || s.notified("textDocument/didClose").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    let opened =
+        || s.notified("textDocument/didOpen").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    assert_eq!(closed(), 0);
+    assert_eq!(opened(), 1);
+    s.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    eventually(|| closed() == 1 && opened() == 2).await;
+    // The reopen carries the buffer's current text and version.
+    let reopen =
+        s.notified("textDocument/didOpen").iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&main)).unwrap().clone();
+    assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
     let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
@@ -1591,7 +1614,8 @@ async fn unsupported_feature_names_the_running_servers_that_lack_it() {
     let e = h.mgr.inline_completion(doc, Pos::new(0, 10), false, Default::default()).await.unwrap_err();
     assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
     assert_eq!(e.message, "plain, other doesn't support inline completion");
-    let e = h.mgr.type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming).await.unwrap_err();
+    let e =
+        h.mgr.type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming, Default::default()).await.unwrap_err();
     assert_eq!(e.message, "plain, other doesn't support type hierarchy");
 }
 
@@ -5620,6 +5644,41 @@ async fn csharp_metadata_failures_can_be_retried() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_type_hierarchy_stops_the_servers_subtypes_search() {
+    let mut caps = incremental_caps();
+    caps["typeHierarchyProvider"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, path) = h.open("a.mk", "type Thing\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let r = json!({ "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 10 } });
+    s.respond(
+        "textDocument/prepareTypeHierarchy",
+        json!([{ "name": "Thing", "kind": 11, "uri": uri_of(&path), "range": r, "selectionRange": r }]),
+    );
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "typeHierarchy/subtypes" {
+            held.hold();
+        }
+        None
+    }));
+    let cancel = ide_core::CancellationToken::new();
+    let search = tokio::spawn({
+        let (mgr, cancel) = (h.mgr.clone(), cancel.clone());
+        async move { mgr.type_hierarchy(doc, Pos::new(0, 6), HierarchyDirection::Outgoing, cancel).await }
+    });
+    eventually(|| gate.entered()).await;
+    cancel.cancel();
+    // Returns while the server still holds the answer, and tells the server to stop.
+    let err = search.await.unwrap().unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    eventually(|| !s.notified("$/cancelRequest").is_empty()).await;
+    gate.open();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_locations_and_text_document_content() {
     let mut caps = incremental_caps();
     caps["typeHierarchyProvider"] = json!(true);
@@ -5654,7 +5713,8 @@ async fn virtual_locations_and_text_document_content() {
         "typeHierarchy/supertypes",
         json!([{ "name": "Base", "kind": 5, "uri": lib, "range": r(1,0,3,1), "selectionRange": r(1,6,1,10) }]),
     );
-    let supers = h.mgr.type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming).await.unwrap();
+    let supers =
+        h.mgr.type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, Default::default()).await.unwrap();
     assert_eq!(supers[0].uri.as_deref(), Some(lib));
     assert_eq!(supers[0].selection_range, rng(1, 6, 1, 10));
 
@@ -11013,4 +11073,88 @@ async fn move_without_the_pair_on_java_analyzer_says_so() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
     assert!(err.message.starts_with("java-analyzer doesn't support Move"), "{}", err.message);
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_come_from_the_server_that_declares_them() {
+    let mut caps = incremental_caps();
+    caps["positionEncoding"] = json!("utf-8");
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    let h = harness(&[("aop", caps), ("plain", incremental_caps())]);
+    // "é😀" is 3 UTF-16 units and 6 bytes before `clock`.
+    let (doc, path) = h.open("a.mk", "é😀clock;\nclass App {}\n");
+    for name in ["aop", "plain"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (aop, plain) = (h.launcher.state("aop"), h.launcher.state("plain"));
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    let init = &aop.requested("initialize")[0];
+    assert_eq!(init["capabilities"]["experimental"]["java-analyzer/springAopMarkersChanged"], true);
+    let at = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    aop.respond(
+        "java-analyzer/springAopMarkers",
+        json!({ "markers": [
+            { "range": at(0, 6, 11), "name": "clock", "direction": "toAdvice", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "logBefore", "adviceKind": "before", "order": 1 },
+                { "location": { "uri": uri_of(&path), "range": at(0, 0, 2) }, "label": "é", "adviceKind": "around", "order": null },
+            ] },
+            { "range": at(1, 6, 9), "name": "App", "direction": "toAdvised", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(0, 3, 8) }, "label": "clock", "adviceKind": null, "order": null },
+            ] },
+            { "range": at(1, 0, 3), "name": "App", "direction": "toAdvised", "targets": [] },
+        ] }),
+    );
+    let markers = h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap().unwrap();
+    assert_eq!(aop.requested("java-analyzer/springAopMarkers")[0], json!({ "textDocument": { "uri": uri_of(&path) } }));
+    assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
+    // The marker without targets is dropped; positions are UTF-16 in every file.
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0].range, rng(0, 3, 0, 8));
+    assert_eq!(markers[0].direction, SpringAopDirection::ToAdvice);
+    assert_eq!(markers[0].targets[0].location.range, rng(1, 6, 1, 9));
+    assert_eq!(markers[0].targets[0].advice_kind, Some(SpringAopAdviceKind::Before));
+    assert_eq!(markers[0].targets[0].order, Some(1));
+    assert_eq!(markers[0].targets[1].location.range, rng(0, 0, 0, 1));
+    assert_eq!(markers[0].targets[1].advice_kind, Some(SpringAopAdviceKind::Around));
+    assert_eq!(markers[0].targets[1].order, None);
+    assert_eq!(markers[1].direction, SpringAopDirection::ToAdvised);
+    assert_eq!(markers[1].targets[0].advice_kind, None);
+    assert_eq!(markers[1].targets[0].order, None);
+
+    let refreshes = || {
+        h.events
+            .lock()
+            .iter()
+            .filter(|e| matches!(e, IdeEvent::LspRefresh { kind: LspRefreshKind::SpringAopMarkers, .. }))
+            .count()
+    };
+    aop.peer().notify("java-analyzer/springAopMarkersChanged", json!({})).unwrap();
+    eventually(|| refreshes() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_ask_no_server_without_the_capability() {
+    let h = harness(&[("plain", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    // Not ready yet: no wait for it to start.
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    h.wait_status("plain", ServerStatus::Ready).await;
+    let plain = h.launcher.state("plain");
+    eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_follow_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    // Used for diagnostics only: no navigation from it, AOP markers included.
+    let h = harness_configured("mock", "mk", &[("aop", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("aop", ServerStatus::Ready).await;
+    let aop = h.launcher.state("aop");
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(aop.requested("java-analyzer/springAopMarkers").is_empty());
 }

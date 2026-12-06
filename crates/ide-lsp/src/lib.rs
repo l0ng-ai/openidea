@@ -40,6 +40,7 @@ mod roslyn;
 mod scope;
 mod server;
 mod source_actions;
+mod spring_aop;
 mod spring_beans;
 mod switch_source_header;
 mod tcp;
@@ -1671,6 +1672,38 @@ impl LspManager {
             });
             if let Err(e) = run.peer.notify("textDocument/didChange", params) {
                 tracing::debug!("{}: didChange: {e}", server.name);
+            }
+        }
+    }
+
+    /// Reopens the Java files open on `server`'s instance `generation` (a `didClose`/`didOpen`
+    /// pair each) once jdtls has imported the project. A file opened before the import resolves
+    /// to the fallback standalone project, and jdtls never rebinds it to the real one: its later
+    /// `didChange`s silently drop (the re-resolved compilation unit is no working copy), so the
+    /// server's buffer keeps the text it was opened with and only workspace builds — nothing
+    /// triggers one for an open file — refresh its diagnostics. Reopening resolves the file
+    /// against the imported project; the document itself and its versions are unaffected.
+    pub(crate) fn rebind_java_documents(&self, server: &Server, generation: u64) {
+        let Some(run) = server.running_gen(generation) else { return };
+        if run.caps.read().sync == SyncKind::None {
+            return;
+        }
+        let docs = self.docs.lock();
+        for d in docs.values().filter(|d| d.notebook.is_none() && d.language.as_str() == "java" && d.path.is_absolute())
+        {
+            if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
+                continue;
+            }
+            if !run.opens_document(&d.language, &d.path) {
+                continue;
+            }
+            if let Err(e) = run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } })) {
+                tracing::debug!("{}: didClose: {e}", server.name);
+                continue;
+            }
+            let language_id = self.languages.server_language_id(&d.language, &server.name);
+            if let Err(e) = run.peer.notify("textDocument/didOpen", d.did_open_params(&language_id)) {
+                tracing::debug!("{}: didOpen: {e}", server.name);
             }
         }
     }
@@ -4148,13 +4181,15 @@ impl LspManager {
         doc: DocId,
         pos: Pos,
         direction: HierarchyDirection,
+        cancel: CancellationToken,
     ) -> IdeResult<Vec<HierarchyItem>> {
         let (snap, targets) = self.doc_targets(doc, "type hierarchy", |c| c.has("typeHierarchyProvider")).await?;
         let t = &targets[0];
+        let cancel = Some(&cancel);
         // Items stay raw JSON: they go back to the server as they came (`data`),
         // and lsp-types mistypes `tags` (jdtls sends an array).
         let items: Option<Vec<serde_json::Value>> =
-            self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), None, DEFAULT_TIMEOUT).await?;
+            self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), cancel, DEFAULT_TIMEOUT).await?;
         let items = items.filter(|i| !i.is_empty()).ok_or_else(no_hierarchy_target)?;
         let method = match direction {
             HierarchyDirection::Incoming => "typeHierarchy/supertypes",
@@ -4163,7 +4198,7 @@ impl LspManager {
         let mut out = Vec::new();
         for item in items {
             let related: Option<Vec<serde_json::Value>> =
-                self.call(t, method, json!({ "item": item }), None, LONG_TIMEOUT).await?;
+                self.call(t, method, json!({ "item": item }), cancel, LONG_TIMEOUT).await?;
             let conv = self.conv(t.enc());
             out.extend(
                 related

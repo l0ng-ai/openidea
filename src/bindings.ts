@@ -1350,6 +1350,12 @@ export const commands = {
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
 	/**
+	 *  The document's Spring AOP markers (advised methods with their advices, advice methods with
+	 *  the methods they advise); `None` when no server attached to it provides them. Cancel with
+	 *  `cancel_request(request)`.
+	 */
+	lspSpringAopMarkers: (request: RequestId, doc: DocId) => typedError<SpringAopMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_aop_markers", { request, doc })),
+	/**
 	 *  The document's Spring bean markers (injection points and bean declarations with their
 	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
 	 */
@@ -1362,7 +1368,7 @@ export const commands = {
 	 *  `cancel_request(request)`.
 	 */
 	lspSwitchSourceHeader: (request: RequestId, doc: DocId) => typedError<string | null, IdeError>(__TAURI_INVOKE("lsp_switch_source_header", { request, doc })),
-	lspTypeHierarchy: (doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<HierarchyItem[], IdeError>(__TAURI_INVOKE("lsp_type_hierarchy", { doc, pos, direction })),
+	lspTypeHierarchy: (request: RequestId, doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<HierarchyItem[], IdeError>(__TAURI_INVOKE("lsp_type_hierarchy", { request, doc, pos, direction })),
 	/**
 	 *  Contents of a read-only language-server document, including JDT library
 	 *  classes and disk class files. Cached per project.
@@ -4238,11 +4244,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	commandCount: number,
 	hookFiles?: string[],
 	stdioCommands?: string[],
+	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
+	lspCommands?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -4258,11 +4266,13 @@ export type AgentPluginCapabilities_Serialize = {
 	commandCount: number,
 	hookFiles?: string[],
 	stdioCommands?: string[],
+	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
+	lspCommands?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
@@ -13023,7 +13033,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
-"springBeanMarkers";
+"springBeanMarkers" | 
+/**  Spring AOP markers of open documents may have changed. */
+"springAopMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -17564,6 +17576,36 @@ export type SpellingSettings = {
 	 *  project when one is open, application otherwise.
 	 */
 	defaultDictionary?: string | null,
+};
+
+export type SpringAopAdviceKind = "before" | "after" | "afterReturning" | "afterThrowing" | "around";
+
+export type SpringAopDirection = 
+/**  On an advised method: its targets are the advices applied to it. */
+"toAdvice" | 
+/**  On an advice method: its targets are the methods it advises. */
+"toAdvised";
+
+/**
+ *  A Spring AOP marker on a Java method: an advised method (`ToAdvice`) or an advice
+ *  method (`ToAdvised`), whichever server found it.
+ */
+export type SpringAopMarker = {
+	/**  The method's name range. */
+	range: Range,
+	name: string,
+	direction: SpringAopDirection,
+	/**  Never empty. */
+	targets: SpringAopTarget[],
+};
+
+export type SpringAopTarget = {
+	location: Location,
+	label: string,
+	/**  Set on an advice target; `None` on an advised method. */
+	adviceKind: SpringAopAdviceKind | null,
+	/**  The advice's Spring `order`; `None` when it has none. */
+	order: number | null,
 };
 
 export type SpringBeanDirection = "toBean" | "toInjectionPoint";

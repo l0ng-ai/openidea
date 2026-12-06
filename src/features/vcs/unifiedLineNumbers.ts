@@ -93,7 +93,6 @@ function widgetNumbers(onLeft: boolean): Extension {
             const block = widget.getBoundingClientRect();
             if (block.bottom < fromY || block.top > toY) continue;
             const children = widget.children;
-            const offset = widget.firstElementChild?.classList.contains("cm-chunkButtons") ? 1 : 0;
             let first: number;
             if (onLeft) {
               first = Number(widget.dataset.diffFirstLine);
@@ -104,7 +103,7 @@ function widgetNumbers(onLeft: boolean): Extension {
               first = original.lineAt(chunk.fromA).number;
             }
             // A single block widget can contain thousands of lines. Measure only the part near the viewport.
-            let from = offset;
+            let from = 0;
             let to = children.length;
             while (from < to) {
               const mid = (from + to) >>> 1;
@@ -114,7 +113,7 @@ function widgetNumbers(onLeft: boolean): Extension {
             for (let i = from; i < children.length; i++) {
               const rect = children[i]!.getBoundingClientRect();
               if (rect.top > toY) break;
-              rows.push({ number: String(first + i - offset), top: (rect.top - top) / scale });
+              rows.push({ number: String(first + i), top: (rect.top - top) / scale });
             }
           }
           return { gutter, rows };

@@ -62,6 +62,8 @@ interface CommitState extends CommitAuthorDetails {
   diffPreview: boolean;
   /** Whether the Commit tool window previews the selection's diff beside the changes (#1599). */
   commitDiffPreview: boolean;
+  /** Whether the Commit dialog shows the selection's diff below the changes and message. */
+  dialogDiffPreview: boolean;
   /** User overrides of the inclusion checkboxes (absolute path → state). */
   checks: Map<string, CheckState>;
   /** Staged repositories the user unchecked for this commit. */
@@ -119,6 +121,7 @@ export const useCommit = create<CommitState>(() => ({
   ignoredVisibility: new Map(),
   diffPreview: readBool("openidea.vcs.diffPreview", true),
   commitDiffPreview: readBool("openidea.vcs.commitDiffPreview", false),
+  dialogDiffPreview: readBool("openidea.vcs.commitDialogDiffPreview", true),
   checks: new Map(),
   excludedStagedRepos: new Set(),
   dialogList: null,
@@ -240,6 +243,15 @@ export function setDiffPreview(v: boolean) {
   useCommit.setState({ diffPreview: v });
   try {
     localStorage.setItem("openidea.vcs.diffPreview", String(v));
+  } catch {
+    // ignore
+  }
+}
+
+export function setDialogDiffPreview(v: boolean) {
+  useCommit.setState({ dialogDiffPreview: v });
+  try {
+    localStorage.setItem("openidea.vcs.commitDialogDiffPreview", String(v));
   } catch {
     // ignore
   }
