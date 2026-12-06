@@ -308,9 +308,13 @@ jobs:
         run: npm install --global "intelephense@$INTELEPHENSE"
 
       # The binaries from the build job, run from the crate directory as `cargo test` does.
+      # OPENIDEA_SMOKE_LOG_DIR: a failing smoke test writes its language server events and the
+      # servers' own logs there; uploaded below (a timeout leaves nothing else to go on).
       - name: Code intelligence and project smoke
         working-directory: crates/ide-host
         shell: bash
+        env:
+          OPENIDEA_SMOKE_LOG_DIR: ${{ github.workspace }}/smoke-logs
         run: |
           set -euo pipefail
           status=0
@@ -335,6 +339,14 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: failure()
+        with:
+          name: smoke-logs-${{ matrix.group.name }}
+          path: smoke-logs
+          retention-days: 7
+          if-no-files-found: ignore
 
       - run: pnpm install --frozen-lockfile
       - name: Run and debug smoke
