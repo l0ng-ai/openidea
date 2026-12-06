@@ -417,17 +417,18 @@ describe("markers from server answers", () => {
     expect(calls.supertypes).toBeGreaterThan(0);
   });
 
-  it("caches no super method marker from a walk with a cancelled level", async () => {
+  it("caches no super method marker from a walk with a cancelled level, and asks it again", async () => {
     // Circle → Left, Right (neither declares the methods); Left's supertypes are cancelled, Right's are Base.
     const supertypes: Record<string, HierarchyItem[]> = {
       "/p/Circle.java": [hier("Left", "class", "/p/Left.java"), hier("Right", "class", "/p/Right.java")],
       "/p/Right.java": [hier("Base", "class", "/p/Base.java")],
     };
+    let cancelled = true;
     const deps: MarkerDeps = {
       implementations: async (positions) => positions.map(() => []),
       supers: {
         supertypes: async (p) => {
-          if (p === "/p/Left.java") throw new IpcError({ kind: "cancelled", message: "cancelled" });
+          if (p === "/p/Left.java" && cancelled) throw new IpcError({ kind: "cancelled", message: "cancelled" });
           return supertypes[p] ?? [];
         },
         outline: async (p) => (p === "/p/Base.java" ? BASE_OUTLINE : []),
@@ -436,8 +437,12 @@ describe("markers from server answers", () => {
     };
     const candidates = markerCandidates(CIRCLE_OUTLINE, lines(CIRCLE));
     const cache = emptyCache();
-    await expect(fillMarkers("/p/Circle.java", candidates, ALL, deps, cache)).rejects.toThrow();
+    // A server-side cancellation (ContentModified) leaves the rest of the batch alone.
+    await fillMarkers("/p/Circle.java", candidates, ALL, deps, cache);
     expect([...cache.entries.values()].filter((e) => e.supers)).toEqual([]);
+    cancelled = false;
+    await fillMarkers("/p/Circle.java", candidates, ALL, deps, cache);
+    expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind])).toEqual([[4, "overriding"]]);
   });
 
   it("asks once per document version and only for enabled groups", async () => {

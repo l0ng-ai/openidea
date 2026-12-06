@@ -358,7 +358,15 @@ export async function fillMarkers(
       }),
     );
   }
-  const supers = await Promise.all(up.map((c) => superMethodTargets(path, c.owner!, c.symbol, deps.supers)));
+  // A walk the server cancelled (ContentModified) is unknown, not empty: that candidate is asked again next pass.
+  const supers = await Promise.all(
+    up.map((c) =>
+      superMethodTargets(path, c.owner!, c.symbol, deps.supers).catch((e) => {
+        if (isCancelled(e)) return null;
+        throw e;
+      }),
+    ),
+  );
   if (byName.size && resolver) {
     await Promise.all(
       up.map(async (c, i) => {
@@ -366,7 +374,8 @@ export async function fillMarkers(
         if (!self) return;
         const found = await superMethodsFrom(resolver, self, c.symbol, deps);
         if (!found.length) return;
-        const known = supers[i]!;
+        const known = supers[i];
+        if (!known) return;
         // Same merge rule as ↓: add the graph's super methods to what the server answered.
         const extra = found
           .map((f) => f.location)
@@ -421,7 +430,7 @@ export async function fillMarkers(
   const files = await deps.readFiles([
     ...[...gotoAnswers.values()].flat().map((l) => l.path),
     ...implementations.flat().map((l) => l.path),
-    ...supers.flat().map((s) => s.location.path),
+    ...supers.flatMap((s) => s ?? []).map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
   ]);
   const outlines = new Map<string, Promise<OutlineItem[] | null>>();
@@ -457,7 +466,8 @@ export async function fillMarkers(
   );
   // A candidate the graph answered already has its marker: don't null it out here.
   up.forEach((c, i) => {
-    if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
+    const found = supers[i];
+    if (found?.length) entry(c).supers = supersMarker(c, found, files);
   });
   implicit.forEach((c, i) => (entry(c).supers = implementsMarker(c, withoutSelf(path, c, satisfied[i] ?? []), files)));
   await Promise.all(
