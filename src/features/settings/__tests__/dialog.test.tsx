@@ -132,17 +132,17 @@ describe("Settings dialog", () => {
     await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font"));
   });
 
-  it("offers new window, current window, a new tab and ask, but not attach", async () => {
+  it("offers new window, current window, attach, a new tab and ask", async () => {
     current = setAt(current, "general.openProjectIn", "attach");
+    useProject.setState({ settings: current });
     const dialog = await openDialog("general");
     const group = within(dialog).getByRole("radiogroup", { name: "Open project in" });
     expect(
       within(group)
         .getAllByRole("radio")
         .map((r) => r.closest("label")?.textContent),
-    ).toEqual(["New window", "Current window", "New tab in current window", "Ask"]);
-    expect(within(group).getByRole("radio", { name: "Ask" })).toBeChecked();
-    expect(within(group).queryByRole("radio", { name: "Attach" })).not.toBeInTheDocument();
+    ).toEqual(["New window", "Current window", "Attach to current project", "New tab in current window", "Ask"]);
+    expect(within(group).getByRole("radio", { name: "Attach to current project" })).toBeChecked();
   });
 
   it("stages properties conversion through its action and applies the checkbox", async () => {
