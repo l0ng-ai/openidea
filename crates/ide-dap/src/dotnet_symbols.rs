@@ -391,6 +391,8 @@ struct Target {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct PrefetchReport {
     pub loaded: usize,
+    /// PDBs put beside their DLLs (taken back when Just My Code is on again).
+    pub placed: Vec<PathBuf>,
     pub missing: Vec<String>,
     pub offline: bool,
     /// Framework folders the PDBs couldn't be written to.
@@ -447,7 +449,10 @@ async fn place_symbols(
     let mut report = PrefetchReport { offline: offline.load(Ordering::Relaxed), ..Default::default() };
     for (t, r) in results {
         match r {
-            Ok(true) => report.loaded += 1,
+            Ok(true) => {
+                report.loaded += 1;
+                report.placed.push(t.dll.with_file_name(&t.info.pdb));
+            }
             Ok(false) => report.missing.push(t.info.pdb),
             Err(PlaceError::Offline) => {}
             Err(PlaceError::ReadOnly) => {
@@ -593,9 +598,55 @@ pub(crate) async fn prefetch(s: &Arc<Session>, program: &Path) {
     }
     say(s, &format!("Loading symbols for {} external assemblies…\n", found.len()));
     let report = place_symbols(&client, &cache, SYMBOL_SERVERS, found).await;
+    record_placed(&cache, &report.placed);
     for line in report_lines(&report) {
         say(s, &line);
     }
+}
+
+fn placed_file(cache: &Path) -> PathBuf {
+    cache.join("dotnet-symbols").join("placed.txt")
+}
+
+fn record_placed(cache: &Path, placed: &[PathBuf]) {
+    if placed.is_empty() {
+        return;
+    }
+    let file = placed_file(cache);
+    let mut known: BTreeSet<String> =
+        std::fs::read_to_string(&file).unwrap_or_default().lines().map(str::to_owned).collect();
+    known.extend(placed.iter().map(|p| p.to_string_lossy().into_owned()));
+    let _ = std::fs::create_dir_all(file.parent().unwrap());
+    let _ = std::fs::write(&file, known.into_iter().map(|l| l + "\n").collect::<String>());
+}
+
+/// Removes the PDBs an earlier session put into `dirs` (they are cached): netcoredbg treats a
+/// module whose PDB loads as user code, so Just My Code only holds without them. PDBs that
+/// were there before (built or shipped with a package) are never listed, so never removed.
+pub(crate) fn withdraw(cache: &Path, dirs: &[PathBuf]) -> usize {
+    let file = placed_file(cache);
+    let Ok(text) = std::fs::read_to_string(&file) else { return 0 };
+    let (ours, others): (Vec<&str>, Vec<&str>) =
+        text.lines().partition(|l| Path::new(l).parent().is_some_and(|d| dirs.iter().any(|x| x == d)));
+    let removed = ours.iter().filter(|p| std::fs::remove_file(p).is_ok()).count();
+    let _ = std::fs::write(&file, others.iter().map(|l| format!("{l}\n")).collect::<String>());
+    removed
+}
+
+/// Before netcoredbg launches `program` with Just My Code on: takes back the PDBs a session
+/// with it off put beside the app's and its framework's DLLs.
+pub(crate) async fn withdraw_for(s: &Arc<Session>, program: &Path) {
+    let Some(cache) = cache_root() else { return };
+    if std::fs::metadata(placed_file(&cache)).map_or(true, |m| m.len() == 0) {
+        return;
+    }
+    let (program, cwd, env) = (program.to_owned(), s.spec.cwd.clone(), s.spec.env.clone());
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut dirs = framework_dirs(&program, &list_runtimes(&cwd, &env));
+        dirs.extend(program.parent().map(Path::to_path_buf));
+        withdraw(&cache, &dirs)
+    })
+    .await;
 }
 
 pub(crate) fn report_lines(r: &PrefetchReport) -> Vec<String> {

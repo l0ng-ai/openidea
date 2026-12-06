@@ -1511,10 +1511,14 @@ impl DebugManager {
         s.jvm_located.send_replace(true);
         if s.adapter == dotnet_symbols::ADAPTER
             && request == "launch"
-            && arguments.get("justMyCode") == Some(&Value::Bool(false))
             && let Some(program) = arguments.get("program").and_then(Value::as_str)
         {
-            dotnet_symbols::prefetch(s, Path::new(program)).await;
+            // netcoredbg's own default is Just My Code on.
+            if arguments.get("justMyCode") == Some(&Value::Bool(false)) {
+                dotnet_symbols::prefetch(s, Path::new(program)).await;
+            } else {
+                dotnet_symbols::withdraw_for(s, Path::new(program)).await;
+            }
         }
         // Launch/attach may wait for a slow runtime or a remote target. Let the adapter report
         // failure; Stop cancels configuration and a closed connection fails the pending reply.

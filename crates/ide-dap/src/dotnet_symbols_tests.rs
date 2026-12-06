@@ -153,6 +153,7 @@ fn framework_dirs_follow_the_default_roll_forward() {
 fn report_says_what_was_skipped() {
     let report = PrefetchReport {
         loaded: 2,
+        placed: vec![],
         missing: vec!["Lib.pdb".into()],
         offline: true,
         read_only: [PathBuf::from("/usr/share/dotnet/shared/Microsoft.NETCore.App/9.0.0")].into(),
@@ -340,4 +341,30 @@ fn framework_modules_seen_without_symbols_are_remembered_once() {
     assert_eq!(std::fs::read_to_string(seen_file(cache.path())).unwrap(), "System.Linq.dll\n");
     assert!(in_framework(Path::new("/d/shared/Microsoft.NETCore.App/9.0.0/System.Linq.dll")));
     assert!(!in_framework(Path::new("/app/bin/Debug/net9.0/Newtonsoft.Json.dll")));
+}
+
+#[tokio::test]
+async fn just_my_code_takes_back_only_the_symbols_it_placed() {
+    let base = serve(|_, _| Some(("200 OK", "application/octet-stream", pdb_bytes()))).await;
+    let cache = tempfile::tempdir().unwrap();
+    let app = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    for dir in [app.path(), other.path()] {
+        std::fs::write(dir.join("Lib.dll"), portable_dll()).unwrap();
+        let found = targets(&dir.join("app.dll"), &[], cache.path());
+        let report = place_symbols(&http(), cache.path(), &[&base], found).await;
+        record_placed(cache.path(), &report.placed);
+    }
+    // A PDB the build put there is the user's.
+    std::fs::write(app.path().join("app.pdb"), b"own").unwrap();
+    assert_eq!(withdraw(cache.path(), &[app.path().to_owned()]), 1);
+    assert!(!app.path().join("Lib.pdb").exists());
+    assert!(app.path().join("app.pdb").exists());
+    // Another app's placed PDB stays, and is still listed for its own launch.
+    assert!(other.path().join("Lib.pdb").exists());
+    assert_eq!(withdraw(cache.path(), &[other.path().to_owned()]), 1);
+    // Off again: the PDB comes back from the cache without a server.
+    let found = targets(&app.path().join("app.dll"), &[], cache.path());
+    let report = place_symbols(&http(), cache.path(), &[&closed_port().await], found).await;
+    assert_eq!((report.loaded, report.offline), (1, false));
 }
