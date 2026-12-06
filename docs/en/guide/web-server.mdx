@@ -5,6 +5,10 @@ description: Run OpenIDEA in a web browser on a configurable host and port, dire
 
 OpenIDEA can run as a headless web application using `openidea-server --web`. The server hosts the built frontend assets and exposes the full Rust IDE backend (files, search, LSP code intelligence, integrated terminal, Git, run/debug, settings) over a single HTTP + WebSocket port.
 
+## From the Desktop App
+
+The desktop app can run the same web IDE embedded in its own process: Settings › Tools › Web Server › Start Web Server. It listens on the address and port configured on that page (default `127.0.0.1:8787`), authenticates with the same username and password, and needs the built frontend assets on disk (a repo checkout's `dist/`; in a packaged app set `OPENIDEA_WEB_DIR`). While the server runs, OpenIDEA keeps running in the background with all windows closed and shows its tray icon; Quit stops the server too. The standalone `openidea-server --web` process keeps working unchanged.
+
 ## Build
 
 Build both the frontend bundle and `openidea-server`:
@@ -23,26 +27,26 @@ The quickest way to launch the web IDE (from a repo checkout or inside a contain
 ./scripts/start-web.sh
 ```
 
-It listens on `127.0.0.1:8080` by default (set `OPENIDEA_HOST=0.0.0.0` inside a container; `OPENIDEA_PORT` changes the port), auto-detects the `openidea-server` binary, the built `dist/` folder, and the workspace directory, and stores persistent settings and caches in `~/.openidea` (outside the workspace so indexes and downloaded tools are not watched as project files).
+It listens on `127.0.0.1:8787` by default (set `OPENIDEA_HOST=0.0.0.0` inside a container; `OPENIDEA_PORT` changes the port), auto-detects the `openidea-server` binary, the built `dist/` folder, and the workspace directory, and stores persistent settings and caches in `~/.openidea` (outside the workspace so indexes and downloaded tools are not watched as project files).
 
-Or invoke `openidea-server --web` directly on any host and port (default: `127.0.0.1:8080`):
+Or invoke `openidea-server --web` directly on any host and port (default: `127.0.0.1:8787`):
 
 ```bash
 ./target/release/openidea-server --web \
   --host 0.0.0.0 \
-  --port 8080 \
+  --port 8787 \
   --web-dir ./dist \
   --project /path/to/workspace
 ```
 
-Then open `http://localhost:8080/` in a browser.
+Then open `http://localhost:8787/` in a browser.
 
 ## CLI Options & Environment Variables
 
 | Flag                     | Environment Variable     | Default                    | Description                                                                 |
 | ------------------------ | ------------------------ | -------------------------- | --------------------------------------------------------------------------- |
 | `--host <addr>`          | `OPENIDEA_HOST`          | `127.0.0.1`                | Bind address (use `0.0.0.0` inside containers)                              |
-| `--port <port>`          | `OPENIDEA_PORT`          | `8080`                     | TCP port for HTTP and WebSocket traffic                                     |
+| `--port <port>`          | `OPENIDEA_PORT`          | `8787`                     | TCP port for HTTP and WebSocket traffic                                     |
 | `--base-path <prefix>`   | `OPENIDEA_BASE_PATH`     | _(auto)_                   | Optional reverse-proxy URL prefix                                           |
 | `--web-dir <dir>`        | `OPENIDEA_WEB_DIR`       | auto-detected `dist/`      | Built frontend directory                                                    |
 | `--project <path>`       | `OPENIDEA_WORKSPACE_DIR` | _(none)_                   | Workspace folder opened automatically on startup                            |
@@ -68,9 +72,11 @@ OpenIDEA web mode uses relative asset URLs and relative WebSocket resolution (`a
 Web mode is **authenticated by default**:
 
 - `openidea-server --web` binds to `127.0.0.1` by default and generates a random access token unless `--token <secret>` or `--no-auth` is passed.
-- On startup, the server prints a one-click URL containing `?token=...` (which sets a path-scoped `HttpOnly; SameSite=Lax` cookie — plus `Secure` behind HTTPS proxies — and redirects to strip the token from the URL) and serves a sign-in form for unauthenticated visitors.
+- Unauthenticated visitors get a **sign-in page**. Sign in with the username and password from Settings › Tools › Web Server (default `user` / `user`); they live in the global `settings.toml` under `[webServer]` and the server reads them on startup. A successful sign-in sets a path-scoped `HttpOnly; SameSite=Lax` session cookie valid for 30 days — plus `Secure` behind HTTPS proxies. The listen port and host can also be set in Settings › Tools › Web Server and apply when the CLI flag and environment variable are absent. The username and password only take effect when authentication is enabled; `--no-auth` ignores them.
+- The startup URL with `?token=...` still works: it sets the same session cookie and redirects to strip the token from the URL. A fixed token can be configured in Settings (Settings › Tools › Web Server › Access token) or pinned with `--token <secret>`.
 - WebSocket upgrades (`/api/ws`) enforce same-origin validation (`Origin` against `Host` / `X-Forwarded-Host`) to block Cross-Site WebSocket Hijacking (CSWSH).
-- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands.
+- Failed sign-ins are throttled (5 failures per minute lock the endpoint briefly).
+- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands. The password is stored in plaintext in `settings.toml`; change it if the machine is shared.
 
 ## Session Lifecycle & Browser Tabs
 

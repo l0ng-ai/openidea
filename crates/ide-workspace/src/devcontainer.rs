@@ -715,7 +715,9 @@ mod tests {
         let parallel =
             parse_cmd(r#"{ "server": "npm start", "db": ["pg_ctl", "start"], "none": "" }"#).unwrap().unwrap();
         let names: Vec<_> = parallel.commands().into_iter().map(|(n, _)| n.unwrap()).collect();
-        assert_eq!(names, ["db", "server"]);
+        // Parallel commands run concurrently; their order follows serde_json's map
+        // iteration order and carries no meaning, so compare as a set.
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>(), ["db", "server"].iter().collect());
         assert!(parallel.argv().is_none());
         assert_eq!(parse_cmd(r#""""#).unwrap(), None);
         assert_eq!(parse_cmd("[]").unwrap(), None);

@@ -25,6 +25,8 @@ pub struct AppState {
     pub remote_dev: crate::remote_dev::Connections,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
+    /// The embedded web IDE server (`Settings › Tools › Web Server`).
+    pub web_server: crate::web_server::DesktopWebServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -130,6 +132,7 @@ impl AppState {
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
             built_in_server: crate::built_in_server::BuiltInServer::default(),
+            web_server: crate::web_server::DesktopWebServer::default(),
             host,
             startup: Startup {
                 process_to_main,

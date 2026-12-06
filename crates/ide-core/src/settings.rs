@@ -9,6 +9,7 @@ pub use crate::editor_settings::*;
 pub use crate::inspection_settings::*;
 pub use crate::proxy_settings::{ProxyKind, ProxyMode, ProxySettings};
 pub use crate::remote_settings::*;
+pub use crate::web_server_settings::*;
 pub use crate::workflow_settings::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -84,6 +85,8 @@ pub struct Settings {
     pub database: DatabaseSettings,
     /// Settings › Settings Sync (global only, never synced itself).
     pub settings_sync: SettingsSyncSettings,
+    /// Settings › Web Server (global only): `openidea-server --web` sign-in.
+    pub web_server: WebServerSettings,
     /// Plugin settings (`[contributes.settings]`): plugin id → its values by key.
     #[specta(type = BTreeMap<String, BTreeMap<String, specta_typescript::Unknown>>)]
     pub plugins: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
@@ -971,6 +974,7 @@ impl Default for Settings {
             file_colors: FileColorSettings::default(),
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
+            web_server: WebServerSettings::default(),
             plugins: BTreeMap::new(),
         }
     }
@@ -2757,6 +2761,37 @@ mod tests {
         // Explicit `null` reads back as unset.
         let cleared: Settings = serde_json::from_str(r#"{"vcs":{"commit":{"doubleClickOpensDiff":null}}}"#).unwrap();
         assert_eq!(cleared.vcs.commit.double_click_opens_diff, None);
+    }
+
+    #[test]
+    fn diff_viewer_mode_defaults_split_and_round_trips() {
+        // The reference's default layout is split (DEFAULT_DIFF_OPTIONS,
+        // diffOptions.ts:41); an older settings file without the key reads
+        // that default too (serde default).
+        let old: Settings = serde_json::from_str(r#"{"vcs":{"limitHistory":true}}"#).unwrap();
+        assert_eq!(old.vcs.diff.viewer_mode, "split");
+        assert_eq!(old.vcs.diff.ignore_whitespace, "none", "the ignore default is none (diffOptions.ts:43)");
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
+        assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], "none");
+        for mode in ["split", "unified"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.viewer_mode = mode.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["viewerMode"], mode);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.viewer_mode, mode);
+        }
+        // The ignore policy round-trips its four spellings (IGNORE_OPTIONS,
+        // diffOptions.ts:33-38).
+        for ignore in ["none", "trim", "whitespace", "whitespaceAndLines"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.ignore_whitespace = ignore.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], ignore);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.ignore_whitespace, ignore);
+        }
     }
 
     #[test]

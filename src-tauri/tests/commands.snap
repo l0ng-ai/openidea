@@ -1035,6 +1035,9 @@ web_css_variables                            always             project_host bin
 web_file_api_confirm                         always             desktop      bindings sync
 web_goto                                     always             project_host bindings async
 web_open                                     always             desktop      bindings async
+web_server_start                             outside_restricted desktop      bindings async
+web_server_status                            always             desktop      bindings sync
+web_server_stop                              outside_restricted desktop      bindings async
 web_serves_page                              trusted            desktop      bindings async
 web_unresolved_references                    always             project_host bindings async
 web_url                                      always             project_host bindings async

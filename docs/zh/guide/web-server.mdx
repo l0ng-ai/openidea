@@ -5,6 +5,10 @@ description: 在浏览器中使用 OpenIDEA：服务器监听可配置的地址�
 
 `openidea-server --web` 让 OpenIDEA 以不带桌面窗口的 Web 应用运行。服务器托管构建好的前端，并通过同一个 HTTP + WebSocket 端口提供完整的 IDE 后端：文件、搜索、语言服务器的代码智能、终端、Git、运行和调试、设置。
 
+## 从桌面应用启动
+
+桌面应用可以在自己的进程内运行同一个 Web IDE：设置 › 工具 › Web 服务器 › 启动 Web 服务器。它监听该页面上配置的地址和端口（默认 `127.0.0.1:8787`），使用同样的用户名和密码认证，并需要磁盘上构建好的前端资源（仓库中的 `dist/`；打包应用中需设置 `OPENIDEA_WEB_DIR`）。服务器运行期间，即使所有窗口都已关闭，OpenIDEA 也会在后台保持运行并显示托盘图标；退出应用时会一并停止服务器。独立的 `openidea-server --web` 进程不受影响。
+
 ## 构建
 
 先构建前端和 `openidea-server`：
@@ -23,26 +27,26 @@ cargo build --release -p ide-host --bin openidea-server
 ./scripts/start-web.sh
 ```
 
-它默认监听 `127.0.0.1:8080`（在容器中设置 `OPENIDEA_HOST=0.0.0.0`，端口用 `OPENIDEA_PORT` 修改），自动找到 `openidea-server`、构建好的 `dist/` 和工作区目录，并把设置和缓存放在 `~/.openidea`（放在工作区之外，索引和下载的工具不会被当作项目文件监视）。
+它默认监听 `127.0.0.1:8787`（在容器中设置 `OPENIDEA_HOST=0.0.0.0`，端口用 `OPENIDEA_PORT` 修改），自动找到 `openidea-server`、构建好的 `dist/` 和工作区目录，并把设置和缓存放在 `~/.openidea`（放在工作区之外，索引和下载的工具不会被当作项目文件监视）。
 
-也可以直接运行 `openidea-server --web`（默认 `127.0.0.1:8080`）：
+也可以直接运行 `openidea-server --web`（默认 `127.0.0.1:8787`）：
 
 ```bash
 ./target/release/openidea-server --web \
   --host 0.0.0.0 \
-  --port 8080 \
+  --port 8787 \
   --web-dir ./dist \
   --project /path/to/workspace
 ```
 
-然后在浏览器中打开 `http://localhost:8080/`。
+然后在浏览器中打开 `http://localhost:8787/`。
 
 ## 命令行选项和环境变量
 
 | 选项                     | 环境变量                 | 默认值                     | 说明                                            |
 | ------------------------ | ------------------------ | -------------------------- | ----------------------------------------------- |
 | `--host <addr>`          | `OPENIDEA_HOST`          | `127.0.0.1`                | 监听地址（容器中用 `0.0.0.0`）                  |
-| `--port <port>`          | `OPENIDEA_PORT`          | `8080`                     | HTTP 和 WebSocket 共用的端口                    |
+| `--port <port>`          | `OPENIDEA_PORT`          | `8787`                     | HTTP 和 WebSocket 共用的端口                    |
 | `--base-path <prefix>`   | `OPENIDEA_BASE_PATH`     | _（自动）_                 | 反向代理的 URL 前缀                             |
 | `--web-dir <dir>`        | `OPENIDEA_WEB_DIR`       | 自动查找 `dist/`           | 构建好的前端目录                                |
 | `--project <path>`       | `OPENIDEA_WORKSPACE_DIR` | _（无）_                   | 启动时自动打开的工作区                          |
@@ -68,9 +72,11 @@ Web 模式使用相对的资源地址，WebSocket 地址（`api/ws`）也按当�
 Web 模式**默认需要认证**：
 
 - `openidea-server --web` 默认只监听 `127.0.0.1`，除非传入 `--token <secret>` 或 `--no-auth`，否则生成一个随机访问令牌。
-- 启动时服务器打印一个带 `?token=...` 的链接。打开它会设置一个限定路径的 `HttpOnly; SameSite=Lax` Cookie（在 HTTPS 代理后还带 `Secure`），并跳转到不含令牌的地址。未认证的访问者看到登录页。
+- 未认证的访问者看到登录页。用户名和密码在 Settings › Tools › Web Server 中配置（默认 `user` / `user`），保存在全局 `settings.toml` 的 `[webServer]` 段，服务器启动时读取。登录成功后设置限定路径的 `HttpOnly; SameSite=Lax` 会话 Cookie，有效期 30 天（在 HTTPS 代理后还带 `Secure`）。监听端口和主机地址也可在 Settings › Tools › Web Server 中设置，仅在未指定 CLI 参数和环境变量时生效。用户名和密码仅在启用认证时生效；`--no-auth` 会忽略它们。
+- 启动时带 `?token=...` 的链接仍然可用：设置同样的会话 Cookie 并跳转到不含令牌的地址。固定令牌可在设置（Settings › Tools › Web Server › Access token）中配置，或用 `--token <secret>` 指定。
 - WebSocket 升级（`/api/ws`）校验 `Origin` 与 `Host` / `X-Forwarded-Host` 同源，防止跨站 WebSocket 劫持。
-- 如果反向代理已经认证每个请求，用 `--no-auth` 或 `OPENIDEA_WEB_NO_AUTH=1` 关闭内置认证。不要在没有认证的情况下暴露服务器：任何能访问它的人都能读写文件、运行命令。
+- 登录失败会限流（每分钟 5 次失败后短暂锁定）。
+- 如果反向代理已经认证每个请求，用 `--no-auth` 或 `OPENIDEA_WEB_NO_AUTH=1` 关闭内置认证。不要在没有认证的情况下暴露服务器：任何能访问它的人都能读写文件、运行命令。密码以明文保存在 `settings.toml` 中；如果机器多人使用，请修改默认密码。
 
 ## 会话和浏览器标签页
 

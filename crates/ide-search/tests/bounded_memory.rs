@@ -179,5 +179,8 @@ fn searching_a_big_file_holds_a_bounded_part_of_it() {
     let skip = SearchQuery { skip_large_files: true, ..query(SearchContext::Any) };
     let (files, summary, held) = measured_query(expected[0].2.path(), &skip, None);
     assert_eq!((files.len(), summary.matches), (0, 0));
-    assert!(held < MIB, "a skipped file held {} KiB", held / 1024);
+    // The parallel walker's per-thread searcher and matcher count against the peak
+    // (~87 KiB each, up to one per core), so a machine with many cores holds about a
+    // MiB without reading the file. `BOUND` still proves the 16 MiB file stayed unread.
+    assert!(held < BOUND, "a skipped file held {} KiB", held / 1024);
 }

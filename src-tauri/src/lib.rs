@@ -38,7 +38,9 @@ mod state;
 mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
+mod tray;
 mod updates;
+mod web_server;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -343,15 +345,16 @@ pub fn run() {
                 window_groups::destroyed(window.app_handle(), window.label());
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
-                    #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
+                        let keep_for_web = state.web_server.is_running();
                         w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations,
+                            settings.general.close_without_welcome || keep_for_automations || keep_for_web,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
+                    tray::sync(window.app_handle());
                     let reason = match window.try_state::<WindowsState>() {
                         Some(w) if w.restart_requested() => ide_agent::AgentShutdownReason::Restart,
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
@@ -374,7 +377,6 @@ pub fn run() {
     .build(context)
     .expect("error while running OpenIDEA")
     .run(move |app, event| {
-        #[cfg(target_os = "macos")]
         match &event {
             tauri::RunEvent::ExitRequested { code: None, api, .. }
                 if app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
@@ -382,6 +384,7 @@ pub fn run() {
             {
                 api.prevent_exit();
             }
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { has_visible_windows: false, .. }
                 if windows::project_window_labels(app).is_empty() =>
             {
@@ -411,6 +414,7 @@ pub fn run() {
                     ide_agent::AgentShutdownReason::Quit
                 };
                 ide_db::stop_external_tunnels_on_exit();
+                state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();
