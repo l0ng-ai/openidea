@@ -33,7 +33,7 @@ function CsvData({ path }: { path: string }) {
       registerKeyClaim((e, stroke) => {
         const el = root.current;
         const keys = useContextKeys.getState();
-        if (!el || el.closest("[inert]") || keys.popupOpen || keys.dbJsonValueFocus) return false;
+        if (!el || failed || el.closest("[inert]") || keys.popupOpen || keys.dbJsonValueFocus) return false;
         const target = e.target;
         // Next / Previous only from the table, so a Find bar left open on the text keeps them.
         const action = findAction(stroke, searchOpen && target instanceof Node && el.contains(target));
@@ -51,7 +51,7 @@ function CsvData({ path }: { path: string }) {
         setFindRequest({ action });
         return true;
       }),
-    [searchOpen],
+    [searchOpen, failed],
   );
   // A navigation into the text while the table is shown (Find in Files, Go to Line) selects its cell.
   const reveal = useCsvReveals((s) => s[path]);
@@ -87,7 +87,13 @@ function CsvData({ path }: { path: string }) {
     return (r: number, c: number) => rows[r]?.[c] ?? "";
   }, [table]);
 
-  if (!table) return <div className={styles.csvStatus}>{failed ? <T>Cannot read the file as a table</T> : null}</div>;
+  // While the table loads, Find is still claimed: the table opens its search once it is shown.
+  if (!table)
+    return (
+      <div ref={root} className={styles.csvStatus}>
+        {failed ? <T>Cannot read the file as a table</T> : null}
+      </div>
+    );
   const delimiter = tx(DELIMITER_NAMES[table.delimiter] ?? "Comma");
   const count = table.rows.length;
   return (
