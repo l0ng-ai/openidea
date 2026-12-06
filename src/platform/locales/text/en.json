@@ -2607,7 +2607,6 @@
   "Loading options…": "Loading options…",
   "{program} {found} is installed, but this project needs {min} or later.": "{program} {found} is installed, but this project needs {min} or later.",
   "{program} is not installed.": "{program} is not installed.",
-  "Create a project, open a folder from disk or clone a repository from version control.": "Create a project, open a folder from disk or clone a repository from version control.",
   "New File": "New File",
   "New Project": "New Project",
   "{path} already exists and is not empty": "{path} already exists and is not empty",
@@ -5926,5 +5925,16 @@
   "Subversion commands run by the IDE appear here.": "Subversion commands run by the IDE appear here.",
   "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
-  "Other files ({count})": "Other files ({count})"
+  "Other files ({count})": "Other files ({count})",
+  "Manage": "Manage",
+  "New Markdown File": "New Markdown File",
+  "Open Terminal": "Open Terminal",
+  "Drop a folder here to open it": "Drop a folder here to open it",
+  "Theme: {themeLabel}": "Theme: {themeLabel}",
+  "Keymap: {keymapLabel}": "Keymap: {keymapLabel}",
+  "Left tool window stripe": "Left tool window stripe",
+  "Projects and Files": "Projects and Files",
+  "Resize Projects and Files": "Resize Projects and Files",
+  "Right tool window stripe": "Right tool window stripe",
+  "OpenIDEA Home": "OpenIDEA Home"
 }
