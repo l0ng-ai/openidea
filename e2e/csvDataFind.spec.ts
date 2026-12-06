@@ -56,6 +56,44 @@ test("⌘F right after choosing the Data tab opens the table search", async ({ w
   await expect(page.getByRole("textbox", { name: "Search in results" })).toBeFocused();
 });
 
+test("⌘F while the Data tab still reads the file opens the table search once it is shown", async ({
+  workbench: page,
+}) => {
+  // Hold the table worker's answer until ⌘F has been pressed.
+  await page.evaluate(() => {
+    const Native = window.Worker;
+    const held: Array<() => void> = [];
+    let released = false;
+    (window as unknown as { releaseCsv: () => void }).releaseCsv = () => {
+      released = true;
+      held.splice(0).forEach((f) => f());
+    };
+    window.Worker = class extends Native {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!String(url).includes("csv.worker")) return;
+        this.addEventListener(
+          "message",
+          (e) => {
+            if (released) return;
+            e.stopImmediatePropagation();
+            held.push(() => this.onmessage?.call(this, e));
+          },
+          { capture: true },
+        );
+      }
+    } as typeof Worker;
+  });
+  await openFile(page, "/dev/acme-api/people.csv", PEOPLE);
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.keyboard.press("Meta+f");
+  await expect(page.getByRole("search", { name: "Find in file" })).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { releaseCsv: () => void }).releaseCsv());
+  await expect(page.getByRole("grid", { name: "Table view of the file" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Search in results" })).toBeFocused();
+  await expect(page.getByRole("search", { name: "Find in file" })).toHaveCount(0);
+});
+
 test("⌘G and ⇧⌘G step through the table's matches", async ({ workbench: page }) => {
   await openFile(page, "/dev/acme-api/people.csv", PEOPLE + "Zhao Lei,Shanghai\n");
   await page.getByRole("tab", { name: "Data", exact: true }).click();
