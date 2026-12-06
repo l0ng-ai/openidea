@@ -5,6 +5,7 @@
  */
 import { RangeSet, StateEffect, StateField, Text, type Extension, type Range } from "@codemirror/state";
 import {
+  BlockType,
   Decoration,
   EditorView,
   GutterMarker,
@@ -32,9 +33,7 @@ export function applyChunk(mv: MergeView, index: number, source: "a" | "b") {
 }
 
 /** Reverts a unified change with the same line-boundary handling as the split viewer. */
-export function revertUnifiedChunk(view: EditorView, pos: number) {
-  const chunk = getChunks(view.state)?.chunks.find((c) => c.fromB <= pos && c.endB >= pos);
-  if (!chunk) return;
+export function revertUnifiedChunk(view: EditorView, chunk: Chunk) {
   view.dispatch({
     changes: transferChunk(chunk, "a", getOriginalDoc(view.state), view.state.doc),
     userEvent: "revert",
@@ -108,14 +107,47 @@ export function hunkButtons(side: "a" | "b", action: (chunk: Chunk) => HunkButto
   });
 }
 
+/** A unified block starts on its first deleted widget row, or its first text row for an insertion. */
+export function unifiedRevertGutter(
+  revert: (chunk: Chunk) => void,
+  inclusionMarkers?: (view: EditorView) => RangeSet<GutterMarker>,
+): Extension {
+  let previous: readonly Chunk[] | undefined;
+  const markers = new Map<number, { deleted: boolean; button: HunkButtons }>();
+  function marker(view: EditorView, pos: number, deleted: boolean) {
+    const chunks = getChunks(view.state)?.chunks;
+    if (chunks !== previous) {
+      previous = chunks;
+      markers.clear();
+      for (const chunk of chunks ?? []) {
+        markers.set(chunk.fromB, {
+          deleted: chunk.fromA < chunk.toA,
+          button: new HunkButtons([{ icon: "diff-revert", label: "Revert", run: () => revert(chunk) }]),
+        });
+      }
+    }
+    const entry = markers.get(pos);
+    return entry?.deleted === deleted ? entry.button : null;
+  }
+  return gutter({
+    class: `${styles.hunkGutter} ${styles.unifiedRevert}${inclusionMarkers ? " cm-include-gutter" : ""}`,
+    ...(inclusionMarkers && { markers: inclusionMarkers }),
+    lineMarker: (view, line) => marker(view, line.from, false),
+    widgetMarker: (view, _widget, block) =>
+      block.type === BlockType.WidgetBefore ? marker(view, block.from, true) : null,
+    lineMarkerChange: (u) => getChunks(u.startState)?.chunks !== getChunks(u.state)?.chunks,
+  });
+}
+
 export function exposeHunkButtons(view: EditorView) {
-  const column = view.dom.querySelector(`.${styles.hunkGutter}`);
-  const gutters = column?.parentElement;
-  if (!gutters) return;
-  // CodeMirror's decorative gutters are hidden from assistive technology.
-  gutters.removeAttribute("aria-hidden");
-  for (const other of gutters.children) {
-    if (other !== column) other.setAttribute("aria-hidden", "true");
+  for (const gutters of view.dom.querySelectorAll(".cm-gutters")) {
+    const controls = `.${styles.hunkGutter}, .cm-include-gutter`;
+    if (!gutters.querySelector(controls)) continue;
+    // CodeMirror's decorative gutters are hidden from assistive technology.
+    gutters.removeAttribute("aria-hidden");
+    for (const column of gutters.children) {
+      if (!column.matches(controls)) column.setAttribute("aria-hidden", "true");
+    }
   }
 }
 
