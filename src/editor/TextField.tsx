@@ -7,9 +7,10 @@
  */
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
-import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
-import { defaultKeymap, history } from "@codemirror/commands";
+import { EditorView, keymap, placeholder as cmPlaceholder, type ViewUpdate } from "@codemirror/view";
+import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
 import { embeddedEditorExtensions } from "./api";
+import { editorHistoryKeymap } from "./core/cm/baseKeymap";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
@@ -44,7 +45,7 @@ export interface TextFieldHandle {
 export interface TextFieldProps {
   value: string;
   /** Text typed or deleted in the field; not called for the field's own echo transactions. */
-  onChange: (text: string, view: EditorView) => void;
+  onChange: (text: string, view: EditorView, update: ViewUpdate) => void;
   /** A stable pseudo document path; embedded editor contributions and their events use it. */
   path: string;
   placeholder?: string;
@@ -56,6 +57,8 @@ export interface TextFieldProps {
   wrap?: boolean;
   /** Reported on the editor as `aria-invalid` (a failed check at the field). */
   invalid?: boolean;
+  /** The editor's content gained the focus. */
+  onFocus?: () => void;
   /** The editor's content lost the focus. */
   onBlur?: () => void;
   /** Runs after Vim has had the key; return true when the key was handled. */
@@ -84,6 +87,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
     autoFocus,
     wrap = true,
     invalid,
+    onFocus,
     onBlur,
     onKeyDown,
     onKeyDownFirst,
@@ -108,6 +112,8 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   onKeyDownFirstRef.current = onKeyDownFirst;
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
+  const onFocusRef = useRef(onFocus);
+  onFocusRef.current = onFocus;
   const onBlurRef = useRef(onBlur);
   onBlurRef.current = onBlur;
   const valueRef = useRef(value);
@@ -122,7 +128,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
         extensions: [
           FIELD_THEME,
           history(),
-          keymap.of(defaultKeymap),
+          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
           readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
           Prec.highest(
@@ -138,7 +144,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               return;
             }
             if (update.transactions.some((tr) => tr.annotation(fieldEcho))) return;
-            onChangeRef.current?.(update.state.doc.toString(), update.view);
+            onChangeRef.current?.(update.state.doc.toString(), update.view, update);
           }),
           EditorView.domEventHandlers({
             keydown(event, current) {
@@ -149,6 +155,16 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
                 current.contentDOM.blur();
                 return true;
               }
+              return false;
+            },
+            beforeinput(event, current) {
+              if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return false;
+              event.preventDefault();
+              (event.inputType === "historyUndo" ? undo : redo)(current);
+              return true;
+            },
+            focus(_event, current) {
+              if (view.current === current) onFocusRef.current?.();
               return false;
             },
             blur(_event, current) {

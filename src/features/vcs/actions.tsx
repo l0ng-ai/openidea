@@ -54,6 +54,7 @@ import {
   showUnstashDialog,
 } from "./changeOps";
 import { setAmend, showsIgnoredFiles, toggleIgnoredFiles, useCommit } from "./commitStore";
+import { reformatActiveCommitMessage } from "./commitMessageReformat";
 import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
@@ -543,6 +544,18 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keyWhen: IN_COMMIT_WINDOW,
       run: () => useCommit.setState((s) => ({ historyTick: s.historyTick + 1 })),
+    },
+    {
+      id: "vcs.reformatCommitMessage",
+      title: "Reformat Commit Message",
+      category: "Git",
+      when: VCS,
+      keyWhen: "commitMessageFocus",
+      enabled: () => workflowSettings().vcs.commit.limitBody,
+      keywords: ["wrap", "margin", "format", "body", "commit"],
+      run: () => {
+        reformatActiveCommitMessage();
+      },
     },
     {
       id: "vcs.createRepository",
