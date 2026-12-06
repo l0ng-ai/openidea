@@ -72,6 +72,7 @@ function show(view: EditorView): string {
 
 const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
 const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
+const java = await languages.find((l) => l.name === "Java")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
 const goLang = await languages.find((l) => l.name === "Go")!.load();
 const json = await languages.find((l) => l.name === "JSON")!.load();
@@ -150,6 +151,24 @@ describe("Move Statement", () => {
     expect(show(v)).toBe(first);
     moveStatementUp(v);
     expect(show(v)).toBe(first);
+  });
+
+  it("moves a method down past the next one together with its Javadoc", () => {
+    const v = make(
+      "class A {\n  void |a() {\n    x();\n  }\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n}",
+      java,
+    );
+    moveStatementDown(v);
+    moveStatementDown(v);
+    expect(show(v)).toBe(
+      "class A {\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n  void |a() {\n    x();\n  }\n}",
+    );
+  });
+
+  it("moves down past a `//` comment above the next method as a step of its own", () => {
+    const v = make("class E {\n  |a() {\n    x();\n  }\n  // b\n  /** Doc. */\n  b() {\n    y();\n  }\n}", typescript);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class E {\n  // b\n  |a() {\n    x();\n  }\n  /** Doc. */\n  b() {\n    y();\n  }\n}");
   });
 
   it("still moves up into an `if` whose condition holds a function", () => {

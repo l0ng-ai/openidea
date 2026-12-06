@@ -571,7 +571,12 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   } else {
     s = b + 1;
     if (s > doc.lines) return "noop";
-    const next = statementStartingAt(state, s);
+    let next = statementStartingAt(state, s);
+    // A Javadoc goes with the declaration below it; other comments are a step of their own, as in IDEA.
+    if (next && /Comment/.test(next.type.name) && /^\/\*\*(?!\/)/.test(state.sliceDoc(next.from, next.from + 4))) {
+      next = next.nextSibling;
+      while (next && /Comment/.test(next.type.name)) next = next.nextSibling;
+    }
     if (next && next.to > cur.to && holdsGuard(next)) e = doc.lineAt(next.to).number;
     else {
       e = s + 1;
