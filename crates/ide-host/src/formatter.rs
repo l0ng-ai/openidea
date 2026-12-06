@@ -1,5 +1,7 @@
 //! Select the document's formatting provider before executing it on this host.
 
+mod python_snippets;
+
 use crate::Host;
 use ide_core::event::NotifyLevel;
 use ide_core::settings::{BIOME_LANGUAGES, ExternalFormatter, LanguagesSettings, Settings};
@@ -710,11 +712,33 @@ async fn format_source(
     options: FormatOptions,
 ) -> IdeResult<Vec<TextEdit>> {
     let settings = project.settings.effective();
+    let markdown = snap.language.as_str() == "markdown"
+        && options.tool.is_none()
+        && settings.languages.plugin_formatters.get("markdown").is_some_and(|id| id == "openidea.markdown-formatter")
+        && project.require_trust().is_ok();
+    let fenced = markdown.then(|| (snap.path.0.clone(), snap.text.clone(), options.clone(), settings.clone()));
     let alignment = php_alignment(&settings, &snap.language);
     let original = alignment.any().then(|| (snap.language.clone(), snap.text.clone()));
-    let Some(edits) = provider_edits(host, window, project, snap, settings, range, options).await? else {
+    let Some(mut edits) = provider_edits(host, window, project, snap, settings, range, options).await? else {
         return Ok(Vec::new());
     };
+    if let Some((path, text, mut options, settings)) = fenced {
+        let disabled = markdown_disabled_ranges(&text, &settings);
+        edits.retain(|edit| !markdown_disabled_at(&disabled, edit.range.start, edit.range.end));
+        // The outer provider already checked whether format on save is enabled.
+        options.on_save = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        return Ok(tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            Box::pin(format_markdown_fences(
+                host, window, project, &path, &text, &edits, range, options, &settings, deadline,
+            )),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(edits));
+    }
     let Some((language, text)) = original else {
         return Ok(edits);
     };
@@ -731,6 +755,351 @@ fn php_alignment(settings: &Settings, language: &LanguageId) -> PhpAlignment {
         key_value_pairs: style.and_then(|s| s.align_key_value_pairs).unwrap_or(false),
         assignments: style.and_then(|s| s.align_consecutive_assignments).unwrap_or(false),
     }
+}
+
+struct MarkdownFence<'a> {
+    tag: String,
+    body: std::ops::Range<usize>,
+    prefix: &'a str,
+    marker: &'a str,
+}
+
+/// A control marker applies from the start of its line. Protection covers
+/// both the Markdown provider and any formatter invoked for a code fence.
+fn markdown_disabled_ranges(text: &str, settings: &Settings) -> Vec<Range> {
+    if settings
+        .plugins
+        .get("openidea.markdown-formatter")
+        .and_then(|p| p.get("respectFormatterTags"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut disabled = None;
+    let mut eof = Pos::new(0, 0);
+    for (number, line) in text.split_terminator('\n').enumerate() {
+        let pos = Pos::new(number as u32, 0);
+        eof = Pos::new(pos.line + 1, 0);
+        let marker = line.match_indices('@').find_map(|(at, _)| {
+            let rest = &line.as_bytes()[at..];
+            [b"@formatter:off".as_slice(), b"@formatter:on"].into_iter().enumerate().find_map(|(kind, name)| {
+                rest.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name)).then_some(kind == 1)
+            })
+        });
+        match marker {
+            Some(false) => {
+                disabled.get_or_insert(pos);
+            }
+            Some(true) => ranges.extend(disabled.take().map(|start| Range::new(start, pos))),
+            None => {}
+        }
+    }
+    ranges.extend(disabled.map(|start| Range::new(start, eof)));
+    ranges
+}
+
+fn markdown_disabled_at(ranges: &[Range], start: Pos, end: Pos) -> bool {
+    let at = ranges.partition_point(|range| range.end <= start);
+    ranges.get(at).is_some_and(|range| range.start < end || range.start == start)
+}
+
+fn markdown_fences<'a>(syntax: &Syntax, text: &'a str) -> Vec<MarkdownFence<'a>> {
+    syntax
+        .with_parsed(&LanguageId::new("markdown"), text, &|| false, |parsed| {
+            let mut pending = vec![parsed.tree.root_node()];
+            let mut fences = Vec::new();
+            while let Some(node) = pending.pop() {
+                let mut cursor = node.walk();
+                if node.kind() != "fenced_code_block" {
+                    let children: Vec<_> = node.named_children(&mut cursor).collect();
+                    pending.extend(children.into_iter().rev());
+                    continue;
+                }
+                let mut marks =
+                    node.named_children(&mut cursor).filter(|child| child.kind() == "fenced_code_block_delimiter");
+                let (Some(open), Some(close)) = (marks.next(), marks.next()) else { continue };
+                let Some(newline) = text[open.end_byte()..close.start_byte()].find('\n') else { continue };
+                let start = open.end_byte() + newline + 1;
+                let end = text[..close.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+                let prefix = &text[end..close.start_byte()];
+                if start >= end || !prefix.bytes().all(|b| matches!(b, b' ' | b'\t' | b'>')) {
+                    continue;
+                }
+                let Some(info) = node.named_children(&mut node.walk()).find(|child| child.kind() == "info_string")
+                else {
+                    continue;
+                };
+                let Some(tag) = text[info.byte_range()].split_ascii_whitespace().next() else { continue };
+                if tag.len() <= 32 && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+                    fences.push(MarkdownFence {
+                        tag: tag.to_ascii_lowercase(),
+                        body: start..end,
+                        prefix,
+                        marker: &text[open.byte_range()],
+                    });
+                }
+            }
+            fences
+        })
+        .unwrap_or_default()
+}
+
+fn formatter_right_margin(
+    settings: &Settings,
+    editorconfig: &ide_workspace::editorconfig::EditorConfig,
+    path: &Path,
+    language: &str,
+) -> u32 {
+    let style = &settings.editor.code_style;
+    style
+        .editorconfig
+        .then(|| editorconfig.resolve(path))
+        .flatten()
+        .and_then(|props| props.max_line_length)
+        .filter(|&width| width > 0)
+        .or_else(|| style.languages.get(language).and_then(|style| style.hard_wrap_at).filter(|&width| width > 0))
+        .unwrap_or(style.hard_wrap_at.max(1))
+}
+
+/// Route Markdown snippets through the ordinary formatter on an unsaved
+/// snapshot. Never write files or modify the opening and closing delimiters.
+#[allow(clippy::too_many_arguments)]
+async fn format_markdown_fences(
+    host: &Host,
+    window: &str,
+    project: &crate::Project,
+    path: &Path,
+    source: &str,
+    markdown_edits: &[TextEdit],
+    selection: Option<Range>,
+    options: FormatOptions,
+    settings: &Settings,
+    deadline: std::time::Instant,
+) -> Option<Vec<TextEdit>> {
+    if selection.is_some_and(|range| range.start == range.end) {
+        return None;
+    }
+    let original = ide_text::Document::new(source);
+    let mut intermediate = original.clone();
+    let (changes, _) = intermediate.apply_edits(markdown_edits).ok()?;
+    let map_offset = |pos: Pos| {
+        let offset = original.pos_to_offset(pos);
+        let mut delta = 0i64;
+        for change in &changes.changes {
+            if change.to <= offset {
+                delta += change.insert.encode_utf16().count() as i64 - i64::from(change.to - change.from);
+            } else if change.from < offset {
+                return None;
+            } else {
+                break;
+            }
+        }
+        u32::try_from(i64::from(offset) + delta).ok()
+    };
+    let selected = match selection {
+        Some(range) => Some(
+            intermediate.offset_to_pos(map_offset(range.start)?)..intermediate.offset_to_pos(map_offset(range.end)?),
+        ),
+        None => None,
+    };
+    let text = intermediate.text();
+    let disabled = markdown_disabled_ranges(&text, settings);
+    let syntax = host.syntax();
+    let fences = markdown_fences(&syntax, &text);
+    let plugin = settings.plugins.get("openidea.markdown-formatter");
+    let enabled = |key: &str| plugin.and_then(|p| p.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let equals_spacing = python_snippets::EqualsSpacing {
+        keyword_argument: enabled("pythonSpaceAroundEqInKeywordArgument"),
+        named_parameter: enabled("pythonSpaceAroundEqInNamedParameter"),
+    };
+    let mut replacements = Vec::new();
+    for MarkdownFence { tag, body, prefix, marker } in fences {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        let start = intermediate.byte_to_pos(body.start);
+        let end = intermediate.byte_to_pos(body.end);
+        if selected.as_ref().is_some_and(|s| s.start >= end || s.end <= start)
+            || markdown_disabled_at(&disabled, start, end)
+        {
+            continue;
+        }
+        let resolved = project
+            .languages
+            .get(&LanguageId::new(&tag))
+            .or_else(|| project.languages.get(&project.languages.detect(&path.with_extension(&tag), None)));
+        let Some(lang) = resolved.filter(|lang| !matches!(lang.id.as_str(), "text" | "plaintext" | "markdown" | "mdx"))
+        else {
+            continue;
+        };
+        let Some(extension) = lang.extensions.first().filter(|ext| ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        else {
+            continue;
+        };
+        let mut prefix_cols = Vec::new();
+        let code: Option<String> = text[body.clone()]
+            .split_inclusive('\n')
+            .map(|line| {
+                let used = if line.starts_with(prefix) {
+                    prefix
+                } else {
+                    let blank = line.trim_end_matches(['\r', '\n']);
+                    if blank.trim_end_matches([' ', '\t']) != prefix.trim_end_matches([' ', '\t']) {
+                        return None;
+                    }
+                    blank
+                };
+                prefix_cols.push(used.len() as u32);
+                Some(&line[used.len()..])
+            })
+            .collect();
+        let Some(code) = code.filter(|code| !code.trim().is_empty()) else { continue };
+        let mut snippet = ide_text::Document::new(&code);
+        let virtual_path = path.with_extension(format!("md-fence-{}.{extension}", start.line));
+        let prefix_at = |line: u32| prefix_cols.get(line as usize).copied().unwrap_or_default();
+        let snippet_range = selected.as_ref().map(|s| {
+            let project_pos = |pos: Pos| {
+                let line = pos.line - start.line;
+                Pos::new(line, pos.col.saturating_sub(prefix_at(line)))
+            };
+            Range::new(project_pos(s.start.max(start)), project_pos(s.end.min(end)))
+        });
+        let lift = |edit: TextEdit| {
+            let lift = |pos: Pos| Pos::new(start.line + pos.line, prefix_at(pos.line) + pos.col);
+            let range = Range::new(lift(edit.range.start), lift(edit.range.end));
+            if selected.as_ref().is_some_and(|s| range.start < s.start || s.end < range.end) {
+                return None;
+            }
+            // Existing prefixes remain untouched. Reapply the container only
+            // to newly introduced lines, not to the existing closing fence.
+            let added_prefix = if edit.new_text.bytes().all(|b| b == b'\n') { prefix.trim_end() } else { prefix };
+            let line_prefix = format!("\n{added_prefix}");
+            let mut new_text = edit.new_text.replace('\n', &line_prefix);
+            if range.end == end && edit.new_text.ends_with('\n') {
+                new_text.truncate(new_text.len() - added_prefix.len());
+            }
+            Some(TextEdit { range, new_text })
+        };
+        if lang.id.as_str() == "python"
+            && !settings.languages.plugin_formatters.get("python").is_some_and(|id| !id.is_empty())
+        {
+            let margin = formatter_right_margin(settings, project.documents.editorconfig(), &virtual_path, "python");
+            let indent = settings
+                .editor
+                .code_style
+                .languages
+                .get("python")
+                .and_then(|style| style.indent)
+                .unwrap_or(4)
+                .clamp(1, 16) as usize;
+            let (syntax, language, snippet, code) = (syntax.clone(), lang.id.clone(), snippet.clone(), code.clone());
+            let formatted = tokio::task::spawn_blocking(move || {
+                python_snippets::edits(
+                    &syntax,
+                    &language,
+                    &snippet,
+                    &code,
+                    margin,
+                    indent,
+                    equals_spacing,
+                    snippet_range,
+                    Some(deadline),
+                )
+            })
+            .await
+            .ok()?;
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            if let Some(edits) = formatted {
+                if let Some(edits) = edits.into_iter().map(lift).collect::<Option<Vec<_>>>() {
+                    replacements.extend(edits);
+                }
+                continue;
+            }
+        }
+        let snippet_end = snippet.byte_to_pos(code.len());
+        let virtual_source = FormatSource {
+            path: virtual_path.into(),
+            language: lang.id,
+            text: code,
+            doc: None,
+            version: 0,
+            read_only: false,
+        };
+        let Ok(Some(mut edits)) =
+            provider_edits(host, window, project, virtual_source, settings.clone(), None, options.clone()).await
+        else {
+            continue;
+        };
+        if let Some(range) = snippet_range {
+            edits.retain(|e| range.start <= e.range.start && e.range.end <= range.end);
+        }
+        if edits.is_empty() || snippet.apply_edits(&edits).is_err() {
+            continue;
+        }
+        let formatted = snippet.text();
+        // A formatter must not emit a line that can terminate the outer fence.
+        if formatted.lines().any(|line| line.trim_start().starts_with(marker)) {
+            continue;
+        }
+        if selected.is_some() {
+            if !formatted.ends_with('\n') {
+                let Some(last) =
+                    edits.iter_mut().filter(|edit| edit.range.end == snippet_end).max_by_key(|edit| edit.range.start)
+                else {
+                    continue;
+                };
+                last.new_text.push('\n');
+            }
+            if let Some(edits) = edits.into_iter().map(lift).collect::<Option<Vec<_>>>() {
+                replacements.extend(edits);
+            }
+            continue;
+        }
+        let body_text: String = formatted.lines().map(|line| format!("{prefix}{line}\n")).collect();
+        if body_text != text[body] {
+            replacements.push(TextEdit { range: Range::new(start, end), new_text: body_text });
+        }
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+    if let Some(selection) = selection {
+        // A whole-document diff can re-anchor an insertion to visually
+        // identical text outside the selection (for example a quote prefix).
+        // Lift disjoint edits through earlier Markdown edits instead.
+        let mut edits = markdown_edits.to_vec();
+        for edit in &replacements {
+            let from = i64::from(intermediate.pos_to_offset(edit.range.start));
+            let to = i64::from(intermediate.pos_to_offset(edit.range.end));
+            let mut delta = 0;
+            for change in &changes.changes {
+                let start = i64::from(change.from) + delta;
+                let end = start + change.insert.encode_utf16().count() as i64;
+                if end < from || (end == from && from < to) {
+                    delta += end - start - i64::from(change.to - change.from);
+                } else if to < start || (to == start && from < to) {
+                    break;
+                } else {
+                    return None;
+                }
+            }
+            let start = original.offset_to_pos(u32::try_from(from - delta).ok()?);
+            let end = original.offset_to_pos(u32::try_from(to - delta).ok()?);
+            if selection.start <= start && end <= selection.end {
+                edits.push(TextEdit { range: Range::new(start, end), new_text: edit.new_text.clone() });
+            }
+        }
+        intermediate.apply_edits(&replacements).ok()?;
+        let mut composed = original.clone();
+        composed.apply_edits(&edits).ok()?;
+        return (composed.text() == intermediate.text()).then_some(edits);
+    }
+    intermediate.apply_edits(&replacements).ok()?;
+    Some(diff_edits(&original, &intermediate.text()))
 }
 
 /// The formatter's `edits` to `text` followed by the alignment, as one set of edits to `text`.
@@ -821,17 +1190,7 @@ async fn provider_edits(
         let project_root = project.root.clone();
         let documents = project.documents.clone();
         return tokio::task::spawn_blocking(move || {
-            let code_style = &settings.editor.code_style;
-            let configured = code_style.languages.get(&d.language).and_then(|style| style.hard_wrap_at);
-            let editorconfig_margin = code_style
-                .editorconfig
-                .then(|| documents.editorconfig().resolve(&d.path))
-                .flatten()
-                .and_then(|props| props.max_line_length);
-            let right_margin = editorconfig_margin
-                .filter(|width| *width > 0)
-                .or(configured.filter(|width| *width > 0))
-                .unwrap_or(code_style.hard_wrap_at.max(1));
+            let right_margin = formatter_right_margin(&settings, documents.editorconfig(), &d.path, &d.language);
             plugins.language_format(
                 &id,
                 Some(project_root),

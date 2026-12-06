@@ -223,9 +223,6 @@ interface settings {
 
     /// The value of `key` as JSON (`true`, `3`, `"text"`), none if unknown.
     get: func(key: string) -> option<string>;
-    /// Effective hard-wrap column for the file being formatted (API 1.21).
-    /// Returns none outside a formatting call.
-    format-right-margin: func() -> option<u32>;
     /// Opens Settings at one of the plugin's own pages in the window the
     /// current command or event came from (API 1.19): `page` is the `id` of a
     /// `[[contributes.settings.pages]]` entry, none for the plugin's settings

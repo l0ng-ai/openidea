@@ -215,10 +215,213 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     let visual = invoke(&peer, "plugin_language_visuals", serde_json::json!({"doc":doc.id})).await;
     assert_eq!(visual["gutterActions"].as_array().unwrap().len(), 1);
     set_editor_providers(Some(&p));
+    markdown_formats_the_fence_body_with_the_selected_language_provider(&host, &p, &root).await;
+    p.set_enabled("openidea.markdown-formatter", false).unwrap();
     injected_lsp(&host, &p, &root, &peer).await;
-    p.set_enabled(ID, false).unwrap();
     assert!(ops::lsp::plugin_formatters().unwrap().is_empty());
     set_editor_providers(None);
+}
+
+async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
+    host: &Host,
+    plugins: &PluginHost,
+    root: &Path,
+) {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/markdown-formatter");
+    plugins.install_from_dir(&package, &Consent::all()).unwrap();
+    host.project("main")
+        .unwrap()
+        .settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "languages.pluginFormatters",
+            serde_json::json!({"markdown":"openidea.markdown-formatter","sql":ID}),
+        )
+        .unwrap();
+    let active = "#   Title\n\n> ```sql\n> select x\n> ```\n\n```text\nuntouched.\n```\n\n";
+    let disabled = "<!-- @formatter:off -->\n\n#   Preserved\n\n```sql\nselect y\n```\n\n";
+    let resume = "<!-- @formatter:ON -->\n\n#   After\n";
+    let source = format!("{active}{disabled}{resume}");
+    let expected = format!(
+        "{}{disabled}{}",
+        active.replace("#   Title", "# Title").replace("select x", "formatted"),
+        resume.replace("#   After", "# After")
+    );
+    let opts = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let path = root.join("injected.md");
+    std::fs::write(&path, &source).unwrap();
+    let doc = ops::doc::doc_open(host, "main", path.clone()).await.unwrap();
+    let format = |range, options| ops::lsp::lsp_format(host, "main", doc.id, range, options);
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(None, opts.clone()).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), expected);
+    let selection = Range::new(Pos::new(3, 2), Pos::new(4, 0));
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(Some(selection), opts.clone()).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), source.replace("select x", "formatted"));
+    let off = u32::try_from(active.lines().count()).unwrap();
+    let selection = Range::new(Pos::new(off + 2, 0), Pos::new(off + 6, 0));
+    assert!(format(Some(selection), opts.clone()).await.unwrap().is_empty());
+
+    let on_save = ide_lsp::types::FormatOptions { on_save: true, ..opts };
+    assert!(format(None, on_save.clone()).await.unwrap().is_empty());
+    host.project("main")
+        .unwrap()
+        .settings
+        .set(ide_workspace::SettingsScope::Project, "editor.formatOnSave", serde_json::json!(true))
+        .unwrap();
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(None, on_save).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), expected);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+
+    let path = root.join("python-examples.md");
+    let source = concat!(
+        "```python\nvalues=['alpha','beta',]\nsize=  len(values)\nmessage='hello'\n```\n\n",
+        "```py\nprint(  1 )\nresult=(\n```\n\n",
+        "```python\na=[1,2,]\nb=(1,2,)\nd={\"key\":1,}\ne=f(1,2,)\nf=items [1:2]\ng=items [ 1 :  3 ]\nh=1 .real\n```\n",
+    );
+    let expected = concat!(
+        "```python\nvalues = ['alpha', 'beta', ]\nsize = len(values)\nmessage = 'hello'\n```\n\n",
+        "```py\nprint(1)\nresult = (\n```\n\n",
+        "```python\na = [1, 2, ]\nb = (1, 2,)\nd = {\"key\": 1, }\ne = f(1, 2, )\nf = items[1:2]\ng = items[1:  3]\nh = 1 .real\n```\n",
+    );
+    let opts = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let edits = ops::lsp::lsp_format_text(host, "main", path.clone(), source.into(), opts.clone()).await.unwrap();
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), expected);
+    assert!(
+        ops::lsp::lsp_format_text(host, "main", path.clone(), expected.into(), opts.clone()).await.unwrap().is_empty()
+    );
+
+    let path = root.join("python-operators.md");
+    let source = "```python\na%=2\nb**=2\nc<<=1\n```\n\n```python\nmessage='alpha,beta\n```\n";
+    let edits = ops::lsp::lsp_format_text(host, "main", path, source.into(), opts.clone()).await.unwrap();
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "```python\na %= 2\nb **= 2\nc <<= 1\n```\n\n```python\nmessage='alpha,beta\n```\n");
+
+    let source = "- Example\n\n  ```python\n  x=1\n\n  kept=3\n  ```\n";
+    let path = root.join("python-indented.md");
+    std::fs::write(&path, source).unwrap();
+    let doc = ops::doc::doc_open(host, "main", path).await.unwrap();
+    let empty = Range::new(Pos::new(3, 3), Pos::new(3, 3));
+    assert!(ops::lsp::lsp_format(host, "main", doc.id, Some(empty), opts.clone()).await.unwrap().is_empty());
+    let selection = Range::new(Pos::new(3, 2), Pos::new(3, 5));
+    let mut buffer = ide_text::Document::new(source);
+    buffer
+        .apply_edits(&ops::lsp::lsp_format(host, "main", doc.id, Some(selection), opts.clone()).await.unwrap())
+        .unwrap();
+    assert_eq!(buffer.text(), source.replace("x=1", "x = 1"));
+
+    let path = root.join("python-quoted-suite.md");
+    let source = "> ```python\n> if ready: run()\n> else: stop()\n> ```\n";
+    let edits = ops::lsp::lsp_format_text(host, "main", path, source.into(), opts.clone()).await.unwrap();
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "> ```python\n> if ready:\n>     run()\n> else:\n>     stop()\n> ```\n");
+
+    let path = root.join("python-quoted-selection.md");
+    let source = "> ```python\n> import x\n> y=2\n> ```\n";
+    std::fs::write(&path, source).unwrap();
+    let doc = ops::doc::doc_open(host, "main", path).await.unwrap();
+    let selection = Range::new(Pos::new(1, 2), Pos::new(1, 10));
+    let edits = Box::pin(ops::lsp::lsp_format(host, "main", doc.id, Some(selection), opts.clone())).await.unwrap();
+    assert!(
+        edits.iter().all(|edit| selection.start <= edit.range.start && edit.range.end <= selection.end),
+        "{edits:?}"
+    );
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "> ```python\n> import x\n>\n> y=2\n> ```\n");
+
+    let path = root.join("python-quoted-blank.md");
+    let source = "> ```python\n> x=1\n>\n> y=2\n> ```\n";
+    let edits = Box::pin(ops::lsp::lsp_format_text(host, "main", path, source.into(), opts.clone())).await.unwrap();
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "> ```python\n> x = 1\n>\n> y = 2\n> ```\n");
+
+    let path = root.join("python-suite-selection.md");
+    let source = "```python\nif ready:\n  a=1\n  b=2\n```\n";
+    std::fs::write(&path, source).unwrap();
+    let doc = ops::doc::doc_open(host, "main", path).await.unwrap();
+    let selection = Range::new(Pos::new(2, 0), Pos::new(2, 5));
+    let mut buffer = ide_text::Document::new(source);
+    buffer
+        .apply_edits(&ops::lsp::lsp_format(host, "main", doc.id, Some(selection), opts.clone()).await.unwrap())
+        .unwrap();
+    assert_eq!(buffer.text(), source.replace("a=1", "a = 1"));
+
+    let path = root.join("python-selection.md");
+    let selection_source = "```python\nlabel='😀'; value=  2\nkept=3\n```\n";
+    std::fs::write(&path, selection_source).unwrap();
+    let doc = ops::doc::doc_open(host, "main", path).await.unwrap();
+    let from = Pos::new(1, "label='😀'; ".encode_utf16().count() as u32);
+    let selection = Range::new(from, Pos::new(2, 0));
+    let mut buffer = ide_text::Document::new(selection_source);
+    buffer
+        .apply_edits(&ops::lsp::lsp_format(host, "main", doc.id, Some(selection), opts.clone()).await.unwrap())
+        .unwrap();
+    assert_eq!(buffer.text(), "```python\nlabel='😀'; value = 2\nkept=3\n```\n");
+
+    let source = "```python\ndef f(a=1, b:int=2):\n    return (lambda x=1: x)(x=2)\n```\n";
+    for (style, parameter, argument) in [
+        (serde_json::json!({}), "=", "="),
+        (serde_json::json!({"pythonSpaceAroundEqInKeywordArgument": true}), "=", " = "),
+        (serde_json::json!({"pythonSpaceAroundEqInNamedParameter": true}), " = ", "="),
+        (
+            serde_json::json!({"pythonSpaceAroundEqInNamedParameter": true, "pythonSpaceAroundEqInKeywordArgument": true}),
+            " = ",
+            " = ",
+        ),
+    ] {
+        host.project("main")
+            .unwrap()
+            .settings
+            .set(
+                ide_workspace::SettingsScope::Project,
+                "plugins",
+                serde_json::json!({"openidea.markdown-formatter": style}),
+            )
+            .unwrap();
+        let changes =
+            Box::pin(ops::lsp::lsp_format_text(host, "main", root.join("spacing.md"), source.into(), opts.clone()))
+                .await
+                .unwrap();
+        let mut buffer = ide_text::Document::new(source);
+        buffer.apply_edits(&changes).unwrap();
+        assert_eq!(
+            buffer.text(),
+            format!(
+                "```python\ndef f(a{parameter}1, b: int = 2):\n    return (lambda x{parameter}1: x)(x{argument}2)\n```\n"
+            )
+        );
+    }
+
+    let dir = root.join("python-style");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(".editorconfig"), "root = true\n\n[*.py]\nmax_line_length = 12\n").unwrap();
+    host.project("main")
+        .unwrap()
+        .settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "editor.codeStyle.languages.python.hardWrapAt",
+            serde_json::json!(11),
+        )
+        .unwrap();
+    let source = "```python\nfn('abc',1)\nfn('ééé',1)\n```\n";
+    let edits =
+        ops::lsp::lsp_format_text(host, "main", root.join("no-style.md"), source.into(), opts.clone()).await.unwrap();
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "```python\nfn('abc',\n   1)\nfn('ééé',\n   1)\n```\n");
+    let edits = ops::lsp::lsp_format_text(host, "main", dir.join("style.md"), source.into(), opts).await.unwrap();
+    let mut buffer = ide_text::Document::new(source);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "```python\nfn('abc', 1)\nfn('ééé', 1)\n```\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

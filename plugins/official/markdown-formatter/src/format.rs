@@ -8,6 +8,7 @@ pub(crate) struct Style {
     pub(crate) indent: usize,
     pub(crate) margin: Option<usize>,
     pub(crate) markers: crate::list_markers::Markers,
+    pub(crate) blank_lines: BlankLines,
 
     pub(crate) wrap_text: bool,
     pub(crate) wrap_blockquotes: bool,
@@ -18,6 +19,25 @@ pub(crate) struct Style {
     pub(crate) space_after_list_marker: bool,
     pub(crate) space_after_quote_marker: bool,
     pub(crate) insert_quote_arrows: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BlankLines {
+    pub(crate) heading: BlankLineSpacing,
+    pub(crate) block: BlankLineSpacing,
+    pub(crate) paragraph: BlankLineSpacing,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BlankLineSpacing {
+    pub(crate) insert: usize,
+    pub(crate) keep: usize,
+}
+
+impl BlankLineSpacing {
+    fn line_feeds(self, existing: usize) -> usize {
+        existing.clamp(self.insert + 1, self.insert.max(self.keep) + 1)
+    }
 }
 
 #[derive(Debug)]
@@ -164,11 +184,69 @@ pub(crate) fn expand_atomic_spacing(source: &str, mut selected: Range<usize>) ->
     selected
 }
 
+struct ItemIndent {
+    lines: Range<usize>,
+    quote_depth: usize,
+    original: usize,
+    desired: usize,
+}
+
+fn indent_item_continuations(
+    source: &str,
+    items: &[ItemIndent],
+    code_blocks: &[(Range<usize>, usize)],
+    changes: &mut Vec<Replacement>,
+) {
+    let mut pending = items.iter().peekable();
+    let mut code = code_blocks.iter().peekable();
+    let mut parents: Vec<&ItemIndent> = Vec::new();
+    let mut offset = 0;
+    for physical in source.split_inclusive('\n') {
+        while code.peek().is_some_and(|(range, _)| range.end <= offset) {
+            code.next();
+        }
+        while parents.last().is_some_and(|item| item.lines.end <= offset) {
+            parents.pop();
+        }
+        while pending.peek().is_some_and(|item| item.lines.start == offset) {
+            parents.push(pending.next().unwrap());
+        }
+        if let Some(item) = parents
+            .last()
+            .filter(|item| item.lines.start != offset && item.original != item.desired && !physical.trim().is_empty())
+        {
+            // Move only the current item's prefix. Any further indentation, such
+            // as whitespace inside a code block, is relative to that prefix.
+            let mut prefix = 0;
+            for _ in 0..item.quote_depth {
+                let part = &physical[prefix..];
+                let after = part.trim_start_matches(horizontal);
+                let Some(tail) = after.strip_prefix('>') else { break };
+                prefix += part.len() - tail.len() + usize::from(tail.starts_with(' '));
+            }
+            let tail = &physical[prefix..];
+            // Block quote markers already use the owning item's computed column,
+            // but a literal > inside a code block never does.
+            let literal =
+                code.peek().is_some_and(|(range, depth)| range.contains(&offset) && *depth == item.quote_depth);
+            if !tail.trim().is_empty()
+                && (literal || !tail.trim_start_matches(horizontal).starts_with('>'))
+                && tail.as_bytes().get(..item.original).is_some_and(|bytes| bytes.iter().all(|b| *b == b' '))
+            {
+                put(changes, source, offset + prefix..offset + prefix + item.original, " ".repeat(item.desired));
+            }
+        }
+        offset += physical.len();
+    }
+}
+
 /// Normalize spacing and indentation using the parsed block structure.
-fn structure(source: &str, style: Style) -> String {
+fn structure(source: &str, style: Style, selection: Option<Range<usize>>) -> String {
     let mut changes = Vec::new();
     let table_parents = if style.fixed_sublist_indent { items_with_table_children(source) } else { HashSet::new() };
     let mut items: Vec<Option<(usize, usize, usize, bool)>> = Vec::new();
+    let mut item_indents = Vec::new();
+    let mut code_blocks = Vec::new();
     let mut depth = 0;
     let mut quote_depth = 0;
     let mut previous_end: Option<(usize, Option<TagEnd>, bool)> = None;
@@ -198,26 +276,33 @@ fn structure(source: &str, style: Style) -> String {
                         if retain <= begin {
                             let gap = &source[retain..begin];
                             let eol = if gap.contains("\r\n") { "\r\n" } else { "\n" };
-                            let empty_quote = matches!(previous_kind, Some(TagEnd::BlockQuote(_)))
-                                && source[line_start(source, trim)..trim].trim() == ">";
-                            let preserve_gap = if setext {
-                                previous_setext
-                            } else {
-                                kind == Some(TagEnd::Paragraph) && (previous_setext || empty_quote)
-                            };
-                            let lines = if preserve_gap {
-                                gap.bytes().filter(|&b| b == b'\n').count()
-                            } else if let (Some(TagEnd::List(before)), Some(TagEnd::List(after))) =
+
+                            let breaks = gap.bytes().filter(|&b| b == b'\n').count();
+                            let heading = (matches!(kind, Some(TagEnd::Heading(_))) && !setext)
+                                || (matches!(previous_kind, Some(TagEnd::Heading(_))) && !previous_setext);
+                            let block = [previous_kind, kind]
+                                .iter()
+                                .any(|k| matches!(k, Some(TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Table)));
+                            let quote = [previous_kind, kind].iter().any(|k| matches!(k, Some(TagEnd::BlockQuote(_))));
+                            let lines = if let (Some(TagEnd::List(before)), Some(TagEnd::List(after))) =
                                 (previous_kind, kind)
                             {
-                                let breaks = gap.bytes().filter(|&b| b == b'\n').count();
+                                let minimum = style.blank_lines.block.keep + 1;
                                 if before == after && style.markers.for_list(before).is_some() {
                                     // Forced markers can merge adjacent lists; adding a blank line
                                     // to a tight list would change its rendered structure.
-                                    breaks.clamp(1, 2)
+                                    breaks.min(minimum)
                                 } else {
-                                    breaks.max(2)
+                                    breaks.clamp(minimum, minimum.max(3))
                                 }
+                            } else if block {
+                                style.blank_lines.block.line_feeds(breaks)
+                            } else if heading {
+                                style.blank_lines.heading.line_feeds(breaks)
+                            } else if quote || setext || (kind == Some(TagEnd::Paragraph) && previous_setext) {
+                                breaks
+                            } else if (previous_kind, kind) == (Some(TagEnd::Paragraph), Some(TagEnd::Paragraph)) {
+                                style.blank_lines.paragraph.line_feeds(breaks)
                             } else {
                                 2
                             };
@@ -234,6 +319,7 @@ fn structure(source: &str, style: Style) -> String {
                 depth += 1;
                 match tag {
                     Tag::Table(_) if depth == 1 => crate::tables::normalize_layout(source, range, &mut changes),
+                    Tag::CodeBlock(_) => code_blocks.push((range, quote_depth)),
                     Tag::BlockQuote(_) => {
                         if quote_depth == 0 {
                             let column = items.last().and_then(|item| *item).map_or_else(
@@ -268,8 +354,10 @@ fn structure(source: &str, style: Style) -> String {
                         let token_end = token_start + marker_len;
                         let unparsed_indent = &source[container..token_start];
                         let candidate = marker(&line[..marker_len]) && unparsed_indent.chars().all(horizontal);
+                        let mut indent =
+                            ItemIndent { lines: begin..range.end, quote_depth: 0, original: 0, desired: 0 };
                         let item = candidate.then(|| {
-                            let desired = items.last().and_then(|item| *item).map_or(
+                            let mut desired = items.last().and_then(|item| *item).map_or(
                                 if container == begin { 0 } else { token_start - container },
                                 |(parent, content, parent_container, fixed)| {
                                     if parent_container == container - begin {
@@ -281,14 +369,29 @@ fn structure(source: &str, style: Style) -> String {
                             );
                             let original_gap =
                                 line[marker_len..].len() - line[marker_len..].trim_start_matches(horizontal).len();
+                            let end =
+                                range.start + source[range.clone()].trim_end_matches(['\r', '\n', ' ', '\t']).len();
+                            // Do not move a marker without the continuation lines
+                            // that keep its contents attached to the item.
+                            let includes_item = selection.as_ref().is_none_or(|selected| {
+                                !source[range.start..end].contains('\n')
+                                    || selected.start <= container && end <= selected.end
+                            });
+                            if !includes_item {
+                                desired = token_start - container;
+                            }
                             // Five or more spaces introduce an indented code block inside the item.
-                            let normalize_gap = style.space_after_list_marker && original_gap <= 4;
+                            let normalize_gap = includes_item && style.space_after_list_marker && original_gap <= 4;
                             let gap =
                                 if normalize_gap { usize::from(!line[marker_len..].is_empty()) } else { original_gap };
                             put(&mut changes, source, container..token_start, " ".repeat(desired));
                             if normalize_gap {
                                 put(&mut changes, source, token_end..token_end + original_gap, " ".repeat(gap));
                             }
+                            let structural_gap = |n: usize| if (1..=4).contains(&n) { n } else { 1 };
+                            indent.quote_depth = source[begin..container].bytes().filter(|&b| b == b'>').count();
+                            indent.original = token_end - container + structural_gap(original_gap);
+                            indent.desired = desired + marker_len + structural_gap(gap);
                             (
                                 desired,
                                 desired + marker_len + gap,
@@ -296,6 +399,7 @@ fn structure(source: &str, style: Style) -> String {
                                 style.fixed_sublist_indent && !table_parents.contains(&range.start),
                             )
                         });
+                        item_indents.push(indent);
                         items.push(item);
                     }
                     _ => {}
@@ -313,6 +417,7 @@ fn structure(source: &str, style: Style) -> String {
             _ => {}
         }
     }
+    indent_item_continuations(source, &item_indents, &code_blocks, &mut changes);
     apply(source, changes)
 }
 
@@ -760,8 +865,8 @@ fn prose(source: &str, style: Style) -> String {
     apply(source, changes)
 }
 
-pub(crate) fn format(source: &str, style: Style) -> String {
-    let structured = structure(source, style);
+pub(crate) fn format(source: &str, style: Style, selection: Option<Range<usize>>) -> String {
+    let structured = structure(source, style, selection);
     let quoted = style.space_after_quote_marker.then(|| normalize_quote_markers(&structured));
     let recomposed = join_soft_breaks(quoted.as_deref().unwrap_or(&structured), style.keep_line_breaks);
     prose(&recomposed, style)

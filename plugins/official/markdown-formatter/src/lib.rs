@@ -7,6 +7,14 @@ use openidea_plugin::language_features::{Document, FormatOptions, LanguageFeatur
 use openidea_plugin::{Error, Invocation, Plugin, Range, TextEdit, host, register_plugin, text};
 use similar::{Algorithm, TextDiff};
 
+fn blank_lines(key: &str) -> usize {
+    host::setting(key).and_then(|value| value.parse::<usize>().ok()).map_or(1, |value| value.min(20))
+}
+
+fn blank_line_spacing(insert: &str, keep: &str) -> format::BlankLineSpacing {
+    format::BlankLineSpacing { insert: blank_lines(insert), keep: blank_lines(keep) }
+}
+
 #[derive(Default)]
 pub struct MarkdownFormatter;
 
@@ -55,8 +63,16 @@ impl LanguageFeatures for MarkdownFormatter {
         };
         let style = format::Style {
             indent: options.tab_size.clamp(1, 16) as usize,
-            margin: host::format_right_margin().map(|width| width as usize),
+            margin: host::setting("@openidea/format/right-margin")
+                .and_then(|width| width.parse::<u32>().ok())
+                .filter(|&width| width > 0)
+                .map(|width| width as usize),
             markers,
+            blank_lines: format::BlankLines {
+                heading: blank_line_spacing("blankLinesAroundHeading", "keepBlankLinesAroundHeading"),
+                block: blank_line_spacing("blankLinesAroundBlock", "keepBlankLinesAroundBlock"),
+                paragraph: blank_line_spacing("blankLinesBetweenParagraphs", "keepBlankLinesBetweenParagraphs"),
+            },
 
             wrap_text: host::setting_bool("wrapText").unwrap_or(true),
             wrap_blockquotes: host::setting_bool("wrapBlockquotes").unwrap_or(true),
@@ -93,7 +109,7 @@ fn format_selection_or_document(
     selection: Option<Range>,
 ) -> Vec<TextEdit> {
     let Some(selection) = selection else {
-        let formatted = postprocess(&format::format(source, style), style.markers, tables, None);
+        let formatted = postprocess(&format::format(source, style, None), style.markers, tables, None);
         return text_edits(source, &formatted, None);
     };
     let (Some(start), Some(end)) = (text::offset(source, selection.start), text::offset(source, selection.end)) else {
@@ -108,7 +124,7 @@ fn format_selection_or_document(
 
     // Apply selected spacing edits first, then run each postprocessor over the
     // updated range. These can edit complete lists or tables that it touches.
-    let formatted = format::format(source, style);
+    let formatted = format::format(source, style, Some(start..end));
     let edits = text_edits(source, &formatted, Some(selection));
     if tables.is_none() && !style.markers.enabled() {
         return edits;
@@ -155,23 +171,27 @@ fn text_edits(old: &str, new: &str, selection: Option<Range>) -> Vec<TextEdit> {
         let to = op.new_range();
         let a = &old[before[from.start]..before[from.end]];
         let b = &new[after[to.start]..after[to.end]];
-        // An equal-length line replacement can contain independent edits, e.g.
-        // several spaces in one paragraph with only one adjustment selected.
-        if from.len() == to.len() && from.len() == 1 {
-            let chars = TextDiff::configure().algorithm(Algorithm::Myers).diff_chars(a, b);
-            let a_offsets: Vec<_> = a.char_indices().map(|(i, _)| i).chain([a.len()]).collect();
-            let b_offsets: Vec<_> = b.char_indices().map(|(i, _)| i).chain([b.len()]).collect();
-            for change in chars.ops().iter().filter(|op| op.tag() != similar::DiffTag::Equal) {
-                let i = change.old_range();
-                let j = change.new_range();
-                push_edit(
-                    &mut edits,
-                    old,
-                    before[from.start] + a_offsets[i.start],
-                    before[from.start] + a_offsets[i.end],
-                    &b[b_offsets[j.start]..b_offsets[j.end]],
-                    selection,
-                );
+        // A selected line can share a diff hunk with unselected neighbors.
+        // Split equal-line-count hunks before testing edit containment.
+        if from.len() == to.len() && (from.len() == 1 || selection.is_some()) {
+            for (i, j) in from.zip(to) {
+                let a = &old[before[i]..before[i + 1]];
+                let b = &new[after[j]..after[j + 1]];
+                let chars = TextDiff::configure().algorithm(Algorithm::Myers).diff_chars(a, b);
+                let a_offsets: Vec<_> = a.char_indices().map(|(i, _)| i).chain([a.len()]).collect();
+                let b_offsets: Vec<_> = b.char_indices().map(|(i, _)| i).chain([b.len()]).collect();
+                for change in chars.ops().iter().filter(|op| op.tag() != similar::DiffTag::Equal) {
+                    let from = change.old_range();
+                    let to = change.new_range();
+                    push_edit(
+                        &mut edits,
+                        old,
+                        before[i] + a_offsets[from.start],
+                        before[i] + a_offsets[from.end],
+                        &b[b_offsets[to.start]..b_offsets[to.end]],
+                        selection,
+                    );
+                }
             }
         } else {
             let first = common_start(a, b);

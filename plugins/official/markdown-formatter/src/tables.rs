@@ -101,13 +101,16 @@ fn separator(width: usize, alignment: Alignment) -> String {
     format!("{left}{}{right}", "-".repeat(width - left.len() - right.len()))
 }
 
-fn pad(cell: &str, width: usize, alignment: Alignment) -> String {
+fn pad(cell: &str, width: usize, alignment: Alignment, bare_edge: bool) -> String {
     let room = width.saturating_sub(cell_width(cell));
     let left = match alignment {
         Alignment::Center => room / 2,
         Alignment::Right => room - 1,
         _ => 1,
     };
+    // At an unguarded line start, four spaces can make this an indented code
+    // block instead of a table. Keep the column width by padding on the right.
+    let left = if bare_edge { left.min(3) } else { left };
     let right = room - left;
     format!("{:left$}{cell}{:right$}", "", "")
 }
@@ -178,7 +181,7 @@ fn table(
                         if style == TableStyle::Compact { format!(" {rule} ") } else { rule }
                     } else {
                         match style {
-                            TableStyle::Aligned => pad(cell, width, align[j]),
+                            TableStyle::Aligned => pad(cell, width, align[j], j == 0 && !row.left_pipe),
                             TableStyle::Compact if cell.is_empty() => " ".to_owned(),
                             TableStyle::Compact => format!(" {cell} "),
                             TableStyle::Tight => cell.to_owned(),

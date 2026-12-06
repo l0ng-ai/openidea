@@ -9,6 +9,59 @@
     "spaceAfterListMarker": { "type": "boolean", "title": "Use one space after list markers", "default": true },
     "spaceAfterQuoteMarker": { "type": "boolean", "title": "Use one space after block quote markers", "default": true },
     "insertQuoteArrows": { "type": "boolean", "title": "Insert block quote markers on wrapped lines", "default": true },
+    "blankLinesAroundHeading": {
+      "type": "integer",
+      "title": "Blank lines around ATX headings",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+    },
+    "keepBlankLinesAroundHeading": {
+      "type": "integer",
+      "title": "Existing blank lines to keep around ATX headings",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+    },
+    "blankLinesAroundBlock": {
+      "type": "integer",
+      "title": "Blank lines around code blocks, lists, and tables",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+    },
+    "keepBlankLinesAroundBlock": {
+      "type": "integer",
+      "title": "Existing blank lines to keep around code blocks, lists, and tables",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+    },
+    "blankLinesBetweenParagraphs": {
+      "type": "integer",
+      "title": "Blank lines between paragraphs",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+    },
+    "keepBlankLinesBetweenParagraphs": {
+      "type": "integer",
+      "title": "Existing blank lines to keep between paragraphs",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+    },
+    "pythonSpaceAroundEqInKeywordArgument": {
+      "type": "boolean",
+      "title": "Spaces around = in Python keyword arguments",
+      "default": false
+    },
+    "pythonSpaceAroundEqInNamedParameter": {
+      "type": "boolean",
+      "title": "Spaces around = in unannotated Python parameter defaults",
+      "default": false
+    },
+    "respectFormatterTags": { "type": "boolean", "title": "Respect formatter on and off markers", "default": true },
     "unorderedListMarker": {
       "type": "string",
       "title": "Unordered list marker",

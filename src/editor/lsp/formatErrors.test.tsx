@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { markdown } from "@codemirror/lang-markdown";
 import type { IdeError } from "@/bindings";
 import { getAction, registerAction } from "@/platform/actions";
 import { commands, IpcError } from "@/platform/ipc";
@@ -9,6 +10,7 @@ import { useEditorRegistry } from "@/editor/api";
 import { registerLspActions } from "./actions";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
+import { DEFAULT_SETTINGS } from "@/features/settings/model/schema";
 import { provideNotificationService } from "@/workbench/contributions";
 import { Balloons } from "@/workbench/Notifications";
 import {
@@ -128,6 +130,53 @@ describe.each(["prettier", "oxfmt", "biome", "dprint", "ruff", "csharpier"])("%s
     request.mockRejectedValue(new IpcError({ kind: "cancelled", message: "cancelled", data: tool }));
     await formatDocument(view);
     expect(useNotifications.getState().items).toHaveLength(0);
+  });
+});
+
+describe("Reformat Code in Markdown", () => {
+  it("scopes the explicit command to the Python fence at the caret, but not save", async () => {
+    const previous = useProject.getState().settings;
+    useProject.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        languages: { ...DEFAULT_SETTINGS.languages, pluginFormatters: { markdown: "openidea.markdown-formatter" } },
+      },
+    });
+    const text = "# Note\n\n> ```py\n> x=1\n> ```\n\n```python\ny=2\n```\n";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: text,
+        selection: { anchor: text.indexOf("x=1") + 1 },
+        extensions: [
+          markdown(),
+          lsp.lspDoc.of({ doc: 1, path: "/project/example.md", language: "markdown", uiMode: null, readOnly: false }),
+        ],
+      }),
+    });
+    views.push(view);
+    vi.spyOn(lsp, "lspRequest").mockImplementation(async (request) => {
+      await request();
+      return [] as never;
+    });
+    const lspFormat = vi.spyOn(commands, "lspFormat").mockResolvedValue({ status: "ok", data: [] });
+    try {
+      await formatDocument(view);
+      expect(lspFormat).toHaveBeenLastCalledWith(
+        1,
+        {
+          start: { line: 3, col: 0 },
+          end: { line: 4, col: 0 },
+        },
+        expect.anything(),
+      );
+      await formatDocument(view, { explicit: false, selectionOnly: false, onSave: true });
+      expect(lspFormat).toHaveBeenLastCalledWith(1, null, expect.objectContaining({ onSave: true }));
+      view.dispatch({ selection: { anchor: 0 } });
+      await formatDocument(view);
+      expect(lspFormat).toHaveBeenLastCalledWith(1, null, expect.anything());
+    } finally {
+      useProject.setState({ settings: previous });
+    }
   });
 });
 

@@ -7,7 +7,7 @@
  */
 import { createElement } from "react";
 import styles from "./format.module.css";
-import { indentUnit } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
 import type { EditorState, Text, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -139,6 +139,23 @@ function targetRanges(state: EditorState, opts: FormatDocumentOptions): readonly
   return (opts.selectionOnly ?? true) && !sel.empty ? [{ from: sel.from, to: sel.to }] : [null];
 }
 
+/** An explicit Reformat Code inside an injected Python editor targets its body. */
+function pythonFenceAtCaret(state: EditorState): OffsetRange | null {
+  const caret = state.selection.main.head;
+  const tree = ensureSyntaxTree(state, state.doc.length, 20) ?? syntaxTree(state);
+  let node = tree.resolve(caret, 1);
+  while (node.name !== "FencedCode") {
+    if (!node.parent) return null;
+    node = node.parent;
+  }
+  const info = node.getChild("CodeInfo");
+  const [open, close] = node.getChildren("CodeMark");
+  if (!info || !open || !close || !/^(?:py|python)(?:\s|$)/i.test(state.sliceDoc(info.from, info.to))) return null;
+  const from = state.doc.lineAt(open.to).to + 1;
+  const to = state.doc.lineAt(close.from).from;
+  return from <= caret && caret < to ? { from, to } : null;
+}
+
 export async function formatDocument(
   view: EditorView,
   opts: FormatDocumentOptions = { explicit: true },
@@ -187,7 +204,20 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   // The server formats the backend's copy: let pending keystrokes reach it first.
   if (view) await whenSynced(view);
   const state = view?.state ?? stateBeforeSync;
-  const targets = targetRanges(state, opts);
+  const fence =
+    view &&
+    opts.explicit &&
+    !opts.onSave &&
+    !opts.tool &&
+    !opts.safeFix &&
+    !opts.ranges &&
+    opts.selectionOnly !== false &&
+    state.selection.main.empty &&
+    doc.language === "markdown" &&
+    settings?.languages?.pluginFormatters?.markdown === "openidea.markdown-formatter"
+      ? pythonFenceAtCaret(state)
+      : null;
+  const targets = fence ? [fence] : targetRanges(state, opts);
   if (!targets.length) return NOTHING;
   const options = formatOptionsOf(state);
   const formatted: Change[] = [];
@@ -204,7 +234,9 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
       }),
     );
     for (const [i, target] of targets.entries())
-      formatted.push(...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges ? target : null));
+      formatted.push(
+        ...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges || fence ? target : null),
+      );
   } catch (e) {
     const formatter =
       e instanceof IpcError && e.data?.type === "tool"

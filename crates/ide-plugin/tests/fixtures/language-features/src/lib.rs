@@ -24,7 +24,7 @@ impl Plugin for Fixture {
     }
 }
 fn format_context() -> String {
-    let margin = host::format_right_margin().map(|n| n.to_string()).unwrap_or_else(|| "none".into());
+    let margin = host::setting("@openidea/format/right-margin").unwrap_or_else(|| "none".into());
     let scope = host::setting_string("formatScope").unwrap_or_else(|| "unknown".into());
     let project = if host::invoking_project().is_some() { "project" } else { "none" };
     format!("{margin}|{scope}|{project}")
