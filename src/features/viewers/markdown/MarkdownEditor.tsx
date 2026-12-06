@@ -85,6 +85,7 @@ import {
   markdownMarkupHtml,
   type MarkdownMarkup,
   headingLine,
+  type LinkTarget,
   isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
@@ -109,6 +110,9 @@ import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath } from "./tableMath";
+import { IsolatedMarkdownPreview } from "./IsolatedMarkdownPreview";
+import { reportPreview, requestPreviewImage, supportsIsolatedMarkdownPreview } from "./isolatedPreview";
+import { previewFontZoomStep } from "./previewFontActions";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -138,6 +142,22 @@ async function anchorLine(path: string, anchor: string): Promise<number | undefi
 function openExternal(url: string) {
   if (isTauri()) void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
   else window.open(url, "_blank", "noopener");
+}
+
+export async function navigatePreviewLink(
+  target: Extract<LinkTarget, { kind: "external" | "file" }>,
+  current = () => true,
+) {
+  if (target.kind === "external") {
+    if (/^(?:https?|mailto):/i.test(target.url)) openExternal(target.url);
+    return;
+  }
+  const line = target.line ?? (target.anchor ? await anchorLine(target.path, target.anchor) : undefined);
+  if (!current()) return;
+  await maybeEditorService()?.openFile(target.path, {
+    focus: true,
+    ...(line !== undefined ? { selection: { line, col: 0 } } : {}),
+  });
 }
 
 /** Wrapper that gives each preview image its own ⌘/Ctrl+wheel pan/zoom, like a Mermaid diagram. */
@@ -176,6 +196,9 @@ export function MarkdownEditor({
 }) {
   const mode = useMarkdownModes((s) => modeOf(s, tabId));
   const shown = useEditorShown();
+  const [inline, setInline] = useState(false);
+  const separate = !inline && actionsInTabs && supportsIsolatedMarkdownPreview() && !isVirtualUri(path);
+  const fallback = useMemo(() => () => setInline(true), []);
   const stacked = useMarkdownPreviewLayout() === "stacked";
   const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
@@ -264,6 +287,15 @@ export function MarkdownEditor({
             >
               {isMdxPath(path) ? (
                 <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+              ) : separate ? (
+                <IsolatedMarkdownPreview
+                  tabId={tabId}
+                  path={sourcePath}
+                  filePath={path}
+                  sync={mode === "split"}
+                  shown={shown}
+                  onFailure={fallback}
+                />
               ) : (
                 <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
               )}
@@ -484,7 +516,11 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     // Drop the blank lines around the code, but keep the first line's indentation.
-    void writeClipboardText(source.replace(/^\s*\n/, "").trimEnd()).then(
+    const text = source.replace(/^\s*\n/, "").trimEnd();
+    const copied = globalThis.openideaMarkdownPreviewId
+      ? reportPreview({ type: "copy", text })
+      : writeClipboardText(text);
+    void copied.then(
       () => {
         clearTimeout(timer);
         setCopied(true);
@@ -698,18 +734,24 @@ function MdxPreviewPane({
   );
 }
 
-function MarkdownPreview({
+export function MarkdownPreview({
   path,
-  filePath,
+  filePath = path,
   tabId,
   sync,
   overrideSource,
+  onContentReady,
+  onSettled,
+  findRequest,
 }: {
   path: string;
-  filePath: string;
+  filePath?: string;
   tabId: string;
   sync: boolean;
   overrideSource?: Text;
+  onContentReady?: (text: Text) => void;
+  onSettled?: (text: Text, preview: HTMLElement) => void;
+  findRequest?: number;
 }) {
   const shown = useEditorShown();
   const project = useProject((s) => s.project);
@@ -855,11 +897,36 @@ function MarkdownPreview({
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root || !shown || !hasMermaid(root)) return;
+    if (!root || !shown) return;
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let live = true;
+    const cancelSettling = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+    const settle = () => {
+      if (!onSettled) return;
+      cancelSettling();
+      const ready = () => {
+        cancelSettling();
+        onSettled(renderedSource, root);
+      };
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(ready);
+      });
+      timer = setTimeout(ready, 1000);
+    };
+    if (!hasMermaid(root)) {
+      settle();
+      return () => {
+        live = false;
+        cancelSettling();
+      };
+    }
     const editor = slot?.live;
     let waiting = false;
     let pass: ReturnType<typeof renderMermaidIn> | undefined;
-    let live = true;
     const shouldDefer = (hasPrevious: boolean) => {
       if (!hasPrevious || !editor || !editingMarkdown || !sync) {
         return false;
@@ -879,7 +946,20 @@ function MarkdownPreview({
         return true;
       });
       pass = next;
-      if (next.async) void next.done.then(() => live && pass === next && setDiagramsDrawn((n) => n + 1));
+      if (next.async) {
+        void next.done.then(
+          () => {
+            if (!live || pass !== next) return;
+            setDiagramsDrawn((n) => n + 1);
+            settle();
+          },
+          () => {
+            if (live && pass === next) settle();
+          },
+        );
+      } else {
+        settle();
+      }
     };
     const resume = () => {
       if (!live) return;
@@ -895,10 +975,11 @@ function MarkdownPreview({
     return () => {
       live = false;
       pass?.cancel();
+      cancelSettling();
       off();
       editor?.dom.removeEventListener("focusout", afterBlur);
     };
-  }, [editingMarkdown, markup, nextSource, overrideSource, path, renderedSource, shown, slot, sync, theme]);
+  }, [editingMarkdown, markup, nextSource, onSettled, overrideSource, path, renderedSource, shown, slot, sync, theme]);
 
   // Images and code highlighting after each render.
   useEffect(() => {
@@ -986,7 +1067,18 @@ function MarkdownPreview({
         img.title = "Remote images are not loaded";
         return;
       }
-      images.load(img, target.path);
+      if (onSettled) {
+        void requestPreviewImage(target.path).then(
+          (url) => {
+            if (live) bindImageUrl(img, url, true);
+          },
+          () => {
+            if (live) img.classList.add(styles.blocked!);
+          },
+        );
+      } else {
+        images.load(img, target.path);
+      }
     });
     const mediaEls = [...root.querySelectorAll<HTMLMediaElement>("video[data-src], audio[data-src]")];
     mediaEls.forEach((media) => {
@@ -1068,7 +1160,7 @@ function MarkdownPreview({
       images.dispose();
       for (const img of imgs) img.onload = null;
     };
-  }, [allowedRoots, filePath, markup, shown]);
+  }, [allowedRoots, filePath, markup, onSettled, shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -1249,10 +1341,11 @@ function MarkdownPreview({
       // A clamped restore keeps the saved offset until it is applied in full.
       if (restoreRetry.current !== null && Math.abs(root.scrollTop - (scrolledTo.current ?? -1)) < 1) return;
       publishPreviewTop(path, root.scrollTop);
+      if (onSettled) reportPreview({ type: "scroll", top: root.scrollTop }).catch(() => {});
     };
     root.addEventListener("scroll", onScroll, { passive: true });
     return () => root.removeEventListener("scroll", onScroll);
-  }, [path]);
+  }, [path, onSettled]);
 
   // Restore it on mount; in split mode the sync effect positions the preview.
   useLayoutEffect(() => {
@@ -1400,6 +1493,17 @@ function MarkdownPreview({
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
+    const zoomPreview = (delta: number) => {
+      if (onSettled) reportPreview({ type: "zoom", delta }).catch(() => {});
+      else stepMarkdownPreviewFontZoom(path, root, delta);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const delta = previewFontZoomStep(event);
+      if (!delta) return;
+      event.preventDefault();
+      event.stopPropagation();
+      zoomPreview(delta);
+    };
     const onWheel = (e: WheelEvent) => {
       if (!editorPrefs().general.wheelZoom) return;
       const zoom = wheelZoomStep(e);
@@ -1408,7 +1512,7 @@ function MarkdownPreview({
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+      if (zoom) zoomPreview(zoom);
     };
     const onPreviewWheel = (e: WheelEvent) => {
       if (
@@ -1447,24 +1551,28 @@ function MarkdownPreview({
     };
     root.addEventListener("wheel", onPreviewWheel, { passive: false });
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    if (onSettled) root.addEventListener("keydown", onKeyDown);
     const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       root.removeEventListener("wheel", onPreviewWheel);
+      if (onSettled) root.removeEventListener("keydown", onKeyDown);
       release();
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
-  }, [path]);
+  }, [path, onSettled]);
 
   // Preview only: the line on screen when shown, then as the user scrolls;
   // cleared when the editor is back or the preview goes away.
   useEffect(() => {
     const root = ref.current;
     if (!root || sync || !shown) return;
-    setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
+    const line = previewLineAtOffset(blocks.current, root.scrollTop);
+    setShownLine(path, line);
+    if (onSettled) reportPreview({ type: "shownLine", line }).catch(() => {});
     return () => setShownLine(path, null);
-  }, [sync, path, shown]);
+  }, [onSettled, sync, path, shown]);
   useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
 
   const onScroll = () => {
@@ -1476,7 +1584,9 @@ function MarkdownPreview({
       if (own) return;
       scrolledTo.current = null;
       restoreRetry.current = null;
-      setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
+      const line = previewLineAtOffset(blocks.current, root.scrollTop);
+      setShownLine(path, line);
+      if (onSettled) reportPreview({ type: "shownLine", line }).catch(() => {});
     });
   };
 
@@ -1540,9 +1650,10 @@ function MarkdownPreview({
         if (!sync) cancelPulse.current = pulsePreviewLine(root, destLine, styles.navPulse ?? "");
       }
     };
-    if (target.kind === "external") openExternal(target.url);
-    else if (target.kind === "anchor") scrollTo(target.id);
-    else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
+    if (target.kind === "anchor") scrollTo(target.id);
+    else if (target.kind === "file" && target.path === filePath && target.anchor) scrollTo(target.anchor);
+    else if (onSettled) void reportPreview({ type: "navigate", target }).catch(() => {});
+    else if (target.kind === "external") openExternal(target.url);
     else
       void (async () => {
         if (originLine !== null) {
@@ -1563,9 +1674,13 @@ function MarkdownPreview({
       })();
   };
 
+  useEffect(() => {
+    if (shown) onContentReady?.(renderedSource);
+  }, [onContentReady, renderedSource, shown]);
+
   return (
     <div className={styles.previewStack}>
-      <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
+      <PreviewFind root={ref} shown={shown} native={!!onSettled} previewOnly={!sync} request={findRequest} />
       <div className={styles.previewPane}>
         <div
           ref={ref}

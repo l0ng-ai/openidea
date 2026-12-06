@@ -30,6 +30,7 @@ export interface LiveMarkdownFind {
 export interface LiveMarkdown {
   text: Text;
   edit?: MarkdownEdit | null;
+  editedAt?: number;
   /** 0-based source line at the top of the editor, including progress through the line. */
   topLine: number;
   /** Whether the scrolling editor has reached its bottom. */
@@ -421,6 +422,7 @@ function livePlugin(path: string) {
         };
         clearTimeout(this.timer);
         this.timer = setTimeout(() => this.publishText(), TEXT_DELAY);
+        publish(path, { editedAt: Date.now() });
       }
 
       private publishText() {
