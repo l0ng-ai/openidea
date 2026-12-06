@@ -1,6 +1,6 @@
 /**
  * ⌥⌘F7 Show Usages: popup list at the caret with speed search (typing
- * filters), an optional code preview and "Open in Find Window", which moves
+ * filters), an optional code preview and "Open in Find Tool Window", which moves
  * the found usages to the Find Usages tool window.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
@@ -506,10 +506,13 @@ function UsagesPopupInner() {
                 setUsagesPopupPreview(!preview);
               }}
             />
-            <button type="button" className={styles.link} onClick={openInFindWindow}>
-              {tx("Open in Find Window")}
-              {keys ? ` ${keys}` : ""}
-            </button>
+            <IconButton
+              icon="open-in-tool-window"
+              size="small"
+              title="Open in Find Tool Window"
+              shortcut={keys}
+              onClick={openInFindWindow}
+            />
           </div>
         </div>
         {note && (

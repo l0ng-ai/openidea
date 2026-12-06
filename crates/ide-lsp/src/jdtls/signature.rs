@@ -110,6 +110,7 @@ fn java_result_of(
                 JavaSeverity::Warning => ProblemSeverity::Warning,
             },
             message: p.message,
+            location: None,
         })
         .collect();
     // java-analyzer is stateless: no confirmation token, the client applies what it got.
@@ -139,11 +140,11 @@ pub(super) fn changed(
     convert_edit: impl FnOnce(lsp_types::WorkspaceEdit) -> ide_core::WorkspaceEdit,
 ) -> ServerRefactored {
     let problem = |severity| {
-        answer
-            .error_message
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .map(|message| RefactoringProblem { severity, message: message.trim().to_owned() })
+        answer.error_message.as_deref().filter(|m| !m.trim().is_empty()).map(|message| RefactoringProblem {
+            severity,
+            message: message.trim().to_owned(),
+            location: None,
+        })
     };
     if let Some(token) = answer.confirmation_token {
         return ServerRefactored {

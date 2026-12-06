@@ -21,8 +21,6 @@ import styles from "./ServerStatus.module.css";
 import { tx } from "@/platform/i18n";
 import { useToolUpdates } from "@/workbench/contributions";
 
-const MAX_WIDGET_ICONS = 4;
-
 export function ServerStatus() {
   const map = useServers((s) => s.servers);
   const servers = useMemo(() => [...map.values()].sort((a, b) => serverLabel(a).localeCompare(serverLabel(b))), [map]);
@@ -51,7 +49,6 @@ export function ServerStatus() {
   const others = servers.filter((s) => !ids?.has(s.id));
   const summary = serversSummary(current.length ? current : servers);
   const currentSummary = current.length ? summary : null;
-  const shown = current.length > MAX_WIDGET_ICONS ? MAX_WIDGET_ICONS - 1 : current.length;
   // features/tools owns installing; without it, fall back to the manual hint text.
   const canInstall = !!getAction("tools.install");
   const canConfigure = !!getAction("tools.languageServers");
@@ -69,22 +66,10 @@ export function ServerStatus() {
         onClick={() => setOpen((v) => !v)}
       >
         <span className={styles.widgetIcons} aria-hidden>
-          {current.length ? (
-            current
-              .slice(0, shown)
-              .map((server, index) => (
-                <Icon
-                  key={server.id}
-                  name={index === 0 && active ? fileIconName(active.path) : "file-json"}
-                  size={14}
-                />
-              ))
-          ) : (
-            <Icon name="file-json" size={14} />
-          )}
+          {/* Servers have no icons of their own: one icon for the file however many serve it; the popup names them. */}
+          <Icon name={current.length && active ? fileIconName(active.path) : "file-json"} size={14} />
           {summary && <span className={clsx(styles.dot, styles.indicator, styles[summary.tone])} />}
         </span>
-        {current.length > shown && <span aria-hidden>+{current.length - shown}</span>}
         {updatable.length > 0 && (
           <Icon
             name="arrow-up"

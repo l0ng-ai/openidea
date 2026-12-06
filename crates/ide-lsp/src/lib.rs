@@ -40,6 +40,7 @@ mod roslyn;
 mod scope;
 mod server;
 mod source_actions;
+mod spring_aop;
 mod spring_beans;
 mod switch_source_header;
 mod tcp;

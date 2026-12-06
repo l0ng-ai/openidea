@@ -1,16 +1,19 @@
 /**
  * Gutter icons from plugins' `line-markers` providers. Asked once per document version
- * (debounced); markers follow their lines in between; a click opens the
+ * (debounced) and after a save of a file one of its plugins covers; markers follow their
+ * lines in between; a click opens the
  * marker's target. They sit in the shared icon area, which takes no width
  * while no source has icons.
  */
 import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import { iconAreaSource, mapLineStart, shownAgain, type EditorDocContext } from "@/editor/api";
+import { iconAreaSource, mapLineStart, onEditorEvent, shownAgain, type EditorDocContext } from "@/editor/api";
 import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { navigationButton } from "./navigationButton";
 import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
+import { isSameOrInside } from "@/platform/paths";
+import { projectFolder, useProject } from "@/platform/project";
 import { commands, type LineMarkerInfo } from "@/platform/ipc";
 import { gutterIconMarkup, isIconName } from "@/ui/icons";
 import { onMarkerIconsChanged, resolveMarkerIcon } from "./markerIcons";
@@ -35,6 +38,8 @@ export function markerIcon(icon: string | null): string {
 
 interface Placed {
   markers: LineMarkerInfo[];
+  /** Every marker answered here, the ones `markers` drops as duplicates too: a late plugin keeps its own. */
+  answered: LineMarkerInfo[];
   icon: string;
   pos: number;
 }
@@ -78,9 +83,10 @@ export function placeMarkers(doc: Text, markers: readonly LineMarkerInfo[]): Pla
     const key = `${marker.line}:${icon}`;
     let group = groups.get(key);
     if (!group) {
-      group = { placed: { markers: [], icon, pos: doc.line(marker.line + 1).from }, seen: new Set() };
+      group = { placed: { markers: [], answered: [], icon, pos: doc.line(marker.line + 1).from }, seen: new Set() };
       groups.set(key, group);
     }
+    group.placed.answered.push(marker);
     const target = targetKey(marker);
     if (!group.seen.has(target)) {
       group.seen.add(target);
@@ -88,6 +94,15 @@ export function placeMarkers(doc: Text, markers: readonly LineMarkerInfo[]): Pla
     }
   }
   return [...groups.values()].map(({ placed }) => placed);
+}
+
+/** The shown markers of the `plugins`, on the lines they have moved to. */
+function shownMarkers(doc: Text, shown: readonly Placed[], plugins: ReadonlySet<string>): LineMarkerInfo[] {
+  return shown.flatMap((placed) =>
+    placed.answered
+      .filter((marker) => plugins.has(marker.pluginId))
+      .map((marker) => ({ ...marker, line: doc.lineAt(placed.pos).number - 1 })),
+  );
 }
 
 class PluginMarker extends GutterMarker {
@@ -117,6 +132,42 @@ class PluginMarker extends GutterMarker {
   }
 }
 
+const live = new Set<MarkersPlugin>();
+let unwatch: (() => void) | null = null;
+
+/** The folder of the project `path` is in, if any. */
+function rootOf(path: string): string | null {
+  const folder = projectFolder(useProject.getState().project, path);
+  return folder && isSameOrInside(path, folder.root) ? folder.root : null;
+}
+
+/**
+ * Providers read other files too (a MyBatis statement's Java method, #8145): a saved file asks again
+ * in the editors of its project root whose language a plugin declares along with the saved one's.
+ */
+function watchSaves(plugin: MarkersPlugin): () => void {
+  live.add(plugin);
+  unwatch ??= onEditorEvent((e) => {
+    if (e.type !== "docSaved") return;
+    const root = rootOf(e.path);
+    if (root === null) return;
+    // Asked of the host running the plugins, at the save: no list to keep current.
+    void commands
+      .pluginLineMarkerLanguages(e.path)
+      .then((languages) => {
+        if (languages.status !== "ok" || !languages.data.length) return;
+        for (const each of live) each.saved(root, languages.data);
+      })
+      .catch((err) => console.debug("[plugin line markers]", err));
+  });
+  return () => {
+    live.delete(plugin);
+    if (live.size || !unwatch) return;
+    unwatch();
+    unwatch = null;
+  };
+}
+
 class MarkersPlugin {
   private refresh = new CoalescedRefresh((ticket) => void this.run(ticket), DEBOUNCE_MS);
   private skipped = false;
@@ -124,7 +175,7 @@ class MarkersPlugin {
 
   constructor(
     private view: EditorView,
-    private doc: number,
+    private ctx: EditorDocContext,
   ) {
     const offBackend = pluginsBackend().onEvent((event) => {
       if (event.type !== "documentIndexesChanged") return;
@@ -133,11 +184,21 @@ class MarkersPlugin {
       this.refresh.schedule();
     });
     const offIcons = onMarkerIconsChanged(() => this.refresh.schedule());
+    const offSaves = watchSaves(this);
     this.off = () => {
       offBackend();
       offIcons();
+      offSaves();
     };
     this.refresh.schedule();
+  }
+
+  saved(root: string, languages: readonly string[]) {
+    if (rootOf(this.ctx.path) !== root) return;
+    if (!languages.includes("*") && !languages.includes(this.ctx.language)) return;
+    // A hidden tab asks once shown again.
+    if (this.view.dom.isConnected) this.refresh.schedule();
+    else this.skipped = true;
   }
 
   update(u: ViewUpdate) {
@@ -146,12 +207,22 @@ class MarkersPlugin {
 
   private async run(ticket: number) {
     const text = this.view.state.doc;
+    // Hidden since it was scheduled: ask once shown again.
+    if (!this.view.dom.isConnected) {
+      this.skipped = true;
+      return;
+    }
     try {
-      const markers = await commands.pluginLineMarkers(this.doc);
-      if (!this.refresh.current(ticket) || this.view.state.doc !== text || !this.view.dom.isConnected) return;
-      if (markers.status !== "ok") return;
+      const answer = await commands.pluginLineMarkers(this.ctx.doc);
+      if (!this.refresh.current(ticket) || this.view.state.doc !== text) return;
+      // Hidden meanwhile: ask again once shown (`shownAgain`), not when the next edit comes.
+      if (!this.view.dom.isConnected) {
+        this.skipped = true;
+        return;
+      }
+      if (answer.status !== "ok") return;
       const resolved = await Promise.all(
-        markers.data.map(async (marker) => ({
+        answer.data.markers.map(async (marker) => ({
           ...marker,
           icon: await resolveMarkerIcon(marker.pluginId, marker.icon),
         })),
@@ -160,8 +231,12 @@ class MarkersPlugin {
       this.skipped = !this.view.dom.isConnected;
       if (this.skipped) return;
       this.refresh.show(ticket);
-      const placed = placeMarkers(text, resolved);
-      if (!placed.length && !this.view.state.field(markersField).length) return;
+      // A call cut by the edit-path budget is no answer: that plugin's shown markers stay until
+      // the next edit or plugin event asks it again.
+      const late = new Set(answer.data.late);
+      const shown = this.view.state.field(markersField);
+      const placed = placeMarkers(text, late.size ? [...resolved, ...shownMarkers(text, shown, late)] : resolved);
+      if (!placed.length && !shown.length) return;
       this.view.dispatch({ effects: setMarkers.of(placed) });
     } catch (e) {
       console.debug("[plugin line markers]", e);
@@ -186,6 +261,5 @@ const markerSource = iconAreaSource.of({
 
 export function pluginLineMarkerGutter(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0) return [];
-  const doc = ctx.doc;
-  return [markersField, markerSource, ViewPlugin.define((view) => new MarkersPlugin(view, doc))];
+  return [markersField, markerSource, ViewPlugin.define((view) => new MarkersPlugin(view, ctx))];
 }

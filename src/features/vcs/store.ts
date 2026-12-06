@@ -365,6 +365,7 @@ export function refreshNow(): Promise<void> {
         setContext("vcsAvailable", false);
         setContext("vcsKind", "git");
         setContext("vcsAnyGit", true);
+        setContext("vcsAnySvn", false);
         setContext("vcsShallowRepositories", "");
         setContext("vcsLfsRepositories", false);
         setContext("vcsUninitializedSubmodules", false);
@@ -459,6 +460,10 @@ export function refreshNow(): Promise<void> {
       setContext(
         "vcsAnyGit",
         vcsRoots.some((r) => r.kind === "git"),
+      );
+      setContext(
+        "vcsAnySvn",
+        activeRoots.some((r) => r.kind === "subversion"),
       );
       setContext(
         "vcsLfsRepositories",
@@ -719,6 +724,7 @@ export function installVcsStore(): () => void {
     setContext("vcsAvailable", available);
     setContext("vcsKind", "git");
     setContext("vcsAnyGit", true);
+    setContext("vcsAnySvn", false);
     setContext("vcsShallowRepositories", "");
     setContext("vcsLfsRepositories", false);
     setContext("vcsUninitializedSubmodules", false);

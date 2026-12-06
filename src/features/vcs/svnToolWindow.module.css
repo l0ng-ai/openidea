@@ -34,7 +34,7 @@
 /* WorkingCopyInfoPanel: label, value and link columns. */
 .copy {
   display: grid;
-  grid-template-columns: max-content minmax(0, max-content) max-content;
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
   gap: var(--space-1) var(--space-3);
 }
@@ -55,6 +55,10 @@
   color: var(--fg-secondary);
 }
 .value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -171,6 +175,10 @@
 .revisionNumber,
 .revisionDate,
 .noComment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
   color: var(--fg-secondary);
 }
 .revisionMessage {

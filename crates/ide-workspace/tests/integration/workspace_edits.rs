@@ -363,7 +363,8 @@ fn a_server_edit_versions_files_the_editor_never_opened() {
     assert!(!created.exists());
     docs.apply_server_edit(extract(typed)).unwrap();
     assert_eq!(docs.snapshot(info.id).unwrap().text, "new\nmore\n");
-    assert_eq!(std::fs::read_to_string(&created).unwrap(), "moved\n");
+    // A created file takes the system line separator (CRLF on Windows).
+    assert_eq!(std::fs::read_to_string(&created).unwrap().replace("\r\n", "\n"), "moved\n");
 }
 
 #[test]

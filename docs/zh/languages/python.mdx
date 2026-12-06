@@ -202,7 +202,7 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
 
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用里的模板名同样支持。模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；不读取自定义的 `template_folder`。
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string` 和 `template_name` 里的模板名同样支持。模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；不读取自定义的 `template_folder`。
 
 ### Celery
 

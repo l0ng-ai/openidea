@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SvnBranchCompareEntry, SvnBranchLayout, SvnWorkingCopyInfo } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
-  svnIncoming: vi.fn(),
   svnWorkingCopyInfo: vi.fn(),
   svnBranchLayout: vi.fn(),
   svnCompareWithUrl: vi.fn(),
@@ -32,7 +31,6 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
     commands: {
       ...real.commands,
-      svnIncoming: (...args: unknown[]) => mocks.svnIncoming(...args),
       svnWorkingCopyInfo: (...args: unknown[]) => mocks.svnWorkingCopyInfo(...args),
       svnBranchLayout: (...args: unknown[]) => mocks.svnBranchLayout(...args),
       svnCompareWithUrl: (...args: unknown[]) => mocks.svnCompareWithUrl(...args),

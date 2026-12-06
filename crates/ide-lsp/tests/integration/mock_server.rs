@@ -7832,7 +7832,11 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         .await
         .unwrap();
     assert_eq!(created, vec![new_file.clone()]);
-    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "package probe_test\n\nimport \"testing\"\n");
+    // A created file takes the system line separator (CRLF on Windows).
+    assert_eq!(
+        std::fs::read_to_string(&new_file).unwrap().replace("\r\n", "\n"),
+        "package probe_test\n\nimport \"testing\"\n"
+    );
 }
 
 /// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,
@@ -9674,7 +9678,8 @@ async fn a_server_is_sent_the_documents_it_registers_a_selector_for() {
     let after = open_data("after.dt");
     eventually(|| fw.docs.lock().contains_key(&uri_of(&after))).await;
     // Its own server keeps the documents, and one the selector doesn't name stays with it alone.
-    assert!(own.docs.lock().contains_key(&uri_of(&after)) && own.docs.lock().contains_key(&uri_of(&unrelated)));
+    eventually(|| own.docs.lock().contains_key(&uri_of(&after)) && own.docs.lock().contains_key(&uri_of(&unrelated)))
+        .await;
     assert!(!fw.docs.lock().contains_key(&uri_of(&unrelated)));
     // The server list names the language among the ones it serves.
     let served = h.mgr.servers().into_iter().find(|s| s.name == "fw").unwrap().languages;
@@ -10922,4 +10927,174 @@ async fn initialize_sends_active_locale_and_restarts_on_locale_change() {
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     assert_eq!(state.requested("initialize")[2]["locale"], "zh-TW");
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/moveInfo": true,
+        "java-analyzer/move": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, path) =
+        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int bark() { return 1; }\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(2, 9);
+
+    ja.respond(
+        "java-analyzer/moveInfo",
+        json!({
+            "kind": "instanceMethod",
+            "label": "app.Dog.bark()",
+            "destinations": [{
+                "kind": "parameter", "id": "parameter:target", "name": "target",
+                "qualifiedName": "app.Target", "targetType": "app.Target", "isField": false,
+            }],
+        }),
+    );
+    let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.label, "app.Dog.bark()");
+    assert_eq!(info.destinations[0].id, "parameter:target");
+    assert_eq!(
+        ja.requested("java-analyzer/moveInfo")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 2, "character": 9 } })
+    );
+    assert!(jdtls.requested("java/getMoveDestinations").is_empty());
+
+    ja.respond(
+        "java-analyzer/move",
+        json!({
+            "edit": { "changes": {
+                uri_of(&path): [{
+                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
+                    "newText": "",
+                }],
+            } },
+            "problems": [{ "severity": "warning", "message": "Review this call" }],
+        }),
+    );
+    let res = h
+        .mgr
+        .java_move_refactor(
+            doc,
+            caret,
+            MoveChoice { kind: "parameter".to_owned(), id: "parameter:target".to_owned() },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    assert!(res.edit.is_some());
+    assert!(res.confirmation.is_none());
+    assert_eq!(
+        ja.requested("java-analyzer/move")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 9 },
+            "destination": { "kind": "parameter", "id": "parameter:target" },
+        })
+    );
+    assert!(jdtls.requested("java/move").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_without_the_pair_on_java_analyzer_says_so() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Dog.java", "package app;\nclass Dog {\n    int bark() { return 1; }\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let err = h.mgr.java_move_info(doc, Pos::new(2, 9), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(err.message.starts_with("java-analyzer doesn't support Move"), "{}", err.message);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_come_from_the_server_that_declares_them() {
+    let mut caps = incremental_caps();
+    caps["positionEncoding"] = json!("utf-8");
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    let h = harness(&[("aop", caps), ("plain", incremental_caps())]);
+    // "é😀" is 3 UTF-16 units and 6 bytes before `clock`.
+    let (doc, path) = h.open("a.mk", "é😀clock;\nclass App {}\n");
+    for name in ["aop", "plain"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (aop, plain) = (h.launcher.state("aop"), h.launcher.state("plain"));
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    let init = &aop.requested("initialize")[0];
+    assert_eq!(init["capabilities"]["experimental"]["java-analyzer/springAopMarkersChanged"], true);
+    let at = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    aop.respond(
+        "java-analyzer/springAopMarkers",
+        json!({ "markers": [
+            { "range": at(0, 6, 11), "name": "clock", "direction": "toAdvice", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "logBefore", "adviceKind": "before", "order": 1 },
+                { "location": { "uri": uri_of(&path), "range": at(0, 0, 2) }, "label": "é", "adviceKind": "around", "order": null },
+            ] },
+            { "range": at(1, 6, 9), "name": "App", "direction": "toAdvised", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(0, 3, 8) }, "label": "clock", "adviceKind": null, "order": null },
+            ] },
+            { "range": at(1, 0, 3), "name": "App", "direction": "toAdvised", "targets": [] },
+        ] }),
+    );
+    let markers = h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap().unwrap();
+    assert_eq!(aop.requested("java-analyzer/springAopMarkers")[0], json!({ "textDocument": { "uri": uri_of(&path) } }));
+    assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
+    // The marker without targets is dropped; positions are UTF-16 in every file.
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0].range, rng(0, 3, 0, 8));
+    assert_eq!(markers[0].direction, SpringAopDirection::ToAdvice);
+    assert_eq!(markers[0].targets[0].location.range, rng(1, 6, 1, 9));
+    assert_eq!(markers[0].targets[0].advice_kind, Some(SpringAopAdviceKind::Before));
+    assert_eq!(markers[0].targets[0].order, Some(1));
+    assert_eq!(markers[0].targets[1].location.range, rng(0, 0, 0, 1));
+    assert_eq!(markers[0].targets[1].advice_kind, Some(SpringAopAdviceKind::Around));
+    assert_eq!(markers[0].targets[1].order, None);
+    assert_eq!(markers[1].direction, SpringAopDirection::ToAdvised);
+    assert_eq!(markers[1].targets[0].advice_kind, None);
+    assert_eq!(markers[1].targets[0].order, None);
+
+    let refreshes = || {
+        h.events
+            .lock()
+            .iter()
+            .filter(|e| matches!(e, IdeEvent::LspRefresh { kind: LspRefreshKind::SpringAopMarkers, .. }))
+            .count()
+    };
+    aop.peer().notify("java-analyzer/springAopMarkersChanged", json!({})).unwrap();
+    eventually(|| refreshes() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_ask_no_server_without_the_capability() {
+    let h = harness(&[("plain", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    // Not ready yet: no wait for it to start.
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    h.wait_status("plain", ServerStatus::Ready).await;
+    let plain = h.launcher.state("plain");
+    eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_markers_follow_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    // Used for diagnostics only: no navigation from it, AOP markers included.
+    let h = harness_configured("mock", "mk", &[("aop", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("aop", ServerStatus::Ready).await;
+    let aop = h.launcher.state("aop");
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(aop.requested("java-analyzer/springAopMarkers").is_empty());
 }
