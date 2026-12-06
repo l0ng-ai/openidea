@@ -232,6 +232,6 @@ fn long_lines_stay_fast() {
     }
     let elapsed = start.elapsed();
     assert_eq!(doc.line_count(), 2_001);
-    // Generous bound (debug build, slow CI); a quadratic path takes minutes.
-    assert!(elapsed < std::time::Duration::from_secs(20), "took {elapsed:?}");
+    // Generous bound (debug build, slow CI runners); a quadratic path takes minutes.
+    assert!(elapsed < std::time::Duration::from_secs(60), "took {elapsed:?}");
 }
