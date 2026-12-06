@@ -160,13 +160,12 @@ impl JavaBuildService {
         if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
             return Ok(IncrementalOutcome { failed: false, compiled_files: 0, outputs_changed: false });
         }
-        // Aggregating processors: generated class or source files without an origin, or class
-        // files without a source. Resource files they write (metadata, services) aren't compiled
-        // against, so they don't force a rebuild.
+        // Aggregating processors: any file they wrote without an origin (a generated source, a
+        // class, or a resource such as `META-INF/services` or configuration metadata, which they
+        // rewrite from the sources of the compilation alone) can't be followed class by class.
         let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
-        let unattributed =
-            previous.generated.iter().any(|g| !previous.generated_origins.contains_key(g) && is_java_output(g))
-                || previous.unowned.iter().any(|p| p.extension().is_some_and(|e| e == "class"));
+        let unattributed = previous.generated.iter().any(|g| !previous.generated_origins.contains_key(g))
+            || !previous.unowned.is_empty();
         let from_scratch = from_scratch || (unattributed && has_changes);
 
         let mut state = SetState {
@@ -802,11 +801,6 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     args.extend(c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a)).cloned());
     args
-}
-
-/// A generated file the compiler turns into classes: a source or a class.
-fn is_java_output(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "java" || ext == "class")
 }
 
 /// The source javac must compile for `source`: itself when it is a source of the set, or the
