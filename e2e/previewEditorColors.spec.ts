@@ -46,7 +46,7 @@ for (const [theme, scheme] of [
       const path = `${useProject.getState().project.root}/build.gradle.kts`;
       applyDiagnosticsEvent(path, "kotlin", [
         {
-          range: { start: { line: 1, col: 2 }, end: { line: 1, col: 8 } },
+          range: { start: { line: 2, col: 0 }, end: { line: 2, col: 6 } },
           severity: "error",
           source: "kotlin",
           message: "Invalid plugin configuration",
@@ -78,12 +78,19 @@ for (const [theme, scheme] of [
       .first()
       .evaluate(colors);
     expect(gutter).toEqual({ bg: editorGutter.bg, fg: lineNumber.fg });
-    // The diagnostic's mark keeps the editor's text colour on the editor background.
-    expect(
-      await preview
-        .locator("mark")
-        .first()
-        .evaluate((el) => getComputedStyle(el).color),
-    ).toBe(editor.fg);
+    // The diagnostic's range is painted like the editor's search results, text in the scheme's colours.
+    const mark = preview.locator("mark").first();
+    await expect(mark).toHaveText("import");
+    const searchResult = await page
+      .locator(".cm-editor")
+      .first()
+      .evaluate((el) => {
+        const probe = el.appendChild(document.createElement("span"));
+        probe.style.background = "var(--bg-search-result)";
+        const bg = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return bg;
+      });
+    expect(await mark.evaluate(colors)).toEqual({ bg: searchResult, fg: editor.fg });
   });
 }
