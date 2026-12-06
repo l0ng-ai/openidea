@@ -9,6 +9,7 @@ import {
   collapseAll,
   expandAll,
   expandSelected,
+  expandedFolderPaths,
   explainHiddenPath,
   hidingOption,
   initProjectTree,
@@ -65,6 +66,25 @@ it("retains cached types only for members that remain in the same workspace", ()
 
   initProjectTree("/other-workspace", "Other workspace", ["/go"]);
   expect(useProjectTree.getState().projectTypes.size).toBe(0);
+});
+
+describe("expanded folders for plugins", () => {
+  it("lists the folders expanded since an earlier state, with the expanded ones they show again", async () => {
+    await loadDir(ROOT);
+    await loadDir("/p/docs");
+    setExpanded(new Set([ROOT]));
+    const before = useProjectTree.getState().expanded;
+    setExpanded(new Set([ROOT, "/p/docs"]));
+    expect(expandedFolderPaths(useProjectTree.getState(), before)).toEqual(["/p/docs"]);
+    expect(expandedFolderPaths(useProjectTree.getState()).sort()).toEqual([ROOT, "/p/docs"]);
+
+    const open = useProjectTree.getState().expanded;
+    setExpanded(new Set(["/p/docs"]));
+    const collapsed = useProjectTree.getState().expanded;
+    setExpanded(open);
+    expect(expandedFolderPaths(useProjectTree.getState(), collapsed).sort()).toEqual([ROOT, "/p/docs"]);
+    expect(expandedFolderPaths(useProjectTree.getState(), open)).toEqual([]);
+  });
 });
 
 describe("lazy loading", () => {

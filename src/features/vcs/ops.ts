@@ -6,7 +6,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { BranchUpdate, FetchRemoteResult, GitOperation, RemoteOp, RequestId, RewrittenCommit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx, txPart, txTemplate } from "@/platform/i18n";
+import { t, tx, txPart, txTemplate } from "@/platform/i18n";
 import { AnsiStream, stripAnsi, type Span } from "@/ui/ansi";
 import { call, commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -496,13 +496,22 @@ export async function runRemoteRound<Op extends RemoteOp>(
             throw new IpcError({ ...firstError, message: errors.map(({ message }) => message).join("\n") });
         } else if (report && "updatedFiles" in report) {
           workingCopyFiles += report.updatedFiles;
-          if (root)
+          if (root) {
             workingCopyUpdates.push({
               root,
               files: report.items ?? [],
               from: report.fromRevision ?? null,
               to: report.toRevision ?? null,
             });
+            // An external's files, at its own revision (the one it was at is not known).
+            for (const external of report.externals ?? [])
+              workingCopyUpdates.push({
+                root: external.root,
+                files: external.items,
+                from: null,
+                to: external.toRevision,
+              });
+          }
         } else if (report) recordPush(root, describePush(report));
         else if (isPush(op)) {
           const fallback = op.op === "pushTag" ? tx`Pushed tag ${op.tag} to ${op.remote}` : tx("Push successful");
@@ -829,14 +838,23 @@ async function openUpdateInfo(updated: readonly UpdatedRange[]) {
 /** What an update of a working copy of another system (`svn update`) changed. */
 export interface WorkingCopyUpdate {
   root: string;
-  files: { path: string; action: string }[];
+  files: { path: string; action: string; repoPath?: string | null; fromRevision?: string | null }[];
   from: string | null;
   to: string | null;
 }
 
-/** IntelliJ's balloon of an update of working copies: "N Files Updated" with View, its Update Info tab. */
-async function notifyWorkingCopiesUpdated(key: string, files: number, updates: readonly WorkingCopyUpdate[]) {
+/**
+ * IntelliJ's balloon of an update of working copies: "N Files Updated" with View, its Update Info
+ * tab. N is what the updates report: what the tab lists (a replaced file once, `E` not at all).
+ */
+async function notifyWorkingCopiesUpdated(
+  key: string,
+  files: number,
+  updates: readonly WorkingCopyUpdate[],
+  project: unknown,
+) {
   const { addSvnUpdate } = await import("./svnUpdateInfo");
+  if (useProject.getState().project !== project) return;
   const tab = addSvnUpdate(updates);
   notify({
     level: "info",
@@ -845,8 +863,10 @@ async function notifyWorkingCopiesUpdated(key: string, files: number, updates: r
     actions: tab
       ? [
           {
-            label: "View",
+            // IntelliJ's "View" (to see the files), not the View menu.
+            label: t("vcs.svn.updateInfo.view"),
             run: () => {
+              if (useProject.getState().project !== project) return;
               selectGitTabLazily(tab);
               toolWindowService().show("git", true);
             },
@@ -900,11 +920,17 @@ export async function notifyUpdated(
   );
   if (useProject.getState().project !== project) return;
   if (!updated.length) {
-    await notifyWorkingCopiesUpdated(key, files, workingCopyUpdates);
+    await notifyWorkingCopiesUpdated(key, files, workingCopyUpdates, project);
     return;
   }
-  // Working copies of another system updated as well: their files get an Update Info tab too.
-  if (workingCopyUpdates.length) void import("./svnUpdateInfo").then((m) => m.addSvnUpdate(workingCopyUpdates));
+  // Working copies of another system updated as well: their files get an Update Info tab, which
+  // the balloon's View opens (IntelliJ's View of a multi-VCS update); View Commits stays Git's.
+  const tab = workingCopyUpdates.length
+    ? await import("./svnUpdateInfo").then((m) =>
+        useProject.getState().project === project ? m.addSvnUpdate(workingCopyUpdates) : null,
+      )
+    : null;
+  if (useProject.getState().project !== project) return;
   notify({
     level: "info",
     key,
@@ -916,6 +942,18 @@ export async function notifyUpdated(
           if (useProject.getState().project === project) void openUpdateInfo(updated);
         },
       },
+      ...(tab
+        ? [
+            {
+              label: t("vcs.svn.updateInfo.view"),
+              run: () => {
+                if (useProject.getState().project !== project) return;
+                selectGitTabLazily(tab);
+                toolWindowService().show("git", true);
+              },
+            },
+          ]
+        : []),
     ],
   });
 }

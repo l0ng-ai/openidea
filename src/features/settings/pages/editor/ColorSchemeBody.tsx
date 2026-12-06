@@ -1852,10 +1852,17 @@ export function ColorSchemePage({
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
   }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
+  // The attribute list and its controls sit on the UI's surface: they take the scheme's editor
+  // tokens, not its UI ones (`--fg-strong`, `--bg-app`, `--border-*`), which a scheme other than
+  // the theme's own would turn into unreadable text on the theme's background.
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, redGreen, themeTokens),
+        ...Object.fromEntries(
+          Object.entries(previewVars(id, mine, customs, undefined, redGreen, themeTokens)).filter(
+            ([key]) => !/^--(?:fg|bg|border)-(?!editor)/.test(key),
+          ),
+        ),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
     [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],

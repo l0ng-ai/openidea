@@ -44,6 +44,11 @@ export interface Action {
   /** Additional enablement for a parameterised action or the current selection. */
   enabled?: (c: ActionContext) => boolean;
   /**
+   * Stays enabled while a project opens (`projectOpening`), when every other action is off:
+   * the answers to a prompt the open itself waits for (Trust and Open Project?).
+   */
+  whileProjectOpens?: boolean;
+  /**
    * Extra condition for keyboard shortcuts only (menus and Find Action ignore
    * it), e.g. to yield a shared shortcut to an editor action while typing.
    */
@@ -256,6 +261,7 @@ export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(),
   ctx = contextFor(arg, ctx);
   if (
     ctx.projectOpening &&
+    !action.whileProjectOpens &&
     !["app.quit", "window.next", "window.previous", "window.toggleFullScreen"].includes(action.id)
   )
     return false;

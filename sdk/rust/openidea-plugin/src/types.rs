@@ -440,6 +440,9 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths watched with [`crate::host::watch_paths`] changed (`Event::WatchedFilesChanged`, API 1.18).
     WatchedFilesChanged,
+    /// Project tree folders newly expanded, or already expanded when the plugin subscribes
+    /// (`Event::Other` `"project-tree-expanded"`, a JSON array of absolute paths; API 1.21).
+    ProjectTreeExpanded,
 }
 
 impl EventKind {
@@ -467,6 +470,7 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::Scheduled => "scheduled",
         }
     }
@@ -616,6 +620,8 @@ pub enum Event {
     VcsChanged(String),
     /// The `on-schedule` period elapsed.
     Scheduled,
+    /// A timer set with [`crate::host::schedule`] fired (API 1.21): its id.
+    Timer(String),
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed(String),
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
@@ -902,6 +908,11 @@ impl Event {
             && let Ok(batch) = serde_json::from_str(&data)
         {
             return Self::WatchedFilesChanged(batch);
+        }
+        if kind == "timer"
+            && let Ok(id) = serde_json::from_str(&data)
+        {
+            return Self::Timer(id);
         }
         Self::Other { kind, data }
     }

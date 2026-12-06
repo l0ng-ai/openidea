@@ -478,6 +478,8 @@ lsp_java_source_types                        trusted            project_host bin
 lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
+lsp_move_edit                                trusted            project_host bindings async
+lsp_move_info                                trusted            project_host bindings async
 lsp_move_to_file_targets                     trusted            project_host bindings async
 lsp_open_typescript_file                     trusted            project_host bindings async
 lsp_prepare_rename                           trusted            project_host bindings async
@@ -499,6 +501,7 @@ lsp_snapshot_completion                      trusted            project_host bin
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
 lsp_source_definition                        trusted            project_host bindings async
+lsp_spring_aop_markers                       trusted            project_host bindings async
 lsp_spring_bean_markers                      trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async
 lsp_switch_source_header                     trusted            project_host bindings async
@@ -587,6 +590,7 @@ plugin_grant                                 outside_restricted desktop      bin
 plugin_install_dir                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted            project_host bindings async
+plugin_line_marker_languages                 trusted            project_host bindings async
 plugin_line_markers                          trusted            project_host bindings async
 plugin_link                                  trusted            desktop      bindings async
 plugin_list                                  always             desktop      bindings async

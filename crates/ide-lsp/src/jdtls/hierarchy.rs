@@ -3,7 +3,9 @@
 //! server advertises them (`crate::phoxite`). The server checks the move and computes the edit; the UI
 //! shows its problems and applies the edit itself.
 use super::COMMAND_TIMEOUT;
-use crate::types::{HierarchyChoice, HierarchyMembers, HierarchyRefactored, HierarchyRefactoring, RefactoringProblem};
+use crate::types::{
+    HierarchyChoice, HierarchyMembers, HierarchyRefactored, HierarchyRefactoring, ProblemSeverity, RefactoringProblem,
+};
 use crate::{DocSnap, LspManager, Target, convert};
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Pos};
 use serde::Deserialize;
@@ -29,8 +31,18 @@ fn java_analyzer(caps: &crate::caps::ServerCaps, kind: HierarchyRefactoring) -> 
 #[derive(Default, Deserialize)]
 struct JavaRefactored {
     #[serde(default)]
-    problems: Vec<RefactoringProblem>,
+    problems: Vec<JavaProblem>,
     edit: Option<lsp_types::WorkspaceEdit>,
+}
+
+/// java-analyzer's problem shape: the location is an LSP location, converted to IDE
+/// coordinates like the edit is.
+#[derive(Deserialize)]
+struct JavaProblem {
+    severity: ProblemSeverity,
+    message: String,
+    #[serde(default)]
+    location: Option<lsp_types::Location>,
 }
 
 /// The extension's answer: a result, or why the position can't be refactored.
@@ -187,9 +199,15 @@ impl LspManager {
         }
         let answer = answer.unwrap_or_default();
         let conv = self.conv(target.enc());
-        Ok(HierarchyRefactored {
-            problems: answer.problems,
-            edit: answer.edit.map(|edit| convert::workspace_edit(&conv, edit)),
-        })
+        let problems = answer
+            .problems
+            .into_iter()
+            .map(|problem| RefactoringProblem {
+                severity: problem.severity,
+                message: problem.message,
+                location: problem.location.as_ref().and_then(|loc| conv.location(loc)),
+            })
+            .collect();
+        Ok(HierarchyRefactored { problems, edit: answer.edit.map(|edit| convert::workspace_edit(&conv, edit)) })
     }
 }

@@ -367,6 +367,18 @@ pub struct UpdateReport {
     pub from_revision: Option<String>,
     #[serde(default)]
     pub to_revision: Option<String>,
+    /// Externals the update fetched, each with its own revision.
+    #[serde(default)]
+    pub externals: Vec<ExternalUpdateReport>,
+}
+
+/// The files of an external an update fetched: another repository, at its own revision.
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalUpdateReport {
+    pub root: PathBuf,
+    pub items: Vec<UpdatedItemReport>,
+    pub to_revision: Option<String>,
 }
 
 /// One file or folder of an [`UpdateReport`]: `action` is svn's four status columns as it
@@ -376,6 +388,18 @@ pub struct UpdateReport {
 pub struct UpdatedItemReport {
     pub path: PathBuf,
     pub action: String,
+    /// Its path in the repository (`/trunk/src/a.txt`), when known.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// Its own revision before the update, when not the working copy's (`from_revision`).
+    #[serde(default)]
+    pub from_revision: Option<String>,
+}
+
+impl From<ide_vcs::UpdatedItem> for UpdatedItemReport {
+    fn from(i: ide_vcs::UpdatedItem) -> Self {
+        Self { path: i.path, action: i.action, repo_path: i.repo_path, from_revision: i.from_revision }
+    }
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -2040,13 +2064,18 @@ pub async fn vcs_remote(
                     b.update(paths, &cancel, &out).map(|summary| {
                         Some(RemoteOpReport::Update(UpdateReport {
                             updated_files: u32::try_from(summary.changed).unwrap_or(u32::MAX),
-                            items: summary
-                                .items
-                                .into_iter()
-                                .map(|i| UpdatedItemReport { path: i.path, action: i.action })
-                                .collect(),
+                            items: summary.items.into_iter().map(Into::into).collect(),
                             from_revision: summary.from_revision,
                             to_revision: summary.to_revision,
+                            externals: summary
+                                .externals
+                                .into_iter()
+                                .map(|e| ExternalUpdateReport {
+                                    root: e.root,
+                                    items: e.items.into_iter().map(Into::into).collect(),
+                                    to_revision: e.to_revision,
+                                })
+                                .collect(),
                         }))
                     })
                 })

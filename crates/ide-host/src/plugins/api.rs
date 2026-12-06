@@ -314,6 +314,16 @@ const DEFAULT_STREAM_BUFFER: usize = 256 << 10;
 const DEFAULT_STREAM_MAX_TOTAL: usize = 32 << 20;
 /// Most processes one plugin keeps running at once.
 const MAX_PROCESSES: usize = 8;
+/// Pending `events.schedule` timers per plugin.
+const MAX_TIMERS: usize = 16;
+
+/// A pending `events.schedule` timer: fires `id` in window `client` at `due`.
+#[derive(Clone, Debug)]
+pub(super) struct Timer {
+    pub id: String,
+    pub due: Instant,
+    pub client: Option<String>,
+}
 /// Most output one stream of a handle holds until the plugin reads it.
 const MAX_PENDING: usize = 1 << 20;
 /// Most files `find-files` walks before giving up.
@@ -810,6 +820,8 @@ pub(super) struct Shared {
     pub subscriptions: Mutex<super::event_paths::Subscriptions>,
     /// Paths outside their project that plugins watch (kept across idle reclaim).
     pub(super) external_watches: super::external_watch::ExternalWatches,
+    /// plugin → its pending `events.schedule` timers (kept across idle reclaim).
+    pub(super) timers: Mutex<HashMap<String, Vec<Timer>>>,
     /// plugin → files it shows problems for, withdrawn when it stops.
     diagnostics: Mutex<HashMap<String, BTreeSet<PathBuf>>>,
     project_generations: Mutex<HashMap<PathBuf, u64>>,
@@ -918,6 +930,7 @@ impl Shared {
             closed_clients: Mutex::default(),
             subscriptions: Mutex::default(),
             external_watches: Default::default(),
+            timers: Mutex::default(),
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
             log_tabs: Mutex::default(),
@@ -1064,6 +1077,9 @@ impl Shared {
         self.prompts.lock().retain(|_, entry| entry.client != client);
         drop(closed);
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
+        for timers in self.timers.lock().values_mut() {
+            timers.retain(|t| t.client.as_deref() != Some(client));
+        }
         self.loopbacks.read().forget_window(client);
         self.window_status.lock().retain(|(window, ..), _| window != client);
         self.view_badges.lock().retain(|(window, ..), _| window != client);
@@ -1118,6 +1134,24 @@ impl Shared {
         self.log_tabs
             .lock()
             .retain(|(p, w), _| plugin.is_some_and(|plugin| plugin != p) || window.is_some_and(|window| window != w));
+    }
+
+    /// Removes the timers due at `now`: (plugin, window, id), earliest first.
+    pub(super) fn take_due_timers(&self, now: Instant) -> Vec<(String, Option<String>, String)> {
+        let mut due = Vec::new();
+        let mut all = self.timers.lock();
+        for (plugin, timers) in all.iter_mut() {
+            timers.retain(|t| {
+                if t.due > now {
+                    return true;
+                }
+                due.push((t.due, plugin.clone(), t.client.clone(), t.id.clone()));
+                false
+            });
+        }
+        all.retain(|_, timers| !timers.is_empty());
+        due.sort_by_key(|(at, ..)| *at);
+        due.into_iter().map(|(_, plugin, client, id)| (plugin, client, id)).collect()
     }
 
     pub fn client_closed(&self, client: &str) -> bool {
@@ -1224,6 +1258,7 @@ impl Shared {
         }
         if subscriptions {
             self.external_watches.remove_plugin(plugin);
+            self.timers.lock().remove(plugin);
         }
         if subscriptions && self.subscriptions.lock().remove(plugin) {
             self.sink.emit(None, PluginEvent::SubscriptionsChanged);
@@ -3823,6 +3858,27 @@ impl HostApi for PluginApi {
     fn unsubscribe(&self, kind: &str) {
         if self.shared.subscriptions.lock().unsubscribe(self.id(), kind) {
             self.shared.sink.emit(None, PluginEvent::SubscriptionsChanged);
+        }
+    }
+
+    fn schedule(&self, client: Option<&str>, id: &str, after: Duration) -> Result<(), HostError> {
+        if client.is_some_and(|c| self.shared.client_closed(c)) {
+            return Err(HostError::Cancelled);
+        }
+        let mut timers = self.shared.timers.lock();
+        let mine = timers.entry(self.id().to_owned()).or_default();
+        mine.retain(|t| t.id != id);
+        if mine.len() >= MAX_TIMERS {
+            return Err(HostError::Invalid(format!("at most {MAX_TIMERS} timers may be pending: cancel one first")));
+        }
+        mine.push(Timer { id: id.to_owned(), due: Instant::now() + after, client: client.map(str::to_owned) });
+        Ok(())
+    }
+
+    fn cancel_schedule(&self, id: &str) {
+        let mut timers = self.shared.timers.lock();
+        if let Some(mine) = timers.get_mut(self.id()) {
+            mine.retain(|t| t.id != id);
         }
     }
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError> {

@@ -202,7 +202,7 @@ An HTML file elsewhere with Django tags shows a banner that switches it to Djang
 
 `.html` files under a `templates` folder open as Jinja2 HTML too when the project declares `flask`, `quart`, `fastapi`, `starlette` or `jinja2` in `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.cfg` or `setup.py` in the nearest folder above it that says (a folder declaring `django`, or a `package.json` or `.git`, ends the search). A Django project (`manage.py`) keeps them as Django templates, and **Override File Type** wins over both.
 
-In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls. A name resolves against the file's own `templates` folder, then the closest ones; a custom `template_folder` is not read.
+In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string` and `template_name`. A name resolves against the file's own `templates` folder, then the closest ones; a custom `template_folder` is not read.
 
 ### Celery
 

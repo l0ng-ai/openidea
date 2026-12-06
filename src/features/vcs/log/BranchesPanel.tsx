@@ -18,6 +18,8 @@ import {
   isFavoriteBranch,
   isTagLine,
   mergedRefTooltip,
+  resolveRefName,
+  shortRefName,
   type BranchTreeNode,
 } from "../branches";
 import { branchMenu, inRepo, mergedBranchMenu, showTagContextMenu } from "../branchMenu";
@@ -196,7 +198,12 @@ export function BranchesPanel() {
   const lines = useVcsKind(listedRepo ?? scopedRepo ?? currentRepository) === "subversion" && repositories.length < 2;
   const allRoots = useMemo(() => {
     if (allUnavailable || (!repositories.length && availableRepositories.length)) return [];
-    const shownTags = scopedRepo ? (allTags[scopedRepo] ?? []) : tags;
+    // Tags wait for their repository's branches, so a name shared by both is never picked half-known.
+    const shownTags = (listedRepo ? !allBranches[listedRepo] : !branchesLoaded)
+      ? []
+      : scopedRepo
+        ? (allTags[scopedRepo] ?? [])
+        : tags;
     if (repositories.length < 2)
       return lines
         ? buildLineTree(branches, favoritesOf(listedRepo))
@@ -205,7 +212,7 @@ export function BranchesPanel() {
       root: repo,
       name: repoName(branchRoots[repo] ?? repo),
       branches: allBranches[repo] ?? [],
-      tags: allTags[repo] ?? [],
+      tags: allBranches[repo] ? (allTags[repo] ?? []) : [],
     }));
     return grouped
       ? buildRepositoryBranchTree(list, favoritesOf)
@@ -229,6 +236,7 @@ export function BranchesPanel() {
     currentRepository,
     scopedRepo,
     lines,
+    branchesLoaded,
   ]);
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
   // A new search shows every match expanded; within that search the user can still collapse and
@@ -277,24 +285,83 @@ export function BranchesPanel() {
     walk(roots);
     return { keys, parents };
   }, [roots]);
+  // Refs in tree order, for Copy: full refs, so the folder path comes along
+  // (`feat/x`, `origin/main`).
+  const refs = useMemo(() => {
+    const out: { key: string; kind: BranchTreeNode["kind"]; ref: string; branch?: Branch; repo?: string }[] = [];
+    const walk = (nodes: readonly BranchTreeNode[]) => {
+      for (const n of nodes) {
+        if (n.ref) for (const t of expand(n, scopedRepo)) out.push({ key: n.key, kind: n.kind, ...t });
+        walk(n.children ?? []);
+      }
+    };
+    walk(allRoots);
+    return out;
+  }, [allRoots, scopedRepo]);
+  // Each Git repository's refs by full name (`refs/tags/x`), with the row that lists each one.
+  const fullRef = (r: (typeof refs)[number]) =>
+    r.kind === "tag" ? `refs/tags/${r.ref}` : r.branch?.remote ? `refs/remotes/${r.ref}` : `refs/heads/${r.ref}`;
+  const refRows = useMemo(() => {
+    const byRepo = new Map<string, Map<string, string>>();
+    for (const r of refs) {
+      if (r.kind === "head" || !isGit(r.repo ?? currentRepository)) continue;
+      const rows = byRepo.get(r.repo ?? "") ?? new Map<string, string>();
+      byRepo.set(r.repo ?? "", rows.set(fullRef(r), r.key));
+    }
+    return byRepo;
+  }, [refs, isGit, currentRepository]);
+  // git's own unambiguous name in the row's repository: `tags/release` beside a branch `release`.
+  const filterRef = (r: (typeof refs)[number]) => {
+    const rows = refRows.get(r.repo ?? "");
+    return rows?.has(fullRef(r)) ? shortRefName(fullRef(r), rows) : r.ref;
+  };
+  const filterTo = (picked: readonly (typeof refs)[number][]) => {
+    const branchTargets = picked.map((r) => ({ ref: filterRef(r), repo: r.repo }));
+    if (!branchTargets.length) return;
+    setLogFilters({
+      branches: [...new Set(branchTargets.map(({ ref }) => ref))],
+      branchTargets: branchTargets.some(({ repo }) => repo) ? branchTargets : undefined,
+    });
+  };
   // Highlighted rows: a click only selects (IDEA), and only a double click or
   // Enter switches the log, so the selection is the pane's own state. It still
   // follows the filter when something else changes it (Show Log, the filter bar).
-  const filterKeys = useMemo(
-    () =>
-      filterBranches.flatMap((b) => {
-        if (b === "HEAD") return ["head"];
-        if (repositories.length < 2 || merged) return [`b:${b}`];
-        return repositories
-          .filter(
-            (repo) =>
-              !branchTargets ||
-              branchTargets.some((target) => target.ref === b && (!target.repo || target.repo === repo)),
-          )
-          .map((repo) => `${repo}:b:${b}`);
-      }),
-    [filterBranches, branchTargets, repositories, merged],
-  );
+  const filterKeys = useMemo(() => {
+    // The row of the ref git resolves `b` to in `repo`; a plain name that is both a tag and a
+    // branch selects the branch.
+    const keyIn = (repo: string, b: string) => {
+      const rows = refRows.get(repo);
+      if (!rows) return undefined;
+      const full = resolveRefName(b, rows);
+      return rows.get(full === `refs/tags/${b}` && rows.has(`refs/heads/${b}`) ? `refs/heads/${b}` : (full ?? ""));
+    };
+    // Without targets the log queries `b` only in the repositories with a branch of that name,
+    // when there is one (logStore's own rule).
+    const withBranch = (b: string) => [
+      ...new Set(refs.filter((r) => r.kind === "branch" && r.ref === b).map((r) => r.repo ?? "")),
+    ];
+    const queried = (b: string) => {
+      const targets = branchTargets?.filter((target) => target.ref === b);
+      if (targets?.length && targets.every((target) => target.repo)) return targets.map((target) => target.repo!);
+      const named = withBranch(b);
+      return named.length ? named : [...refRows.keys()];
+    };
+    return filterBranches.flatMap((b) => {
+      if (b === "HEAD") return ["head"];
+      if (repositories.length < 2 || merged) {
+        const keys = [...new Set(queried(b).flatMap((repo) => keyIn(repo, b) ?? []))];
+        return keys.length ? keys : [`b:${b}`];
+      }
+      const named = withBranch(b);
+      return repositories
+        .filter((repo) =>
+          branchTargets
+            ? branchTargets.some((target) => target.ref === b && (!target.repo || target.repo === repo))
+            : !named.length || named.includes(repo),
+        )
+        .map((repo) => keyIn(repo, b) ?? `${repo}:b:${b}`);
+    });
+  }, [filterBranches, branchTargets, repositories, merged, refRows, refs]);
   const filterKey = filterKeys.join("\n");
   const [shownKey, setShownKey] = useState(filterKey);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(filterKeys));
@@ -303,19 +370,6 @@ export function BranchesPanel() {
     setShownKey(filterKey);
     setSelected(new Set(filterKeys));
   }
-  // Refs in tree order, for Copy: full refs, so the folder path comes along
-  // (`feat/x`, `origin/main`).
-  const refs = useMemo(() => {
-    const out: { key: string; ref: string; branch?: Branch; repo?: string }[] = [];
-    const walk = (nodes: readonly BranchTreeNode[]) => {
-      for (const n of nodes) {
-        if (n.ref) for (const t of expand(n, scopedRepo)) out.push({ key: n.key, ...t });
-        walk(n.children ?? []);
-      }
-    };
-    walk(allRoots);
-    return out;
-  }, [allRoots, scopedRepo]);
   const targets = useMemo(
     (): BranchTarget[] =>
       refs.filter((r) => selected.has(r.key)).map(({ ref, branch, repo }) => ({ ref, branch, repo })),
@@ -480,28 +534,26 @@ export function BranchesPanel() {
           onSelectionChange={(sel, _lead, reason) => {
             setSelected(sel);
             if (!branchClickFilters || reason === "contextMenu") return;
-            const branchTargets = refs.filter((r) => sel.has(r.key)).map(({ ref, repo }) => ({ ref, repo }));
-            if (!branchTargets.length) return;
-            setLogFilters({
-              branches: [...new Set(branchTargets.map(({ ref }) => ref))],
-              branchTargets: branchTargets.some(({ repo }) => repo) ? branchTargets : undefined,
-            });
+            filterTo(refs.filter((r) => sel.has(r.key)));
           }}
           onActivate={(n) => {
             if (!n.ref) return;
-            const activated = selected.has(n.key) ? targets : expand(n, scopedRepo);
-            const branchTargets = activated.map(({ ref, repo }) => ({ ref, repo }));
-            setLogFilters({
-              branches: [...new Set(branchTargets.map(({ ref }) => ref))],
-              branchTargets: branchTargets.some(({ repo }) => repo) ? branchTargets : undefined,
-            });
+            const activated = selected.has(n.key) ? selected : new Set([n.key]);
+            filterTo(refs.filter((r) => activated.has(r.key)));
           }}
           onContextMenu={(n, _sel, e) => {
             if (readOnly) {
               if (!n?.ref) return;
               e.preventDefault();
               showContextMenu(e, [
-                { label: "Show in Git Log", run: () => setLogBranches([n.ref!]) },
+                {
+                  label: "Show in Git Log",
+                  run: () => {
+                    const picked = refs.filter((r) => r.key === n.key);
+                    if (picked.every((r) => filterRef(r) === r.ref)) setLogBranches([n.ref!]);
+                    else filterTo(picked);
+                  },
+                },
                 { label: "Copy", run: () => void copyText(n.ref!) },
               ]);
               return;

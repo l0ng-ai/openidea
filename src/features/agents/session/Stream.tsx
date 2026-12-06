@@ -535,6 +535,23 @@ export function Stream({
     shownRow.current = null;
     holdShownRow();
   }, [holdShownRow]);
+  const scrollTowardEnd = useCallback(
+    (target: EventTarget | null) => {
+      scrollingUp.current = false;
+      const el = ref.current;
+      if (!el || !slack.current || scrollOwner(target, el) !== el) return;
+      // The spacer holds the reader at the scroll limit after a fold or resize. A downward
+      // gesture there may never fire a scroll event, so release it on input.
+      shownRow.current = null;
+      setSlack(0);
+      if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) {
+        position.current = { top: el.scrollTop, stick: true };
+        positions.set(key, position.current);
+      }
+      updateJumpVisibility(el);
+    },
+    [key, positions, setSlack, updateJumpVisibility],
+  );
   /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
   const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
@@ -680,15 +697,20 @@ export function Stream({
       if (owner !== el) {
         const room = e.deltaY < 0 ? owner.scrollTop : owner.scrollHeight - owner.clientHeight - owner.scrollTop;
         if (room <= 1) e.preventDefault();
+        else if (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(e.deltaY) > room) {
+          // A single trackpad delta can cross the edge before the next wheel event.
+          e.preventDefault();
+          owner.scrollTop += Math.sign(e.deltaY) * room;
+        }
         return;
       }
       markUserScroll();
       if (e.deltaY < 0) stopFollowing(e.target);
-      else if (e.deltaY > 0) scrollingUp.current = false;
+      else if (e.deltaY > 0) scrollTowardEnd(owner);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [markUserScroll, stopFollowing]);
+  }, [markUserScroll, scrollTowardEnd, stopFollowing]);
   /**
    * The reader opened or closed a section: put its header back where it was, in the run or
    * output that scrolls it and then in the conversation. Following stops when that leaves any
@@ -849,7 +871,7 @@ export function Stream({
               markUserScroll();
               const y = e.touches.length === 1 ? e.touches[0]!.clientY : null;
               if (y !== null && touchY.current !== null && y > touchY.current) stopFollowing(e.target);
-              else if (y !== null && touchY.current !== null && y < touchY.current) scrollingUp.current = false;
+              else if (y !== null && touchY.current !== null && y < touchY.current) scrollTowardEnd(e.target);
               touchY.current = y;
             }}
             onKeyDown={(e) => {
@@ -861,9 +883,9 @@ export function Stream({
                 e.key === "ArrowDown" ||
                 e.key === "PageDown" ||
                 e.key === "End" ||
-                (e.key === " " && !e.shiftKey)
+                (e.key === " " && !e.shiftKey && !isInteractiveTarget(e.target))
               )
-                scrollingUp.current = false;
+                scrollTowardEnd(e.target);
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;

@@ -935,6 +935,36 @@ describe("scrolling", () => {
     expect(el.scrollTop).toBe(1000);
   });
 
+  it.each(["wheel", "touch", "End"])("clears fold space when scrolling down again with %s", async (method) => {
+    backend.entries.set("A", [
+      { type: "thought", text: "Weighing it" },
+      { type: "agent", text: "Answer A" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const { el, summary, slack } = foldingStream(60);
+    summary.getBoundingClientRect = () => ({ top: 900 - el.scrollTop }) as DOMRect;
+    fireEvent.click(summary);
+    el.scrollTop = 660;
+    fireEvent.scroll(el);
+    fireEvent.click(summary);
+    expect(slack()).toBe(60);
+    // Space on the fold header activates it; only scroll input should release the spacer.
+    fireEvent.keyDown(summary, { key: " " });
+    expect(slack()).toBe(60);
+
+    if (method === "wheel") fireEvent.wheel(el, { deltaY: 12 });
+    else if (method === "touch") {
+      fireEvent.touchStart(el, { touches: [{ clientY: 100 }] });
+      fireEvent.touchMove(el, { touches: [{ clientY: 88 }] });
+    } else fireEvent.keyDown(el, { key: "End" });
+
+    expect(slack()).toBe(0);
+    expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
+    expect(useAgents.getState().scrollPositions.get("A")?.stick).toBe(true);
+  });
+
   it("scrolls the innermost container under the wheel and never hands it to the conversation", () => {
     const transcript: AgentEntry[] = [tool("live", { status: "running", output: "Tool output" })];
     useAgents.setState({ entries: new Map([["A", transcript]]) });
@@ -957,6 +987,11 @@ describe("scrolling", () => {
     output.scrollTop = 100;
     expect(fireEvent.wheel(output, { deltaY: -4 })).toBe(true);
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+    // A large pixel delta stops at the output boundary in either direction.
+    expect(fireEvent.wheel(output, { deltaY: 150 })).toBe(false);
+    expect(output.scrollTop).toBe(200);
+    expect(fireEvent.wheel(output, { deltaY: -250 })).toBe(false);
+    expect(output.scrollTop).toBe(0);
     // A gesture that started in the conversation stays there when the output slides under it.
     now = 2000;
     expect(fireEvent.wheel(el, { deltaY: -4 })).toBe(true);

@@ -550,6 +550,16 @@ pub struct LineMarkerInfo {
     pub target: Option<ide_core::Location>,
 }
 
+/// The answer of the `line-markers` providers for a document.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LineMarkers {
+    pub markers: Vec<LineMarkerInfo>,
+    /// Plugins whose call ran past the edit-path budget and was dropped: they gave no answer,
+    /// so the editor keeps the markers it shows from them.
+    pub late: Vec<String>,
+}
+
 /// A plugin's before-commit check to run (`[[contributes.commitChecks]]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
