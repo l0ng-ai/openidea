@@ -1111,6 +1111,22 @@ describe("python inheritance fallback", () => {
     expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)?.kind).toBe("overriding");
   });
 
+  it("caches nothing for a supertypes walk its stale pass cancelled, and asks it again", async () => {
+    const { deps } = pythonServer(graph, { "/p/a.py": outline });
+    const stale = deps();
+    stale.supers.supertypes = async () => {
+      throw new IpcError({ kind: "cancelled", message: "cancelled" });
+    };
+    stale.wanted = () => false;
+    const candidates = markerCandidates(outline, () => "");
+    const cache = emptyCache();
+    await fillMarkers("/p/a.py", candidates, ALL, stale, cache);
+    // A graph-only marker here would keep the server's other targets out for good.
+    expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)).toBeUndefined();
+    await fillMarkers("/p/a.py", candidates, ALL, deps(), cache);
+    expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)?.kind).toBe("overriding");
+  });
+
   it("survives an unavailable implementation provider (the fallback keeps its candidates)", async () => {
     const { deps, calls } = pythonServer(graph, { "/p/a.py": outline });
     const candidates = markerCandidates(outline, () => "");

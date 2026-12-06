@@ -195,6 +195,8 @@ export interface MarkerDeps {
    * relative to `from`. Disambiguates a base name two files both declare.
    */
   moduleFile?: (module: string, from: string) => Promise<string | null>;
+  /** False once the pass is stale (an edit, a navigation): its partial answers stay out of the cache. */
+  wanted?: () => boolean;
 }
 
 interface CacheEntry {
@@ -374,8 +376,9 @@ export async function fillMarkers(
         if (!self) return;
         const found = await superMethodsFrom(resolver, self, c.symbol, deps);
         if (!found.length) return;
-        // The graph's answer stands on its own when the server's walk was cancelled.
-        const known = supers[i] ?? [];
+        // A walk the server cancelled leaves the graph's answer; one this stale pass cancelled is asked again.
+        const known = supers[i] ?? (deps.wanted?.() === false ? null : []);
+        if (!known) return;
         // Same merge rule as ↓: add the graph's super methods to what the server answered.
         const extra = found
           .map((f) => f.location)
@@ -1047,6 +1050,7 @@ export function markerDeps(
     // A base name several modules declare is resolved through the file's imports.
     moduleFile:
       ctx.language === "python" ? (name, from) => lspRequest(() => commands.navResolveModule(name, from)) : undefined,
+    wanted,
   };
 }
 
