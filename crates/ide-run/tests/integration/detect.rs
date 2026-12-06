@@ -1257,7 +1257,10 @@ fn php_phpunit_project() {
     // order, so only check the set, and that PHPUnit precedes the generic
     // `composer test` so it is the default test runner.
     let ids = ids(&c);
-    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>(), ["phpunit", "composer:test", "composer:lint"].iter().collect());
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>(),
+        ["phpunit", "composer:test", "composer:lint"].iter().collect()
+    );
     assert!(ids.iter().position(|i| *i == "phpunit") < ids.iter().position(|i| *i == "composer:test"));
     let phpunit = find(&c, "phpunit");
     // Windows runs the `.bat` launcher; the extensionless file is a shebang script.

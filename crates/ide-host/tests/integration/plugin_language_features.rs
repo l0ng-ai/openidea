@@ -325,10 +325,8 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let opened = fake.docs.lock().clone();
     // `q.sql` from the earlier steps also lands on this server: the hook serves every
     // sql document. The injection's own doc is the one whose URI is virtual.
-    let injected: Vec<_> = opened
-        .iter()
-        .filter(|(uri, _)| ide_lsp::uri_to_path(uri).map(|p| !p.exists()).unwrap_or(true))
-        .collect();
+    let injected: Vec<_> =
+        opened.iter().filter(|(uri, _)| ide_lsp::uri_to_path(uri).map(|p| !p.exists()).unwrap_or(true)).collect();
     assert_eq!(injected.len(), 1, "{opened:?}");
     assert_eq!(injected[0].1, "    sql       ");
     let virtual_uri = injected[0].0.clone();

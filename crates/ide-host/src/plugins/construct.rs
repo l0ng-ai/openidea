@@ -174,7 +174,7 @@ mod tests {
     struct RecordingSink(Arc<Mutex<Vec<String>>>);
 
     impl super::PluginEventSink for RecordingSink {
-        fn emit(&self, client: Option<&str>, event: PluginEvent) {
+        fn emit(&self, _client: Option<&str>, event: PluginEvent) {
             if matches!(event, PluginEvent::CommandsChanged | PluginEvent::LanguagesChanged) {
                 self.0.lock().unwrap().push(format!("{:?}", event));
             }
