@@ -27,12 +27,12 @@ export async function promptUpdateExpired(name: string, running = false) {
     title: tx`${display} has expired`,
     body: running
       ? !installable
-        ? tx`This build of ${display} has expired and stops working soon. Choose a newer build in Language Servers.`
+        ? tx`This build of ${display} has expired and stops working soon. Install a newer build outside the IDE.`
         : tool.status === "installed"
           ? tx`This build of ${display} has expired and stops working soon. Update it to the latest release?`
           : tx`This build of ${display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of ${tool.path ?? tool.command}.`
       : !installable
-        ? tx`This build of ${display} no longer starts. Choose a newer build in Language Servers.`
+        ? tx`This build of ${display} no longer starts. Install a newer build outside the IDE.`
         : tool.status === "installed"
           ? tx`This build of ${display} no longer starts. Update it to the latest release?`
           : tx`This build of ${display} no longer starts. Install the latest release for the IDE? It is used instead of ${tool.path ?? tool.command}.`,

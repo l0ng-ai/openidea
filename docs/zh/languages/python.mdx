@@ -29,9 +29,9 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 ### 安装语言服务器
 
-打开 Python 文件时如果缺少服务器，OpenIDEA 会弹出类似 **basedpyright 未安装** 的通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装、重新安装，或者指定你自己的可执行文件。
+打开 Python 文件时如果缺少服务器，OpenIDEA 会弹出类似 **basedpyright 未安装** 的通知，并显示安装命令。也可以在 **设置 › 语言和框架 › 语言服务器** 中指定你自己的可执行文件。OpenIDEA 不下载语言服务器，请自行安装。
 
-- basedpyright、ty、Pyrefly 和 Ruff 会装进 IDE 工具文件夹里的独立虚拟环境。`PATH` 上有 uv 时用 uv，否则用 `python3 -m venv`。前提是本机装有 Python 3 或 uv。
+- basedpyright、ty、Pyrefly 和 Ruff：`uv tool install <名称>`（或建一个虚拟环境用 `pip install`）。
 - Pyright 通过 npm 安装，需要 Node.js。
 - 不会往你项目的环境里装任何东西。
 

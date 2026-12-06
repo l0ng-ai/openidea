@@ -1865,7 +1865,6 @@
   "Bottom right": "Sağ alt",
   "Image files": "Görsel dosyaları",
   "{display} has expired": "{display} süresi doldu",
-  "This build of {display} no longer starts. Choose a newer build in Language Servers.": "{display} uygulamasının bu derlemesi artık başlamıyor. Dil Sunucuları bölümünden daha yeni bir derleme seçin.",
   "This build of {display} no longer starts. Update it to the latest release?": "{display} uygulamasının bu derlemesi artık başlamıyor. En son sürüme güncellensin mi?",
   "This build of {display} no longer starts. Install the latest release for the IDE? It is used instead of {path}.": "{display} uygulamasının bu derlemesi artık başlamıyor. IDE için en son sürüm yüklensin mi? {path} yerine bu sürüm kullanılacaktır.",
   "Install Latest": "En Son Sürümü Yükle",

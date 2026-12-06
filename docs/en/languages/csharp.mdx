@@ -28,18 +28,16 @@ When you go to the definition of a library type, the server returns decompiled s
 
 ## Setup
 
-You need the [.NET SDK](https://dotnet.microsoft.com/download) with `dotnet` on your `PATH`. The IDE runs every build, test and package command through it, and installs the language servers with it.
+You need the [.NET SDK](https://dotnet.microsoft.com/download) with `dotnet` on your `PATH`. The IDE runs every build, test and package command through it.
 
-When no server is installed, opening a C# or F# file shows a "Roslyn (C#) is not installed" (or FsAutoComplete) notification with **Install**. If your SDK is older than .NET 10, the install says so and suggests csharp-ls instead. You can also install the tools from **Settings › Languages & Frameworks › Language Servers**.
+When no server is installed, opening a C# or F# file shows a "Roslyn (C#) is not installed" (or FsAutoComplete) notification with the command that installs it. OpenIDEA does not download language servers: install them yourself with `dotnet tool install --global`, or point the IDE at your own copy in **Settings › Languages & Frameworks › Language Servers**.
 
-| Tool           | How it is installed                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Roslyn (C#)    | `dotnet tool install --prerelease --tool-path` into the IDE's tools folder; nuget.org has only prerelease builds of it    |
-| csharp-ls      | `dotnet tool install --tool-path` into the IDE's tools folder (not a global tool)                                         |
-| FsAutoComplete | `dotnet tool install --tool-path` into the IDE's tools folder                                                             |
-| netcoredbg     | Downloaded from the `Samsung/netcoredbg` GitHub releases. Prebuilt for macOS arm64, Linux x64 and arm64, and Windows x64. |
-
-Before it installs csharp-ls or FsAutoComplete, the IDE compares the newest SDK in `dotnet --list-sdks` with the .NET version the tool's latest release on nuget.org targets. When the SDK is older, it installs the newest release that runs on it, or tells you which SDK to install.
+| Tool           | How to install it                                                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Roslyn (C#)    | `dotnet tool install --global roslyn-language-server --prerelease`; nuget.org has only prerelease builds of it                      |
+| csharp-ls      | `dotnet tool install --global csharp-ls`                                                                                            |
+| FsAutoComplete | `dotnet tool install --global fsautocomplete`                                                                                       |
+| netcoredbg     | Installed by the IDE from the `Samsung/netcoredbg` GitHub releases. Prebuilt for macOS arm64, Linux x64 and arm64, and Windows x64. |
 
 A `roslyn-language-server`, `csharp-ls`, `fsautocomplete` or `netcoredbg` already on your `PATH` (for example a global `dotnet tool install --global csharp-ls`) is used as is.
 

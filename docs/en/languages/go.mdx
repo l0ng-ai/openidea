@@ -9,7 +9,7 @@ OpenIDEA uses gopls for Go code intelligence, runs and tests modules with the `g
 
 gopls serves `.go`, `go.mod` and `go.work` files. A workspace starts at the nearest `go.work`, else the nearest `go.mod`. Semantic highlighting from gopls is turned on.
 
-If gopls is missing, OpenIDEA shows a **gopls is not installed** notification with an **Install** button. You can also install it in **Settings › Languages & Frameworks › Language Servers**, or select your own `gopls` there. The IDE installs it with `go install golang.org/x/tools/gopls@latest` into its own tools folder, so Go must be on `PATH`. A `gopls` already on `PATH` is used as is.
+If gopls is missing, OpenIDEA shows a **gopls is not installed** notification with the command that installs it. OpenIDEA does not download language servers: run `go install golang.org/x/tools/gopls@latest` yourself (Go must be on `PATH`), or point the IDE at your own `gopls` in **Settings › Languages & Frameworks › Language Servers**. A `gopls` already on `PATH` is used as is.
 
 ## Setup
 
@@ -70,6 +70,6 @@ See [Debugging](/en/guide/debugging) for breakpoints and stepping.
 
 ## Limitations
 
-- gopls and Delve are installed with `go install`, which needs Go on `PATH`. Without Go, install them yourself and select them in **Settings › Languages & Frameworks › Language Servers**.
+- gopls is installed with `go install`, which needs Go on `PATH`. Delve is installed by the IDE the same way. Without Go, install them yourself and select them in **Settings › Languages & Frameworks › Language Servers**.
 - The profiler does not support Go programs.
 - Gutter icons come from a lightweight scan of the file, not from gopls; tests built in unusual ways may not get an icon, but still run with `go test`.

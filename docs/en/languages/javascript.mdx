@@ -40,7 +40,7 @@ The language server checks open files only. To keep the type errors of the whole
 - The project's `node_modules/typescript`, when it is installed.
 - Any TypeScript `lib` directory, chosen with the folder button.
 
-The Vue, Astro and Angular servers use the selected version too. TypeScript 7 (the native port) has no language-service API, so the IDE installs `typescript-language-server`, Vue, Svelte and Astro servers together with `typescript@6`.
+The Vue, Astro and Angular servers use the selected version too. TypeScript 7 (the native port) has no language-service API, so install `typescript-language-server`, Vue, Svelte and Astro servers together with `typescript@6`.
 
 The native TypeScript 7 server and the tsserver-based servers use the same **JavaScript and TypeScript** colour-scheme entries. Module-level functions use **Global function**; local calls use **Function call**. **Predefined function** applies when the server marks a symbol as a standard-library member. TypeScript 7.0.2 can omit that marker on case-insensitive filesystems ([TypeScript fix](https://github.com/microsoft/typescript-go/pull/4654)).
 
@@ -48,18 +48,18 @@ The native TypeScript 7 server and the tsserver-based servers use the same **Jav
 
 ### Installing the servers
 
-When you open a file whose server is missing, a notification names it (for example "vtsls (TypeScript) is not installed") with **Install** and **Language Servers…** buttons. **Install** runs npm (or pnpm) and puts the package in the IDE's own tools folder, so nothing is installed globally and no `sudo` is needed. This needs `npm` or `pnpm` on `PATH`.
+When you open a file whose server is missing, a notification names it (for example "vtsls (TypeScript) is not installed") with the setup instructions and a **Language Servers…** button. OpenIDEA does not download language servers: install them yourself with `npm` or `pnpm` (for example `npm i -g @vtsls/language-server`), and a binary on your `PATH` is used as is. Nothing is installed globally by the IDE and no `sudo` is needed.
 
-All servers, debuggers and formatters are listed in **Settings › Languages & Frameworks › Language Servers**, where you can install, reinstall, point a server at your own executable, or change its arguments, environment and initialization options. A server already on your `PATH` is used as well.
+All servers, debuggers and formatters are listed in **Settings › Languages & Frameworks › Language Servers**, where you can point a server at your own executable, or change its arguments, environment and initialization options.
 
-| Tool                                                                                   | Installed with                                                                |
+| Tool                                                                                   | Install with                                                                  |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `vtsls`, `typescript-language-server`                                                  | npm (`@vtsls/language-server`; `typescript-language-server` + `typescript@6`) |
 | `vue-language-server`, `svelte-language-server`, `astro-ls`, `angular-language-server` | npm                                                                           |
 | `oxlint`                                                                               | npm                                                                           |
 | `tailwindcss-language-server`                                                          | npm (`@tailwindcss/language-server`)                                          |
-| Prettier, oxfmt, Biome, dprint                                                         | npm                                                                           |
-| JavaScript Debugger (vscode-js-debug)                                                  | GitHub release (`microsoft/vscode-js-debug`)                                  |
+| Prettier, oxfmt, Biome, dprint                                                         | npm (these formatters the IDE installs)                                       |
+| JavaScript Debugger (vscode-js-debug)                                                  | installed by the IDE from the GitHub release (`microsoft/vscode-js-debug`)    |
 
 The Astro and Angular servers also run from the project's own `node_modules/.bin` when it has them.
 

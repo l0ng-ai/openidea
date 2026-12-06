@@ -8781,6 +8781,26 @@ export type DiffSide_Serialize =
 /**  A Local History revision. */
 ({ type: "history"; id: string; label: string }) & { labelDetail?: never; path?: never; rev?: never; text?: never };
 
+/**
+ *  Settings › Version Control › Diff Viewer: the diff tab's options the
+ *  reference keeps client-side (localStorage openidea.vcs.diffOptions,
+ *  diffOptions.ts:66-72); the port's settings store is the counterpart.
+ */
+export type DiffViewerSettings = {
+	/**
+	 *  `split` | `unified`: side-by-side or single-column layout
+	 *  (DiffMode, diffOptions.ts:9). The reference's default is split
+	 *  (DEFAULT_DIFF_OPTIONS, diffOptions.ts:41).
+	 */
+	viewerMode?: string,
+	/**
+	 *  `none` | `trim` | `whitespace` | `whitespaceAndLines`: the ignore
+	 *  policy (IgnorePolicy, diffOptions.ts:14); the reference's default is
+	 *  none (diffOptions.ts:43).
+	 */
+	ignoreWhitespace?: string,
+};
+
 export type DirectoryCompareEntry = {
 	path: string,
 	status: DirectoryCompareStatus,
@@ -19184,6 +19204,8 @@ export type VcsSettings = {
 	/**  Stop file history (Show History) after `history_limit` commits. */
 	limitHistory?: boolean,
 	historyLimit?: number,
+	/**  The diff viewer's layout and options. */
+	diff?: DiffViewerSettings,
 	git?: GitSettings,
 	commit?: CommitSettings,
 	confirmation?: VcsConfirmationSettings,

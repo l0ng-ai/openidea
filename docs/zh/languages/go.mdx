@@ -9,7 +9,7 @@ OpenIDEA 用 gopls 提供 Go 代码智能，用 `go` 命令运行和测试模块
 
 gopls 负责 `.go`、`go.mod` 和 `go.work` 文件。工作区从最近的 `go.work` 开始，没有则从最近的 `go.mod` 开始。gopls 的语义高亮默认开启。
 
-缺少 gopls 时，OpenIDEA 会弹出 **gopls 未安装** 通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装，或在那里指定你自己的 `gopls`。IDE 通过 `go install golang.org/x/tools/gopls@latest` 把它装进自己的工具文件夹，因此 `PATH` 上需要有 Go。`PATH` 上已有的 `gopls` 会直接使用。
+缺少 gopls 时，OpenIDEA 会弹出 **gopls 未安装** 通知，并显示安装命令。OpenIDEA 不下载语言服务器：请自行执行 `go install golang.org/x/tools/gopls@latest`（`PATH` 上需要有 Go），或在 **设置 › 语言和框架 › 语言服务器** 中指定你自己的 `gopls`。`PATH` 上已有的 `gopls` 会直接使用。
 
 ## 环境配置
 
@@ -70,6 +70,6 @@ Go 调试使用 Delve（`dlv dap`）。开始调试时如果缺少 Delve，OpenI
 
 ## 限制
 
-- gopls 和 Delve 通过 `go install` 安装，需要 `PATH` 上有 Go。没有 Go 时，请自行安装它们，并在 **设置 › 语言和框架 › 语言服务器** 中指定路径。
+- gopls 通过 `go install` 安装，需要 `PATH` 上有 Go。Delve 由 IDE 以同样方式安装。没有 Go 时，请自行安装它们，并在 **设置 › 语言和框架 › 语言服务器** 中指定路径。
 - 性能分析器不支持 Go 程序。
 - 左侧栏图标来自对文件的轻量扫描，而不是 gopls；写法特殊的测试可能没有图标，但仍可以用 `go test` 运行。

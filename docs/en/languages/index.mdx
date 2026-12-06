@@ -36,9 +36,9 @@ A language can list more than one server:
 - **Alternatives** (shown as `a → b` in the table below): only the first one that is installed runs. Python, for example, uses basedpyright, and falls back to pyright, ty or pyrefly only when basedpyright is missing. In **Settings › Languages & Frameworks › Language Servers** you can pick one of them or set the choice to **Automatic** (the first one available).
 - **Additions** (shown as `+ b`): run next to the main server, usually only in projects that use them. Ruff joins basedpyright in projects with a Ruff configuration; oxlint joins vtsls in projects with an oxlint configuration; Stylelint joins the CSS, SCSS and Less server in projects with a Stylelint configuration (`.stylelintrc*`, `stylelint.config.*` or `stylelint` in `package.json`), running the project's own `stylelint` (**Fix Stylelint Problems** in the editor's context menu applies its fixes); Biome joins the JavaScript, TypeScript, JSON, CSS and GraphQL servers in projects with a Biome configuration or installation; the Angular, Laravel and Tailwind CSS servers join in Angular, Laravel and Tailwind CSS projects.
 
-## Installing language servers and debuggers
+## Setting up language servers and debuggers
 
-OpenIDEA does not bundle language servers. When you open a file whose server is missing, a notification says that the server is not installed and offers **Install**, which installs it and restarts code insight for that language. You can also manage every tool on one page:
+OpenIDEA does not bundle or download language servers. It finds them on your system: the executable you set in settings first, then its own tools folder (for debuggers it installed), then your `PATH`. When you open a file whose server is missing, a notification says so and shows how to set it up yourself, with a command or link you can copy; after you install the server, code insight restarts for that language. Every tool is managed on one page:
 
 <Steps>
   <Step title="Open the Language Servers page">
@@ -46,34 +46,33 @@ OpenIDEA does not bundle language servers. When you open a file whose server is 
     Servers"), or run the **Language Servers…** action from **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`).
   </Step>
   <Step title="Find the tool">
-    Filter by tool or language. Each entry shows whether the tool is installed by the IDE, found on your `PATH`, set to
-    a custom executable, or missing.
+    Filter by tool or language. Each entry shows whether the tool is found in the IDE's own tools folder, on your
+    `PATH`, set to a custom executable, or missing.
   </Step>
-  <Step title="Install or point to your own copy">
-    Click **Install** (or **Reinstall**) to let the IDE install it, or set **Executable** to a binary you installed
-    yourself.
+  <Step title="Set it up or point to your own copy">
+    For debuggers and formatters the IDE can install, click **Install** (or **Reinstall**). Language servers you install
+    yourself with the shown setup instructions, or set **Executable** to a binary you installed.
   </Step>
 </Steps>
 
-The IDE never needs `sudo`. It installs tools into its own tools folder in the local data directory (see [Data directories and logs](/en/reference/data-directories)), using the method that fits each tool:
+The IDE never needs `sudo`. Debuggers and formatters it installs go into its own tools folder in the local data directory (see [Data directories and logs](/en/reference/data-directories)), using the method that fits each tool:
 
-| Method                        | Used for                                                                                                                                                                                             |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| npm                           | Node-based servers such as vtsls, Pyright, Intelephense, the Vue, Svelte, Astro, MDX, Angular, CSS, Sass, HTML, JSON, YAML, Bash and Dockerfile servers. Needs Node.js.                              |
-| pip into a private virtualenv | basedpyright, ty, pyrefly, Ruff (uses `uv` when available).                                                                                                                                          |
-| pip into a private folder     | debugpy.                                                                                                                                                                                             |
-| `go install`                  | gopls, Delve, sqls. Needs Go.                                                                                                                                                                        |
-| `rustup component add`        | rust-analyzer (falls back to a download from Open VSX).                                                                                                                                              |
-| `gem install`                 | Solargraph into its own gem home; Ruby LSP into the project's Ruby.                                                                                                                                  |
-| `dotnet tool install`         | Roslyn (C#), csharp-ls, FsAutoComplete. Needs the .NET SDK.                                                                                                                                          |
-| Release download              | clangd, CodeLLDB, vscode-js-debug, JDT LS, java-debug, Kotlin LSP, Lua, Marksman, Taplo, ZLS, terraform-ls and others, from GitHub, Open VSX, Maven Central, the Eclipse download site or HashiCorp. |
-| Bundled                       | The Lombok agent for JDT LS ships with the app.                                                                                                                                                      |
+| Method                    | Used for                                                                                                                                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pip into a private folder | debugpy.                                                                                                                                                                                          |
+| `go install`              | Delve. Needs Go.                                                                                                                                                                                  |
+| Release download          | CodeLLDB, vscode-js-debug, java-debug, kotlin-debug-adapter, netcoredbg, Bash Debug, PHP Debug and other debuggers, from GitHub, Open VSX, Maven Central, the Eclipse download site or HashiCorp. |
+| npm                       | Prettier, oxfmt, Biome, dprint. Needs Node.js.                                                                                                                                                    |
+| `dotnet tool install`     | CSharpier. Needs the .NET SDK.                                                                                                                                                                    |
+| Bundled                   | The Lombok agent for JDT LS ships with the app.                                                                                                                                                   |
 
-When the IDE looks for a server, it checks the executable you set in settings first, then its own tools folder, then your `PATH`. Servers that the IDE cannot install (for example sourcekit-lsp, which comes with the Swift toolchain, or the Godot editor's own server) show an install hint instead.
+Language servers are not downloaded by the IDE. Install the one your language uses yourself; each language page says how (for example `rustup component add rust-analyzer`, `npm i -g @astrojs/language-server`, `gem install solargraph`). A server you put on your `PATH`, or point the IDE at with **Executable**, is used as is.
+
+When the IDE looks for a server, it checks the executable you set in settings first, then its own tools folder, then your `PATH`. Every missing language server shows its setup instructions instead of an install button.
 
 <Tip>
-  GitHub release downloads use `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` login when one is available, which avoids
-  anonymous API rate limits.
+  GitHub release downloads (for the debuggers the IDE installs) use `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` login when
+  one is available, which avoids anonymous API rate limits.
 </Tip>
 
 ### Configuring a server
@@ -89,7 +88,7 @@ Selecting a language server on the Language Servers page shows its settings, whi
 
 ## Support matrix
 
-The table lists every built-in language definition. Server and debugger names in **bold** can be installed from the IDE; the others you install yourself (the install hint in the IDE says how). "Highlighting" and "Tree-sitter" mark instant highlighting and the bundled grammar for outline and folding.
+The table lists every built-in language definition. Debugger names in **bold** can be installed from the IDE; language servers you install yourself (the setup instructions in the IDE say how). "Highlighting" and "Tree-sitter" mark instant highlighting and the bundled grammar for outline and folding.
 
 | Language            | ID                 | Files                                                       | Highlighting | Tree-sitter | Language servers                                                                                  | Debugger                              |
 | ------------------- | ------------------ | ----------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------------------------------------------------------- | ------------------------------------- |

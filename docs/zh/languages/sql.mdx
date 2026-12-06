@@ -7,7 +7,7 @@ SQL 文件（`.sql`、`.ddl`、`.dml`、`.psql`、`.pgsql`、`.mysql`）开箱�
 
 ## 语言服务器
 
-SQL 的语言定义使用 [sqls](https://github.com/sqls-server/sqls)。缺少它时，打开 SQL 文件会弹出“sqls 未安装”的通知，点 **安装** 会执行 `go install github.com/sqls-server/sqls@latest`，安装到 IDE 自己的工具目录，需要 `PATH` 上有 Go。`PATH` 上已有的 `sqls` 会直接使用。
+SQL 的语言定义使用 [sqls](https://github.com/sqls-server/sqls)。缺少它时，打开 SQL 文件会弹出“sqls 未安装”的通知，并显示安装命令：`go install github.com/sqls-server/sqls@latest`（需要 `PATH` 上有 Go）。OpenIDEA 不下载语言服务器。`PATH` 上已有的 `sqls` 会直接使用。
 
 IDE 不会把数据源传给 sqls。sqls 没有自己的配置文件时并不知道数据库结构，所以如果只用下文的数据库功能，可以忽略这条通知。要关闭它，在 **设置 › 语言和框架 › 语言服务器** 中选中 sqls，取消勾选 **对 SQL 文件使用 sqls**。
 

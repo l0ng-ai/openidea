@@ -45,7 +45,7 @@ OpenIDEA 会运行 `devcontainer up` 来构建或启动容器，然后在其中�
 - `hostRequirements`（`cpus`、`memory`、`storage`）：构建前会与本机和 Docker 虚拟机对比；资源不足时，**在容器中重新打开**（以及 MCP `devcontainer_up`）会在运行 `devcontainer up` 之前给出警告。
 - `runArgs`（`--cpus`、`--memory` / `-m`、`--cpu-quota`）和 Compose `deploy.resources.limits` 中的资源限制：以只读方式读取并展示，OpenIDEA 不会改写 `devcontainer.json` 或 Compose 文件。
 
-OpenIDEA 安装的语言服务器和调试器会装进容器，位于容器用户的 `~/.openidea/data` 下。
+OpenIDEA 安装的调试器等工具会装进容器，位于容器用户的 `~/.openidea/data` 下。
 
 ### 资源限制、实时用量与内存耗尽提示
 

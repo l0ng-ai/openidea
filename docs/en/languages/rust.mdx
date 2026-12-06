@@ -15,12 +15,12 @@ Diagnostics come from rust-analyzer's own analysis and from `cargo check` (or Cl
 
 ### Installing rust-analyzer
 
-If rust-analyzer is missing, OpenIDEA shows a **rust-analyzer is not installed** notification with an **Install** button. You can also install it, or select your own binary, in **Settings › Languages & Frameworks › Language Servers**.
+If rust-analyzer is missing, OpenIDEA shows a **rust-analyzer is not installed** notification with the command that installs it (`rustup component add rust-analyzer`). OpenIDEA does not download language servers: install it yourself, or select your own binary in **Settings › Languages & Frameworks › Language Servers**.
 
 - With rustup on `PATH`, the IDE runs `rustup component add rust-analyzer`.
 - Without rustup, it downloads the rust-analyzer build from Open VSX into its own tools folder.
 
-`~/.cargo/bin/rust-analyzer` is a rustup proxy that fails when the active toolchain lacks the component. In that case the IDE uses the newest installed toolchain that has rust-analyzer; if none has it, the server counts as missing and you get the install offer.
+`~/.cargo/bin/rust-analyzer` is a rustup proxy that fails when the active toolchain lacks the component. In that case the IDE uses the newest installed toolchain that has rust-analyzer; if none has it, the server counts as missing and the notification shows the setup instructions again.
 
 ## Setup
 
