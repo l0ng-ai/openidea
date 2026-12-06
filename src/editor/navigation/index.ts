@@ -26,7 +26,15 @@ import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
 import { stubRelatedItems } from "./pythonStubs";
 import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
-import { baseName, memberAt, methodStop, superMethods, topLevelTypeAt, type SuperDeps } from "./structureNav";
+import {
+  baseName,
+  memberAt,
+  methodStop,
+  superMethods,
+  topLevelTypeAt,
+  withdrawnLevelsEmpty,
+  type SuperDeps,
+} from "./structureNav";
 import { tx } from "@/platform/i18n";
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
@@ -101,10 +109,7 @@ async function superMethod(view: EditorView) {
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
   if (method && type)
-    locs = await superMethods(ctx.path, type.selection_range.start, method.name, deps).catch((e) => {
-      if (isCancelled(e)) return [];
-      throw e;
-    });
+    locs = await superMethods(ctx.path, type.selection_range.start, method.name, withdrawnLevelsEmpty(deps));
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
     locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));

@@ -187,6 +187,15 @@ export async function superMethodTargets(
   return [];
 }
 
+/**
+ * Super Method's deps: nothing is cached there, so a level the server withdrew (`ContentModified`,
+ * which arrives as a cancellation) counts as no supertypes and the other levels still answer.
+ */
+export const withdrawnLevelsEmpty = (deps: SuperDeps): SuperDeps => ({
+  ...deps,
+  supertypes: (path, pos) => deps.supertypes(path, pos).catch(() => []),
+});
+
 /** Super methods of `method` (a member of the type at `typePos`), searching up to `depth` levels of supertypes. */
 export async function superMethods(
   path: string,
