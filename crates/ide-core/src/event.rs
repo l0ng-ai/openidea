@@ -467,6 +467,8 @@ pub enum LspRefreshKind {
     FlutterOutline,
     /// Spring bean markers of open documents may have changed.
     SpringBeanMarkers,
+    /// Spring AOP markers of open documents may have changed.
+    SpringAopMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

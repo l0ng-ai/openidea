@@ -539,6 +539,8 @@ const ICONS = {
   "gutter-javadoc-edit": "gutter/javadocEdit",
   "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",
   "gutter-spring-to-injection-point": "openidea/gutter/springBeanToInjectionPoint",
+  "gutter-spring-aop-to-advice": "openidea/gutter/springAopToAdvice",
+  "gutter-spring-aop-to-advised": "openidea/gutter/springAopToAdvised",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
