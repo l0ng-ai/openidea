@@ -450,11 +450,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1.2;
-  padding-bottom: 2px;
 }
 .statusSep {
   flex: none;
+  margin-top: 1px;
   color: var(--fg-subtle);
 }
 .lock {
