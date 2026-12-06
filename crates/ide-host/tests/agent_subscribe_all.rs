@@ -95,7 +95,13 @@ async fn a_window_hears_the_tasks_of_every_project_exactly_once() {
         })
         .collect();
     assert_eq!(roots.len(), 3, "a `Subscribed` per project, including the one opened later");
-    assert!(roots.iter().any(|r| root_c.to_string_lossy().contains(r.as_str())));
+    // `Subscribed` carries the canonical root, which can differ from the tempdir path on
+    // platforms that symlink it (macOS `/var` -> `/private/var`), so compare against it too.
+    let canonical_c = dunce::canonicalize(&root_c).unwrap_or_else(|_| root_c.clone()).to_string_lossy().into_owned();
+    assert!(
+        roots.iter().any(|r| root_c.to_string_lossy().contains(r.as_str()) || r.as_str() == canonical_c),
+        "root_c is among the roots"
+    );
 
     let in_c = idle_task(&host, "win-c", "task in c").await;
     assert_eq!(task_events_for(&received, &in_c.id), 1, "the new project's events arrive live");
