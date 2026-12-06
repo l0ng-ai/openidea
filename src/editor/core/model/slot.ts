@@ -65,12 +65,16 @@ export interface Reveal {
   center?: boolean | "ifHidden";
 }
 
-/** Whether the line of `pos` is fully inside the editor's visible area. */
-function visibleOnScreen(view: EditorView, pos: number): boolean {
+/** Whether the line of `pos` (and, `horizontally`, its column too) is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number, horizontally = false): boolean {
   const at = view.coordsAtPos(pos);
   if (!at) return false;
   const area = view.scrollDOM.getBoundingClientRect();
-  return at.top >= area.top && at.bottom <= area.bottom;
+  return (
+    at.top >= area.top &&
+    at.bottom <= area.bottom &&
+    (!horizontally || (at.left >= area.left && at.right <= area.right))
+  );
 }
 
 /** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
@@ -113,7 +117,7 @@ export class EditorSlot {
   handle: TextEditorHandle | null = null;
   private scroll: StateEffect<unknown> | null = null;
   private pendingReveal: Reveal | null = null;
-  /** The view was scrolled by `restoreView` (a reopened tab), not by a navigation. */
+  /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
   private restoredScroll = false;
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
@@ -501,12 +505,7 @@ export class EditorSlot {
    */
   keepRestoredScroll(head: number): StateEffect<unknown> | null {
     const view = this.view;
-    if (!this.restoredScroll || !view) return null;
-    const at = view.coordsAtPos(head);
-    const area = view.scrollDOM.getBoundingClientRect();
-    const onScreen =
-      at && at.top >= area.top && at.bottom <= area.bottom && at.left >= area.left && at.right <= area.right;
-    return onScreen ? view.scrollSnapshot() : null;
+    return this.restoredScroll && view && visibleOnScreen(view, head, true) ? view.scrollSnapshot() : null;
   }
 
   /** Updates the state of a hidden tab (its kept view, if any). */
