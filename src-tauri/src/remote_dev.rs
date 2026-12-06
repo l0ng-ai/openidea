@@ -128,6 +128,30 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    /// Windows whose current connect attempt is still running (`remote_connect` in flight).
+    connecting: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+/// Tracks an in-flight `remote_connect` attempt and clears it when the connect finishes or aborts.
+pub struct ConnectAttempt {
+    id: u64,
+    window: String,
+    connecting: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+impl ConnectAttempt {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Drop for ConnectAttempt {
+    fn drop(&mut self) {
+        let mut connecting = self.connecting.lock();
+        if connecting.get(&self.window).copied() == Some(self.id) {
+            connecting.remove(&self.window);
+        }
+    }
 }
 
 impl Connection {
@@ -200,14 +224,24 @@ impl Connections {
     }
 
     /// Starts a connect for `window`. An older attempt can no longer publish.
-    pub fn begin(&self, window: &str) -> u64 {
-        self.bump(window)
+    pub fn begin(&self, window: &str) -> ConnectAttempt {
+        let mut attempts = self.attempts.lock();
+        let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
+        attempts.insert(window.to_owned(), next);
+        self.connecting.lock().insert(window.to_owned(), next);
+        ConnectAttempt { id: next, window: window.to_owned(), connecting: self.connecting.clone() }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub fn is_connecting(&self, window: &str) -> bool {
+        self.connecting.lock().contains_key(window)
     }
 
     fn bump(&self, window: &str) -> u64 {
         let mut attempts = self.attempts.lock();
         let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
         attempts.insert(window.to_owned(), next);
+        self.connecting.lock().remove(window);
         next
     }
 
@@ -875,7 +909,7 @@ pub async fn remote_connect(
     if let RemoteTarget::DevContainer { folder, config } = &target {
         forward_configured_ports(&connection, folder, config).await;
     }
-    if !state.remote_dev.publish(&label, attempt, connection.clone()) {
+    if !state.remote_dev.publish(&label, attempt.id(), connection.clone()) {
         tracing::debug!("{label}: remote connection superseded");
         connection.peer.kill();
         connection.forwards.lock().clear();
@@ -1767,14 +1801,14 @@ mod tests {
         let first = connections.begin("main");
         let second = connections.begin("main");
         let older = Arc::new(connected(RemoteTarget::Wsl { distro: "Ubuntu".into() }, "/home/me/old"));
-        assert!(!connections.publish("main", first, older.clone()));
+        assert!(!connections.publish("main", first.id(), older.clone()));
         assert!(connections.get("main").is_none());
         let newer = Arc::new(connected(RemoteTarget::Wsl { distro: "Ubuntu".into() }, "/home/me/new"));
-        assert!(connections.publish("main", second, newer.clone()));
+        assert!(connections.publish("main", second.id(), newer.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &newer));
         connections.disconnect("main");
         assert!(connections.get("main").is_none());
-        assert!(!connections.publish("main", second, newer.clone()));
+        assert!(!connections.publish("main", second.id(), newer.clone()));
         older.peer.kill();
         newer.peer.kill();
     }
@@ -1784,18 +1818,47 @@ mod tests {
         let connections = Connections::default();
         let active_attempt = connections.begin("main");
         let active = Arc::new(connected(RemoteTarget::Ssh { config: "a".into() }, "/srv/a"));
-        assert!(connections.publish("main", active_attempt, active.clone()));
+        assert!(connections.publish("main", active_attempt.id(), active.clone()));
 
         let replacement_attempt = connections.begin("main");
         connections.cancel("main");
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
         let replacement = Arc::new(connected(RemoteTarget::Ssh { config: "b".into() }, "/srv/b"));
-        assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
+        assert!(!connections.publish("main", replacement_attempt.id(), replacement.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
         active.peer.kill();
         replacement.peer.kill();
+    }
+
+    #[test]
+    fn tracks_in_flight_connect_attempts_until_dropped_or_cancelled() {
+        let connections = Connections::default();
+        assert!(!connections.is_connecting("main"));
+
+        let first = connections.begin("main");
+        assert!(connections.is_connecting("main"));
+
+        // Dropping a superseded attempt must not clear the newer attempt's connecting state.
+        let second = connections.begin("main");
+        drop(first);
+        assert!(connections.is_connecting("main"));
+
+        drop(second);
+        assert!(!connections.is_connecting("main"));
+
+        let third = connections.begin("main");
+        assert!(connections.is_connecting("main"));
+        connections.cancel("main");
+        assert!(!connections.is_connecting("main"));
+        drop(third);
+
+        let fourth = connections.begin("main");
+        assert!(connections.is_connecting("main"));
+        connections.disconnect("main");
+        assert!(!connections.is_connecting("main"));
+        drop(fourth);
     }
 
     #[tokio::test]
