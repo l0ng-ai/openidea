@@ -23,8 +23,10 @@ const mocks = vi.hoisted(() => ({
   attachedPaths: [] as string[],
   desktop: false,
   openWindow: vi.fn(),
+  inSync: vi.fn(),
+  serverRoot: vi.fn(),
 }));
-vi.mock("./windowBridge", () => ({ showDeploymentComparison: mocks.openWindow }));
+vi.mock("./windowBridge", () => ({ showDeploymentComparison: mocks.openWindow, notifyInSync: mocks.inSync }));
 vi.mock("@/editor/api", () => ({
   editorsFor: (path: string) => (mocks.attachedPaths.includes(path) ? [{}] : []),
   attachDocument: async () => ({ save: mocks.save, release: mocks.release }),
@@ -69,6 +71,7 @@ vi.mock("@/platform/ipc", () => ({
     remoteOpen: mocks.remoteOpen,
     fsReadText: mocks.readText,
     deploySync: mocks.sync,
+    deployServerRoot: mocks.serverRoot,
   },
 }));
 import { registerDeploymentActions, runSync } from "./actions";
@@ -106,7 +109,8 @@ beforeEach(() => {
   mocks.attachedPaths = [];
   mocks.desktop = false;
   mocks.openWindow.mockResolvedValue(undefined);
-  useDeployment.setState({ sync: null });
+  mocks.serverRoot.mockResolvedValue({ root: "/srv", mappings: [{ local: "/project", deployment: "/srv" }] });
+  useDeployment.setState({ sync: null, trees: {}, remoteServer: null });
   registerDeploymentActions();
 });
 describe("server groups", () => {
@@ -160,7 +164,9 @@ describe("deployment eligibility", () => {
     mocks.desktop = true;
     mocks.choose.mockResolvedValue("one");
     await run("deployment.syncWith");
-    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"]));
+    await vi.waitFor(() =>
+      expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"], undefined),
+    );
     expect(useDeployment.getState().sync).toBeNull();
     expect(mocks.compare).not.toHaveBeenCalled();
   });
@@ -170,7 +176,9 @@ describe("deployment eligibility", () => {
     mocks.actions
       .find((action) => action.id === "deployment.syncWithDefault")!
       .run({ arg: ["/project/a", "/project/b"] });
-    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"]));
+    await vi.waitFor(() =>
+      expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"], undefined),
+    );
     expect(mocks.choose).not.toHaveBeenCalled();
     expect(useDeployment.getState().sync).toBeNull();
     expect(mocks.compare).not.toHaveBeenCalled();
@@ -308,6 +316,66 @@ describe("deployment eligibility", () => {
       entries,
     });
     expect(useDeployment.getState().sync?.error).toContain("Could not refresh comparison: a: Connection lost");
+  });
+});
+
+describe("Remote Host sync", () => {
+  const entries = [
+    { path: "a", status: "remoteOnly", local: null, remote: {} },
+    { path: "b", status: "localOnly", local: {}, remote: null },
+    { path: "c", status: "localNewer", local: {}, remote: {} },
+    { path: "d", status: "same", local: {}, remote: {} },
+  ] as unknown as SyncEntry[];
+  const runSyncAction = (id: string) => mocks.actions.find((action) => action.id === id)!.run({ arg: "one" as never });
+
+  it("preselects downloads for Local from Remote and never a delete", async () => {
+    mocks.coverage = [{ server: "one", paths: ["/project"], skipped: [] }];
+    mocks.compare.mockResolvedValue(entries);
+    runSyncAction("deployment.syncLocalFromRemote");
+    await vi.waitFor(() => expect(useDeployment.getState().sync?.entries).toBeTruthy());
+    expect(mocks.compare).toHaveBeenCalledWith("/project", "one", 1);
+    expect(useDeployment.getState().sync).toMatchObject({
+      direction: "download",
+      choices: { a: "download", b: "skip", c: "download", d: "skip" },
+    });
+  });
+
+  it("preselects uploads for Remote from Local, using the mappings Remote Host already loaded", async () => {
+    useDeployment.setState({
+      trees: { one: { root: "/srv", mappings: [{ local: "/project/a", deployment: "/srv/a" }] } as never },
+    });
+    mocks.coverage = [{ server: "one", paths: ["/project/a"], skipped: [] }];
+    mocks.compare.mockResolvedValue(entries);
+    runSyncAction("deployment.syncRemoteFromLocal");
+    await vi.waitFor(() => expect(useDeployment.getState().sync?.entries).toBeTruthy());
+    expect(mocks.serverRoot).not.toHaveBeenCalled();
+    expect(useDeployment.getState().sync?.choices).toEqual({ a: "skip", b: "upload", c: "upload", d: "skip" });
+  });
+
+  it("says so instead of opening the dialog when there is nothing to do", async () => {
+    mocks.coverage = [{ server: "one", paths: ["/project"], skipped: [] }];
+    mocks.compare.mockResolvedValue([entries[1], entries[3]]);
+    runSyncAction("deployment.syncLocalFromRemote");
+    await vi.waitFor(() => expect(mocks.inSync).toHaveBeenCalledWith("one", "download"));
+    expect(useDeployment.getState().sync).toBeNull();
+  });
+
+  it("warns with Configure… when the server has no mapping for the project", async () => {
+    mocks.serverRoot.mockResolvedValue({ root: "/srv", mappings: [] });
+    runSyncAction("deployment.syncWithLocal");
+    await vi.waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "warning", actions: [expect.objectContaining({ label: "Configure…" })] }),
+      ),
+    );
+    expect(mocks.compare).not.toHaveBeenCalled();
+  });
+
+  it("opens the comparison window with the direction on desktop", async () => {
+    mocks.desktop = true;
+    runSyncAction("deployment.syncRemoteFromLocal");
+    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project"], "upload"));
+    expect(mocks.compare).not.toHaveBeenCalled();
   });
 });
 

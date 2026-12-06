@@ -22,7 +22,7 @@ const entry = (path: string, status: SyncEntry["status"]): SyncEntry => ({
   remote: status === "localOnly" ? null : { size: 2048, mtime: 1_700_000_100 },
   status,
 });
-function openSync(entries: SyncEntry[]) {
+function openSync(entries: SyncEntry[], direction: "both" | "download" | "upload" = "both") {
   useDeployment.setState({
     sync: {
       server: "s1",
@@ -32,7 +32,8 @@ function openSync(entries: SyncEntry[]) {
       request: null,
       entries,
       error: null,
-      choices: initialSyncChoices(entries),
+      choices: initialSyncChoices(entries, direction),
+      direction,
       hideSame: true,
       running: false,
     },
@@ -59,6 +60,17 @@ const row = (path: string) =>
     .closest("tr")!;
 
 describe("deployment directory and content comparison", () => {
+  it("keeps a direction preset's choices once the dialog renders", async () => {
+    openSync([entry("a.php", "localOnly"), entry("b.php", "different"), entry("c.php", "remoteOnly")], "download");
+    render(<SyncDialog />);
+    await waitFor(() => expect(table()).toBeInTheDocument());
+    expect(useDeployment.getState().sync?.choices).toEqual({
+      "a.php": "skip",
+      "b.php": "download",
+      "c.php": "download",
+    });
+  });
+
   it("fills a secondary window without creating an in-page modal and saves local edits before synchronization", async () => {
     let saved!: () => void;
     const beforeSynchronize = vi.fn(

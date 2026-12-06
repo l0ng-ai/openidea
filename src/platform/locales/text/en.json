@@ -5926,5 +5926,16 @@
   "Subversion commands run by the IDE appear here.": "Subversion commands run by the IDE appear here.",
   "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
-  "Other files ({count})": "Other files ({count})"
+  "Other files ({count})": "Other files ({count})",
+  "Sync…": "Sync…",
+  "Sync with Local…": "Sync with Local…",
+  "Local from Remote": "Local from Remote",
+  "Remote from Local": "Remote from Local",
+  "Compare the Remote Host server's mapped files with the local project and synchronize them": "Compare the Remote Host server's mapped files with the local project and synchronize them",
+  "Download every file that is missing or different locally from the Remote Host server": "Download every file that is missing or different locally from the Remote Host server",
+  "Upload every local file that is missing or different on the Remote Host server": "Upload every local file that is missing or different on the Remote Host server",
+  "{server} is already in sync with the local files": "{server} is already in sync with the local files",
+  "Local files already match {server}": "Local files already match {server}",
+  "{server} already matches the local files": "{server} already matches the local files",
+  "{server} has no mapping for this project": "{server} has no mapping for this project"
 }

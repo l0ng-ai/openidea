@@ -1,6 +1,6 @@
 /** Pure helpers of the deployment feature: target paths, sync defaults, reports, remote paths. */
 import { tx } from "@/platform/i18n";
-import type { ResolvedMapping, SyncAction, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
+import type { ResolvedMapping, SyncAction, SyncDirection, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
 import type { DeploymentServerValid, DeploymentSettingsValid, SshAuthValid } from "@/platform/remoteSettings";
 
 /** Which part had focus last: the project view's selection or the editor's file is the target. */
@@ -79,8 +79,35 @@ export function syncChoices(entry: Pick<SyncEntry, "local" | "remote">): SyncCho
   return out;
 }
 
-export function initialSyncChoices(entries: readonly SyncEntry[]): Record<string, SyncChoice> {
-  return Object.fromEntries(entries.map((e) => [e.path, defaultSyncAction(e.status)]));
+/** How the Sync dialog preselects rows: its normal defaults, or make one side match the other. */
+export type { SyncDirection };
+
+/**
+ * A row's preselected action for `direction`. The presets copy what is missing or different to the
+ * side being updated and never delete: a file only on that side is skipped.
+ */
+export function presetSyncAction(status: SyncStatus, direction: SyncDirection): SyncChoice {
+  if (direction === "both" || status === "same") return defaultSyncAction(status);
+  if (direction === "download") return status === "localOnly" ? "skip" : "download";
+  return status === "remoteOnly" ? "skip" : "upload";
+}
+
+export function initialSyncChoices(
+  entries: readonly SyncEntry[],
+  direction: SyncDirection = "both",
+): Record<string, SyncChoice> {
+  return Object.fromEntries(entries.map((e) => [e.path, presetSyncAction(e.status, direction)]));
+}
+
+/** Whether any row would transfer or delete something. */
+export function hasSyncWork(choices: Record<string, SyncChoice>): boolean {
+  return Object.values(choices).some((c) => c !== "skip");
+}
+
+/** The local roots a server's mappings cover, without those inside another one. */
+export function mappedSyncRoots(mappings: readonly Pick<ResolvedMapping, "local">[]): string[] {
+  const roots = [...new Set(mappings.map((m) => m.local.replace(/\/+$/, "") || "/"))];
+  return roots.filter((p) => !roots.some((q) => q !== p && (q === "/" || p.startsWith(`${q}/`))));
 }
 
 /** Steps to send to `deploySync` (skipped rows left out). */

@@ -12816,5 +12816,16 @@
   "Subversion commands run by the IDE appear here.": "IDE 运行的 Subversion 命令会显示在这里。",
   "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
-  "Other files ({count})": "其他文件 ({count})"
+  "Other files ({count})": "其他文件 ({count})",
+  "Sync…": "同步…",
+  "Sync with Local…": "与本地同步…",
+  "Local from Remote": "以远程更新本地",
+  "Remote from Local": "以本地更新远程",
+  "Compare the Remote Host server's mapped files with the local project and synchronize them": "将远程主机服务器上的映射文件与本地项目比较并同步",
+  "Download every file that is missing or different locally from the Remote Host server": "从远程主机服务器下载本地缺失或不同的所有文件",
+  "Upload every local file that is missing or different on the Remote Host server": "将远程主机服务器上缺失或不同的所有本地文件上传",
+  "{server} is already in sync with the local files": "{server} 已与本地文件同步",
+  "Local files already match {server}": "本地文件已与 {server} 一致",
+  "{server} already matches the local files": "{server} 已与本地文件一致",
+  "{server} has no mapping for this project": "{server} 没有此项目的映射"
 }

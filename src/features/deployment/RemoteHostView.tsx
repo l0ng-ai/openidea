@@ -18,7 +18,7 @@ import {
   showContextMenu,
   type MenuItem,
 } from "@/ui";
-import { remoteParent, resolveServer, serverLabel } from "./model";
+import { remoteName, remoteParent, resolveServer, serverLabel } from "./model";
 import { OWNS_FILE_DROP } from "@/workbench/contributions";
 import { useRemoteUploadDrop } from "./useRemoteUploadDrop";
 import {
@@ -35,6 +35,40 @@ import {
 } from "./remoteHost";
 import { EMPTY_TREE, patchTree, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
+
+const ROOT_ENTRY: RemoteEntry = {
+  name: "",
+  path: "",
+  isDir: true,
+  isSymlink: false,
+  size: 0,
+  mtime: null,
+  permissions: "",
+};
+
+/** The Sync… menu of the toolbar: actions on the shown server. */
+function syncMenu(server: string): MenuItem[] {
+  return [
+    {
+      id: "syncWithLocal",
+      label: "Sync with Local…",
+      icon: "diff",
+      run: () => void executeAction("deployment.syncWithLocal", server),
+    },
+    {
+      id: "localFromRemote",
+      label: "Local from Remote",
+      icon: "download",
+      run: () => void executeAction("deployment.syncLocalFromRemote", server),
+    },
+    {
+      id: "remoteFromLocal",
+      label: "Remote from Local",
+      icon: "export",
+      run: () => void executeAction("deployment.syncRemoteFromLocal", server),
+    },
+  ];
+}
 
 function useCurrentServer() {
   const settings = useWorkflowSettings((s) => s.deployment);
@@ -79,6 +113,9 @@ export function RemoteHostView() {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
     const entries = node && !selection.has(node.path) ? [node] : picked;
     const single = entries.length === 1 ? entries[0]! : null;
+    // Nothing selected: Download to… saves a copy of the whole root.
+    const downloads: RemoteEntry[] =
+      entries.length || !tree.root ? entries : [{ ...ROOT_ENTRY, path: tree.root, name: remoteName(tree.root) }];
     const folder = single?.isDir ? single.path : single ? null : tree.root;
     const target = node ? (node.isDir ? node.path : remoteParent(node.path)) : tree.root;
     return [
@@ -112,8 +149,8 @@ export function RemoteHostView() {
       {
         id: "downloadTo",
         label: "Download to…",
-        disabled: !entries.length,
-        run: () => void downloadTo(server, entries),
+        disabled: !downloads.length,
+        run: () => void downloadTo(server, downloads),
       },
       ...(server.kind === "sftp" && server.sshConfig
         ? [
@@ -172,6 +209,16 @@ export function RemoteHostView() {
           onChange={(id) => useDeployment.setState({ remoteServer: id })}
         />
         <IconButton icon="refresh" size="small" title="Refresh" onClick={() => void refreshAll(server)} />
+        <IconButton
+          icon="diff"
+          size="small"
+          title="Sync…"
+          aria-haspopup="menu"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            showContextMenu({ x: r.left, y: r.bottom + 2 }, syncMenu(server.id), { owner: e.currentTarget });
+          }}
+        />
         <IconButton
           icon="collapse-all"
           size="small"

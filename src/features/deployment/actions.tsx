@@ -30,11 +30,21 @@ import {
 } from "@/workbench/contributions";
 import { chooseItem } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { defaultGroup, initialSyncChoices, resolveServer, serverLabel, summarizeReport, targetPaths } from "./model";
+import {
+  defaultGroup,
+  hasSyncWork,
+  initialSyncChoices,
+  mappedSyncRoots,
+  resolveServer,
+  serverLabel,
+  summarizeReport,
+  targetPaths,
+  type SyncDirection,
+} from "./model";
 import { withSsh } from "./ssh";
 import { REMOTE_HOST_WINDOW, patchSync, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
-import { showDeploymentComparison } from "./windowBridge";
+import { notifyInSync, showDeploymentComparison } from "./windowBridge";
 import { createDeploymentComparison } from "./comparison";
 
 const GROUP = "tools";
@@ -321,21 +331,42 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
   }
 }
 
-/** Compares every covered selection with `server`. */
-/** Sync with Deployed to: its own window on desktop (the browser build keeps the in-page dialog). */
-async function openComparison(server: DeploymentServerValid, paths: string[]) {
-  if (!isTauri()) return openSync(server, paths);
+/**
+ * Sync with Deployed to: its own window on desktop (the browser build keeps the in-page dialog).
+ * With a `direction` (Remote Host), the rows are preselected by it and nothing opens when there is
+ * nothing to do.
+ */
+async function openComparison(server: DeploymentServerValid, paths: string[], direction?: SyncDirection) {
+  if (!isTauri()) {
+    const result = await openSync(server, paths, { direction, closeWhenInSync: !!direction });
+    if (result === "inSync" && direction) notifyInSync(serverLabel(server), direction);
+    return;
+  }
   try {
-    await showDeploymentComparison(server.id, paths);
+    await showDeploymentComparison(server.id, paths, direction);
   } catch (error) {
     showFailure("Cannot open comparison for {server}", server, error);
   }
 }
 
-export async function openSync(server: DeploymentServerValid, paths: string[]) {
+interface OpenSyncOptions {
+  direction?: SyncDirection;
+  /** Closes the dialog instead of showing it when no row would change anything. */
+  closeWhenInSync?: boolean;
+}
+
+/** Compares `paths` with `server` in the Sync dialog; "inSync" when it closed with nothing to do. */
+export async function openSync(
+  server: DeploymentServerValid,
+  paths: string[],
+  { direction = "both", closeWhenInSync = false }: OpenSyncOptions = {},
+): Promise<"inSync" | undefined> {
   const coverage = (await serverCoverage(paths))?.find((c) => c.server === server.id);
   if (!coverage) return;
-  if (!coverage.paths.length) return notifyNoCoverage(server, coverage.skipped);
+  if (!coverage.paths.length) {
+    notifyNoCoverage(server, coverage.skipped);
+    return;
+  }
   const request = nextRequestId();
   useDeployment.setState({
     sync: {
@@ -347,6 +378,7 @@ export async function openSync(server: DeploymentServerValid, paths: string[]) {
       entries: null,
       error: null,
       choices: {},
+      direction,
       hideSame: true,
       running: false,
     },
@@ -363,7 +395,12 @@ export async function openSync(server: DeploymentServerValid, paths: string[]) {
     });
     const entries = [...new Map(groups.map((entry) => [entry.path, entry])).values()];
     if (useDeployment.getState().sync?.request !== request) return;
-    patchSync({ entries, choices: initialSyncChoices(entries), request: null });
+    const choices = initialSyncChoices(entries, direction);
+    if (closeWhenInSync && !hasSyncWork(choices)) {
+      useDeployment.setState({ sync: null });
+      return "inSync";
+    }
+    patchSync({ entries, choices, request: null });
   } catch (e) {
     if (useDeployment.getState().sync?.request !== request) return;
     if (isCancelled(e)) useDeployment.setState({ sync: null });
@@ -504,6 +541,49 @@ async function setAutoUpload(value: AutoUploadValid) {
     });
   }
 }
+
+/**
+ * Sync from the Remote Host tool window: compares the local roots of `serverId`'s project mappings,
+ * preselected by `direction`.
+ */
+async function syncFromRemoteHost(serverId: string, direction: SyncDirection) {
+  const server = deployment().servers.find((s) => s.id === serverId);
+  if (!server) return notifyNoServers();
+  const tree = useDeployment.getState().trees[serverId];
+  let mappings = tree?.root ? tree.mappings : null;
+  if (!mappings) {
+    try {
+      mappings = (await withSsh(deploymentSecretKey(server), () => call(commands.deployServerRoot(server.id))))
+        .mappings;
+    } catch (e) {
+      return showFailure("Cannot open comparison for {server}", server, e);
+    }
+  }
+  const roots = mappedSyncRoots(mappings);
+  if (!roots.length)
+    return notifications().notify({
+      level: "warning",
+      title: txTemplate(`${serverLabel(server)} has no mapping for this project`),
+      group: GROUP,
+      key: `deployment.noMapping.${server.id}`,
+      actions: [{ label: "Configure…", run: () => void executeAction("deployment.configure") }],
+    });
+  await openComparison(server, roots, direction);
+}
+
+/** The Remote Host's server: the one passed, else the one it shows. */
+const remoteHostServer = (arg: unknown) =>
+  (typeof arg === "string" && arg) ||
+  useDeployment.getState().remoteServer ||
+  resolveServer(deployment(), null)?.id ||
+  deployment().servers[0]?.id ||
+  null;
+
+const runRemoteHostSync = (direction: SyncDirection) => (c: { arg?: unknown }) => {
+  const server = remoteHostServer(c.arg);
+  if (!server) return notifyNoServers();
+  void syncFromRemoteHost(server, direction);
+};
 
 /** Runs `fn` with the targets, or explains how to pick some. */
 const withTargets = (fn: (paths: string[]) => unknown) => (c: { arg?: unknown }) => {
@@ -660,6 +740,36 @@ export function registerDeploymentActions(): () => void {
         const server = await defaultServer("Sync with Deployed to", paths);
         if (server) await openComparison(server, paths);
       }),
+    },
+    {
+      id: "deployment.syncWithLocal",
+      title: "Sync with Local…",
+      description: "Compare the Remote Host server's mapped files with the local project and synchronize them",
+      category: CATEGORY,
+      icon: "diff",
+      when,
+      keywords: ["deploy", "sftp", "remote host", "compare", "synchronize"],
+      run: runRemoteHostSync("both"),
+    },
+    {
+      id: "deployment.syncLocalFromRemote",
+      title: "Local from Remote",
+      description: "Download every file that is missing or different locally from the Remote Host server",
+      category: CATEGORY,
+      icon: "download",
+      when,
+      keywords: ["deploy", "sftp", "remote host", "synchronize", "download", "mirror"],
+      run: runRemoteHostSync("download"),
+    },
+    {
+      id: "deployment.syncRemoteFromLocal",
+      title: "Remote from Local",
+      description: "Upload every local file that is missing or different on the Remote Host server",
+      category: CATEGORY,
+      icon: "export",
+      when,
+      keywords: ["deploy", "sftp", "remote host", "synchronize", "upload", "mirror"],
+      run: runRemoteHostSync("upload"),
     },
     {
       id: "deployment.deleteFromServer",

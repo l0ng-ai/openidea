@@ -3,6 +3,9 @@ import type { SyncEntry } from "@/platform/ipc";
 import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
 import {
   defaultSyncAction,
+  hasSyncWork,
+  mappedSyncRoots,
+  presetSyncAction,
   initialSyncChoices,
   joinRemote,
   localPathForRemote,
@@ -230,5 +233,61 @@ describe("remote paths", () => {
     expect(localPathForRemote("/mnt/deploy/a.txt", [])).toBeNull();
     expect(localPathForRemote("/mnt/deploy/../a.txt", mappings)).toBeNull();
     expect(localPathForRemote("/a.txt", [{ local: ROOT, deployment: "/" }])).toBe(`${ROOT}/a.txt`);
+  });
+});
+
+describe("sync direction presets", () => {
+  const statuses = ["localOnly", "remoteOnly", "localNewer", "remoteNewer", "different", "same"] as const;
+
+  it("Local from Remote downloads what is missing or different locally", () => {
+    expect(Object.fromEntries(statuses.map((s) => [s, presetSyncAction(s, "download")]))).toEqual({
+      localOnly: "skip",
+      remoteOnly: "download",
+      localNewer: "download",
+      remoteNewer: "download",
+      different: "download",
+      same: "skip",
+    });
+  });
+
+  it("Remote from Local uploads what is missing or different remotely", () => {
+    expect(Object.fromEntries(statuses.map((s) => [s, presetSyncAction(s, "upload")]))).toEqual({
+      localOnly: "upload",
+      remoteOnly: "skip",
+      localNewer: "upload",
+      remoteNewer: "upload",
+      different: "upload",
+      same: "skip",
+    });
+  });
+
+  it("never preselects a delete", () => {
+    for (const direction of ["both", "download", "upload"] as const)
+      for (const status of statuses) expect(presetSyncAction(status, direction)).not.toMatch(/^delete/);
+  });
+
+  it("keeps the normal defaults without a direction", () => {
+    for (const status of statuses) expect(presetSyncAction(status, "both")).toBe(defaultSyncAction(status));
+    const entries = [{ path: "a", status: "localOnly" }] as SyncEntry[];
+    expect(initialSyncChoices(entries)).toEqual({ a: "upload" });
+    expect(initialSyncChoices(entries, "download")).toEqual({ a: "skip" });
+  });
+
+  it("knows when there is nothing to do", () => {
+    expect(hasSyncWork({})).toBe(false);
+    expect(hasSyncWork({ a: "skip", b: "skip" })).toBe(false);
+    expect(hasSyncWork({ a: "skip", b: "download" })).toBe(true);
+  });
+
+  it("syncs each mapped local root once", () => {
+    expect(
+      mappedSyncRoots([
+        { local: "/work/app" },
+        { local: "/work/app/web/" },
+        { local: "/work/lib" },
+        { local: "/work/app" },
+      ]),
+    ).toEqual(["/work/app", "/work/lib"]);
+    expect(mappedSyncRoots([])).toEqual([]);
   });
 });

@@ -24,7 +24,7 @@ import { TitleBar } from "@/workbench/TitleBar";
 import { usePlatform } from "@/platform/platformInfo";
 import { closeSync, openSync, runSync, type SyncRunMode } from "./actions";
 import { createDeploymentComparison, type DeploymentComparison } from "./comparison";
-import { defaultSyncAction, formatSize, formatTime, syncChoices, syncSteps, type SyncChoice } from "./model";
+import { formatSize, formatTime, syncChoices, syncSteps, presetSyncAction, type SyncChoice } from "./model";
 import { patchSync, useDeployment, type SyncDialogState } from "./store";
 import { SyncPreview } from "./SyncPreview";
 import styles from "./Deployment.module.css";
@@ -114,7 +114,7 @@ function SyncComparison({
     const suggest = (entry: SyncEntry, status: SyncStatus) => {
       const current = useDeployment.getState().sync;
       if (current?.entries !== entries || touched.current.has(entry.path)) return;
-      patchSync({ choices: { ...current.choices, [entry.path]: defaultSyncAction(status) } });
+      patchSync({ choices: { ...current.choices, [entry.path]: presetSyncAction(status, current.direction) } });
     };
     if (compareBy === "metadata") {
       entries.forEach((entry) => suggest(entry, entry.status));
@@ -242,7 +242,7 @@ function SyncComparison({
     if (!server || busy) return;
     touched.current.clear();
     setGeneration((n) => n + 1);
-    void openSync(server, sync.paths);
+    void openSync(server, sync.paths, { direction: sync.direction });
   };
 
   return (
