@@ -265,6 +265,18 @@ describe("parameter info replies", () => {
     expect(shown(view)).toBeNull();
   });
 
+  it("doesn't open parameter info after a completed call once Escape was pressed before the reply", async () => {
+    const inside = pending();
+    lspSignatureHelp.mockReturnValueOnce(inside.promise as never);
+    const view = editor();
+    const left = parameterInfoOrLeave(view, 2);
+    escape(view);
+    inside.resolve(named("f"));
+    await left;
+    expect(shown(view)).toBeNull();
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
   it("stays closed after Escape when an automatic reply was already on its way", async () => {
     const late = pending();
     lspSignatureHelp.mockResolvedValueOnce(named("f") as never).mockReturnValueOnce(late.promise as never);

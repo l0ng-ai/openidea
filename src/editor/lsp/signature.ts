@@ -249,12 +249,17 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
 export async function parameterInfoOrLeave(view: EditorView, inside: number) {
   const doc = docOf(view);
   const state = view.state;
+  // An automatic request: Escape or leaving the editor before the reply drops it.
+  let order = requests.get(view);
+  if (!order) requests.set(view, (order = { sent: 0 }));
+  const id = ++order.sent;
   let help: SignatureHelp | null = null;
   try {
     if (doc) help = await lspRequest(() => commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, inside)));
   } catch {
     // No signature help: treated as nothing to fill in.
   }
+  if (id <= (order.dismissed ?? 0)) return;
   if (view.state.doc !== state.doc || view.state.selection.main.head !== inside) return;
   if (help?.signatures.some((sig) => sig.parameters.length))
     view.dispatch({ effects: setSignature.of({ pos: inside, help }) });
@@ -423,8 +428,9 @@ export function signatureExtension(): Extension {
         {
           key: "Escape",
           run: (view) => {
-            if (!view.state.field(signatureField, false)) return false;
+            // Also before the popup shows: an automatic one on its way stays away, and Escape goes on.
             view.plugin(signaturePlugin)?.dismiss();
+            if (!view.state.field(signatureField, false)) return false;
             view.dispatch({ effects: setSignature.of(null) });
             return true;
           },
