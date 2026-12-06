@@ -84,9 +84,12 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
 
 function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
-  // When there is a primary server with fallbacks, an additional server (e.g. Ruff)
-  // does not satisfy that chain.
-  const alternatives = servers.filter((t) => t.alternatives.length > 0);
+  // When there is a primary server with fallbacks for this language, an additional
+  // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
+  // language so a shared server's alternatives from another language do not drop
+  // this language's standalone primary server (e.g. YAML + phpantom, Vue/CSS + vtsls).
+  const serverNames = new Set(servers.map((t) => t.name));
+  const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
   const primaryServers = alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
   const noServer = primaryServers.length > 0 && !primaryServers.some(available);

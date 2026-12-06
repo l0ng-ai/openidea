@@ -241,6 +241,56 @@ describe("tools store", () => {
     ).toEqual([]);
   });
 
+  it("keeps a language's standalone primary server when a shared server has alternatives from another language", () => {
+    const template = sampleTools().find((t) => t.name === "vtsls")!;
+    const yamlPrimary = {
+      ...template,
+      name: "yaml-language-server",
+      displayName: "yaml-language-server",
+      command: "yaml-language-server",
+      languages: ["YAML"],
+      alternatives: [],
+      status: "installed" as const,
+    };
+    const phpShared = {
+      ...template,
+      name: "phpantom",
+      displayName: "PHPantom",
+      command: "phpantom",
+      languages: ["PHP", "YAML"],
+      alternatives: ["intelephense", "phpactor", "phpantom"],
+      status: "missing" as const,
+    };
+    const yamlReady = groupByLanguage([yamlPrimary, phpShared]).find((e) => e.name === "YAML")!;
+    expect(yamlReady).toMatchObject({ state: "ready", missing: [] });
+
+    const yamlMissing = groupByLanguage([{ ...yamlPrimary, status: "missing" as const }, phpShared]).find(
+      (e) => e.name === "YAML",
+    )!;
+    expect(yamlMissing.state).toBe("none");
+    expect(yamlMissing.missing.map((t) => t.name)).toEqual(["yaml-language-server"]);
+
+    // Vue with standalone vue-language-server + vtsls carrying TypeScript alternatives.
+    const vuePrimary = {
+      ...template,
+      name: "vue-language-server",
+      displayName: "Vue Language Server",
+      command: "vue-language-server",
+      languages: ["Vue"],
+      alternatives: [],
+      status: "installed" as const,
+    };
+    const vtslsShared = {
+      ...template,
+      name: "vtsls",
+      languages: ["TypeScript", "Vue"],
+      alternatives: ["vtsls", "typescript-language-server"],
+      status: "missing" as const,
+    };
+    const vueReady = groupByLanguage([vuePrimary, vtslsShared]).find((e) => e.name === "Vue")!;
+    expect(vueReady).toMatchObject({ state: "ready", missing: [] });
+  });
+
   it("lists tools serving no language under Other Tools, last", () => {
     const cli = {
       ...sampleTools()[0]!,
