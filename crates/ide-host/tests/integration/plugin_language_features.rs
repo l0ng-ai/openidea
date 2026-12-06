@@ -221,6 +221,50 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     set_editor_providers(None);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn format_context_is_file_scoped_and_cleared_even_after_a_guest_error() {
+    use ide_plugin::language_features::FormatOptions;
+    use ide_workspace::SettingsScope;
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    let p = plugins(tmp.path());
+    p.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    let a = root.join("a");
+    let b = root.join("b");
+    for (window, root, value) in [("a", &a, "alpha"), ("b", &b, "beta")] {
+        std::fs::create_dir(root).unwrap();
+        host.open_project(window, root).unwrap();
+        host.project(window)
+            .unwrap()
+            .settings
+            .set(SettingsScope::Project, "plugins", json!({ (ID): { "formatScope": value } }))
+            .unwrap();
+    }
+    p.run_command(ID, "run", Some("retained"), Invocation::default()).unwrap();
+    let format = |root: &Path, margin, text: &str| {
+        let doc =
+            ProviderDocument { path: root.join("file.txt"), language: "text".into(), version: 1, text: text.into() };
+        p.language_format(
+            ID,
+            Some(root.to_owned()),
+            &doc,
+            None,
+            FormatOptions { tab_size: 4, insert_spaces: true, right_margin: Some(margin) },
+        )
+    };
+    for (root, margin, expected) in [(&a, 72, "72|alpha|none"), (&b, 40, "40|beta|none"), (&a, 72, "72|alpha|none")] {
+        assert_eq!(format(root, margin, "format-context").unwrap()[0].new_text, expected);
+        let result = p.run_command(ID, "format-context", None, Invocation::default()).unwrap();
+        assert_eq!(result.as_deref(), Some("none|global|none|retained"));
+    }
+    assert!(format(&b, 40, "format-context-error").unwrap_err().message.contains("40|beta|none"));
+    let result = p.run_command(ID, "format-context", None, Invocation::default()).unwrap();
+    assert_eq!(result.as_deref(), Some("none|global|none|retained"));
+}
+
 #[test]
 fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     let tmp = tempfile::tempdir().unwrap();
@@ -236,9 +280,10 @@ fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     assert_eq!(
         p.language_format(
             ID,
+            None,
             &doc,
             None,
-            ide_plugin::language_features::FormatOptions { tab_size: 4, insert_spaces: true }
+            ide_plugin::language_features::FormatOptions { tab_size: 4, insert_spaces: true, right_margin: None }
         )
         .unwrap()[0]
             .new_text,

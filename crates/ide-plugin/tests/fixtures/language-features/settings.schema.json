@@ -1,0 +1,5 @@
+{
+  "properties": {
+    "formatScope": { "type": "string", "title": "Formatter scope marker", "default": "global" }
+  }
+}

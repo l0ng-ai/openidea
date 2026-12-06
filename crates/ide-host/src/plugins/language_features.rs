@@ -2,7 +2,10 @@
 use super::{PluginHost, ProviderKind};
 use ide_core::{IdeResult, Pos, Range};
 use ide_plugin::{ProviderDocument, language_features::*};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) fn valid_range(doc: &ProviderDocument, range: Range) -> bool {
     valid_range_in(&ide_text::Document::new(&doc.text), range)
@@ -18,6 +21,7 @@ impl PluginHost {
     pub fn language_format(
         &self,
         id: &str,
+        project: Option<PathBuf>,
         doc: &ProviderDocument,
         range: Option<Range>,
         options: FormatOptions,
@@ -40,7 +44,7 @@ impl PluginHost {
         let text = ide_text::Document::new(&target.text);
         let d = Arc::new(target);
         let edits = self.code_call(id, ide_plugin::Invocation::default(), "formatting", move |rt, _| {
-            rt.language_format(&d, range, options.clone(), std::time::Duration::from_secs(5))
+            rt.language_format(project.as_deref(), &d, range, options.clone(), std::time::Duration::from_secs(5))
         })?;
         if edits.iter().any(|e| !valid_range_in(&text, e.range) || !bounds.contains(e.range)) {
             return Err(ide_core::IdeError::invalid("Plugin formatter returned an invalid range"));

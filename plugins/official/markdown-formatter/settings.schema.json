@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "wrapText": { "type": "boolean", "title": "Wrap long paragraphs", "default": true },
+    "wrapBlockquotes": { "type": "boolean", "title": "Wrap text in block quotes", "default": true },
+    "keepLineBreaks": { "type": "boolean", "title": "Keep existing line breaks in paragraphs", "default": true },
+    "useFixedSublistIndent": { "type": "boolean", "title": "Use fixed indentation for sublists", "default": true },
+    "spaceBetweenWords": { "type": "boolean", "title": "Use one space between words", "default": true },
+    "spaceAfterHeadingMarker": { "type": "boolean", "title": "Use one space after heading markers", "default": true },
+    "spaceAfterListMarker": { "type": "boolean", "title": "Use one space after list markers", "default": true },
+    "spaceAfterQuoteMarker": { "type": "boolean", "title": "Use one space after block quote markers", "default": true },
+    "insertQuoteArrows": { "type": "boolean", "title": "Insert block quote markers on wrapped lines", "default": true },
+    "unorderedListMarker": {
+      "type": "string",
+      "title": "Unordered list marker",
+      "enum": ["keep", "asterisk", "dash", "plus"],
+      "default": "keep"
+    },
+    "orderedListMarker": {
+      "type": "string",
+      "title": "Ordered list delimiter",
+      "enum": ["keep", "parenthesis", "dot"],
+      "default": "keep"
+    },
+    "formatTables": { "type": "boolean", "title": "Format tables", "default": true },
+    "tableStyle": {
+      "type": "string",
+      "title": "Table style",
+      "enum": ["aligned", "compact", "tight"],
+      "default": "aligned"
+    }
+  }
+}

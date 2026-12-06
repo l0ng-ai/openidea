@@ -1,7 +1,7 @@
 use openidea_plugin::language_features::*;
 use openidea_plugin::{
     Diagnostic, Error, HoverAction, HoverActions, Invocation, Location, Plugin, Position, Range, Severity, TextEdit,
-    register_plugin, text,
+    host, register_plugin, text,
 };
 #[derive(Default)]
 struct Fixture {
@@ -18,15 +18,28 @@ impl Plugin for Fixture {
                 Ok(self.last.clone())
             }
             "state" => Ok(self.last.clone()),
+            "format-context" => Ok(Some(format!("{}|{}", format_context(), self.last.as_deref().unwrap_or("new")))),
             _ => Err(Error::NotFound(id.into())),
         }
     }
 }
+fn format_context() -> String {
+    let margin = host::format_right_margin().map(|n| n.to_string()).unwrap_or_else(|| "none".into());
+    let scope = host::setting_string("formatScope").unwrap_or_else(|| "unknown".into());
+    let project = if host::invoking_project().is_some() { "project" } else { "none" };
+    format!("{margin}|{scope}|{project}")
+}
+
 impl LanguageFeatures for Fixture {
     fn format(&mut self, d: &Document, r: Option<Range>, _: FormatOptions) -> Result<Vec<TextEdit>, Error> {
+        let output = match d.text.as_str() {
+            "format-context" => format_context(),
+            "format-context-error" => return Err(Error::Failed(format_context())),
+            _ => "formatted".into(),
+        };
         Ok(vec![TextEdit {
             range: r.unwrap_or(Range { start: Position::default(), end: text::position(&d.text, d.text.len()) }),
-            text: "formatted".into(),
+            text: output,
         }])
     }
     fn signature_help(&mut self, _: &Document, _: Position) -> Option<SignatureHelp> {

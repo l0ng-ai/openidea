@@ -818,14 +818,29 @@ async fn provider_edits(
             text: snap.text,
         };
         let id = id.clone();
+        let project_root = project.root.clone();
+        let documents = project.documents.clone();
         return tokio::task::spawn_blocking(move || {
+            let code_style = &settings.editor.code_style;
+            let configured = code_style.languages.get(&d.language).and_then(|style| style.hard_wrap_at);
+            let editorconfig_margin = code_style
+                .editorconfig
+                .then(|| documents.editorconfig().resolve(&d.path))
+                .flatten()
+                .and_then(|props| props.max_line_length);
+            let right_margin = editorconfig_margin
+                .filter(|width| *width > 0)
+                .or(configured.filter(|width| *width > 0))
+                .unwrap_or(code_style.hard_wrap_at.max(1));
             plugins.language_format(
                 &id,
+                Some(project_root),
                 &d,
                 range,
                 ide_plugin::language_features::FormatOptions {
                     tab_size: options.tab_size,
                     insert_spaces: options.insert_spaces,
+                    right_margin: Some(right_margin),
                 },
             )
         })

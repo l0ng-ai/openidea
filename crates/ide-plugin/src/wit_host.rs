@@ -2740,8 +2740,16 @@ impl views::Host for StoreData {
 
 impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
-        let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
-        Ok(self.host.setting(root.as_deref(), &clip(key, 128)))
+        let root = if self.invocation.global_settings {
+            None
+        } else {
+            self.format_project_root.as_deref().or(self.invocation.workspace_root.as_deref())
+        };
+        Ok(self.host.setting(root, &clip(key, 128)))
+    }
+
+    fn format_right_margin(&mut self) -> wasmtime::Result<Option<u32>> {
+        Ok(self.format_right_margin)
     }
 
     fn open(&mut self, page: Option<String>) -> Fallible<()> {
