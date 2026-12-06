@@ -20,6 +20,12 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import {
+  isBodyLineTooLong,
+  reformatActiveCommitMessage,
+  registerCommitMessageField,
+  setCommitMessageFocus,
+} from "./commitMessageReformat";
 import { executeAction } from "@/platform/actions";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
@@ -1590,6 +1596,9 @@ export function CommitMessageField({
   useEffect(() => {
     if (focusTick) field.current?.focus();
   }, [focusTick]);
+
+  const getFieldView = useCallback(() => field.current?.view() ?? null, []);
+  useEffect(() => registerCommitMessageField(getFieldView), [getFieldView]);
   // Show Commit Message History (⌃M) asks through the store.
   const [seenHistoryTick, setSeenHistoryTick] = useState(historyTick);
   if (historyTick !== seenHistoryTick) {
@@ -1678,13 +1687,16 @@ export function CommitMessageField({
         ariaLabel={tx("Commit message")}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
+        onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
+          setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
         wrap
-        onChange={(text, view) => {
+        onChange={(text, view, update) => {
+          const isInput = update.transactions.some((tr) => tr.isUserEvent("input"));
           const wrapped =
-            cfg.limitBody && cfg.wrapAtMargin
+            isInput && cfg.limitBody && cfg.wrapAtMargin
               ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
               : null;
           useCommit.setState({ message: wrapped?.text ?? text });
@@ -1733,6 +1745,18 @@ export function CommitMessageField({
                   }}
                 >
                   <T>Add blank line</T>
+                </button>
+              )}
+              {isBodyLineTooLong(p) && (
+                <button
+                  type="button"
+                  className={styles.inspectionFix}
+                  onClick={() => {
+                    reformatActiveCommitMessage(field.current?.view());
+                    field.current?.focus();
+                  }}
+                >
+                  <T>Reformat</T>
                 </button>
               )}
             </span>
