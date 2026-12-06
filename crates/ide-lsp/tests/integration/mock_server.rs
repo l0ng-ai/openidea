@@ -532,7 +532,7 @@ async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
         .notified("textDocument/didOpen")
         .iter()
         .filter(|v| v["textDocument"]["uri"] == uri_of(&main))
-        .last()
+        .next_back()
         .unwrap()
         .clone();
     assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
