@@ -169,6 +169,7 @@ export function LogView() {
   const shown = useGitLog((s) => s.shownLog);
   const active = !scope || scope === shown;
   const version = useVcs((s) => s.version);
+  const refsVersion = useVcs((s) => s.refsVersion);
   const commits = useGitLog((s) => s.commits);
   const selection = useGitLog((s) => s.selection);
   const root = useVcs((s) => s.root);
@@ -226,7 +227,7 @@ export function LogView() {
     return () => {
       live = false;
     };
-  }, [repo, version, readOnly, scope]);
+  }, [repo, refsVersion, readOnly, scope]);
   useEffect(() => {
     if (!readOnly) return;
     let live = true;

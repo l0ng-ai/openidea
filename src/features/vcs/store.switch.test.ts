@@ -259,6 +259,22 @@ describe("VCS status ownership", () => {
     }
   });
 
+  it("checks refs on a metadata refresh, including one queued behind file changes", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const { refsVersion } = useVcs.getState();
+    // An empty path batch falls back to reading the whole worktree's status.
+    await refreshPathsNow([]);
+    expect(useVcs.getState().refsVersion).toBe(refsVersion);
+    const reply = deferred<Ok<FileStatus[]>>();
+    vi.spyOn(commands, "vcsStatusPaths").mockReturnValueOnce(reply.promise);
+    const changed = refreshPathsNow([modified.path]);
+    const metadata = refreshNow();
+    reply.resolve(ok([modified]));
+    await Promise.all([changed, metadata]);
+    expect(useVcs.getState().refsVersion).toBe(refsVersion + 1);
+  });
+
   it("drains a queued refresh for the new project without retrying the old incremental refresh", async () => {
     useProject.setState({ project: git });
     await refreshNow();

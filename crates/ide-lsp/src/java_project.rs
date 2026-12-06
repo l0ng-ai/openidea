@@ -390,20 +390,23 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn missing_jdtls_leaves_java_analyzer_to_serve_the_module() {
+    fn missing_java_analyzer_leaves_jdtls_to_serve_the_module() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         let manager =
             LspManager::new(root.to_path_buf(), Arc::new(LanguageRegistry::load(None).unwrap()), Arc::new(|_| {}));
-        assert!(manager.java_served_by_jdtls(root));
-        assert!(manager.java_analyzer_binary(root).is_none());
-
-        let jdtls = manager.servers_for(&LanguageId::new("java"), root).into_iter().find(|s| s.name == JDTLS).unwrap();
-        let generation = jdtls.begin_start().unwrap();
-        assert!(jdtls.fail_start(generation, Conn::Missing, manager.sink(), ServerStatus::Missing, None));
-
         assert!(!manager.java_served_by_jdtls(root));
         assert_eq!(manager.java_analyzer_binary(root).as_deref(), Some(Path::new("java-analyzer")));
+
+        let analyzer = manager
+            .servers_for(&LanguageId::new("java"), root)
+            .into_iter()
+            .find(|s| s.name == "java-analyzer")
+            .unwrap();
+        let generation = analyzer.begin_start().unwrap();
+        assert!(analyzer.fail_start(generation, Conn::Missing, manager.sink(), ServerStatus::Missing, None));
+
+        assert!(manager.java_served_by_jdtls(root));
     }
 
     #[test]
