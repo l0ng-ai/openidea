@@ -39,6 +39,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  Menu,
   MenuList,
   Popup,
   Spinner,
@@ -276,6 +277,51 @@ const bottomLeft = (el: HTMLElement) => {
   const r = el.getBoundingClientRect();
   return { x: r.left, y: r.bottom + 2 };
 };
+
+/**
+ * The commit toolbar's More Actions, at the end of the toolbar: the Git operations users of IDEA
+ * look for there instead of the menu bar, grouped sync, branches, then the rest.
+ */
+export function moreActionsMenu(): MenuItem[] {
+  return [
+    { kind: "action", action: "vcs.update" },
+    { kind: "action", action: "vcs.push" },
+    { kind: "separator" },
+    { kind: "action", action: "vcs.newBranch" },
+    { kind: "action", action: "vcs.branches" },
+    { kind: "action", action: "vcs.checkoutRevision" },
+    { kind: "separator" },
+    { kind: "action", action: "vcs.fetch" },
+    { kind: "action", action: "vcs.merge" },
+    { kind: "action", action: "vcs.rebase" },
+  ];
+}
+
+function MoreActions() {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton
+        ref={anchor}
+        icon="more"
+        title="More Actions"
+        size="small"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      />
+      <Menu
+        anchor={anchor}
+        open={open}
+        onClose={() => setOpen(false)}
+        placement="bottom-end"
+        aria-label={tx("More Actions")}
+        items={moreActionsMenu()}
+      />
+    </>
+  );
+}
 
 /**
  * Activates a change (Enter, double-click, Show Diff); F7 continues through the other
@@ -1182,7 +1228,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             />
           )}
         </div>
-        <div className={styles.changesTools}>
+        <div className={clsx(styles.changesTools, styles.changesToolsEnd)}>
           {mode !== "dialog" && (
             <IconButton icon="locate" title="Select Opened File" size="small" onClick={selectOpened} />
           )}
@@ -1195,6 +1241,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
               setCollapsed(new Set([...byKey.values()].filter((n) => n.type !== "file").map((n) => n.key)))
             }
           />
+          {mode !== "dialog" && <MoreActions />}
         </div>
       </div>
       {mode !== "dialog" && <OperationBanner />}
