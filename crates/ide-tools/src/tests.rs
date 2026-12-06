@@ -1120,6 +1120,52 @@ fn the_installing_request_can_still_cancel_its_shared_install() {
     release_install_slot("taplo", &slot);
 }
 
+/// The Rust server fallback languages use: listed with their language, installable
+/// from GitHub releases, and covered for every platform it publishes a build for.
+#[test]
+fn rust_server_fallbacks_are_listed_with_their_language_and_installable() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tools = env.tools();
+    let list = tools.list(&langs());
+    let (name, command, language, homepage) =
+        ("markdown-oxide", "markdown-oxide", "Markdown", "https://github.com/Feel-ix-343/markdown-oxide");
+    let info = find(&list, name);
+    assert_eq!(info.command, command, "{name}");
+    assert_eq!(info.languages, [language], "{name}");
+    assert_eq!(info.homepage.as_deref(), Some(homepage), "{name}");
+    assert_eq!(info.status, ToolStatus::Missing, "{name}");
+    assert!(info.can_install, "{name}: {}", info.unavailable_reason.clone().unwrap_or_default());
+    assert!(!info.alternatives.is_empty(), "{name}: the primary server it stands in for");
+}
+
+/// Asset rules stay honest: every rule picks a file the server actually publishes.
+#[test]
+fn rust_server_release_assets_match_published_builds() {
+    let mac_arm = Platform { os: Os::Mac, arch: platform::Arch::Arm64 };
+    let mac_x64 = Platform { os: Os::Mac, arch: platform::Arch::X64 };
+    let linux_arm = Platform { os: Os::Linux, arch: platform::Arch::Arm64 };
+    let linux_x64 = Platform { os: Os::Linux, arch: platform::Arch::X64 };
+    let win_x64 = Platform { os: Os::Windows, arch: platform::Arch::X64 };
+
+    let published = |spec_name: &str, platform: Platform| {
+        let spec = registry::find(spec_name).unwrap();
+        let Method::Release { assets, .. } = spec.method else { panic!("{spec_name} is not a release tool") };
+        assets
+            .iter()
+            .filter(|r| r.os == platform.os && r.arch.is_none_or(|a| a == platform.arch))
+            .map(|r| r.pattern)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    assert!(published("markdown-oxide", mac_arm).contains("markdown-oxide-v*-aarch64-apple-darwin"));
+    assert!(published("markdown-oxide", mac_x64).contains("markdown-oxide-v*-x86_64-apple-darwin"));
+    assert!(published("markdown-oxide", linux_arm).contains("markdown-oxide-v*-aarch64-unknown-linux-gnu"));
+    assert!(published("markdown-oxide", linux_x64).contains("markdown-oxide-v*-x86_64-unknown-linux-gnu"));
+    assert!(published("markdown-oxide", win_x64).contains("markdown-oxide-v*-x86_64-pc-windows-gnu.exe"));
+}
+
 #[cfg(unix)]
 #[test]
 fn rust_analyzer_selects_openvsx_without_rustup() {
