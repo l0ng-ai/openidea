@@ -308,9 +308,13 @@ jobs:
         run: npm install --global "intelephense@$INTELEPHENSE"
 
       # The binaries from the build job, run from the crate directory as `cargo test` does.
+      # OPENIDEA_SMOKE_LOG_DIR: a failing smoke test writes its language server events and the
+      # servers' own logs there; uploaded below (a timeout leaves nothing else to go on).
       - name: Code intelligence and project smoke
         working-directory: crates/ide-host
         shell: bash
+        env:
+          OPENIDEA_SMOKE_LOG_DIR: ${{ github.workspace }}/smoke-logs
         run: |
           set -euo pipefail
           status=0
@@ -319,12 +323,14 @@ jobs:
             ../../smoke-bin/language_smoke --ignored --exact "$lang" || status=1
             # Problems › TypeScript Project Errors runs the project's own tsc: the global install stands in.
             if [ "$lang" = typescript ]; then
-              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style || status=1
+              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style typescript_restart typescript_external_change || status=1
             fi
             if [ "$lang" = java ]; then
+              ../../smoke-bin/language_smoke --ignored --exact java_restart java_external_change java_multimodule || status=1
               ../../smoke-bin/project_smoke --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
             fi
             if [ "$lang" = kotlin ]; then
+              ../../smoke-bin/language_smoke --ignored --exact kotlin_restart kotlin_external_change kotlin_multimodule || status=1
               ../../smoke-bin/project_smoke --ignored --exact gradle_sync || status=1
             fi
             if [ "$lang" = python ]; then
@@ -333,6 +339,14 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: failure()
+        with:
+          name: smoke-logs-${{ matrix.group.name }}
+          path: smoke-logs
+          retention-days: 7
+          if-no-files-found: ignore
 
       - run: pnpm install --frozen-lockfile
       - name: Run and debug smoke

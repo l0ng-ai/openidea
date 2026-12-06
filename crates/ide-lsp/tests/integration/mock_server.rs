@@ -511,6 +511,34 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+// jdtls never rebinds a file opened before the Maven import to the imported project: its
+// changes drop and its diagnostics go stale. ServiceReady reopens the open Java files.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, main) = h.open("Main.java", "class Main { String s = Helper.greet(); }");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let closed =
+        || s.notified("textDocument/didClose").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    let opened =
+        || s.notified("textDocument/didOpen").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    assert_eq!(closed(), 0);
+    assert_eq!(opened(), 1);
+    s.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    eventually(|| closed() == 1 && opened() == 2).await;
+    // The reopen carries the buffer's current text and version.
+    let reopen = s
+        .notified("textDocument/didOpen")
+        .iter()
+        .filter(|v| v["textDocument"]["uri"] == uri_of(&main))
+        .next_back()
+        .unwrap()
+        .clone();
+    assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
     let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
