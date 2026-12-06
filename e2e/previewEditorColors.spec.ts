@@ -141,7 +141,7 @@ for (const [theme, scheme] of COMBOS) {
 
   test(`${theme} theme, ${scheme} scheme: the Replace in Files preview paints with the editor's colours`, async ({
     workbench: page,
-  }) => {
+  }, info) => {
     await page.setViewportSize({ width: 1200, height: 760 });
     await stubDesktop(page);
     await openFromTree(page, "build.gradle.kts");
@@ -180,6 +180,7 @@ for (const [theme, scheme] of COMBOS) {
     await popup.getByRole("checkbox", { name: "Preview", exact: true }).check();
     const preview = popup.getByRole("region", { name: "Replace preview", exact: true });
     await expect(preview.locator('[data-kind="add"]')).toHaveCount(1);
+    await popup.screenshot({ path: info.outputPath("replace-preview.png"), animations: "disabled" });
 
     const editor = await page.locator(".cm-editor").first().evaluate(colors);
     expect(await preview.evaluate(colors)).toEqual(editor);

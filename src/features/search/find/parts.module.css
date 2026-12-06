@@ -91,4 +91,5 @@
 .sign {
   flex: none;
   width: 14px;
+  color: var(--fg-faint);
 }
