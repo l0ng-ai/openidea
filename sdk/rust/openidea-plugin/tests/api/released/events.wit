@@ -1,4 +1,4 @@
-package openidea:plugin@1.20.0;
+package openidea:plugin@1.21.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -41,13 +41,22 @@ interface events {
     /// work waits for it; it requires `events`) through `other`.
     /// API 1.18 also delivers `project-closed` (JSON project root string) and
     /// `watched-files-changed` (see `watch-paths`) through `other`.
+    /// API 1.21 also delivers `run-started` (JSON {id, config, debug}) through `other`
+    /// whenever one of this plugin's configurations starts (whether launched by the plugin
+    /// or by the user), `run-exited` for user-launched plugin configurations, and `run-output`
+    /// (JSON {runId, configId, stream, text}) when subscribing with `run.output` in a trusted project.
+    /// `project-tree-expanded` (API 1.21) is also delivered through `other`: a JSON array of the
+    /// absolute paths of Project tree folders the user newly expanded (one batch per expand,
+    /// multi-level expands included), and once with the folders already expanded when a plugin
+    /// subscribes; it requires `events`.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes
     /// as `other`, with created/modified/removed path lists in JSON), `editor-focused` (the focused editor
     /// changed), `vcs-changed` (a repository's state changed: commit,
     /// checkout, fetch…), `action-performed` (an IDE action ran),
-    /// `project-closed` (a project closed) and
+    /// `project-closed` (a project closed), `project-tree-expanded` (Project tree folders expanded),
+    /// `run-started`, `run-exited`, and
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
     /// Requires `events` (`events.input` for `action-performed`).
@@ -86,6 +95,17 @@ interface events {
     /// that serves a window's project (a command or event).
     watch-paths: func(paths: list<string>) -> result<_, error>;
     unsubscribe: func(kind: string);
+    /// Wakes this plugin once, `after-ms` milliseconds from now (API 1.21), for retries,
+    /// backoff and polling the plugin paces itself: a `timer` event (JSON string: `id`)
+    /// arrives through `other`, in the window of the call that scheduled it. Scheduling an
+    /// `id` again replaces it, so the next delay is the plugin's own choice. An idle plugin
+    /// is activated for it. `after-ms` is 250 ms to 24 h; `id` is 1-128 bytes; at most 16
+    /// timers are pending per plugin. They end when they fire, on `cancel-schedule`, when
+    /// the window closes, or when the plugin stops (disabled, updated, uninstalled); idle
+    /// reclaim keeps them. No capability: a plugin only wakes itself.
+    schedule: func(id: string, after-ms: u32) -> result<_, error>;
+    /// Cancels the pending `schedule` with this `id` (API 1.21); an unknown id does nothing.
+    cancel-schedule: func(id: string);
 }
 
 /// Long-running work with a progress indicator. While a task is open, the
