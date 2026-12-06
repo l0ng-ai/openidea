@@ -20,6 +20,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* A message, not code: the UI's colours, as before. */
+  background: var(--bg-app);
+  color: var(--fg-faint);
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
 }
@@ -58,8 +61,8 @@
   padding-right: 16px;
 }
 .match {
-  /* As the editor's and Find in Files' search results: the scheme's colour, under the syntax colours. */
-  background: var(--bg-search-result);
+  background: var(--accent-soft);
+  /* The scheme's text: `--fg-strong` is the UI theme's and vanishes on a scheme of the other brightness. */
   color: inherit;
   border-radius: 2px;
 }
