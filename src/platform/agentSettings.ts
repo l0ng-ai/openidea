@@ -59,8 +59,8 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     scope: "current",
   },
   placement: {
-    topMenu: "left-before-project",
-    panel: "left",
+    topMenu: "current",
+    panel: "current",
   },
   navigation: {
     click: "window",
