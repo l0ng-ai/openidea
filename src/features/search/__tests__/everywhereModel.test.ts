@@ -252,6 +252,27 @@ describe("items and rows", () => {
     expect(itemWeight(f, "foo*")).toBeLessThan(TEXT_WEIGHT);
   });
 
+  it("itemWeight weighs a language-server symbol as if a * in the query were not there", () => {
+    const lsp = mergeSymbols(
+      [],
+      [
+        {
+          name: "UserAccountService",
+          kind: "class",
+          container: "com.x",
+          location: {
+            path: "/p/src/UserAccountService.java",
+            range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+          },
+        },
+      ],
+      "UserService",
+      { root: "/p", includeNonProject: false, typesOnly: true, excludeTypes: false, limit: 10 },
+    ).items[0]!;
+    expect(itemWeight(lsp, "UserService")).toBeGreaterThan(0);
+    expect(itemWeight(lsp, "User*Service")).toBe(itemWeight(lsp, "UserService"));
+  });
+
   it("withoutWildcards skips a query the index would read as empty", () => {
     expect(withoutWildcards("User*Service")).toBe("UserService");
     expect(withoutWildcards("UserService")).toBeNull();
