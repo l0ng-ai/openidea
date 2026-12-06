@@ -202,7 +202,8 @@ export const openideaTheme = EditorView.theme({
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
   },
-  ".cm-scroller": { overscrollBehavior: "contain" },
+  // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
+  ".cm-scroller": { overscrollBehavior: "contain", backgroundColor: "inherit" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",
