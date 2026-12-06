@@ -22,6 +22,7 @@ import {
   explicitCompletion,
   makeCompletion,
   matchRanges,
+  mergeResults,
   completionValidFor,
   pruneItems,
   positionCompletionInfo,
@@ -34,6 +35,7 @@ import {
   currentCompletions,
   snippet,
   startCompletion,
+  type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { useProject } from "@/platform/project";
@@ -885,6 +887,65 @@ describe("applying completions", () => {
       expect(view.state.doc.toString()).toBe(doc.replace("shop/pro|", "shop/product_list.html"));
     },
   );
+
+  it("preserves filter: false and extra metadata when a single longest-prefix source wins", () => {
+    const shorter: CompletionResult = {
+      from: 8,
+      options: [{ label: "todo" }],
+      validFor: /^\w*$/,
+    };
+    const validFor = () => true;
+    const getMatch = () => [0, 2];
+    const update = () => null;
+    const longest: CompletionResult = {
+      from: 5,
+      to: 10,
+      options: [{ label: "^4.19.0" }],
+      filter: false,
+      validFor,
+      getMatch,
+      update,
+      commitCharacters: ["."],
+    };
+    const merged = mergeResults([shorter, longest]);
+    expect(merged).toBe(longest);
+    expect(merged?.filter).toBe(false);
+    expect(merged?.validFor).toBe(validFor);
+    expect(merged?.getMatch).toBe(getMatch);
+    expect(merged?.update).toBe(update);
+    expect(merged?.commitCharacters).toEqual(["."]);
+  });
+
+  it("merges equal-prefix winners in registration order and drops shorter prefixes", () => {
+    const first: CompletionResult = {
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }],
+      validFor: /^\w*$/,
+    };
+    const shorter: CompletionResult = {
+      from: 7,
+      options: [{ label: "shorter" }],
+      validFor: /^\w*$/,
+    };
+    const second: CompletionResult = {
+      from: 4,
+      to: 10,
+      options: [{ label: "second-a" }],
+      validFor: /^\w*$/,
+    };
+    const merged = mergeResults([first, shorter, second]);
+    expect(merged).toEqual({
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }, { label: "second-a" }],
+      validFor: /^\w*$/,
+    });
+
+    const differentValidFor = mergeResults([first, { ...second, validFor: /^[\w-]*$/ }]);
+    expect(differentValidFor?.options.map((o) => o.label)).toEqual(["first-a", "first-b", "second-a"]);
+    expect(differentValidFor?.validFor).toBeUndefined();
+  });
 
   it("applies additional edits (imports) in the same change", () => {
     const { view, req } = setup("\nfoo.ba|");

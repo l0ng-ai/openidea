@@ -822,6 +822,7 @@ export function mergeResults(results: readonly CompletionResult[]): CompletionRe
   // A contextual prefix such as a template path includes the word a generic source matches.
   const longest = results.reduce((best, r) => (r.from < best.from ? r : best), first);
   const same = results.filter((r) => r.from === longest.from);
+  if (same.length === 1) return longest;
   const validFor = same.every(
     (r) => r.validFor instanceof RegExp && r.validFor.source === (longest.validFor as RegExp | undefined)?.source,
   )
