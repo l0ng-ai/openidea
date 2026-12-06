@@ -3384,7 +3384,24 @@ async fn java_overlapping_windows_coordinate_autobuild_and_explicit_builds() {
             .iter()
             .all(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
     );
-    parent.mgr.shutdown_all().await;
+    // Down is published before the JVM has exited. A child build must wait
+    // for the old writer to release the workspace, not just for that status.
+    let exit = Arc::new(Gate::default());
+    *primary.held.lock() = Some(("exit".into(), exit.clone()));
+    let shutdown = tokio::spawn({
+        let mgr = parent.mgr.clone();
+        async move { mgr.shutdown_all().await }
+    });
+    eventually(|| exit.entered()).await;
+    let mut build = tokio::spawn({
+        let (mgr, root) = (child.mgr.clone(), child.root.clone());
+        async move { mgr.java_build(&root, false, &Default::default()).await }
+    });
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut build).await;
+    exit.open();
+    shutdown.await.unwrap();
+    assert!(early.is_err(), "the child must wait for the first writer to exit: {early:?}");
+    assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
     eventually(|| {
         secondary
             .notified("workspace/didChangeConfiguration")

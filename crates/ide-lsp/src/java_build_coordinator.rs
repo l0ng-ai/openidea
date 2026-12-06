@@ -148,9 +148,16 @@ impl JavaBuildCoordinator {
         // request takes the Eclipse project scheduling rule, draining a build
         // already in progress before the borrower touches the same outputs.
         for (writer, generation, roots) in paused {
-            let run = crate::jdtls::cancellable_wait(cancel, writer.wait_ready(Duration::from_secs(240))).await?;
+            let run = tokio::select! {
+                ready = crate::jdtls::cancellable_wait(cancel, writer.wait_ready(Duration::from_secs(240))) => ready?,
+                retired = self.wait_retired((writer.id, generation), cancel) => {
+                    retired?;
+                    continue;
+                }
+            };
             let Some(run) = run.filter(|run| run.generation == generation) else {
                 if !writer.is_live(generation) {
+                    self.wait_retired((writer.id, generation), cancel).await?;
                     continue;
                 }
                 return Err(IdeError::unavailable("Overlapping Java workspace is still starting; retry the build"));
@@ -161,20 +168,44 @@ impl JavaBuildCoordinator {
                     tokio::time::timeout(Duration::from_secs(240), writer.wait_java_ready(generation)),
                 )
                 .await?;
-                if !matches!(ready, Ok(true)) && writer.is_live(generation) {
+                if !matches!(ready, Ok(true)) {
+                    if !writer.is_live(generation) {
+                        self.wait_retired((writer.id, generation), cancel).await?;
+                        continue;
+                    }
                     return Err(IdeError::unavailable(
                         "Overlapping Java workspace is still importing; retry the build",
                     ));
                 }
             }
             let result = crate::jdtls::cancellable_wait(cancel, drain(&run, &roots, Some(cancel.clone()))).await?;
-            if let Err(error) = result
-                && writer.is_live(generation)
-            {
-                return Err(error);
+            if let Err(error) = result {
+                if writer.is_live(generation) {
+                    return Err(error);
+                }
+                self.wait_retired((writer.id, generation), cancel).await?;
             }
         }
         Ok(permit)
+    }
+
+    /// Stopping changes the server status before its JVM has released the
+    /// output files. Wait for reaping, not merely for the transport to close.
+    async fn wait_retired(&self, instance: Instance, cancel: &CancellationToken) -> IdeResult<()> {
+        let wait = async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if !self.state.lock().entries.iter().any(|entry| entry.instance == instance) {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        crate::jdtls::cancellable_wait(cancel, tokio::time::timeout(Duration::from_secs(240), wait))
+            .await?
+            .map_err(|_| IdeError::unavailable("Overlapping Java workspace has not stopped; retry the build"))
     }
 }
 
