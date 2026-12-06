@@ -528,13 +528,8 @@ async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
     s.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
     eventually(|| closed() == 1 && opened() == 2).await;
     // The reopen carries the buffer's current text and version.
-    let reopen = s
-        .notified("textDocument/didOpen")
-        .iter()
-        .filter(|v| v["textDocument"]["uri"] == uri_of(&main))
-        .next_back()
-        .unwrap()
-        .clone();
+    let reopen =
+        s.notified("textDocument/didOpen").iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&main)).unwrap().clone();
     assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
     h.mgr.shutdown_all().await;
 }
