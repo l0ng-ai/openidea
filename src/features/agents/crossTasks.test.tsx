@@ -85,7 +85,7 @@ describe("cross-project mirror channel lifecycle", () => {
 describe("placement settings resolution", () => {
   it("defaults partial placement objects the same way registration and the watcher read them", () => {
     const resolved = resolveAgentSettings({ placement: { topMenu: undefined, panel: undefined } } as never).placement;
-    expect(resolved).toEqual({ topMenu: "left-before-project", panel: "left" });
+    expect(resolved).toEqual({ topMenu: "current", panel: "current" });
     expect(resolveAgentSettings(null).placement).toEqual(resolved);
   });
 });

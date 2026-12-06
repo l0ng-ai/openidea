@@ -49,7 +49,7 @@ describe("agent chat settings", () => {
         maxDirtyWorktrees: 5,
       },
       statusBar: { show: true, onlyWhenActive: false, scope: "current" },
-      placement: { topMenu: "left-before-project", panel: "left" },
+      placement: { topMenu: "current", panel: "current" },
       navigation: { click: "window", followWorktree: true },
       panel: { scope: "all" },
     });
@@ -92,7 +92,7 @@ describe("agent chat settings", () => {
 
   it("defaults the status bar and placement settings, keeping only valid choices", () => {
     expect(validateSettings({}).agents.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
-    expect(validateSettings({}).agents.placement).toEqual({ topMenu: "left-before-project", panel: "left" });
+    expect(validateSettings({}).agents.placement).toEqual({ topMenu: "current", panel: "current" });
     expect(validateSettings({}).agents.navigation).toEqual({ click: "window", followWorktree: true });
     expect(validateSettings({}).agents.panel).toEqual({ scope: "all" });
     // Invalid enum values fall back to the defaults, never crash.
@@ -113,7 +113,7 @@ describe("agent chat settings", () => {
       agents: { statusBar: { show: "yes", scope: "world" }, placement: { topMenu: "middle", panel: "bottom" } },
     }).agents;
     expect(bad.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
-    expect(bad.placement).toEqual({ topMenu: "left-before-project", panel: "left" });
+    expect(bad.placement).toEqual({ topMenu: "current", panel: "current" });
   });
 
   it("keeps valid chat choices and per-agent defaults", () => {

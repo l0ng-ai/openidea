@@ -242,9 +242,9 @@ impl Default for AgentStatusBarSettings {
 #[serde(rename_all = "kebab-case")]
 pub enum AgentsTopMenuPlacement {
     /// Left side, before the project selector.
-    #[default]
     LeftBeforeProject,
     /// Today's right-side new task button.
+    #[default]
     Current,
 }
 
@@ -253,9 +253,9 @@ pub enum AgentsTopMenuPlacement {
 #[serde(rename_all = "kebab-case")]
 pub enum AgentsPanelSide {
     /// Docked on the left.
-    #[default]
     Left,
     /// Docked on the right, as before.
+    #[default]
     Current,
 }
 
@@ -273,7 +273,7 @@ pub struct AgentPlacementSettings {
 
 impl Default for AgentPlacementSettings {
     fn default() -> Self {
-        Self { top_menu: AgentsTopMenuPlacement::LeftBeforeProject, panel: AgentsPanelSide::Left }
+        Self { top_menu: AgentsTopMenuPlacement::Current, panel: AgentsPanelSide::Current }
     }
 }
 
