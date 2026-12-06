@@ -401,6 +401,7 @@
 }
 .statusCrumbs {
   margin-block-end: var(--statusbar-crumbs-lift);
+  color: var(--fg-secondary);
 }
 .crumbStrip {
   display: flex;
@@ -449,10 +450,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.2;
+  padding-bottom: 2px;
 }
 .statusSep {
   flex: none;
-  color: var(--fg-faint);
+  color: var(--fg-subtle);
 }
 .lock {
   display: inline-flex;
