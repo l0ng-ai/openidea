@@ -736,10 +736,10 @@ fn split_build_log(
     let name: String =
         config.id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
     let project_key = project.cache_dir.file_name().unwrap_or_default();
-    let path = std::env::temp_dir().join("openidea-xcode-build").join(project_key).join(format!("{name}.log"));
-    let file = std::fs::create_dir_all(path.parent().unwrap_or(&path))
-        .and_then(|()| std::fs::File::create(&path))
-        .map(std::io::BufWriter::new);
+    let dir = ide_core::private_temp::dir("xcode-build").map(|d| d.join(project_key));
+    let path = dir.as_ref().map(|d| d.join(format!("{name}.log"))).unwrap_or_default();
+    let file =
+        dir.and_then(std::fs::create_dir_all).and_then(|()| std::fs::File::create(&path)).map(std::io::BufWriter::new);
     let file = match file {
         Ok(file) => Some(file),
         Err(e) => {

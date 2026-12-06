@@ -117,7 +117,9 @@ fn sample_price_units() -> Value {
 
 #[test]
 fn resolves_copilot_home_from_agent_env_or_user_home() {
-    let home = std::path::Path::new("/home/test");
+    // Absolute on every platform: `/home/test` has no drive on Windows.
+    let home_dir = std::env::temp_dir().join("copilot-home-test");
+    let home = home_dir.as_path();
     assert_eq!(
         super::config_dir(&[("COPILOT_HOME".into(), "/custom/copilot".into())], Some(home)).as_deref(),
         Some(std::path::Path::new("/custom/copilot"))
