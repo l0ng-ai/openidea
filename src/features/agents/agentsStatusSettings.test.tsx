@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { registerActions } from "@/platform/actions";
+import { taskActions } from "./taskActions";
 import { AgentsStatus } from "./AgentsStatus";
 import { useAgents, disconnect, connect } from "./store";
 
@@ -72,6 +74,7 @@ const task = (id: string, status: AgentTask["status"] = "running"): AgentTask =>
 });
 
 const emit = (event: AgentEvent) => act(() => backend.channel!.onmessage(event));
+let disposeActions: () => void;
 const setSettings = (agents: unknown) =>
   act(() => {
     useProject.setState({ settings: { agents } as never });
@@ -84,8 +87,13 @@ beforeEach(async () => {
   backend.allTasks = [];
   localStorage.clear();
   useAgents.setState({ tasks: new Map(), unread: new Set(), sessionLocation: "editor" });
+  disposeActions = registerActions(taskActions);
   disconnect();
   await connect();
+});
+
+afterEach(() => {
+  disposeActions();
 });
 
 describe("agents status item settings", () => {

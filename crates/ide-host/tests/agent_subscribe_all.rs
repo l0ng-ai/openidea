@@ -32,6 +32,7 @@ async fn idle_task(host: &Arc<Host>, window: &str, title: &str) -> ide_agent::Ag
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
             memory_overrides: None,
