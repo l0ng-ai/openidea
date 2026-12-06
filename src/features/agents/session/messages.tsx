@@ -233,9 +233,39 @@ function EntryView({
           </div>
         </div>
       );
+    case "notice":
+      return <NoticeEntry entry={entry} />;
     case "error":
       return <AgentErrorEntry task={task} message={entry.message} />;
   }
+}
+
+/** An agent's informational notice: a muted row, its severity only in the icon and border. */
+function NoticeEntry({ entry }: { entry: Extract<AgentEntry, { type: "notice" }> }) {
+  const tx = useTx();
+  const level = entry.severity === "warning" || entry.severity === "error" ? entry.severity : "info";
+  const label =
+    level === "error"
+      ? tx("Agent notice: error")
+      : level === "warning"
+        ? tx("Agent notice: warning")
+        : tx("Agent notice: information");
+  return (
+    <div
+      className={clsx(styles.permissionLine, styles[`notice${level[0]!.toUpperCase()}${level.slice(1)}`])}
+      role="status"
+    >
+      <Icon
+        name={level === "error" ? "error" : level === "warning" ? "warning" : "info"}
+        size={14}
+        aria-hidden="true"
+      />
+      <div className={styles.permissionBody} aria-label={label}>
+        <span className={styles.permissionTitle}>{entry.title}</span>
+        {entry.description && <span className={styles.noticeDescription}>{entry.description}</span>}
+      </div>
+    </div>
+  );
 }
 
 /** The reply and its times are rebuilt from the conversation with every chunk: what they say is what counts. */

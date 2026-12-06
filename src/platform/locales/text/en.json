@@ -5947,5 +5947,8 @@
   "Open in another window": "Open in another window",
   "Could not open the worktree window": "Could not open the worktree window",
   "Navigate": "Navigate",
-  "Open this task in its project window": "Open this task in its project window"
+  "Open this task in its project window": "Open this task in its project window",
+  "Agent notice: error": "Error",
+  "Agent notice: warning": "Warning",
+  "Agent notice: information": "Information"
 }

@@ -1090,6 +1090,29 @@
   background: var(--bg-feedback-warning);
   color: var(--fg-secondary);
 }
+
+/* An agent's notice: the permission row's shape with a severity's feedback colors. */
+.noticeInfo {
+  border-color: var(--border-feedback-info);
+  background: var(--bg-feedback-info);
+}
+.noticeInfo > svg {
+  color: var(--info);
+}
+.noticeWarning > svg {
+  color: var(--warning);
+}
+.noticeError {
+  border-color: var(--border-feedback-error);
+  background: var(--bg-feedback-error);
+}
+.noticeError > svg {
+  color: var(--danger);
+}
+.noticeDescription {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .permissionLine > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);

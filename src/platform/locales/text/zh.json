@@ -12827,5 +12827,8 @@
   "Another project": "其他项目",
   "Open in another window": "在另一个窗口中打开",
   "Could not open the worktree window": "无法打开工作树窗口",
-  "Open this task in its project window": "在项目窗口中打开此任务"
+  "Open this task in its project window": "在项目窗口中打开此任务",
+  "Agent notice: error": "错误",
+  "Agent notice: warning": "警告",
+  "Agent notice: information": "提示"
 }
