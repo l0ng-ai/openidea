@@ -44,6 +44,7 @@ export async function promptInstall(
         t.name !== name &&
         t.kind === tool.kind &&
         t.status !== "missing" &&
+        (!tool.alternatives.length || tool.alternatives.includes(t.name)) &&
         t.languages.some((l) => tool.languages.includes(l)),
     );
   if (!formatter && !refactoring && served) return false;

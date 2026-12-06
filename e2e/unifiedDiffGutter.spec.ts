@@ -86,3 +86,52 @@ test("Unified Diff follows vertical scrolling inside one large removal", async (
   await target.scrollIntoViewIfNeeded();
   await expect.poll(() => rowNumbers(page, "Retired workflow 229.", true)).toEqual(["230", null]);
 });
+
+test("unified Revert stays beside the first displayed row and outside a dragged selection", async ({
+  workbench: page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(async () => {
+    const input = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ input);
+    const before = "start\nkeep\nold value\nkeep again\ndeleted value\nend";
+    const after = "start\ninserted value\nkeep\nnew value\nkeep again\nend";
+    await openDiff({
+      mode: "unified",
+      path: "example.txt",
+      left: { type: "text", label: "Original", text: before },
+      right: { type: "text", label: "Modified", text: after, editable: true },
+    });
+  });
+  const editor = page.locator(".cm-editor:visible");
+  const buttons = editor.locator(".cm-gutter").getByRole("button", { name: "Revert", exact: true });
+  await expect(buttons).toHaveCount(3);
+  const row = (value: string) => editor.locator(".cm-line, .cm-deletedLine").getByText(value, { exact: true });
+  for (const [i, value] of ["inserted value", "old value", "deleted value"].entries()) {
+    await expect
+      .poll(async () => {
+        const button = await buttons.nth(i).boundingBox();
+        const text = await row(value).boundingBox();
+        return button && text && Math.abs(button.y + button.height / 2 - text.y - text.height / 2);
+      })
+      .toBeLessThan(2);
+  }
+
+  const start = (await row("start").boundingBox())!;
+  const end = (await row("keep").boundingBox())!;
+  await page.mouse.move(start.x + 1, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width - 1, end.y + end.height / 2, { steps: 12 });
+  await page.mouse.up();
+  const selected = await page.evaluate(() => String(getSelection()));
+  expect(selected).toContain("inserted value");
+  expect(selected).not.toContain("Revert");
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("start\ninserted value\nkeep");
+
+  await buttons.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(buttons).toHaveCount(2);
+  await expect(editor.locator(".cm-line").filter({ hasText: "old value" })).toBeVisible();
+});

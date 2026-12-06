@@ -54,9 +54,9 @@ pub fn init_script(jvm_args: &[String]) -> String {
     )
 }
 
-/// Where the scripts are written.
-pub fn default_dir() -> PathBuf {
-    std::env::temp_dir().join("openidea-gradle")
+/// Where the scripts are written: a folder of this user, as Gradle runs what it finds there.
+pub fn default_dir() -> std::io::Result<PathBuf> {
+    ide_core::private_temp::dir("gradle")
 }
 
 /// Writes the script for `jvm_args` under `dir` (named by its content, so launches share

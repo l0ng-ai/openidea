@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import { buildRows } from "../everywhere/model";
+import type { ResolvedFilter } from "../everywhere/filters";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -178,6 +179,68 @@ describe("SeController", () => {
         .sections.get("files")!
         .items.map((i) => i.key),
     ).not.toContain("f:/data/scratches/scratch_3.md");
+  });
+
+  it("reads * in a Files query as a wildcard when the query as typed finds nothing", async () => {
+    const index: Record<string, string[]> = {
+      "User*Service": ["src/User*Service.kt"],
+      UserService: ["src/User*Service.kt", "src/UserService.java"],
+      "foo*.txt": [],
+      "foo.txt": ["foo.txt"],
+      "*Account*": [],
+      Account: ["src/UserAccountService.java"],
+    };
+    const findFiles = vi.fn(async (q: string) => (index[q] ?? []).map(fm));
+    const { c, last } = setup({
+      findFiles,
+      outsideFiles: async () => [{ path: "/data/scratches/foo*.txt", relPath: "Scratches/foo*.txt" }],
+    });
+    const files = () =>
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key);
+    const run = async (query: string, filter?: ResolvedFilter) => {
+      c.run({ query, tab: "files", includeNonProject: false, filter, extra: {} });
+      await flush();
+      await flush();
+    };
+
+    await run("*Account*");
+    expect(files()).toEqual(["f:/p/src/UserAccountService.java"]);
+    await run("User*Service");
+    expect(files()).toEqual(["f:/p/src/User*Service.kt"]);
+    // The match as typed is filtered out: what is shown decides, not what the index found.
+    await run("User*Service", {
+      excludedLanguages: ["kotlin"],
+      languageOf: (p) => (p.endsWith(".kt") ? "kotlin" : "java"),
+    });
+    expect(files()).toEqual(["f:/p/src/UserService.java"]);
+    // A scratch file named with a `*` keeps the project's `foo.txt` out.
+    await run("foo*.txt");
+    expect(files()).toEqual(["f:/data/scratches/foo*.txt"]);
+    // Nothing but wildcards stays a query that finds nothing.
+    findFiles.mockClear();
+    await run("./*");
+    expect(findFiles.mock.calls.map(([q]) => q)).toEqual(["./*"]);
+  });
+
+  it("still searches without the * when another section shows more meanwhile", async () => {
+    const typed = deferred<ReturnType<typeof fm>[]>();
+    const findFiles = vi.fn(async (q: string) =>
+      q === "Account" ? [fm("src/UserAccountService.java")] : typed.promise,
+    );
+    const { c, last } = setup({ findFiles });
+    c.run({ query: "*Account*", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    c.run({ query: "*Account*", tab: "all", includeNonProject: false, extra: { text: 50 } });
+    typed.resolve([]);
+    await flush();
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key),
+    ).toEqual(["f:/p/src/UserAccountService.java"]);
   });
 
   // #4079 follow-up: a plain Windows absolute path names an indexed file.
