@@ -1373,7 +1373,7 @@ fn json_args_len(args: &Value, key: &str) -> usize {
 pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
     let cwd = args.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| s.spec.cwd.clone());
     if let Some(jar) =
-        shorten_java_analyzer_classpath_with(args, &cwd, cfg!(windows), &ide_run::java_cmdline::default_temp_dir())?
+        shorten_java_analyzer_classpath_with(args, &cwd, cfg!(windows), &ide_run::java_cmdline::default_temp_dir()?)?
     {
         s.temp_files.lock().push(TempFile(jar));
     }
@@ -1444,7 +1444,7 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
         &java_args,
         &s.spec.cwd,
         cfg!(windows),
-        &ide_run::java_cmdline::default_temp_dir(),
+        &ide_run::java_cmdline::default_temp_dir()?,
     )? {
         java_args = shortened.args;
         s.temp_files.lock().push(TempFile(shortened.file));
