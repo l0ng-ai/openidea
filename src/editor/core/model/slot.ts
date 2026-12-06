@@ -113,6 +113,8 @@ export class EditorSlot {
   handle: TextEditorHandle | null = null;
   private scroll: StateEffect<unknown> | null = null;
   private pendingReveal: Reveal | null = null;
+  /** The view was scrolled by `restoreView` (a reopened tab), not by a navigation. */
+  private restoredScroll = false;
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -481,6 +483,7 @@ export class EditorSlot {
       v.topLine !== undefined
         ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start" })
         : null;
+    this.restoredScroll = !!scroll;
     if (this.view) {
       this.view.dispatch({ selection, effects: scroll ? [scroll] : [] });
       return;
@@ -490,6 +493,20 @@ export class EditorSlot {
       this.scroll = scroll;
       this.savedTopLine = v.topLine;
     }
+  }
+
+  /**
+   * Keeps a restored scroll position through a layout change above it, while the caret is on screen
+   * (reading the caret's coordinates first applies any scroll CodeMirror hasn't measured yet).
+   */
+  keepRestoredScroll(head: number): StateEffect<unknown> | null {
+    const view = this.view;
+    if (!this.restoredScroll || !view) return null;
+    const at = view.coordsAtPos(head);
+    const area = view.scrollDOM.getBoundingClientRect();
+    const onScreen =
+      at && at.top >= area.top && at.bottom <= area.bottom && at.left >= area.left && at.right <= area.right;
+    return onScreen ? view.scrollSnapshot() : null;
   }
 
   /** Updates the state of a hidden tab (its kept view, if any). */
