@@ -6888,6 +6888,38 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert_eq!(f.host.declared_secret("api14", "token"), None);
 }
 
+#[test]
+fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
+    use ide_host::plugins::remote_host::{AuthOperation, AuthRequest, SecretWrite};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    f.host.set_capability("api14", "secrets", true).unwrap();
+    f.run("api14", "secret", Some("stored")).unwrap();
+    let write = |value: &str| {
+        f.host.remote_secret_write(SecretWrite {
+            plugin: "api14".into(),
+            name: "token".into(),
+            value: Some(value.into()),
+        })
+    };
+    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+
+    f.host.set_capability("api14", "secrets", false).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert!(write("other").is_err());
+
+    f.host.set_capability("api14", "secrets", true).unwrap();
+    f.host.set_enabled("api14", false).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert!(write("other").is_err());
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into() } };
+    assert!(f.host.remote_auth("main", begin).is_err());
+
+    f.host.set_enabled("api14", true).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret("missing", "token"), None);
+}
+
 /// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the
 /// first server-sent event while the server is still sending (here it never
 /// finishes), and a short body ends with `done`. The same grants as `fetch`.
