@@ -300,6 +300,36 @@ describe("unittest (Django) output", () => {
     expect(results.get([...Q, "test_subtests"].join("\0"))!.output).toContain("AssertionError: 1 == 1");
   });
 
+  it("locates passed and skipped Django tests by their full module and method", () => {
+    const { results } = tree(PY312);
+    for (const method of ["test_documented", "test_passes", "test_prints", "test_skipped", "test_expected_failure"]) {
+      expect(results.get([...Q, method].join("\0"))!.location).toEqual({
+        path: "polls.tests",
+        resolve: "pythonModule",
+        test: ["QuestionModelTests", method],
+      });
+    }
+    expect(results.get([...Q, "test_fails"].join("\0"))!.location).toEqual({
+      path: "/e2e/proj/polls/tests.py",
+      line: 12,
+      resolve: "path",
+    });
+  });
+
+  it("keeps the concrete traceback when a skipped subtest preceded a failure in the same method", () => {
+    const text = PY312.replace(
+      "  test_subtests (polls.tests.QuestionModelTests.test_subtests) (i=1) ... FAIL",
+      "  test_subtests (polls.tests.QuestionModelTests.test_subtests) (i=0) ... skipped 'not ready'\n" +
+        "  test_subtests (polls.tests.QuestionModelTests.test_subtests) (i=1) ... FAIL",
+    );
+    const { results } = tree(text);
+    expect(results.get([...Q, "test_subtests"].join("\0"))!.location).toEqual({
+      path: "/e2e/proj/polls/tests.py",
+      line: 43,
+      resolve: "path",
+    });
+  });
+
   it("reports failures of a run without -v 2 from their sections", () => {
     const { results, status } = tree(PY310_DOTS);
     expect(status(...Q, "test_fails")).toBe("failed");
