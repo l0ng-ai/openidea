@@ -3,7 +3,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { opensOtherShare } from "@/platform/paths";
 
 /** Maximum media file size loaded into a preview `Blob` (128 MiB). */
-const MAX_MEDIA_SIZE = 128 * 1024 * 1024;
+export const MAX_MEDIA_SIZE = 128 * 1024 * 1024;
 /** `fs_read_range` per-call cap (`ide_vfs::MAX_RANGE_LEN`). */
 const RANGE_CHUNK_SIZE = 1024 * 1024;
 /** Concurrent chunk reads per media file. */
@@ -92,7 +92,8 @@ function decodeDataUrlMedia(raw: string, fallbackMime: string): LoadedMedia | nu
   return { bytes, mime };
 }
 
-async function loadMediaUncached(absPath: string): Promise<LoadedMedia> {
+/** Reads the file again, bypassing the cache (the media viewer owns its `Blob`). */
+export async function loadMediaUncached(absPath: string): Promise<LoadedMedia> {
   const mime = mediaMime(absPath);
   if (!mime) throw new Error(`Unsupported media file: ${absPath}`);
 
