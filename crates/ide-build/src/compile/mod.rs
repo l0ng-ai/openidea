@@ -1183,6 +1183,8 @@ fn merged_launch_plan(
 pub struct LaunchBuild {
     pub class_dirs: Vec<PathBuf>,
     pub failure: Option<String>,
+    /// The class files the IDE's Java build wrote; empty when Maven or Gradle compiled.
+    pub written_classes: Vec<PathBuf>,
 }
 
 /// Compiles the module at `module` with its build system before a JVM launch and
@@ -1238,7 +1240,10 @@ pub fn build_for_launches(
             launch_class_dirs(plan.system, module, test)
         }
     };
-    Ok(modules.iter().map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone() }).collect())
+    Ok(modules
+        .iter()
+        .map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone(), written_classes: Vec::new() })
+        .collect())
 }
 
 /// Maven output directories for a launch, including directories that have yet to be created.

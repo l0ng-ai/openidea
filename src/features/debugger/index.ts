@@ -34,7 +34,7 @@ import { executionPoint } from "./editor/execution";
 import { runToCursorInlay } from "./editor/runToCursor";
 import { installSmartStepPicking, smartStepTargets } from "./editor/smartStep";
 import { exceptionBreakpointIntention } from "./editor/exceptionBreakpointIntention";
-import { hotSwapMenuItems, installBuildHotSwap, onHotCodeReplace } from "./hotswap";
+import { hotSwapMenuItems, installAnalyzerSaveHotSwap, installBuildHotSwap, onHotCodeReplace } from "./hotswap";
 import { installFlutterHotReloadOnSave } from "./flutterReload";
 import {
   activeSession,
@@ -168,6 +168,7 @@ export function activate(): () => void {
     installSmartStepPicking(),
     installFlutterHotReloadOnSave(),
     installBuildHotSwap(),
+    installAnalyzerSaveHotSwap(),
     onFilesMoved((moves) => {
       moveBreakpoints(moves);
       moveSpecial(moves);

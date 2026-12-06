@@ -4449,7 +4449,7 @@
   "Recompile '{name}'": "Recompile '{name}'",
   "HotSwap": "HotSwap",
   "Reload classes after compilation": "Reload classes after compilation",
-  "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds.": "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds.",
+  "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.": "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.",
   "Reload '{fileName}' into the running debug session?": "Reload '{fileName}' into the running debug session?",
   "Tomcat classes updated": "Tomcat classes updated",
   "Hover card": "Hover card",
