@@ -227,6 +227,7 @@ debug_disassemble                            trusted            project_host bin
 debug_evaluate                               trusted            project_host bindings async
 debug_evaluate_in                            trusted            project_host bindings async
 debug_exception_filters                      trusted            project_host bindings sync
+debug_fetch_source                           trusted            project_host bindings async
 debug_force_step_over                        trusted            project_host bindings async
 debug_free_port                              trusted            project_host bindings async
 debug_heap_capture                           trusted            project_host bindings async

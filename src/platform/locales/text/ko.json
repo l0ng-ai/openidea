@@ -1684,7 +1684,6 @@
   "Python Interpreter": "Python 인터프리터",
   "Python Package": "Python 패키지",
   "Python interpreter": "Python 인터프리터",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python: 내 코드만(justMyCode). JavaScript: node_modules 및 Node.js 내부를 건너뜁니다.",
   "Query Console": "쿼리 콘솔",
   "Quick Documentation": "빠른 문서",
   "Re-check installed tools": "설치된 도구 다시 확인",

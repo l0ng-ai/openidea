@@ -2510,7 +2510,6 @@
   "Python Interpreter": "Python 直譯器",
   "Python Package": "Python 軟體包",
   "Python interpreter": "Python 直譯器",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python：僅您的程式碼 (justMyCode)。JavaScript：跳過 node_modules 和 Node.js 內部程式碼。",
   "Query Console": "查詢主控台",
   "New Query Console": "新增查詢主控台",
   "Query Consoles": "查詢主控台",

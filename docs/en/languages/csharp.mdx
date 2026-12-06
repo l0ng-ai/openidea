@@ -152,6 +152,14 @@ Running a .NET Project configuration, or a project file from the Project view, w
 
 **Debug** also works for `dotnet test` configurations, C# test gutter icons and items in the test tree: VSTest runs pause the test host with `VSTEST_HOST_DEBUG=1` (attaching netcoredbg to each test host process, including multi-target runs), while single-project Microsoft.Testing.Platform runs build the test assembly and start it with `--debug` before attaching. The test tree and console stay in the **Run** window. If netcoredbg is missing, a notification offers to install it.
 
+### External code
+
+**Do not step into library scripts** (Settings › Build, Execution, Deployment › Debugger › Stepping) is .NET's Just My Code, on by default: Step Into steps over NuGet packages and the framework, and their stack frames show **no symbols**.
+
+Turn it off to debug into them. Before launch, the IDE downloads the PDBs of the NuGet assemblies in the output folder and of the framework assemblies the app uses from the Microsoft and NuGet symbol servers, caches them and puts each beside its DLL, because netcoredbg reads symbols from nowhere else. The Console reports what was loaded, what the servers don't have, and when they can't be reached. Framework symbols need a writable .NET install (for example `~/.dotnet`); in a read-only one such as `/usr/share/dotnet` the framework is stepped over. A framework assembly first seen without symbols gets them from the next debug session on. Turning the setting back on removes the PDBs the IDE placed (they stay cached), since netcoredbg treats every assembly with symbols as your code.
+
+When a frame's source isn't on disk, its PDB's Source Link gives the URL: the file is downloaded (cached, cancelled when you move to another frame) and opens read-only at the frame's line. Sources that need signing in, such as private repositories, aren't supported yet; the Frames pane says why a frame has no source.
+
 See [Debugging](/en/guide/debugging).
 
 ## Limitations
@@ -162,6 +170,7 @@ See [Debugging](/en/guide/debugging).
 - There is no Visual Basic language server.
 - csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
 - netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
+- Assemblies without symbols are not decompiled, and breakpoints can't be set in downloaded or decompiled sources yet. Attaching to a running process doesn't download symbols.
 - There is no designer for WinForms, WPF or XAML.
 - Razor needs roslyn-language-server (and so the .NET 10 SDK); with csharp-ls, `.cshtml` and `.razor` files have highlighting and the IDE's own features only.
 - Razor views of .NET Framework (ASP.NET MVC 5) projects get highlighting only: Roslyn's Razor support is for ASP.NET Core.

@@ -5926,5 +5926,13 @@
   "Subversion commands run by the IDE appear here.": "Subversion commands run by the IDE appear here.",
   "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
-  "Other files ({count})": "Other files ({count})"
+  "Other files ({count})": "Other files ({count})",
+  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals. .NET: Just My Code; turned off, symbols for NuGet packages and the framework are downloaded from the Microsoft and NuGet symbol servers.": "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals. .NET: Just My Code; turned off, symbols for NuGet packages and the framework are downloaded from the Microsoft and NuGet symbol servers.",
+  "no symbols": "no symbols",
+  "no source": "no source",
+  "this module": "this module",
+  "Could not download the source: {error}": "Could not download the source: {error}",
+  "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.": "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.",
+  "No symbols loaded for {module}. The Console shows what the symbol download found.": "No symbols loaded for {module}. The Console shows what the symbol download found.",
+  "No source for {0}: its symbols don't say where to download it.": "No source for {0}: its symbols don't say where to download it."
 }
