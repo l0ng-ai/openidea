@@ -338,10 +338,17 @@ async fn rearrange_returns_utf16_edits_that_put_methods_in_order() {
         "class Board:\n    def __init__(self):\n        self.名前 = 1  # 初始化\n\n    def 移动(self):\n        return '→'\n"
     );
     // Already in order, or broken: nothing to do.
-    std::fs::write(&path, rearranged.text()).unwrap();
+    // The reordered text has the original's length: move the mtime, or a scan that lands in the
+    // same timestamp tick (common on Windows) keeps the old buffer.
+    let write_later = |text: &str, secs: u64| {
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(secs)).unwrap();
+    };
+    write_later(&rearranged.text(), 2);
     f.sync().await;
     assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
-    std::fs::write(&path, "class A:\n    def b(self\n    def __init__(self): ...\n").unwrap();
+    write_later("class A:\n    def b(self\n    def __init__(self): ...\n", 4);
     f.sync().await;
     assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
 }
