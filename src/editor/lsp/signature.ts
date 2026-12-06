@@ -188,10 +188,13 @@ function signatureTooltip(s: SigState): Tooltip {
   };
 }
 
-/** Per view: requests sent, and the tooltip value the newest shown reply set, with the document and caret it was asked at. */
+/**
+ * Per view: requests sent, the newest request sent before the user closed the tooltip,
+ * and the tooltip value the newest shown reply set, with the document and caret it was asked at.
+ */
 const requests = new WeakMap<
   EditorView,
-  { sent: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
+  { sent: number; dismissed?: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
 >();
 
 async function fetchSignature(view: EditorView, explicit: boolean) {
@@ -204,6 +207,8 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
   const head = state.selection.main.head;
   // A late reply asked at another caret never overrides what a newer request still shows for this one.
   const superseded = () => {
+    // The user closed the tooltip after this automatic request was sent: its reply must not reopen it.
+    if (!explicit && id <= (order.dismissed ?? 0)) return true;
     const shown = order.shown;
     return (
       !!shown &&
@@ -273,7 +278,16 @@ const signaturePlugin = ViewPlugin.fromClass(
       clearTimeout(this.popupTimer);
       this.popupTimer = setTimeout(() => void fetchSignature(this.view, false), Math.max(0, p.parameterInfoDelay));
     }
+    /** The user closed the tooltip: automatic requests already scheduled or sent don't reopen it. */
+    dismiss() {
+      clearTimeout(this.popupTimer);
+      this.refresh.cancel();
+      const order = requests.get(this.view);
+      if (order) order.dismissed = order.sent;
+    }
     update(u: ViewUpdate) {
+      // Leaving the editor closes the tooltip like Escape does (`focusChangeEffect` below), and nothing pending opens it.
+      if (u.focusChanged && !u.view.hasFocus) this.dismiss();
       const active = u.state.field(signatureField, false);
       let typedTrigger = false;
       if (
@@ -410,6 +424,7 @@ export function signatureExtension(): Extension {
           key: "Escape",
           run: (view) => {
             if (!view.state.field(signatureField, false)) return false;
+            view.plugin(signaturePlugin)?.dismiss();
             view.dispatch({ effects: setSignature.of(null) });
             return true;
           },
