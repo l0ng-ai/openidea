@@ -388,6 +388,8 @@ describe("SeController", () => {
       Service: [ws("OrderService", "class", "com.x")],
       find: [ws("findUser", "method", "com.x.UserAccountService")],
       "operator*": [ws("operator*", "method", "V"), ws("operatorPlus", "method", "V")],
+      // A server that reads `*` as a pattern itself: its answer is kept when the retry finds nothing.
+      "*Repo": [ws("UserRepo", "class", "com.x")],
     };
     const workspaceSymbols = vi.fn(async (_id: number, q: string) => servers[q] ?? []);
     const { c, last } = setup({ findSymbols, workspaceSymbols });
@@ -406,6 +408,8 @@ describe("SeController", () => {
     expect(keys("classes")).toEqual(["s:/p/src/UserAccountService.java:0:0:UserAccountService"]);
     await run("*Service", "classes");
     expect(keys("classes")).toEqual(["s:/p/src/OrderService.java:2:0:OrderService"]);
+    await run("*Repo", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/UserRepo.java:2:0:UserRepo"]);
     // The container of a qualified query loses its `*` too.
     await run("*Account*.find", "symbols");
     expect(keys("symbols")).toEqual(["s:/p/src/findUser.java:2:0:findUser"]);
