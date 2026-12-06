@@ -1751,13 +1751,27 @@ fn edit_path_calls_have_soft_and_hard_deadlines() {
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1));
 
     // Past the hard deadline: interrupted; the next call gets a new instance.
-    assert!(provider.highlights(&mis, "spin").is_none());
-    std::thread::sleep(Duration::from_millis(450));
-    // A slow runner may interrupt the spinning call a little after its deadline.
-    assert!(eventually(|| {
-        host.tick();
-        host.info_of("misbehave").unwrap().stats.crashes > 0
-    }));
+    // Nothing waits for the spin, so only `tick` can notice the crash. A call the
+    // plugin's thread starts after the soft deadline is skipped, so a loaded runner
+    // can drop the spin: if no crash comes, the instance must be idle, and the spin
+    // is sent again.
+    let mut crashed = false;
+    for _ in 0..3 {
+        assert!(provider.highlights(&mis, "spin").is_none());
+        std::thread::sleep(Duration::from_millis(450));
+        // A slow runner may interrupt the spinning call a little after its deadline.
+        crashed = eventually(|| {
+            host.tick();
+            host.info_of("misbehave").unwrap().stats.crashes > 0
+        });
+        if crashed {
+            break;
+        }
+        assert!(eventually(|| provider.highlights(&mis, "fast").is_some()));
+        let stats = host.info_of("misbehave").unwrap().stats;
+        assert_eq!((stats.crashes, stats.activations), (0, 1), "{stats:?}");
+    }
+    assert!(crashed);
     let info = host.info_of("misbehave").unwrap();
     assert_eq!(info.stats.crashes, 1, "{:?}", info.error);
     assert!(info.error.as_deref().is_some_and(|e| e.contains("timed out after 400ms")), "{:?}", info.error);
