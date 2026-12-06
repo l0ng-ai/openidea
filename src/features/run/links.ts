@@ -14,14 +14,15 @@ export interface FileTarget {
    * stack frame — look it up in the project (`path` then is the file under its
    * package directory, `com/acme/OrderController.kt`, when the frame names the class);
    * `rubyTest`: a Minitest test with no file in its output — `className` is its class, `path` its
-   * method name — found by searching the project (`rubyTests.ts`).
+   * method name — found by searching the project (`rubyTests.ts`);
+   * `pythonModule`: a Python test reported by its dotted module name, not a file path.
    */
-  resolve: "path" | "name" | "rubyTest";
+  resolve: "path" | "name" | "rubyTest" | "pythonModule";
   /** JVM frames: the class's binary name (`com.acme.OrderController$Inner`). */
   className?: string;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
-   * and name of a pytest test, found in the file.
+   * and name of a Python test, found in the file.
    */
   test?: string[];
 }
