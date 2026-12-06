@@ -783,6 +783,9 @@ impl Handler for ClientHandler {
             crate::spring_beans::CHANGED if self.server.is_live(self.generation) => {
                 mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringBeanMarkers })
             }
+            crate::spring_aop::CHANGED if self.server.is_live(self.generation) => {
+                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringAopMarkers })
+            }
             "window/showMessage" => self.show_message(&mgr, &params),
             "window/logMessage" => {
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();

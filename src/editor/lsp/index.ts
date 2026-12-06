@@ -51,6 +51,7 @@ import {
   implementationGutter,
   pythonStubGutter,
   registerNavigationActions,
+  springAopGutter,
   springBeanGutter,
 } from "@/editor/navigation";
 import {
@@ -140,6 +141,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),
     registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
     registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
+    registerEditorContribution({ id: "lsp.springAop", order: 59, extensions: springAopGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),

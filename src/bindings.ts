@@ -1350,6 +1350,12 @@ export const commands = {
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
 	/**
+	 *  The document's Spring AOP markers (advised methods with their advices, advice methods with
+	 *  the methods they advise); `None` when no server attached to it provides them. Cancel with
+	 *  `cancel_request(request)`.
+	 */
+	lspSpringAopMarkers: (request: RequestId, doc: DocId) => typedError<SpringAopMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_aop_markers", { request, doc })),
+	/**
 	 *  The document's Spring bean markers (injection points and bean declarations with their
 	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
 	 */
@@ -1653,8 +1659,14 @@ export const commands = {
 	/**  Theme plugins installed in the JetBrains IDEs of this user, the ones in use first. */
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
+	/**
+	 *  The languages whose plugin line markers a save of `path` can change: those a plugin declares for
+	 *  `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
+	 *  code. By path, not document: closing a tab saves it and then closes its document.
+	 */
+	pluginLineMarkerLanguages: (path: string) => typedError<string[], IdeError>(__TAURI_INVOKE("plugin_line_marker_languages", { path })),
 	/**  Gutter markers of plugin `line-markers` providers for an open document. */
-	pluginLineMarkers: (doc: DocId) => typedError<LineMarkerInfo[], IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
+	pluginLineMarkers: (doc: DocId) => typedError<LineMarkers, IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
 	/**  Links a development plugin folder (`openidea-plugin link` does the same from a terminal). */
 	pluginLink: (path: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_link", { path })),
 	/**
@@ -2460,7 +2472,7 @@ export const commands = {
 	 *  Tools › Start SSH Session: a shell on configuration `id` in a terminal tab, through the
 	 *  built-in client with the configuration's saved credentials.
 	 */
-	sshOpenTerminal: (id: string, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("ssh_open_terminal", { id, cols, rows, onOutput })),
+	sshOpenTerminal: (id: string, cwd: string | null, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("ssh_open_terminal", { id, cwd, cols, rows, onOutput })),
 	/**  Whether a password is saved under `key` (an FTP deployment server's). */
 	sshPasswordSaved: (key: string) => __TAURI_INVOKE<boolean>("ssh_password_saved", { key }),
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */
@@ -4232,11 +4244,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	commandCount: number,
 	hookFiles?: string[],
 	stdioCommands?: string[],
+	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
+	lspCommands?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -4252,11 +4266,13 @@ export type AgentPluginCapabilities_Serialize = {
 	commandCount: number,
 	hookFiles?: string[],
 	stdioCommands?: string[],
+	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
+	lspCommands?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
@@ -12813,6 +12829,16 @@ export type LineMarkerInfo = {
 	target: Location | null,
 };
 
+/**  The answer of the `line-markers` providers for a document. */
+export type LineMarkers = {
+	markers: LineMarkerInfo[],
+	/**
+	 *  Plugins whose call ran past the edit-path budget and was dropped: they gave no answer,
+	 *  so the editor keeps the markers it shows from them.
+	 */
+	late: string[],
+};
+
 export type LineMatch = {
 	/**  0-based line. */
 	line: number,
@@ -13027,7 +13053,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
-"springBeanMarkers";
+"springBeanMarkers" | 
+/**  Spring AOP markers of open documents may have changed. */
+"springAopMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -17568,6 +17596,36 @@ export type SpellingSettings = {
 	 *  project when one is open, application otherwise.
 	 */
 	defaultDictionary?: string | null,
+};
+
+export type SpringAopAdviceKind = "before" | "after" | "afterReturning" | "afterThrowing" | "around";
+
+export type SpringAopDirection = 
+/**  On an advised method: its targets are the advices applied to it. */
+"toAdvice" | 
+/**  On an advice method: its targets are the methods it advises. */
+"toAdvised";
+
+/**
+ *  A Spring AOP marker on a Java method: an advised method (`ToAdvice`) or an advice
+ *  method (`ToAdvised`), whichever server found it.
+ */
+export type SpringAopMarker = {
+	/**  The method's name range. */
+	range: Range,
+	name: string,
+	direction: SpringAopDirection,
+	/**  Never empty. */
+	targets: SpringAopTarget[],
+};
+
+export type SpringAopTarget = {
+	location: Location,
+	label: string,
+	/**  Set on an advice target; `None` on an advised method. */
+	adviceKind: SpringAopAdviceKind | null,
+	/**  The advice's Spring `order`; `None` when it has none. */
+	order: number | null,
 };
 
 export type SpringBeanDirection = "toBean" | "toInjectionPoint";

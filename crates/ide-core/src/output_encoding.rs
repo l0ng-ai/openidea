@@ -170,8 +170,24 @@ pub const GRADLE_FILE_ENCODING_SCRIPT: &str = "\
 import org.gradle.util.GradleVersion
 // `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
 def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
-allprojects {
-    each(tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+eachProject { p ->
+    each(p.tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }
 }
 ";
 
@@ -622,7 +638,7 @@ mod tests {
     #[test]
     fn gradle_script_respects_the_builds_own_file_encoding() {
         let s = GRADLE_FILE_ENCODING_SCRIPT;
-        assert!(s.contains("each(tasks.withType(JavaExec))"), "{s}");
+        assert!(s.contains("each(p.tasks.withType(JavaExec))"), "{s}");
         assert!(s.contains("t.defaultCharacterEncoding = 'UTF-8'"), "{s}");
         assert!(!s.contains("doFirst"), "the build must be able to override the default: {s}");
         assert!(!s.contains("withType(Test)") && !s.contains("JavaCompile"), "{s}");

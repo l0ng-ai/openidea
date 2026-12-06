@@ -360,7 +360,7 @@ describe("line-wise paste", () => {
     const view = make("one\ntwo", [5]);
     expect(copy(view, "cut")).toBe("two");
     expect(view.state.doc.toString()).toBe("one");
-    expect(view.state.selection.main.head).toBe(1);
+    expect(view.state.selection.main.head).toBe(0);
     expect(clipboardHistory()[0]).toEqual({ text: "two", linewise: true });
   });
 
@@ -401,7 +401,7 @@ describe("line-wise paste", () => {
     const view = make("one\ntwo\nthree\nfour\nfive", [1, 2, 15]);
     expect(copy(view, "cut")).toBe("one\nfour");
     expect(view.state.doc.toString()).toBe("two\nthree\nfive");
-    expect(view.state.selection.ranges.map((range) => range.head)).toEqual([1, 5]);
+    expect(view.state.selection.ranges.map((range) => range.head)).toEqual([0, 10]);
     expect(clipboardHistory()[0]).toEqual({ text: "one\nfour", linewise: true });
   });
 
@@ -409,7 +409,16 @@ describe("line-wise paste", () => {
     const view = make("one\ntwo\nthree\nfour", [1, 2, 5, 9]);
     expect(copy(view, "cut")).toBe("one\ntwo\nthree");
     expect(view.state.doc.toString()).toBe("four");
-    expect(view.state.selection.ranges.map((range) => range.head)).toEqual([1]);
+    expect(view.state.selection.ranges.map((range) => range.head)).toEqual([0]);
+  });
+
+  it("keeps the caret on the cut line's number, at the start of the line moved up, so repeated cuts go down", () => {
+    const view = make("one\n  two\nthree", [6]);
+    expect(copy(view, "cut")).toBe("  two");
+    expect(view.state.doc.toString()).toBe("one\nthree");
+    expect(view.state.selection.main.head).toBe(4);
+    expect(copy(view, "cut")).toBe("three");
+    expect(view.state.doc.toString()).toBe("one");
   });
 
   it("allows line copy but not deletion in a read-only editor", () => {
