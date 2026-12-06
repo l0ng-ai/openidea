@@ -856,6 +856,36 @@ describe("applying completions", () => {
     });
   }
 
+  it.each(['return render(request, "shop/pro|", context)', '{% include "shop/pro|" %}'])(
+    "keeps the full path range ahead of word templates in %s",
+    async (doc) => {
+      const { view, pos } = setup(doc);
+      const word: CompletionSource = () => ({
+        from: pos - 3,
+        options: [{ label: "todo" }, { label: "date" }],
+        validFor: /^\w*$/,
+      });
+      const path: CompletionSource = () => ({
+        from: pos - "shop/pro".length,
+        options: [{ label: "shop/product_list.html", type: "file" }],
+        validFor: /^[^"'\n]*$/,
+      });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          completionExtension(),
+          EditorState.languageData.of(() => [{ openideaCompletion: word }, { openideaCompletion: path }]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() =>
+        expect(currentCompletions(view.state).map((option) => option.label)).toEqual(["shop/product_list.html"]),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(doc.replace("shop/pro|", "shop/product_list.html"));
+    },
+  );
+
   it("applies additional edits (imports) in the same change", () => {
     const { view, req } = setup("\nfoo.ba|");
     const c = makeCompletion(
