@@ -75,7 +75,7 @@ describe("configuration navigation result reuse", () => {
     expect(navigationWord(view, 39)).toBeNull();
   });
 
-  it("shares an in-flight hover lookup with a click anywhere in the same key", async () => {
+  it("shares an in-flight hover lookup across the word, and a click rides its positive answer", async () => {
     let resolve!: (r: Awaited<ReturnType<typeof commands.lspGoto>>) => void;
     lspGoto.mockImplementationOnce(
       () =>
@@ -85,13 +85,27 @@ describe("configuration navigation result reuse", () => {
     );
     const view = editor();
     const hover = requestNavigation(view, 10, "definition");
-    const click = requestNavigation(view, 12, "definition");
-    expect(click).toBe(hover);
+    const also = requestNavigation(view, 11, "definition");
+    expect(also).toBe(hover);
     await vi.waitFor(() => expect(lspGoto).toHaveBeenCalledOnce());
     resolve({ status: "ok", data: [target] });
-    expect(await click).toEqual([target]);
-    expect(await requestNavigation(view, 11, "definition")).toEqual([target]);
+    expect(await hover).toEqual([target]);
+    // The click rides the hover's answer instead of asking again.
+    expect(await requestNavigation(view, 12, "definition", true)).toEqual([target]);
     expect(lspGoto).toHaveBeenCalledOnce();
+    // So does a later hover of the same word.
+    expect(await requestNavigation(view, 10, "definition")).toEqual([target]);
+    expect(lspGoto).toHaveBeenCalledOnce();
+  });
+
+  it("asks exactly when the hover found nothing", async () => {
+    lspGoto.mockResolvedValueOnce({ status: "ok", data: [] });
+    const view = editor();
+    expect(await requestNavigation(view, 10, "definition")).toEqual([]);
+    // A hover's miss must not answer the click: the exact ask may flip a
+    // revision's servers and find the target the hover stayed silent about.
+    expect(await requestNavigation(view, 10, "definition", true)).toEqual([target]);
+    expect(lspGoto).toHaveBeenCalledTimes(2);
   });
 
   it("keeps separate editors of the same document isolated", async () => {
@@ -113,7 +127,7 @@ describe("configuration navigation result reuse", () => {
     const view = editor(1, language, "value");
     await requestNavigation(view, 1, "definition");
     await requestNavigation(view, 3, "definition");
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 1 }, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 1 }, "definition", false);
   });
 
   it("discards a native answer that raced an edit and asks again afterwards", async () => {

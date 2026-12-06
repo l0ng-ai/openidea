@@ -74,7 +74,7 @@ async function gotoMethod(view: EditorView, dir: 1 | -1) {
 async function superFallback(ctx: EditorDocContext, pos: Pos): Promise<Location[]> {
   const kind = ctx.language === "go" ? "implementation" : ctx.language === "rust" ? "declaration" : null;
   if (!kind) return [];
-  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind)).catch(() => [] as Location[]);
+  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind, true)).catch(() => [] as Location[]);
   return dedupeLocations(locs).filter((l) => !(l.path === ctx.path && l.range.start.line === pos.line));
 }
 

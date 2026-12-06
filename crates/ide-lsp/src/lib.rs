@@ -147,6 +147,42 @@ struct Attached {
     opened_gen: Option<u64>,
 }
 
+/// Marks a file as having a revision request in flight, whatever way that
+/// request ends (including cancellation). The file, not one document, is what
+/// the server and the swap belong to.
+struct RevisionBusy<'a> {
+    lsp: &'a LspManager,
+    path: PathBuf,
+}
+
+impl Drop for RevisionBusy<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.lsp.revision_busy.lock();
+        match busy.get_mut(&self.path) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                busy.remove(&self.path);
+            }
+        }
+    }
+}
+
+/// A document whose text the server currently holds as a Git revision's.
+struct SwappedRevision {
+    /// The working copy's text, to put back when it is needed again.
+    text: Arc<DocText>,
+}
+
+/// The versions one file has been sent at. The servers keep a counter of their
+/// own: a revision swap moves it on without the editor's documents moving, so
+/// `offset` is what the servers are ahead of the editor by.
+struct ServedVersions {
+    /// The last version the servers have seen for the file.
+    last: i32,
+    /// The servers' version minus the editor's, kept until the file closes.
+    offset: i32,
+}
+
 struct DocState {
     path: PathBuf,
     /// `path` with links resolved, to recognise a document under another name.
@@ -165,6 +201,36 @@ struct DocState {
     flutter_outline: Option<FlutterOutline>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
+}
+
+/// Builds full-text `didChange` notifications for every server that has `d`
+/// open. Sending them is deliberately left to the caller, outside the `docs`
+/// lock: a slow server pipe must not stall every document operation.
+fn full_text_notifications(d: &DocState, text: &str) -> Vec<(Arc<Server>, Running, Value)> {
+    let mut out = Vec::new();
+    for a in &d.servers {
+        let Some(run) = a.server.running() else { continue };
+        if a.opened_gen != Some(run.generation) || run.caps.read().sync == SyncKind::None {
+            continue;
+        }
+        out.push((
+            a.server.clone(),
+            run,
+            json!({
+                "textDocument": { "uri": d.uri, "version": d.version },
+                "contentChanges": [{ "text": text }],
+            }),
+        ));
+    }
+    out
+}
+
+fn send_full_texts(notifications: Vec<(Arc<Server>, Running, Value)>) {
+    for (server, run, params) in notifications {
+        if let Err(e) = run.peer.notify("textDocument/didChange", params) {
+            tracing::debug!("{}: didChange (revision): {e}", server.name);
+        }
+    }
 }
 
 struct ClosingLabels {
@@ -327,6 +393,16 @@ pub struct LspManager {
     runtime: tokio::runtime::Handle,
     servers: Mutex<Vec<Arc<Server>>>,
     docs: Mutex<HashMap<DocId, DocState>>,
+    /// Documents whose text is currently a Git revision's, so the working copy
+    /// can be put back when a request or edit needs it again.
+    swapped: Mutex<HashMap<PathBuf, SwappedRevision>>,
+    /// The versions the servers hold for a file. Two documents can share one
+    /// file (an editor tab and a diff pane) while the server keeps a single
+    /// counter: every change we send goes through this one.
+    served: Mutex<HashMap<PathBuf, ServedVersions>>,
+    /// Files with a revision request in flight: the swap must survive the
+    /// request, even when it comes from another document of the same file.
+    revision_busy: Mutex<HashMap<PathBuf, usize>>,
     apply_edit_hook: RwLock<Option<ApplyEditHook>>,
     applied_edits: tokio::sync::broadcast::Sender<(ide_core::ServerId, WorkspaceEdit)>,
     config_hook: RwLock<Option<ConfigHook>>,
@@ -658,6 +734,9 @@ impl LspManager {
             runtime: runtime_handle(),
             servers: Mutex::new(Vec::new()),
             docs: Mutex::new(HashMap::new()),
+            swapped: Mutex::new(HashMap::new()),
+            served: Mutex::new(HashMap::new()),
+            revision_busy: Mutex::new(HashMap::new()),
             apply_edit_hook: RwLock::new(None),
             applied_edits: tokio::sync::broadcast::channel(64).0,
             config_hook: RwLock::new(None),
@@ -1464,6 +1543,7 @@ impl LspManager {
     pub(crate) fn conv(&self, enc: Encoding) -> Conv<'_> {
         Conv::new(enc, move |p: &Path| self.text_for_path(p))
             .with_injections(move |loc| self.map_injected_location(loc), move |edit| self.map_injected_edit(edit))
+            .with_versions(move |p: &Path, v: i32| self.editor_version(p, v))
     }
 
     // ---- document sync (driven by ide-workspace's DocumentObserver) ----
@@ -1531,6 +1611,13 @@ impl LspManager {
             flutter_outline: None,
             closing_labels: None,
         };
+        // A diff pane may have this file swapped while an editor tab opens it:
+        // put the working copy back first, so both documents agree again, then
+        // take a version above whatever the restore sent to the servers.
+        self.restore_revision_path(&state.path, false, None);
+        // The same file can be open as two documents (an editor tab and a diff
+        // pane) while the server keeps one version counter.
+        state.version = self.send_version(&state.path, state.version);
         let compose_added = {
             let mut docs = self.docs.lock();
             let already_detected =
@@ -1576,10 +1663,19 @@ impl LspManager {
     }
 
     pub fn did_change(&self, doc: DocId, version: u32, changes: &[AppliedChange], full_text: &dyn Fn() -> String) {
+        // The servers may be holding a revision's text while a jump is being
+        // answered. That text is stale the moment the user edits; drop it so
+        // the 30 s restore cannot put the pre-edit copy back. This edit is sent
+        // in full below, since the servers cannot apply incremental changes
+        // computed against the working copy to a revision.
+        let had_swap = self.cancel_revision_swap(doc);
         let _gate = self.injections.gate.lock();
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
-        d.version = version as i32;
+        // One counter per file, above the swap's versions too: a change the
+        // server sees as stale would be dropped, leaving its text on the
+        // revision.
+        d.version = self.send_version(&d.path, version as i32);
         d.changed = std::time::Instant::now();
         d.closing_labels = None;
 
@@ -1603,23 +1699,31 @@ impl LspManager {
         let mut events: HashMap<u8, Vec<Value>> = HashMap::new();
         let text = Arc::make_mut(&mut d.text);
         let mut in_sync = true;
-        for c in changes {
-            for (need, enc, key) in
-                [(need8, Encoding::Utf8, 8u8), (need16, Encoding::Utf16, 16), (need32, Encoding::Utf32, 32)]
-            {
-                if need {
-                    let range = lsp_range(text, enc, c.range);
-                    events.entry(key).or_default().push(json!({ "range": range, "text": c.text }));
+        if had_swap {
+            // Both the local copy and the servers hold the revision's text.
+            // The workspace has already applied the edit: take its full text
+            // instead of replaying changes against the wrong content.
+            text.set(&full_text());
+            in_sync = false;
+        } else {
+            for c in changes {
+                for (need, enc, key) in
+                    [(need8, Encoding::Utf8, 8u8), (need16, Encoding::Utf16, 16), (need32, Encoding::Utf32, 32)]
+                {
+                    if need {
+                        let range = lsp_range(text, enc, c.range);
+                        events.entry(key).or_default().push(json!({ "range": range, "text": c.text }));
+                    }
+                }
+                if text.apply(c.range, &c.text).is_err() {
+                    in_sync = false;
+                    break;
                 }
             }
-            if text.apply(c.range, &c.text).is_err() {
-                in_sync = false;
-                break;
+            if !in_sync {
+                tracing::warn!("lsp text copy of {} out of sync; resending full text", d.path.display());
+                text.set(&full_text());
             }
-        }
-        if !in_sync {
-            tracing::warn!("lsp text copy of {} out of sync; resending full text", d.path.display());
-            text.set(&full_text());
         }
         let full = OnceLock::new();
         for (server, run, sync, enc) in targets {
@@ -1645,7 +1749,19 @@ impl LspManager {
         } else {
             false
         };
+        // The same file can be open twice (an editor tab and a diff pane): they
+        // share one server document, so they must share its text.
         drop(docs);
+        {
+            let mut all = self.docs.lock();
+            let shared = all.get(&doc).map(|d| (d.path.clone(), d.text.clone(), d.version));
+            if let Some((path, text, version)) = shared {
+                for other in all.values_mut().filter(|o| o.path == path) {
+                    other.text = text.clone();
+                    other.version = version;
+                }
+            }
+        }
         if compose_changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
@@ -1710,12 +1826,13 @@ impl LspManager {
 
     fn close_document(&self, doc: DocId) {
         self.go_mod_queries.lock().cancel(doc);
-        let (d, compose_removed) = {
+        let (d, compose_removed, path_closed) = {
             let mut docs = self.docs.lock();
             let Some(d) = docs.remove(&doc) else { return };
             let removed =
                 d.compose_detected && !docs.values().any(|other| other.compose_detected && other.path == d.path);
-            (d, removed)
+            let closed = !docs.values().any(|other| other.path == d.path);
+            (d, removed, closed)
         };
         if compose_removed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
@@ -1723,6 +1840,12 @@ impl LspManager {
         if d.language.as_str() == "razor" {
             let servers: Vec<Arc<Server>> = d.servers.iter().map(|a| a.server.clone()).collect();
             self.close_razor_document(d.uri.as_str(), &servers);
+        }
+        if path_closed {
+            // The servers forget the file with its last document, so their
+            // version counter starts again with the next one.
+            self.swapped.lock().remove(&d.path);
+            self.served.lock().remove(&d.path);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -1807,6 +1930,20 @@ impl LspManager {
         feature: &str,
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> IdeResult<(DocSnap, Vec<Target>)> {
+        self.doc_targets_impl(doc, feature, pred, true).await
+    }
+
+    async fn doc_targets_impl(
+        &self,
+        doc: DocId,
+        feature: &str,
+        pred: impl Fn(&ServerCaps) -> bool,
+        restore: bool,
+    ) -> IdeResult<(DocSnap, Vec<Target>)> {
+        // A request on the working copy means the revision text must go.
+        if restore {
+            self.restore_revision(doc);
+        }
         let snap = self.snapshot(doc)?;
         let targets = self.doc_ready_targets(&snap, &snap.servers, pred).await;
         if targets.is_empty() {
@@ -2036,6 +2173,14 @@ impl LspManager {
     }
 
     pub async fn goto(&self, doc: DocId, pos: Pos, kind: GotoKind) -> IdeResult<Vec<Location>> {
+        self.goto_with(doc, pos, kind, true).await
+    }
+
+    /// [`Self::goto`]; `restore = false` answers with the text the servers
+    /// already hold: the caller mapped its positions into that text, so putting
+    /// the working copy back would both re-parse the file and invalidate the
+    /// mapping.
+    pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
             if let Some(result) =
@@ -2049,7 +2194,7 @@ impl LspManager {
             }
         }
         let (method, cap, feature) = goto_method(kind);
-        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let (snap, targets) = self.doc_targets_impl(doc, feature, |c| c.has(cap), restore).await?;
         let result = self.goto_in(&snap, &targets, method, pos, None, None).await;
         // JDT's selection-based definition can name the functional interface method for an
         // inherited method reference. Ask the Java binding command when that is what came back,
@@ -2075,6 +2220,136 @@ impl LspManager {
             return Ok(found);
         }
         result
+    }
+
+    /// Answers a definition inside a Git revision's text by swapping the working
+    /// document in the server, the way a second isolated analysis would: the
+    /// revision text stays in place while the diff pane is in use, and the
+    /// working copy returns on the next request or edit that needs it.
+    pub async fn revision_definition(&self, doc: DocId, text: &str, pos: Pos) -> IdeResult<Vec<Location>> {
+        let path = {
+            let docs = self.docs.lock();
+            let Some(d) = docs.get(&doc) else { return Err(IdeError::not_found(format!("{doc} is not open"))) };
+            d.path.clone()
+        };
+        *self.revision_busy.lock().entry(path.clone()).or_insert(0) += 1;
+        // Cleared on drop as well: a cancelled request must not leave the file
+        // marked busy, which would block every later restore. Keyed by path:
+        // another document of the same file shares the server and the swap.
+        let _busy = RevisionBusy { lsp: self, path: path.clone() };
+        self.swap_revision_text(doc, text);
+        self.goto(doc, pos, GotoKind::Definition).await
+    }
+
+    /// The version to send for a change the editor makes at `client`: the
+    /// editor's own, unless a swap already moved the servers' counter on.
+    fn send_version(&self, path: &Path, client: i32) -> i32 {
+        let mut served = self.served.lock();
+        let v = match served.get(path) {
+            Some(e) => (client + e.offset).max(e.last + 1),
+            None => client,
+        };
+        served.insert(path.to_path_buf(), ServedVersions { last: v, offset: v - client });
+        v
+    }
+
+    /// The version the servers see when the file's text is swapped for a
+    /// revision or put back: always new to them.
+    fn swap_version(&self, path: &Path, client: i32) -> i32 {
+        let mut served = self.served.lock();
+        let v = served.get(path).map_or(client, |e| e.last) + 1;
+        served.insert(path.to_path_buf(), ServedVersions { last: v, offset: v - client });
+        v
+    }
+
+    /// The editor's version for a file the servers hold at `server`, so an edit
+    /// they computed is checked against the document it belongs to.
+    fn editor_version(&self, path: &Path, server: i32) -> i32 {
+        self.served.lock().get(path).map_or(server, |e| server - e.offset)
+    }
+
+    /// Forgets a live swap when the working copy is edited: the text the
+    /// servers hold is now stale, and the change that follows is sent in full.
+    fn cancel_revision_swap(&self, doc: DocId) -> bool {
+        let path = self.docs.lock().get(&doc).map(|d| d.path.clone());
+        let Some(path) = path else { return false };
+        self.swapped.lock().remove(&path).is_some()
+    }
+
+    /// Sends `text` as the document's content, keeping the working copy to
+    /// restore. Notifications are sent after the lock is released.
+    fn swap_revision_text(&self, doc: DocId, text: &str) {
+        let mut docs = self.docs.lock();
+        let Some(path) = docs.get(&doc).map(|d| d.path.clone()) else { return };
+        // The working copy to restore: the entry's, if one is already swapped
+        // (its text is the revision's now), else the document's own.
+        let previous = match self.swapped.lock().get(&path).map(|s| s.text.clone()) {
+            Some(working) => {
+                // The document already holds this revision: nothing to send.
+                if docs.get(&doc).is_some_and(|d| d.text.as_str() == text) {
+                    return;
+                }
+                working
+            }
+            None => docs.get(&doc).map(|d| d.text.clone()).unwrap_or_else(|| Arc::new(DocText::new(""))),
+        };
+        let client = docs.get(&doc).map_or(0, |d| self.editor_version(&path, d.version));
+        let version = self.swap_version(&path, client);
+        let notifications = if let Some(d) = docs.get_mut(&doc) {
+            d.version = version;
+            d.text = Arc::new(DocText::new(text));
+            full_text_notifications(d, text)
+        } else {
+            Vec::new()
+        };
+        self.swapped.lock().insert(path.clone(), SwappedRevision { text: previous });
+        drop(docs);
+        send_full_texts(notifications);
+    }
+
+    /// Whether the servers currently hold `path`'s text as a Git revision's.
+    pub fn is_swapped(&self, path: &Path) -> bool {
+        self.swapped.lock().contains_key(path)
+    }
+
+    /// While swapped: the revision's text the servers hold, and the working
+    /// copy's text waiting to go back. Every document of the file shares both.
+    pub fn swapped_texts(&self, path: &Path) -> Option<(String, String)> {
+        let restored = self.swapped.lock().get(path)?.text.as_str().to_owned();
+        let held = self.docs.lock().values().find(|d| d.path == path)?.text.as_str().to_owned();
+        Some((held, restored))
+    }
+
+    /// Puts the working copy back on every document of the file: they share one
+    /// server document, so they must share one text and one version too.
+    fn restore_revision(&self, doc: DocId) -> bool {
+        let path = self.docs.lock().get(&doc).map(|d| d.path.clone());
+        let Some(path) = path else { return false };
+        self.restore_revision_path(&path, true, Some(doc))
+    }
+
+    pub fn restore_revision_path(&self, path: &Path, check_busy: bool, caller: Option<DocId>) -> bool {
+        if check_busy && self.revision_busy.lock().contains_key(path) {
+            return false;
+        }
+        let Some(state) = self.swapped.lock().remove(path) else { return false };
+        let mut docs = self.docs.lock();
+        let client = docs.values().find(|d| d.path == path).map_or(0, |d| self.editor_version(path, d.version));
+        let version = self.swap_version(path, client);
+        for other in docs.values_mut().filter(|d| d.path == path) {
+            other.text = state.text.clone();
+            other.version = version;
+        }
+        // Send through a document the servers have open. Every document of the
+        // file now holds the same text and the same version.
+        let notifications = caller
+            .and_then(|id| docs.get(&id))
+            .or_else(|| docs.values().find(|d| d.path == path))
+            .map(|d| full_text_notifications(d, d.text.as_str()))
+            .unwrap_or_default();
+        drop(docs);
+        send_full_texts(notifications);
+        true
     }
 
     /// Go to Implementation, with the implementations found first passed to `partial` while

@@ -145,12 +145,17 @@ export function hasConfigurationNavigation(view: EditorView, offset: number): bo
   );
 }
 
-export function requestNavigation(view: EditorView, offset: number, kind: GotoKind): Promise<Location[]> {
+export function requestNavigation(
+  view: EditorView,
+  offset: number,
+  kind: GotoKind,
+  exact = false,
+): Promise<Location[]> {
   const doc = docOf(view)!;
   const word = navigationWord(view, offset);
   const config = isConfigurationDocument(view);
   if (!word || !(config ? kind === "definition" : SHARED_KINDS.has(kind)))
-    return lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, offset), kind));
+    return lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, offset), kind, exact));
   const key = requestKey(view, word.from, word.to, kind);
   const text = view.state.doc;
   const hit = results.get(key);
@@ -169,7 +174,7 @@ export function requestNavigation(view: EditorView, offset: number, kind: GotoKi
     size: 0,
     retain: true,
     pending: lspRequest(
-      () => commands.lspGoto(doc.doc, offsetToPos(text, at), kind),
+      () => commands.lspGoto(doc.doc, offsetToPos(text, at), kind, exact),
       () => revision === version && view.state.doc === text && docOf(view) === doc && view.dom.isConnected,
     )
       .then((locations) => {
