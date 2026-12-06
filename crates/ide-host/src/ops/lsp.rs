@@ -2553,11 +2553,16 @@ pub async fn lsp_call_hierarchy(
 pub async fn lsp_type_hierarchy(
     host: &Host,
     window: &str,
+    request: RequestId,
     doc: DocId,
     pos: Pos,
     direction: HierarchyDirection,
 ) -> IdeResult<Vec<HierarchyItem>> {
-    host.project(window)?.lsp.type_hierarchy(doc, pos, direction).await
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.type_hierarchy(doc, pos, direction, cancel).await;
+    host.end_request(request);
+    result
 }
 
 #[command(trust = trusted)]

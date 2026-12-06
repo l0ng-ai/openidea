@@ -195,6 +195,8 @@ export interface MarkerDeps {
    * relative to `from`. Disambiguates a base name two files both declare.
    */
   moduleFile?: (module: string, from: string) => Promise<string | null>;
+  /** False once the pass is stale (an edit, a navigation): its partial answers stay out of the cache. */
+  wanted?: () => boolean;
 }
 
 interface CacheEntry {
@@ -358,7 +360,15 @@ export async function fillMarkers(
       }),
     );
   }
-  const supers = await Promise.all(up.map((c) => superMethodTargets(path, c.owner!, c.symbol, deps.supers)));
+  // A walk the server cancelled (ContentModified) is unknown, not empty: that candidate is asked again next pass.
+  const supers = await Promise.all(
+    up.map((c) =>
+      superMethodTargets(path, c.owner!, c.symbol, deps.supers).catch((e) => {
+        if (isCancelled(e)) return null;
+        throw e;
+      }),
+    ),
+  );
   if (byName.size && resolver) {
     await Promise.all(
       up.map(async (c, i) => {
@@ -366,7 +376,9 @@ export async function fillMarkers(
         if (!self) return;
         const found = await superMethodsFrom(resolver, self, c.symbol, deps);
         if (!found.length) return;
-        const known = supers[i]!;
+        // A walk the server cancelled leaves the graph's answer; one this stale pass cancelled is asked again.
+        const known = supers[i] ?? (deps.wanted?.() === false ? null : []);
+        if (!known) return;
         // Same merge rule as ↓: add the graph's super methods to what the server answered.
         const extra = found
           .map((f) => f.location)
@@ -421,7 +433,7 @@ export async function fillMarkers(
   const files = await deps.readFiles([
     ...[...gotoAnswers.values()].flat().map((l) => l.path),
     ...implementations.flat().map((l) => l.path),
-    ...supers.flat().map((s) => s.location.path),
+    ...supers.flatMap((s) => s ?? []).map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
   ]);
   const outlines = new Map<string, Promise<OutlineItem[] | null>>();
@@ -457,7 +469,8 @@ export async function fillMarkers(
   );
   // A candidate the graph answered already has its marker: don't null it out here.
   up.forEach((c, i) => {
-    if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
+    const found = supers[i];
+    if (found?.length) entry(c).supers = supersMarker(c, found, files);
   });
   implicit.forEach((c, i) => (entry(c).supers = implementsMarker(c, withoutSelf(path, c, satisfied[i] ?? []), files)));
   await Promise.all(
@@ -827,6 +840,8 @@ class MarkersPlugin {
   /** A pass was cancelled or held back by a navigation: run again once it is done. */
   private yielded = false;
   private request: RequestId | null = null;
+  /** The pass's type hierarchy requests: each has its own id, as one id begun twice cancels the first. */
+  private hierarchyRequests = new Set<RequestId>();
   private offSettings: () => void;
 
   constructor(private view: EditorView) {
@@ -875,6 +890,8 @@ class MarkersPlugin {
   }
 
   private cancelRequest() {
+    for (const id of this.hierarchyRequests) void commands.cancelRequest(id).catch(() => {});
+    this.hierarchyRequests.clear();
     if (this.request === null) return;
     void commands.cancelRequest(this.request).catch(() => {});
     this.request = null;
@@ -930,7 +947,7 @@ class MarkersPlugin {
           ctx.path,
           batch,
           groups,
-          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests),
           entry.cache,
         );
         if (this.request === request) this.request = null;
@@ -971,12 +988,18 @@ export function markerDeps(
   request: RequestId,
   cache: MarkerCache,
   wanted?: () => boolean,
+  hierarchyRequests = new Set<RequestId>(),
 ): MarkerDeps {
   const supertypes = new Map<string, Promise<HierarchyItem[]>>();
   const subtypes = new Map<string, Promise<HierarchyItem[]>>();
   const outlines = new Map<string, Promise<OutlineItem[]>>([[ctx.path, Promise.resolve(items)]]);
-  const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") =>
-    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction), wanted);
+  const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") => {
+    const id = nextRequestId();
+    hierarchyRequests.add(id);
+    return lspRequest(() => commands.lspTypeHierarchy(id, doc, pos, direction), wanted).finally(() =>
+      hierarchyRequests.delete(id),
+    );
+  };
   return {
     implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions), wanted),
     // rust-analyzer answers no type hierarchy: ↑ markers ask where a trait / trait method is declared.
@@ -1027,6 +1050,7 @@ export function markerDeps(
     // A base name several modules declare is resolved through the file's imports.
     moduleFile:
       ctx.language === "python" ? (name, from) => lspRequest(() => commands.navResolveModule(name, from)) : undefined,
+    wanted,
   };
 }
 

@@ -128,7 +128,8 @@ pub fn parse_devices(json: &str) -> IdeResult<Vec<IosSimulator>> {
 /// `devicectl` (Xcode 15 and later) is missing or fails. `dir` picks the project's Xcode.
 pub fn devices(dir: &Path) -> Vec<IosSimulator> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let file = std::env::temp_dir().join(format!("openidea-devicectl-{}-{stamp}.json", std::process::id()));
+    let Ok(out) = ide_core::private_temp::dir("devicectl") else { return Vec::new() };
+    let file = out.join(format!("{}-{stamp}.json", std::process::id()));
     let path = file.to_string_lossy().into_owned();
     let listed = run_in(Some(dir), "xcrun", &["devicectl", "list", "devices", "--quiet", "--json-output", &path]);
     let json = std::fs::read_to_string(&file);
