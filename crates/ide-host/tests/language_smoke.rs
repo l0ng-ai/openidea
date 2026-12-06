@@ -2,7 +2,7 @@
 //! definition, Find Usages, hover, diagnostics with a quick fix, an intention, rename,
 //! formatting, parameter info, the Structure view, auto-import, Optimize Imports and moving a
 //! file — on its `fixtures/` project, through the `ops` the app's commands call and the
-//! language server the app starts by default.
+//! language server installed by CI (jdtls for Java).
 //!
 //! `#[ignore]`d because they need the servers installed. CI's `Language smoke` job installs
 //! pinned versions and runs one language per job:
@@ -235,6 +235,16 @@ impl Smoke {
             }),
             ..common::host_config(&app)
         }));
+        if language == "java" {
+            // The Java checks assert jdtls diagnostics, actions and restart events.
+            host.global_settings
+                .set(
+                    ide_workspace::settings::SettingsScope::Global,
+                    "languageServers.java-analyzer.enabled",
+                    false.into(),
+                )
+                .unwrap();
+        }
         host.trust.decide(&root, true, false).unwrap();
         host.open_project(WINDOW, &root).unwrap();
         Smoke { language, host, root, events, warm_up, test: language.to_owned(), _tmp: tmp }
