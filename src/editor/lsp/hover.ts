@@ -348,7 +348,8 @@ export async function quickDocumentation(view: EditorView) {
   const pos = view.state.selection.main.head;
   // The Documentation tool window needs no anchor in the editor, so a tab left meanwhile still feeds it.
   const gone = () => !view.dom.isConnected && !docWindowVisible();
-  const stale = () => gone() || pos > view.state.doc.length;
+  // Only the popup needs the caret offset inside the text; a save trimming lines above can leave it past the end.
+  const stale = () => gone() || (pos > view.state.doc.length && !docWindowVisible());
   const lookup = showLookupDocs(view);
   if (lookup === "shown") return;
   if (lookup === "showing") {

@@ -14,11 +14,11 @@ afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
 });
 
-function editor() {
+function editor(doc = "class A { void run() { foo(); } }", anchor = 24) {
   const view = new EditorView({
     state: EditorState.create({
-      doc: "class A { void run() { foo(); } }",
-      selection: { anchor: 24 },
+      doc,
+      selection: { anchor },
       extensions: [lsp.lspDoc.of({ doc: 1, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false })],
     }),
     parent: document.body,
@@ -63,6 +63,34 @@ it("drops an answer that arrives after the file was edited", async () => {
   await pending;
   expect(useLspPopup.getState().popup).toBeNull();
   expect(report).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["inserts a line above", "class A { void run() { foo(); } }", 24, 0, 0, "// x\n"],
+  ["trims whitespace right after the word", "  foo   \nbar", 5, 5, 8, ""],
+  ["adds a final newline", "class A { void run() { foo(); } }", 24, 33, 33, "\n"],
+  ["indents the word at the caret", "  foo();", 2, 2, 2, "  "],
+  ["reformats the line around the word at the caret", 'const x=parseInt("1")+1;', 12, 7, 22, ' = parseInt("1") + '],
+])("keeps an answer after an edit that %s", async (_, doc, anchor, from, to, insert) => {
+  const answer = slowHover();
+  const view = editor(doc, anchor);
+  const pending = quickDocumentation(view);
+  view.dispatch({ changes: { from, to, insert } });
+  answer();
+  await pending;
+  expect(useLspPopup.getState().popup?.kind).toBe("doc");
+});
+
+it("fills the Documentation tool window after a save trimmed the lines above", async () => {
+  const answer = slowHover();
+  vi.spyOn(docs, "docWindowVisible").mockReturnValue(true);
+  const shown = vi.spyOn(docs, "showInDocWindow").mockImplementation(() => {});
+  const view = editor(`class A {${" ".repeat(40)}\n  void run() { foo(); }\n}`, 66);
+  const pending = quickDocumentation(view);
+  view.dispatch({ changes: { from: 9, to: 49 } });
+  answer();
+  await pending;
+  expect(shown).toHaveBeenCalledOnce();
 });
 
 it("still fills the Documentation tool window after the tab was left", async () => {
