@@ -1,4 +1,6 @@
 {
+  "Include file in commit": "Include file in commit",
+  ", {count} included": ", {count} included",
   "Group by Project": "Group by Project",
   "Copy string concatenation text to the clipboard": "Copy string concatenation text to the clipboard",
   "Copy string literal text to the clipboard": "Copy string literal text to the clipboard",
