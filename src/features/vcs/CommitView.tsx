@@ -20,6 +20,7 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
 import { executeAction } from "@/platform/actions";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
@@ -1611,6 +1612,15 @@ export function CommitMessageField({
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
+  const trailerCompletion = useCommitTrailerCompletion({
+    enabled: git,
+    field,
+    fieldAnchor,
+    onApplied: (nextMessage) => {
+      useCommit.setState({ message: nextMessage });
+      runner.clearEmptyError();
+    },
+  });
 
   return (
     <>
@@ -1679,6 +1689,7 @@ export function CommitMessageField({
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
         onBlur={() => {
+          trailerCompletion.onBlur();
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
         wrap
@@ -1695,7 +1706,10 @@ export function CommitMessageField({
               selection: EditorSelection.cursor(wrapped.caret),
               annotations: fieldEcho.of(true),
             });
+          trailerCompletion.onChange(wrapped?.text ?? text, view);
         }}
+        onSelectionChange={trailerCompletion.onSelectionChange}
+        onKeyDownFirst={trailerCompletion.onKeyDownFirst}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1705,6 +1719,7 @@ export function CommitMessageField({
           return false;
         }}
       />
+      {trailerCompletion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>

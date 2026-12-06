@@ -513,3 +513,47 @@
 .inspectionFix:hover {
   text-decoration: underline;
 }
+.trailerPopup {
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.trailerSizer {
+  width: max-content;
+  max-width: min(560px, 70vw);
+  box-sizing: border-box;
+  height: 0;
+  padding-inline: calc(6px + 8px);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+}
+.trailerSizer > span {
+  white-space: nowrap;
+}
+.trailerListWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-1) 0;
+  box-sizing: content-box;
+}
+.trailerList {
+  flex: 1;
+}
+.trailerRow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.trailerName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

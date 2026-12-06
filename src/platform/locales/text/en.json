@@ -1070,6 +1070,7 @@
   "Search file revisions": "Search file revisions",
   "File revisions": "File revisions",
   "Commit message": "Commit message",
+  "Commit authors": "Commit authors",
   "Edit message for commit {hash}": "Edit message for commit {hash}",
   "Edit message for commit {hash} by {author}": "Edit message for commit {hash} by {author}",
   "Squashed Commit Message": "Squashed Commit Message",
