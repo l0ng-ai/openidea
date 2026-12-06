@@ -827,6 +827,8 @@ class MarkersPlugin {
   /** A pass was cancelled or held back by a navigation: run again once it is done. */
   private yielded = false;
   private request: RequestId | null = null;
+  /** The pass's type hierarchy requests: each has its own id, as one id begun twice cancels the first. */
+  private hierarchyRequests = new Set<RequestId>();
   private offSettings: () => void;
 
   constructor(private view: EditorView) {
@@ -875,6 +877,8 @@ class MarkersPlugin {
   }
 
   private cancelRequest() {
+    for (const id of this.hierarchyRequests) void commands.cancelRequest(id).catch(() => {});
+    this.hierarchyRequests.clear();
     if (this.request === null) return;
     void commands.cancelRequest(this.request).catch(() => {});
     this.request = null;
@@ -930,7 +934,7 @@ class MarkersPlugin {
           ctx.path,
           batch,
           groups,
-          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests),
           entry.cache,
         );
         if (this.request === request) this.request = null;
@@ -971,12 +975,18 @@ export function markerDeps(
   request: RequestId,
   cache: MarkerCache,
   wanted?: () => boolean,
+  hierarchyRequests = new Set<RequestId>(),
 ): MarkerDeps {
   const supertypes = new Map<string, Promise<HierarchyItem[]>>();
   const subtypes = new Map<string, Promise<HierarchyItem[]>>();
   const outlines = new Map<string, Promise<OutlineItem[]>>([[ctx.path, Promise.resolve(items)]]);
-  const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") =>
-    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction), wanted);
+  const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") => {
+    const id = nextRequestId();
+    hierarchyRequests.add(id);
+    return lspRequest(() => commands.lspTypeHierarchy(id, doc, pos, direction), wanted).finally(() =>
+      hierarchyRequests.delete(id),
+    );
+  };
   return {
     implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions), wanted),
     // rust-analyzer answers no type hierarchy: ↑ markers ask where a trait / trait method is declared.

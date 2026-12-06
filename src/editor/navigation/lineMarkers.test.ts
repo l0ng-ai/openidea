@@ -700,6 +700,39 @@ describe("inheritance gutter", () => {
     },
   );
 
+  it("cancels the type hierarchy requests of a pass that an edit made stale", async () => {
+    vi.useFakeTimers();
+    const asked: number[] = [];
+    const cancelled: number[] = [];
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_outline") return SHAPE_OUTLINE;
+      // The subtypes search of a large interface: still running when the user types.
+      if (command === "lsp_type_hierarchy") {
+        asked.push((args as { request: number }).request);
+        return new Promise(() => {});
+      }
+      if (command === "cancel_request") cancelled.push((args as { id: number }).id);
+      return null;
+    });
+    const ctx = { doc: 13, path: SHAPE_PATH, language: "java", uiMode: null, readOnly: false };
+    const view = new EditorView({
+      doc: Text.of(SHAPE),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(asked).toHaveLength(1);
+      view.dispatch({ changes: { from: 0, insert: "// edited\n" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cancelled).toContain(asked[0]);
+    } finally {
+      view.destroy();
+      setInvokeRoute(null);
+      vi.useRealTimers();
+    }
+  });
+
   describe("Rust passes on an edited document", () => {
     const RUST_SRC = ["trait Shape {}", "impl Shape for Circle {}"];
     const rustImplOutline = (): OutlineItem[] => [

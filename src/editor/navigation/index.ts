@@ -87,7 +87,7 @@ async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
   }
   return {
     supertypes: (path: string, pos: Pos) =>
-      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(doc, pos, "incoming"))),
+      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"))),
     outline,
   };
 }
