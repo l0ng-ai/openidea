@@ -76,6 +76,10 @@ export function jumpToTask(row: SwitcherTask): void {
   }
   if (row.task.isolation === "worktree" && !isWebMode()) {
     void executeAction("agents.openTaskInWorktreeWindow", row.task.id);
+    return;
   }
+  // Tauri mode: a task with no window to raise opens here; `openTask` routes it
+  // back to its window when another one shows the conversation.
+  if (!isWebMode()) void executeAction("agents.openTask", row.task.id);
   // Web mode: a task of another session has no window to raise; the row shows the hint.
 }
