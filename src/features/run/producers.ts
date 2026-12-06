@@ -899,7 +899,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
           scope: "file",
           missing: {
             title: "No CMake executable target for this file",
-            body: "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.",
+            body: "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.",
           },
         };
     }
