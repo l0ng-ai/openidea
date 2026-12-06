@@ -191,7 +191,7 @@ fn package_name(file: &Path) -> Option<String> {
 }
 
 /// A stable directory per source file, so a rebuild reuses classes of unchanged files.
-fn compile_dir(file: &Path) -> PathBuf {
+fn compile_dir(file: &Path) -> std::io::Result<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut hasher);
     let stem: String = file
@@ -201,7 +201,7 @@ fn compile_dir(file: &Path) -> PathBuf {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
-    std::env::temp_dir().join("openidea-run").join(format!("java-{stem}-{:x}", hasher.finish()))
+    Ok(ide_core::private_temp::dir("run")?.join(format!("java-{stem}-{:x}", hasher.finish())))
 }
 
 /// Replaces `config` with `java -cp <project> <class>` after compiling the file with the
@@ -274,7 +274,7 @@ pub(super) async fn prepare(
     }
     let sources = module.as_ref().map(|m| m.sources.as_slice()).unwrap_or_default();
     let libraries = module.as_ref().map(|m| m.libraries.as_slice()).unwrap_or_default();
-    let out = compile_dir(&file);
+    let out = compile_dir(&file).map_err(|e| IdeError::internal(format!("Cannot create the output folder ({e})")))?;
     std::fs::create_dir_all(&out).map_err(|e| IdeError::internal(format!("Cannot create {} ({e})", out.display())))?;
     let mut args: Vec<String> = vec!["-g".into(), "-d".into(), out.to_string_lossy().into_owned()];
     if !libraries.is_empty() {

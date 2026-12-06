@@ -28,8 +28,8 @@ fn workspace(cfg: &LanguageServerConfig) -> Option<&Path> {
     cfg.args.iter().position(|a| a == "-data").and_then(|i| cfg.args.get(i + 1)).map(Path::new)
 }
 
-/// jdtls' temporary folder for `workspace`: `<workspace>/.tmp`, or a folder of its own in the
-/// system temporary folder when the workspace path has whitespace (macOS's `Application Support`).
+/// jdtls' temporary folder for `workspace`: `<workspace>/.tmp`, or a folder of its own in this
+/// user's temporary folder when the workspace path has whitespace (macOS's `Application Support`).
 /// Buildship writes its Gradle init script there and later splits the stored arguments at spaces,
 /// so a path with a space reaches Gradle cut off and every Gradle import fails.
 fn temp_dir(workspace: &Path) -> PathBuf {
@@ -42,8 +42,10 @@ fn temp_dir(workspace: &Path) -> PathBuf {
         .to_string_lossy()
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    let shared = std::env::temp_dir().join(format!("openidea-jdtls-{hash:016x}"));
-    if has_whitespace(&shared) { own } else { shared }
+    match ide_core::private_temp::dir("jdtls") {
+        Ok(dir) if !has_whitespace(&dir) => dir.join(format!("{hash:016x}")),
+        _ => own,
+    }
 }
 
 fn has_whitespace(path: &Path) -> bool {
