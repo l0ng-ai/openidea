@@ -116,9 +116,10 @@ fn jdk_tool(name: &str, jdks: &[crate::java::Jdk]) -> Option<PathBuf> {
     Some(jdk.home.join("bin").join(crate::exe(name))).filter(|p| p.is_file())
 }
 
-/// Directory for binaries compiled from single source files (`rustc`, `clang`).
-pub fn compile_dir() -> PathBuf {
-    std::env::temp_dir().join("openidea-run")
+/// Directory for binaries compiled from single source files (`rustc`, `clang`): a folder of this
+/// user, as the binaries in it are run.
+pub fn compile_dir() -> std::io::Result<PathBuf> {
+    ide_core::private_temp::dir("run")
 }
 
 /// The macOS SDK to pass to `clang -isysroot`. A newer compiler (e.g. Homebrew LLVM)
