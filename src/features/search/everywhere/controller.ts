@@ -36,6 +36,7 @@ import {
   sectionsFor,
   splitSymbolQuery,
   textItems,
+  withoutWildcards,
   type OutsideFile,
   type SeItem,
   type SeTab,
@@ -336,19 +337,24 @@ export class SeController {
           // Directories rank with the files (equal scores: the file first); a file type filter
           // and a `File.kt:42` query ask for files only.
           const withDirs = !!this.deps.findDirs && !!text && !filter && q.line === null;
-          const [indexed, dirs, outside] = await Promise.all([
-            this.deps.findFiles(text, want),
-            withDirs ? this.deps.findDirs!(text, want).catch(() => []) : [],
-            text && this.deps.outsideFiles ? this.deps.outsideFiles().catch(() => []) : [],
-          ]);
-          const fetched = outside.length ? [...indexed, ...matchOutsideFiles(outside, text)] : indexed;
-          const merged =
-            dirs.length || outside.length
-              ? [...fetched.map((m) => ({ m, folder: false })), ...dirs.map((m) => ({ m, folder: true }))].sort(
-                  (a, b) => b.m.score - a.m.score || Number(a.folder) - Number(b.folder),
-                )
-              : fetched.map((m) => ({ m, folder: false }));
-          const matches = keep ? merged.filter(({ m }) => keep(m.path)) : merged;
+          const search = async (query: string) => {
+            const [indexed, dirs, outside] = await Promise.all([
+              this.deps.findFiles(query, want),
+              withDirs ? this.deps.findDirs!(query, want).catch(() => []) : [],
+              query && this.deps.outsideFiles ? this.deps.outsideFiles().catch(() => []) : [],
+            ]);
+            const fetched = outside.length ? [...indexed, ...matchOutsideFiles(outside, query)] : indexed;
+            const merged =
+              dirs.length || outside.length
+                ? [...fetched.map((m) => ({ m, folder: false })), ...dirs.map((m) => ({ m, folder: true }))].sort(
+                    (a, b) => b.m.score - a.m.score || Number(a.folder) - Number(b.folder),
+                  )
+                : fetched.map((m) => ({ m, folder: false }));
+            return keep ? merged.filter(({ m }) => keep(m.path)) : merged;
+          };
+          let matches = await search(text);
+          const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
+          if (bare !== null && this.isLive(id, gen)) matches = await search(bare);
           this.set(
             id,
             gen,

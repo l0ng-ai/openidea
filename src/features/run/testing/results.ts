@@ -201,8 +201,12 @@ export class TestResults {
         }
         case "location": {
           const n = this.node(e.path);
-          // The first location wins, except that a place to search for (Ruby tests) gives way to a real one.
-          if (!n.location || (n.location.resolve === "rubyTest" && e.location.resolve !== "rubyTest"))
+          // A guessed declaration (Ruby or Django test) gives way to the real failure site.
+          if (
+            !n.location ||
+            (n.location.resolve === "rubyTest" && e.location.resolve !== "rubyTest") ||
+            (n.location.resolve === "pythonModule" && e.location.resolve === "path")
+          )
             n.location = e.location;
           break;
         }
