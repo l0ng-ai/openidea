@@ -6189,7 +6189,7 @@ export type BuildSettings = {
 	xcodeIndexBuild?: boolean,
 };
 
-export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | 
+export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
 "javac";
 

@@ -67,6 +67,7 @@ pub enum BuildSystem {
     CMake,
     #[serde(rename = "dotnet")]
     Dotnet,
+    Sbt,
     /// A Java project without a build tool, compiled from its Project Structure.
     Javac,
 }
@@ -195,6 +196,8 @@ fn detect_dir(dir: &Path, model: &BuildModel, root: &Path) -> Option<BuildSystem
         || has(dir, &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"])
     {
         Some(BuildSystem::Gradle)
+    } else if model.sbt.iter().any(|b| b.dir == rel) || has(dir, &["build.sbt"]) {
+        Some(BuildSystem::Sbt)
     } else if dotnet_target(dir).is_some() {
         Some(BuildSystem::Dotnet)
     } else if has(dir, &["Cargo.toml"]) {
@@ -267,7 +270,9 @@ pub fn plan(
         .or(has_gradle.then_some(BuildSystem::Gradle))
         .or(has_maven.then_some(BuildSystem::Maven))
         .ok_or_else(|| {
-            IdeError::not_found("no supported build system (Maven, Gradle, .NET, Cargo, Go, TypeScript, CMake) found")
+            IdeError::not_found(
+                "no supported build system (Maven, Gradle, sbt, .NET, Cargo, Go, TypeScript, CMake) found",
+            )
         })?;
     let module = module_dir.as_deref().filter(|d| *d != root);
     let title = match module {
@@ -286,6 +291,7 @@ pub fn plan(
         match system {
             BuildSystem::Maven => maven_steps(root, model, kind, module_dir.as_deref(), cache, cancel)?,
             BuildSystem::Gradle => gradle_steps(root, model, kind, module_dir.as_deref())?,
+            BuildSystem::Sbt => sbt_steps(root, model, kind, &dir),
             BuildSystem::Cargo => cargo_steps(&dir, kind),
             // Go builds the file's package (a module holds many); a directory target builds itself.
             BuildSystem::Go => {
@@ -398,6 +404,25 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
     s.args.extend(tasks);
     s.env = g.env.clone();
+    vec![s]
+}
+
+/// sbt: compile main and test sources of the build (or of the module's project) in one invocation.
+fn sbt_steps(root: &Path, model: &BuildModel, kind: BuildKind, dir: &Path) -> Vec<BuildStep> {
+    let rel = rel_str(root, dir);
+    let build = model.sbt.iter().find(|b| b.dir == rel).or_else(|| model.sbt.iter().find(|b| b.dir.is_empty()));
+    let command = build.map_or("sbt", |b| b.command.as_str());
+    let prefix = build
+        .and_then(|b| b.projects.iter().find(|p| !p.root && p.dir == rel))
+        .map(|p| format!("{}/", p.id))
+        .unwrap_or_default();
+    let tasks: Vec<String> = match kind {
+        BuildKind::Build => vec!["compile".into(), "Test/compile".into()],
+        BuildKind::Rebuild => vec!["clean".into(), "compile".into(), "Test/compile".into()],
+        BuildKind::Artifacts => vec!["package".into()],
+    };
+    let mut s = BuildStep::new(command, &["-batch", "-Dsbt.color=false"], dir, Format::Gradle);
+    s.args.extend(tasks.into_iter().map(|t| format!("{prefix}{t}")));
     vec![s]
 }
 
@@ -1691,6 +1716,14 @@ mod tests {
         assert_eq!(p.system, BuildSystem::Cargo);
         assert_eq!(p.steps.len(), 2);
         assert_eq!(p.steps[0].args[0], "clean");
+
+        let sbt = tmp.path().join("sbt");
+        write(&sbt, "build.sbt", "lazy val core = project");
+        let model = BuildModel { sbt: crate::sbt::load(&sbt), ..BuildModel::default() };
+        let p = plan(&sbt, &model, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(p.system, BuildSystem::Sbt);
+        assert_eq!(p.steps[0].program, "sbt");
+        assert_eq!(p.steps[0].args, ["-batch", "-Dsbt.color=false", "compile", "Test/compile"]);
 
         let go = tmp.path().join("go");
         write(&go, "go.mod", "module x");
