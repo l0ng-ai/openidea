@@ -363,6 +363,7 @@ async fn intellij_java_formatter_preserves_manual_breaks_and_wraps_long_lines() 
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, source).unwrap();
     let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "jdtls");
     let server = &mut java.language_servers[0];
     if let Ok(bin) = std::env::var("OPENIDEA_TEST_JDTLS") {
         server.command = bin;

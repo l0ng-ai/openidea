@@ -4181,13 +4181,15 @@ impl LspManager {
         doc: DocId,
         pos: Pos,
         direction: HierarchyDirection,
+        cancel: CancellationToken,
     ) -> IdeResult<Vec<HierarchyItem>> {
         let (snap, targets) = self.doc_targets(doc, "type hierarchy", |c| c.has("typeHierarchyProvider")).await?;
         let t = &targets[0];
+        let cancel = Some(&cancel);
         // Items stay raw JSON: they go back to the server as they came (`data`),
         // and lsp-types mistypes `tags` (jdtls sends an array).
         let items: Option<Vec<serde_json::Value>> =
-            self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), None, DEFAULT_TIMEOUT).await?;
+            self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), cancel, DEFAULT_TIMEOUT).await?;
         let items = items.filter(|i| !i.is_empty()).ok_or_else(no_hierarchy_target)?;
         let method = match direction {
             HierarchyDirection::Incoming => "typeHierarchy/supertypes",
@@ -4196,7 +4198,7 @@ impl LspManager {
         let mut out = Vec::new();
         for item in items {
             let related: Option<Vec<serde_json::Value>> =
-                self.call(t, method, json!({ "item": item }), None, LONG_TIMEOUT).await?;
+                self.call(t, method, json!({ "item": item }), cancel, LONG_TIMEOUT).await?;
             let conv = self.conv(t.enc());
             out.extend(
                 related

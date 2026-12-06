@@ -112,6 +112,7 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
+    let _providers = common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     fake_checkstyle(&bin);
@@ -227,6 +228,7 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
 /// the server's `jobs` program's, and the terminal opens in the remote window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_get_plugin_views_and_custom_editors() {
+    let _providers = common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -353,6 +355,7 @@ async fn remote_projects_get_plugin_views_and_custom_editors() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn api14_remote_calls_keep_browser_listeners_and_secrets_on_the_desktop() {
+    let _providers = common::editor_providers_guard();
     use ide_core::{Diagnostic, Pos, Range, Severity};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let tmp = tempfile::tempdir().unwrap();
@@ -556,6 +559,7 @@ async fn api14_remote_calls_keep_browser_listeners_and_secrets_on_the_desktop() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn api14_stage3_remote_terminal_pins_and_exit_events_stay_on_the_execution_host() {
+    let _providers = common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -822,6 +826,7 @@ async fn api14_stage3_remote_terminal_pins_and_exit_events_stay_on_the_execution
 
 #[tokio::test(flavor = "multi_thread")]
 async fn api14_database_sources_credentials_and_disable_lifetime_run_on_the_server() {
+    let _providers = common::editor_providers_guard();
     ide_ssh::secrets::testing::use_memory_store();
     let tmp = tempfile::tempdir().unwrap();
     let id = "test.data-tools";
@@ -952,6 +957,7 @@ async fn command_rpc_fixture() -> (tempfile::TempDir, Arc<RemotePlugins>, Peer, 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_command_requests_do_not_activate_the_remote_plugin() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, _client) = command_rpc_fixture().await;
     invoke(&peer, "cancel_request", json!({ "id": 91 })).await.unwrap();
     let error = invoke(
@@ -976,6 +982,7 @@ async fn cancelled_command_requests_do_not_activate_the_remote_plugin() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_a_running_remote_command_releases_its_prompt_and_command_lane() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, client) = command_rpc_fixture().await;
     let pending = tokio::spawn({
         let peer = peer.clone();
@@ -1011,6 +1018,7 @@ async fn cancelling_a_running_remote_command_releases_its_prompt_and_command_lan
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_one_request_does_not_interrupt_another_running_command() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, client) = command_rpc_fixture().await;
     let active = tokio::spawn({
         let peer = peer.clone();
@@ -1054,6 +1062,7 @@ async fn cancelling_one_request_does_not_interrupt_another_running_command() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_focus_preserves_the_editor_for_following_plugin_events() {
+    let _providers = common::editor_providers_guard();
     let (tmp, plugins, peer, _client) = command_rpc_fixture().await;
     plugins.host().install_from_dir(&fixture("api14"), &Consent::all()).unwrap();
     let path = tmp.path().join("project/notes.txt").to_string_lossy().into_owned();
@@ -1101,6 +1110,7 @@ async fn remote_focus_preserves_the_editor_for_following_plugin_events() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_command_reads_the_clipboard_of_the_desktop_window() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, client) = command_rpc_fixture().await;
     plugins.host().install_from_dir(&fixture("clipboard"), &Consent::all()).unwrap();
     let read = tokio::spawn({
