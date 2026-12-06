@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, fieldText, ipcCalls, stubDesktop, test } from "./fixtures";
 
 async function seedReview(page: Page) {
   await stubDesktop(page);
@@ -75,11 +75,11 @@ test("centers the unanchored composer, follows the editor font and reflows its r
   const comment = (await popup.getByRole("button", { name: "Comment", exact: true }).boundingBox())!;
   expect(comment.y).toBeGreaterThan(approve.y);
   expect(comment.x + comment.width).toBeLessThan(300);
-  await expect(editor).toHaveValue("Please double-check the rounding step.");
+  await expect.poll(() => fieldText(editor)).toBe("Please double-check the rounding step.");
   await editor.press("Escape");
   await expect(popup).toHaveCount(0);
   await openReview(page);
-  await expect(editor).toHaveValue("Please double-check the rounding step.");
+  await expect.poll(() => fieldText(editor)).toBe("Please double-check the rounding step.");
 });
 
 test("keeps anchored review controls and the comment visible after a long submission error", async ({
@@ -109,7 +109,7 @@ test("keeps anchored review controls and the comment visible after a long submis
   const error = popup.getByRole("alert");
   await expect(error).toContainText("Review request failed.");
   await expect(button).toBeEnabled();
-  await expect(editor).toHaveValue("Check the batch limit.");
+  await expect.poll(() => fieldText(editor)).toBe("Check the batch limit.");
   const box = (await popup.boundingBox())!;
   const buttonBox = (await button.boundingBox())!;
   expect(box.y + box.height).toBeLessThan(350);

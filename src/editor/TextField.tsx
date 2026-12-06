@@ -6,7 +6,7 @@
  * The commit message field is the first user (#7024).
  */
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
-import { Annotation, Compartment, EditorState } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
 import { defaultKeymap, history } from "@codemirror/commands";
 import { embeddedEditorExtensions } from "./api";
@@ -31,6 +31,9 @@ const FIELD_THEME = EditorView.theme({
     fontSize: "var(--fs-ui)",
   },
 });
+
+const readOnlyExtension = (readOnly: boolean) =>
+  readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [];
 
 export interface TextFieldHandle {
   focus(): void;
@@ -57,6 +60,12 @@ export interface TextFieldProps {
   onBlur?: () => void;
   /** Runs after Vim has had the key; return true when the key was handled. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean | void;
+  /** Runs before Vim and the editor's keys (a completion list open at the field); true when handled. */
+  onKeyDownFirst?: (event: KeyboardEvent, view: EditorView) => boolean | void;
+  /** The caret moved without the text changing. */
+  onSelectionChange?: (head: number, view: EditorView) => void;
+  /** No editing (a request in flight); the text stays selectable. */
+  readOnly?: boolean;
   className?: string;
   style?: CSSProperties;
   /** Receives the host element, to anchor popups at the field. */
@@ -77,6 +86,9 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
     invalid,
     onBlur,
     onKeyDown,
+    onKeyDownFirst,
+    onSelectionChange,
+    readOnly = false,
     className,
     style,
     hostRef,
@@ -86,11 +98,16 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const wrapCompartment = useRef(new Compartment());
+  const readOnlyCompartment = useRef(new Compartment());
   // The handlers change every render; the view is built once and reads them through refs.
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onKeyDownRef = useRef(onKeyDown);
   onKeyDownRef.current = onKeyDown;
+  const onKeyDownFirstRef = useRef(onKeyDownFirst);
+  onKeyDownFirstRef.current = onKeyDownFirst;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
   const onBlurRef = useRef(onBlur);
   onBlurRef.current = onBlur;
   const valueRef = useRef(value);
@@ -107,10 +124,19 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
           history(),
           keymap.of(defaultKeymap),
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
+          readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
+          Prec.highest(
+            EditorView.domEventHandlers({
+              keydown: (event, current) => onKeyDownFirstRef.current?.(event, current) === true,
+            }),
+          ),
           ...(placeholder ? [cmPlaceholder(placeholder)] : []),
           embeddedEditorExtensions(path),
           EditorView.updateListener.of((update) => {
-            if (!update.docChanged) return;
+            if (!update.docChanged) {
+              if (update.selectionSet) onSelectionChangeRef.current?.(update.state.selection.main.head, update.view);
+              return;
+            }
             if (update.transactions.some((tr) => tr.annotation(fieldEcho))) return;
             onChangeRef.current?.(update.state.doc.toString(), update.view);
           }),
@@ -153,6 +179,10 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   useLayoutEffect(() => {
     view.current?.dispatch({ effects: wrapCompartment.current.reconfigure(wrap ? EditorView.lineWrapping : []) });
   }, [wrap]);
+
+  useLayoutEffect(() => {
+    view.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure(readOnlyExtension(readOnly)) });
+  }, [readOnly]);
 
   useLayoutEffect(() => {
     const editor = view.current;
