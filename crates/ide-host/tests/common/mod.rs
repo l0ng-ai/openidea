@@ -28,7 +28,9 @@ pub struct EditorProvidersGuard(#[allow(dead_code)] std::sync::MutexGuard<'stati
 
 /// `set_editor_providers` is process-wide: tests that set it must not overlap under `cargo test`,
 /// which runs them as threads of one process (nextest gives each test its own process). The guard
-/// is held across `.await`s on purpose: it is the whole point.
+/// is held across `.await`s on purpose: it is the whole point. Tests that only read the host (plugin
+/// lookups in `ops/lsp.rs`, formatters, plugin diagnostics) do not take it; nothing depends on that
+/// today.
 #[allow(dead_code)]
 pub fn editor_providers_guard() -> EditorProvidersGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

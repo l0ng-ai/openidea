@@ -215,7 +215,8 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     assert_eq!(listed[0]["id"], ID);
     let visual = invoke(&peer, "plugin_language_visuals", serde_json::json!({"doc":doc.id})).await;
     assert_eq!(visual["gutterActions"].as_array().unwrap().len(), 1);
-    // A real `.sql` document would also be attached to the fake SQL server once it is enabled.
+    // A server that turns out missing (here `taplo`, `sqls`) re-attaches the open documents to the
+    // servers the hook returns by then: a still-open `q.sql` could reach the fake SQL server.
     ops::doc::doc_close(&host, "main", sql_doc.id).await.unwrap();
     set_editor_providers(Some(&p));
     injected_lsp(&host, &p, &root, &peer).await;
@@ -322,7 +323,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     ));
     let path = root.join("injection.txt");
     std::fs::write(&path, "😀[[sql]] tail").unwrap();
-    let doc = ops::doc::doc_open(host, "main", path.clone()).await.unwrap();
+    let doc = step("open", ops::doc::doc_open(host, "main", path.clone())).await.unwrap();
     let items = step("completion", ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None))
         .await
         .unwrap();
@@ -348,11 +349,19 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     .await
     .unwrap();
     assert_eq!(fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count(), before);
-    let defs = ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration).await;
+    let defs = step(
+        "declaration",
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration),
+    )
+    .await;
     // Declaration isn't advertised; definition exercises mapping without a plugin definition provider.
     assert!(defs.is_err());
-    let defs =
-        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition).await.unwrap();
+    let defs = step(
+        "definition",
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition),
+    )
+    .await
+    .unwrap();
     assert_eq!(defs[0].path.0, path);
     assert_eq!(defs[0].range, Range::new(Pos::new(0, 4), Pos::new(0, 7)));
     let hover: Value = step(
@@ -366,12 +375,15 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     .await
     .unwrap();
     assert!(hover.to_string().contains("embedded hover"), "{hover}");
-    ops::doc::doc_edit(
-        host,
-        "main",
-        doc.id,
-        doc.version,
-        ide_core::ChangeSet { changes: vec![ide_core::TextChange { from: 4, to: 7, insert: "SQL".into() }] },
+    step(
+        "edit",
+        ops::doc::doc_edit(
+            host,
+            "main",
+            doc.id,
+            doc.version,
+            ide_core::ChangeSet { changes: vec![ide_core::TextChange { from: 4, to: 7, insert: "SQL".into() }] },
+        ),
     )
     .await
     .unwrap();
@@ -392,7 +404,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(project.lsp.injected_document(doc.id, Pos::new(0, 5)), doc.id);
-    ops::doc::doc_close(host, "main", doc.id).await.unwrap();
+    step("close", ops::doc::doc_close(host, "main", doc.id)).await.unwrap();
     step("shutdown", project.lsp.shutdown_all()).await;
     project.lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
     task.abort();
