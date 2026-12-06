@@ -1099,6 +1099,18 @@ describe("python inheritance fallback", () => {
     expect(calls.inheritance).toBe(1);
   });
 
+  it("keeps the graph's overriding marker when the server cancels the supertypes walk", async () => {
+    const { deps } = pythonServer(graph, { "/p/a.py": outline });
+    const d = deps();
+    d.supers.supertypes = async () => {
+      throw new IpcError({ kind: "cancelled", message: "content modified" });
+    };
+    const candidates = markerCandidates(outline, () => "");
+    const cache = emptyCache();
+    await fillMarkers("/p/a.py", candidates, ALL, d, cache);
+    expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)?.kind).toBe("overriding");
+  });
+
   it("survives an unavailable implementation provider (the fallback keeps its candidates)", async () => {
     const { deps, calls } = pythonServer(graph, { "/p/a.py": outline });
     const candidates = markerCandidates(outline, () => "");

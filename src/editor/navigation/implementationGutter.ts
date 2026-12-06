@@ -374,8 +374,8 @@ export async function fillMarkers(
         if (!self) return;
         const found = await superMethodsFrom(resolver, self, c.symbol, deps);
         if (!found.length) return;
-        const known = supers[i];
-        if (!known) return;
+        // The graph's answer stands on its own when the server's walk was cancelled.
+        const known = supers[i] ?? [];
         // Same merge rule as ↓: add the graph's super methods to what the server answered.
         const extra = found
           .map((f) => f.location)
