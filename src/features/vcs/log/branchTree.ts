@@ -19,6 +19,7 @@ export function favoritesInAny(branches: readonly Branch[], lists: readonly (rea
   return branches.filter((b) => lists.some((list) => isFavoriteBranch(b, list))).map((b) => b.name);
 }
 
+/** Tags, newest version first. */
 const tagOrder = new Intl.Collator(undefined, { numeric: true });
 export const sortTags = (tags: readonly string[]) => [...tags].sort((a, b) => tagOrder.compare(b, a));
 

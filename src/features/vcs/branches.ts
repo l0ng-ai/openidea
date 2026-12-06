@@ -246,8 +246,6 @@ export function recentLocal(local: readonly Branch[], recent: readonly string[])
     .slice(0, MAX_RECENT);
 }
 
-/** Tags, newest version first. */
-
 /**
  * How well `name` matches `query`: at the start of its last segment, at a word start, matching the
  * segment to its end, then nearer the segment's start.

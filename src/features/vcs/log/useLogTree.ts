@@ -9,17 +9,17 @@ export function useLogTree(input: LogTreeInput) {
   const large =
     input.repositories.reduce((count, r) => count + r.tags.length + r.branches.length, 0) >= WORKER_THRESHOLD;
   const smallTree = useMemo(() => (large ? null : buildLogTree(input)), [input, large]);
-  const [loaded, setLoaded] = useState<{ input: LogTreeInput; tree: BranchTreeNode[] }>();
+  const [loaded, setLoaded] = useState<BranchTreeNode[]>();
   if (!large && loaded) setLoaded(undefined);
   useEffect(() => {
     if (!large) return;
-    const fallback = () => setLoaded({ input, tree: buildLogTree(input) });
+    const fallback = () => setLoaded(buildLogTree(input));
     let worker: Worker | undefined;
     try {
       worker = new Worker(new URL("./branchTree.worker.ts", import.meta.url), { type: "module" });
       worker.onmessage = (e: MessageEvent<BranchTreeNode[]>) => {
         worker?.terminate();
-        setLoaded({ input, tree: e.data });
+        setLoaded(e.data);
       };
       worker.onerror = () => {
         worker?.terminate();
@@ -36,5 +36,6 @@ export function useLogTree(input: LogTreeInput) {
       worker.terminate();
     };
   }, [input, large]);
-  return smallTree ?? (loaded?.input === input ? loaded.tree : EMPTY);
+  // Until the worker answers, keep the previous tree rather than blanking the pane.
+  return smallTree ?? loaded ?? EMPTY;
 }
