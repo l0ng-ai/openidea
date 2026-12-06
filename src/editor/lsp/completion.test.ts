@@ -1107,6 +1107,21 @@ describe("explicit completion", () => {
     },
   );
 
+  it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
+    const view = editor(["println", "print"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(false);
+      expect(completionStatus(view.state)).toBe("active");
+      expect(view.state.doc.toString()).toBe("pri");
+    } finally {
+      now.mockRestore();
+      view.destroy();
+    }
+  });
+
   it("keeps a sole candidate in the list when auto-insert is off", async () => {
     useProject.setState({ settings: { editor: { completion: { autoInsertSingle: false } } } as unknown as Settings });
     const view = editor(["println"]);
