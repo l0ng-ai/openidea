@@ -114,6 +114,9 @@ export function rainbowIndex(name: string): number {
 const RAINBOW_TYPES = new Set(["variable", "parameter"]);
 const NOT_LOCAL = new Set(["static", "constant", "defaultLibrary", "global", "classScope", "fileScope"]);
 
+/** A name being typed parses as a zero-width recovery node, and a mark decoration may not be empty. */
+const nonEmpty = (r: { from: number; to: number }) => r.from < r.to;
+
 function rangeCoverage(ranges: Array<{ from: number; to: number }>) {
   ranges.sort((a, b) => a.from - b.from || a.to - b.to);
   const ends: number[] = [];
@@ -202,7 +205,7 @@ export function semanticRanges(
     );
   }
   out.push(...syntax);
-  return out.sort((a, b) => a.from - b.from || a.to - b.to);
+  return out.filter(nonEmpty).sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
 const markCache = new Map<string, Decoration>();
@@ -305,7 +308,7 @@ const semanticPlugin = ViewPlugin.fromClass(
         : [];
       const covered = rangeCoverage(syntax);
       const retained: Array<{ from: number; to: number }> = [];
-      const marks = syntax.map((r) => markFor(r.className, r.source).range(r.from, r.to));
+      const marks = syntax.filter(nonEmpty).map((r) => markFor(r.className, r.source).range(r.from, r.to));
       this.view.state.field(semanticField).between(0, doc.length, (from, to, decoration) => {
         if (
           !decoration.spec.languageSyntax &&
@@ -324,7 +327,7 @@ const semanticPlugin = ViewPlugin.fromClass(
           this.rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
           symbols ?? new Map(),
         ))
-          if (!covered(r.from, r.to) && !retainedCovered(r.from, r.to))
+          if (nonEmpty(r) && !covered(r.from, r.to) && !retainedCovered(r.from, r.to))
             marks.push(markFor(r.className, r.source).range(r.from, r.to));
       }
       this.view.dispatch({ effects: setSemantic.of(Decoration.set(marks, true)) });

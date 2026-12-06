@@ -50,7 +50,8 @@ export function javaDeclarationRanges(tree: Tree): SemanticRange[] {
       const declarators = decl.getChildren("VariableDeclarator");
       for (const owner of declarators.length ? declarators : [decl]) {
         const name = owner.getChild("Definition");
-        if (name) out.push({ from: name.from, to: name.to, className, source: "fallback" });
+        // A declaration being typed has a zero-width recovery node for its missing name.
+        if (name && name.from < name.to) out.push({ from: name.from, to: name.to, className, source: "fallback" });
       }
     },
   });
