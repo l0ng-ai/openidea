@@ -74,6 +74,7 @@ export function activate(): () => void {
       title: "Build Project",
       align: "right",
       priority: -1,
+      beforeActionsOf: "run.widget",
       component: BuildTitleItem,
     }),
     registerActions([

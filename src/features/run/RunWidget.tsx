@@ -1,11 +1,11 @@
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import clsx from "clsx";
 import { BarButton, Icon, IconButton, Menu, Spinner, type MenuItem } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
-import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
+import { runExecutors, TitleItemBeforeActions, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
 import { configIcon } from "./configs";
 import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
@@ -20,6 +20,7 @@ import { useChromeIconSize } from "@/ui/density";
 
 /** Title bar: configuration chooser, Run / Debug, and Rerun / Stop while running. */
 export function RunWidget() {
+  const beforeActions = useContext(TitleItemBeforeActions);
   const iconSize = useChromeIconSize();
   const tx = useTx();
   const label = useRemoteLabel();
@@ -99,6 +100,7 @@ export function RunWidget() {
       </BarButton>
       <DeviceChooser config={selected} />
       <span className={styles.widgetButtons}>
+        {beforeActions}
         {showLoading ? (
           <>
             {debugging && (

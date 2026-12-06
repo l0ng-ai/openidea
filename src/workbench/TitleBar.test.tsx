@@ -6,12 +6,14 @@ vi.mock("./WindowControls", () => ({
   ),
 }));
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useContext } from "react";
 import userEvent from "@testing-library/user-event";
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { commands, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
+import { registerTitleItem, TitleItemBeforeActions } from "./contributions";
 import { useThemeOverride } from "./theme";
 import { customizeToolbarItems, gearMenuItems, TitleBar } from "./TitleBar";
 
@@ -256,6 +258,52 @@ describe("compact window header", () => {
 });
 
 describe("main toolbar action buttons", () => {
+  it("places an adjacent Build widget inside Run and honors toolbar customization", () => {
+    const savedProject = useProject.getState();
+    disposers.push(
+      registerTitleItem({
+        id: "build.project",
+        align: "right",
+        priority: -1,
+        beforeActionsOf: "run.widget",
+        component: () => <button>Build</button>,
+      }),
+      registerTitleItem({
+        id: "run.widget",
+        align: "right",
+        priority: 0,
+        component: function RunItem() {
+          const beforeActions = useContext(TitleItemBeforeActions);
+          return (
+            <>
+              <button>Run Configuration</button>
+              {beforeActions}
+              <button>Run</button>
+            </>
+          );
+        },
+      }),
+    );
+    const buttons = () => screen.getAllByRole("button", { name: /^(Build|Run|Run Configuration)$/ });
+    const setToolbar = (left: string[], right: string[], hidden: string[]) =>
+      act(() =>
+        useProject.setState({ settings: { appearance: { mainToolbar: { left, right, hidden } } } as Settings }),
+      );
+    try {
+      act(() => useProject.setState({ settings: null }));
+      render(<TitleBar />);
+      expect(buttons().map((button) => button.textContent)).toEqual(["Run Configuration", "Build", "Run"]);
+
+      setToolbar(["build.project"], ["run.widget"], []);
+      expect(buttons().map((button) => button.textContent)).toEqual(["Build", "Run Configuration", "Run"]);
+
+      setToolbar([], ["run.widget"], ["build.project"]);
+      expect(buttons().map((button) => button.textContent)).toEqual(["Run Configuration", "Run"]);
+    } finally {
+      act(() => useProject.setState(savedProject));
+    }
+  });
+
   it("keeps editor focus on click, and takes focus when a tool window has it", async () => {
     const savedProject = useProject.getState();
     const focused: (Element | null)[] = [];
