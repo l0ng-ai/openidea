@@ -417,6 +417,29 @@ describe("markers from server answers", () => {
     expect(calls.supertypes).toBeGreaterThan(0);
   });
 
+  it("caches no super method marker from a walk with a cancelled level", async () => {
+    // Circle → Left, Right (neither declares the methods); Left's supertypes are cancelled, Right's are Base.
+    const supertypes: Record<string, HierarchyItem[]> = {
+      "/p/Circle.java": [hier("Left", "class", "/p/Left.java"), hier("Right", "class", "/p/Right.java")],
+      "/p/Right.java": [hier("Base", "class", "/p/Base.java")],
+    };
+    const deps: MarkerDeps = {
+      implementations: async (positions) => positions.map(() => []),
+      supers: {
+        supertypes: async (p) => {
+          if (p === "/p/Left.java") throw new IpcError({ kind: "cancelled", message: "cancelled" });
+          return supertypes[p] ?? [];
+        },
+        outline: async (p) => (p === "/p/Base.java" ? BASE_OUTLINE : []),
+      },
+      readFiles: async () => new Map(),
+    };
+    const candidates = markerCandidates(CIRCLE_OUTLINE, lines(CIRCLE));
+    const cache = emptyCache();
+    await expect(fillMarkers("/p/Circle.java", candidates, ALL, deps, cache)).rejects.toThrow();
+    expect([...cache.entries.values()].filter((e) => e.supers)).toEqual([]);
+  });
+
   it("asks once per document version and only for enabled groups", async () => {
     const { deps, calls } = server(shapeImpls, {});
     const candidates = markerCandidates(SHAPE_OUTLINE, lines(SHAPE));

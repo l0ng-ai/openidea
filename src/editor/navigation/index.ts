@@ -100,7 +100,11 @@ async function superMethod(view: EditorView) {
   const { method, type } = memberAt(at.outline, at.caret);
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
-  if (method && type) locs = await superMethods(ctx.path, type.selection_range.start, method.name, deps);
+  if (method && type)
+    locs = await superMethods(ctx.path, type.selection_range.start, method.name, deps).catch((e) => {
+      if (isCancelled(e)) return [];
+      throw e;
+    });
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
     locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
