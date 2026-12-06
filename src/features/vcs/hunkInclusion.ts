@@ -375,6 +375,11 @@ export function inclusionGutter(
     blocksField,
     compute,
     theme,
-    revert ? unifiedRevertGutter(revert, markers) : gutter({ class: "cm-include-gutter", markers }),
+    revert
+      ? unifiedRevertGutter(revert, {
+          markers,
+          changed: (u) => u.transactions.some((t) => t.effects.some((e) => e.is(setBlocks) || e.is(refresh))),
+        })
+      : gutter({ class: "cm-include-gutter", markers }),
   ];
 }

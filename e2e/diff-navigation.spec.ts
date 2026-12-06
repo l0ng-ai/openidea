@@ -48,6 +48,19 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(marker).toBeChecked();
   const file = page.getByRole("checkbox", { name: "Include file in commit" });
   await expect(file).toBeChecked();
+  // The block checkbox sits on the block's first row, its first deleted line.
+  const first = page.locator(".cm-deletedLine").filter({ hasText: "old one" });
+  await expect
+    .poll(async () => {
+      const box = await marker.boundingBox();
+      const row = await first.boundingBox();
+      return box && row && Math.abs(box.y + box.height / 2 - row.y - row.height / 2);
+    })
+    .toBeLessThan(2);
+  await marker.uncheck();
+  await expect(file).not.toBeChecked();
+  await marker.check();
+  await expect(file).toBeChecked();
   const old = page.locator(".cm-deletedLine").filter({ hasText: "old two" });
   await old.click({ button: "right", position: { x: 14, y: 8 } });
   const menu = page.getByRole("menu", { name: "Context menu" });
