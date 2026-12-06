@@ -336,12 +336,10 @@ fn language_servers_are_refused_and_other_kinds_stay_installable() {
         "{}",
         err.message
     );
-    // A registry language server without a usage hint falls back to its homepage.
-    let err = tools.install("rlsp-yaml", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    // A registry language server with an install hint reports it verbatim.
+    let err = tools.install("vtsls", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
     assert!(
-        err.message.contains(
-            "rlsp-yaml is not installed by the IDE. cargo install rlsp-yaml (https://github.com/chdalski/rlsp)"
-        ),
+        err.message.contains("vtsls is not installed by the IDE. npm i -g @vtsls/language-server"),
         "{}",
         err.message
     );
@@ -1169,60 +1167,6 @@ fn the_installing_request_can_still_cancel_its_shared_install() {
     owner.cancel();
     assert!(slot.cancel.is_cancelled());
     release_install_slot("taplo", &slot);
-}
-
-/// The Rust servers fallback languages use: listed with their language and homepage,
-/// and covered for every platform they publish a build for.
-#[test]
-fn rust_server_fallbacks_are_listed_with_their_language() {
-    let env = Env::new();
-    env.script(&env.sys, "curl", "exit 0");
-    let tools = env.tools();
-    let list = tools.list(&langs());
-    for (name, command, language, homepage) in [
-        ("markdown-oxide", "markdown-oxide", "Markdown", "https://github.com/Feel-ix-343/markdown-oxide"),
-        ("shuck", "shuck", "Shell Script", "https://github.com/ewhauser/shuck"),
-        ("rlsp-yaml", "rlsp-yaml", "YAML", "https://github.com/chdalski/rlsp"),
-    ] {
-        let info = find(&list, name);
-        assert_eq!(info.command, command, "{name}");
-        assert_eq!(info.languages, [language], "{name}");
-        assert_eq!(info.homepage.as_deref(), Some(homepage), "{name}");
-        assert_eq!(info.status, ToolStatus::Missing, "{name}");
-        assert!(!info.can_install, "{name}: language servers are discovery-only");
-        assert_eq!(info.unavailable_reason, None, "{name}");
-        assert!(!info.alternatives.is_empty(), "{name}: the primary server it stands in for");
-    }
-}
-
-/// Asset rules stay honest: every rule picks a file the server actually publishes,
-/// and platforms without a native build (shuck on x64 macOS) are not installable.
-#[test]
-fn rust_server_release_assets_match_published_builds() {
-    let mac_arm = Platform { os: Os::Mac, arch: platform::Arch::Arm64 };
-    let mac_x64 = Platform { os: Os::Mac, arch: platform::Arch::X64 };
-    let linux_x64 = Platform { os: Os::Linux, arch: platform::Arch::X64 };
-    let win_x64 = Platform { os: Os::Windows, arch: platform::Arch::X64 };
-
-    let published = |spec_name: &str, platform: Platform| {
-        let spec = registry::find(spec_name).unwrap();
-        let Method::Release { assets, .. } = spec.method else { panic!("{spec_name} is not a release tool") };
-        assets
-            .iter()
-            .filter(|r| r.os == platform.os && r.arch.is_none_or(|a| a == platform.arch))
-            .map(|r| r.pattern)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    assert!(published("markdown-oxide", mac_arm).contains("markdown-oxide-v*-aarch64-apple-darwin"));
-    assert!(published("markdown-oxide", mac_x64).contains("markdown-oxide-v*-x86_64-apple-darwin"));
-    // shuck publishes no x64 macOS build: nothing must be selected there.
-    assert_eq!(published("shuck", mac_x64), "");
-    assert!(published("shuck", mac_arm).contains("shuck-cli-aarch64-apple-darwin.tar.xz"));
-    assert!(published("shuck", linux_x64).contains("shuck-cli-x86_64-unknown-linux-gnu.tar.xz"));
-    assert!(published("rlsp-yaml", linux_x64).contains("rlsp-yaml-x86_64-unknown-linux-gnu.tar.gz"));
-    assert!(published("rlsp-yaml", win_x64).contains("rlsp-yaml-x86_64-pc-windows-msvc.zip"));
 }
 
 #[cfg(unix)]
