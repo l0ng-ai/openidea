@@ -70,12 +70,20 @@ for (const [theme, scheme] of [
 
     const editor = await page.locator(".cm-editor").first().evaluate(colors);
     expect(await preview.evaluate(colors)).toEqual(editor);
-    const gutter = preview.locator('[data-line="0"] > span').first();
-    expect(await gutter.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
-      await page
-        .locator(".cm-editor .cm-gutters")
+    const gutter = await preview.locator('[data-line="0"] > span').first().evaluate(colors);
+    const editorGutter = await page.locator(".cm-editor .cm-gutters").first().evaluate(colors);
+    const lineNumber = await page
+      .locator(".cm-editor .cm-lineNumbers .cm-gutterElement:not(.cm-activeLineGutter)")
+      .filter({ hasText: /^\d+$/ })
+      .first()
+      .evaluate(colors);
+    expect(gutter).toEqual({ bg: editorGutter.bg, fg: lineNumber.fg });
+    // The diagnostic's mark keeps the editor's text colour on the editor background.
+    expect(
+      await preview
+        .locator("mark")
         .first()
-        .evaluate((el) => getComputedStyle(el).backgroundColor),
-    );
+        .evaluate((el) => getComputedStyle(el).color),
+    ).toBe(editor.fg);
   });
 }

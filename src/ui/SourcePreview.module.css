@@ -20,7 +20,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--fg-faint);
+  color: var(--fg-line-number-current, var(--fg-faint));
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
 }
@@ -45,14 +45,14 @@
   width: var(--source-preview-gutter-width, 48px);
   padding-right: var(--space-3);
   text-align: right;
-  color: var(--fg-gutter);
+  color: var(--fg-line-number, var(--fg-gutter));
   background-color: var(--bg-editor-gutter, var(--bg-editor, var(--bg-app)));
   /* Copying the code leaves the line numbers out. */
   -webkit-user-select: none;
   user-select: none;
 }
 .currentLine .gutter {
-  color: var(--fg-muted);
+  color: var(--fg-line-number-current, var(--fg-muted));
   background-color: var(--bg-current-line);
 }
 .code {
@@ -60,6 +60,7 @@
 }
 .match {
   background: var(--accent-soft);
-  color: var(--fg-strong);
+  /* The editor scheme's text, which the preview background now follows. */
+  color: inherit;
   border-radius: 2px;
 }
