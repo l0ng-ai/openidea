@@ -9,8 +9,8 @@ import { windowBackgroundHex } from "@/workbench/theme";
 const OPEN_SOURCE = "openidea://deployment/open-source";
 const IN_SYNC = "openidea://deployment/in-sync";
 
-export function showDeploymentComparison(server: string, paths: string[], direction?: SyncDirection) {
-  return call(commands.windowOpenDeployment(server, paths, direction ?? null, windowBackgroundHex()));
+export function showDeploymentComparison(server: string, paths: string[], direction?: SyncDirection, tracked = false) {
+  return call(commands.windowOpenDeployment(server, paths, direction ?? null, tracked, windowBackgroundHex()));
 }
 
 /** A Remote Host sync found nothing to do. */

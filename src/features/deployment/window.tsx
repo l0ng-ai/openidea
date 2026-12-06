@@ -92,10 +92,11 @@ export function activateDeploymentWindow(parent: string): () => void {
         if (!server) throw new Error("The deployment server is no longer available.");
         await native.setTitle(`Diff Between 'local files' and 'files on ${server.name || server.id}'`);
         const direction = pending.deployment.direction ?? undefined;
-        // A direction means Remote Host asked: nothing to do closes the window and tells the project window.
-        const result = await openSync(server, pending.deployment.paths, { direction, closeWhenInSync: !!direction });
-        if (result === "inSync") {
-          await reportInSync(parent, server.name.trim() || server.id, direction!);
+        const tracked = pending.deployment.tracked ?? false;
+        // Remote Host: nothing to do closes the window and tells the project window.
+        const result = await openSync(server, pending.deployment.paths, { direction, tracked });
+        if (result === "inSync" && direction) {
+          await reportInSync(parent, server.name.trim() || server.id, direction);
           return;
         }
         if (!useDeployment.getState().sync && !closing)

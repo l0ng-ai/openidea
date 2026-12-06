@@ -1,6 +1,7 @@
 use crate::Host;
 use ide_command::command;
-use ide_core::{CancellationToken, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
+use ide_core::settings::Settings;
+use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_remote::{DeployedPath, DeploymentCoverage, DeploymentRoot, SyncEntry, SyncStep, TransferReport};
 use ide_ssh::{FsConnection, RemoteEntry};
 use std::path::PathBuf;
@@ -93,18 +94,30 @@ pub async fn deploy_delete_remote(
     host.remote.delete_remote(&project.settings.effective(), &project.root, server.as_deref(), &local(paths)).await
 }
 
+/// The settings a comparison uses: as they are, or with the server's tracking folder as its only mapping.
+fn sync_settings(settings: Settings, server: Option<&str>, tracked: bool) -> IdeResult<Settings> {
+    match (tracked, server) {
+        (false, _) => Ok(settings),
+        (true, Some(id)) => ide_remote::tracked_settings(&settings, id),
+        (true, None) => Err(IdeError::invalid("a tracked sync needs a deployment server")),
+    }
+}
+
 #[command(trust = trusted)]
 pub async fn deploy_compare(
     window: &str,
     host: &Host,
     path: IpcPath,
     server: Option<String>,
+    tracked: bool,
     request: RequestId,
 ) -> IdeResult<Vec<SyncEntry>> {
-    // Sync with Deployed: local and remote files under `path`, side by side.
+    // Sync with Deployed: local and remote files under `path`, side by side. `tracked` (Remote Host):
+    // the server's tracking folder against its whole root instead of its mappings.
     let project = host.project(window)?;
+    let settings = sync_settings(project.settings.effective(), server.as_deref(), tracked)?;
     let token = host.begin_request(request);
-    let r = host.remote.compare(&project.settings.effective(), &project.root, server.as_deref(), &path, token).await;
+    let r = host.remote.compare(&settings, &project.root, server.as_deref(), &path, token).await;
     host.end_request(request);
     r
 }
@@ -115,16 +128,15 @@ pub async fn deploy_sync(
     host: &Host,
     steps: Vec<SyncStep>,
     server: Option<String>,
+    tracked: bool,
     request: RequestId,
 ) -> IdeResult<TransferReport> {
-    // Applies the Sync with Deployed choices.
+    // Applies the Sync with Deployed choices (`tracked`: as in `deploy_compare`).
     let project = host.project(window)?;
+    let settings = sync_settings(project.settings.effective(), server.as_deref(), tracked)?;
     let token = host.begin_request(request);
     let (mut report, done) = progress(project.sink.clone(), "Synchronizing", token.clone());
-    let r = host
-        .remote
-        .sync(&project.settings.effective(), &project.root, server.as_deref(), &steps, token, &mut report)
-        .await;
+    let r = host.remote.sync(&settings, &project.root, server.as_deref(), &steps, token, &mut report).await;
     done();
     host.end_request(request);
     r

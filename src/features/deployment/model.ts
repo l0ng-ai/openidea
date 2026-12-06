@@ -104,10 +104,41 @@ export function hasSyncWork(choices: Record<string, SyncChoice>): boolean {
   return Object.values(choices).some((c) => c !== "skip");
 }
 
-/** The local roots a server's mappings cover, without those inside another one. */
-export function mappedSyncRoots(mappings: readonly Pick<ResolvedMapping, "local">[]): string[] {
-  const roots = [...new Set(mappings.map((m) => m.local.replace(/\/+$/, "") || "/"))];
-  return roots.filter((p) => !roots.some((q) => q !== p && (q === "/" || p.startsWith(`${q}/`))));
+/** The absolute local folder of a tracking folder (project-relative, "" = the project root). */
+export function trackingFolderPath(projectRoot: string, folder: string): string {
+  const rel = folder.replace(/^\/+|\/+$/g, "");
+  return rel ? `${projectRoot.replace(/\/+$/, "")}/${rel}` : projectRoot;
+}
+
+export type TrackingFolderCheck =
+  | { folder: string }
+  | { problem: "outside" }
+  /** Equal to, inside or containing the tracking folder of `server`. */
+  | { problem: "overlap"; server: string };
+
+/**
+ * Checks `path` (absolute) as `server`'s tracking folder: it must be the project root or a folder in
+ * it, and must not overlap another server's tracking folder (`folders`, of the servers in `serverIds`).
+ */
+export function checkTrackingFolder(
+  path: string,
+  projectRoot: string,
+  server: string,
+  folders: Readonly<Record<string, string>>,
+  serverIds: readonly string[],
+): TrackingFolderCheck {
+  const root = projectRoot.replace(/\/+$/, "");
+  const abs = path.replace(/\/+$/, "");
+  if (abs !== root && !abs.startsWith(`${root}/`)) return { problem: "outside" };
+  const folder = abs.slice(root.length + 1);
+  if (folder.split("/").some((part) => part === "." || part === "..")) return { problem: "outside" };
+  const within = (inner: string, outer: string) => !outer || inner === outer || inner.startsWith(`${outer}/`);
+  for (const [other, raw] of Object.entries(folders)) {
+    if (other === server || !serverIds.includes(other)) continue;
+    const taken = raw.replace(/^\/+|\/+$/g, "");
+    if (within(folder, taken) || within(taken, folder)) return { problem: "overlap", server: other };
+  }
+  return { folder };
 }
 
 /** Steps to send to `deploySync` (skipped rows left out). */

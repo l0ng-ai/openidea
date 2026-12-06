@@ -34,6 +34,7 @@ function openSync(entries: SyncEntry[], direction: "both" | "download" | "upload
       error: null,
       choices: initialSyncChoices(entries, direction),
       direction,
+      tracked: false,
       hideSame: true,
       running: false,
     },

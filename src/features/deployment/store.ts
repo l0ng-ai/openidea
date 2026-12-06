@@ -17,6 +17,8 @@ export interface SyncDialogState {
   choices: Record<string, SyncChoice>;
   /** How the rows were preselected; Refresh keeps it. */
   direction: SyncDirection;
+  /** Remote Host sync: the tracking folder against the whole server root. */
+  tracked: boolean;
   hideSame: boolean;
   running: boolean;
 }

@@ -123,6 +123,9 @@ pub struct DeploymentLaunch {
     /// Which way the Sync window pre-selects transfers; `None` = its normal defaults.
     #[serde(default)]
     pub direction: Option<SyncDirection>,
+    /// Remote Host sync: compare the server's tracking folder with its whole root.
+    #[serde(default)]
+    pub tracked: bool,
 }
 
 /// Preselection of the Sync with Deployed window: normal defaults, or make one side match the other.
@@ -2419,6 +2422,7 @@ pub fn open_deployment_window(
     server: String,
     paths: Vec<PathBuf>,
     direction: Option<SyncDirection>,
+    tracked: bool,
     background: Option<String>,
 ) -> IdeResult<()> {
     let paths = paths.into_iter().map(Into::into).collect();
@@ -2430,7 +2434,10 @@ pub fn open_deployment_window(
             title: "Sync with Deployed",
             size: AuxKind::Deployment.default_size(),
             min_size: AuxKind::Deployment.min_size(),
-            launch: Launch { deployment: Some(DeploymentLaunch { server, paths, direction }), ..Default::default() },
+            launch: Launch {
+                deployment: Some(DeploymentLaunch { server, paths, direction, tracked }),
+                ..Default::default()
+            },
             background,
         },
     )

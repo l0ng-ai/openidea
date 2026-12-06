@@ -242,7 +242,7 @@ function SyncComparison({
     if (!server || busy) return;
     touched.current.clear();
     setGeneration((n) => n + 1);
-    void openSync(server, sync.paths, { direction: sync.direction });
+    void openSync(server, sync.paths, { direction: sync.direction, tracked: sync.tracked });
   };
 
   return (

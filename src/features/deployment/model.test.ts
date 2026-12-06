@@ -4,7 +4,8 @@ import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remote
 import {
   defaultSyncAction,
   hasSyncWork,
-  mappedSyncRoots,
+  checkTrackingFolder,
+  trackingFolderPath,
   presetSyncAction,
   initialSyncChoices,
   joinRemote,
@@ -279,15 +280,29 @@ describe("sync direction presets", () => {
     expect(hasSyncWork({ a: "skip", b: "download" })).toBe(true);
   });
 
-  it("syncs each mapped local root once", () => {
-    expect(
-      mappedSyncRoots([
-        { local: "/work/app" },
-        { local: "/work/app/web/" },
-        { local: "/work/lib" },
-        { local: "/work/app" },
-      ]),
-    ).toEqual(["/work/app", "/work/lib"]);
-    expect(mappedSyncRoots([])).toEqual([]);
+  it("resolves tracking folders against the project root", () => {
+    expect(trackingFolderPath("/work/app", "")).toBe("/work/app");
+    expect(trackingFolderPath("/work/app/", "/site/")).toBe("/work/app/site");
+  });
+
+  it("accepts the project root or a folder in it as a tracking folder", () => {
+    const ids = ["a", "b"];
+    expect(checkTrackingFolder("/work/app", "/work/app", "a", {}, ids)).toEqual({ folder: "" });
+    expect(checkTrackingFolder("/work/app/site/", "/work/app", "a", {}, ids)).toEqual({ folder: "site" });
+    expect(checkTrackingFolder("/work/apple", "/work/app", "a", {}, ids)).toEqual({ problem: "outside" });
+    expect(checkTrackingFolder("/elsewhere", "/work/app", "a", {}, ids)).toEqual({ problem: "outside" });
+  });
+
+  it("refuses a tracking folder that overlaps another server's", () => {
+    const ids = ["a", "b"];
+    const check = (path: string, folders: Record<string, string>) =>
+      checkTrackingFolder(path, "/work/app", "a", folders, ids);
+    expect(check("/work/app/site", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
+    expect(check("/work/app/site/inner", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
+    expect(check("/work/app", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
+    expect(check("/work/app/site", { b: "" })).toEqual({ problem: "overlap", server: "b" });
+    expect(check("/work/app/sites", { b: "site" })).toEqual({ folder: "sites" });
+    // Its own folder, and folders of servers that no longer exist, do not count.
+    expect(check("/work/app/site", { a: "site", gone: "site" })).toEqual({ folder: "site" });
   });
 });

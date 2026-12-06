@@ -77,7 +77,7 @@ it("loads the parent project before comparing the launched server and local sele
   await vi.waitFor(() =>
     expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }), ["/second/a.php"], {
       direction: undefined,
-      closeWhenInSync: false,
+      tracked: false,
     }),
   );
   expect(useProject.getState().project).toBe(project);
@@ -86,13 +86,15 @@ it("loads the parent project before comparing the launched server and local sele
 it("tells the project window when a Remote Host sync has nothing to do", async () => {
   const server = { ...DEFAULT_DEPLOYMENT_SERVER, id: "s2", name: "Second project" };
   mocks.project.mockResolvedValue({ root: "/second", settings: { deployment: { servers: [server] } } });
-  mocks.launch.mockResolvedValueOnce({ deployment: { server: "s2", paths: ["/second"], direction: "download" } });
+  mocks.launch.mockResolvedValueOnce({
+    deployment: { server: "s2", paths: ["/second"], direction: "download", tracked: true },
+  });
   mocks.open.mockResolvedValue("inSync");
   stop = activateDeploymentWindow("project-2");
   await vi.waitFor(() => expect(mocks.inSync).toHaveBeenCalledWith("project-2", "Second project", "download"));
   expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }), ["/second"], {
     direction: "download",
-    closeWhenInSync: true,
+    tracked: true,
   });
   expect(mocks.error).not.toHaveBeenCalled();
 });

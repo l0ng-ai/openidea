@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import type { RemoteEntry } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
   Button,
@@ -46,27 +47,33 @@ const ROOT_ENTRY: RemoteEntry = {
   permissions: "",
 };
 
-/** The Sync… menu of the toolbar: actions on the shown server. */
-function syncMenu(server: string): MenuItem[] {
+/** The Sync… menu of the toolbar: actions on the shown server; syncing needs a tracking folder. */
+function syncMenu(server: string, tracking: boolean): MenuItem[] {
+  const run = (action: string) => () => void executeAction(action, server);
   return [
     {
       id: "syncWithLocal",
       label: "Sync with Local…",
       icon: "diff",
-      run: () => void executeAction("deployment.syncWithLocal", server),
+      disabled: !tracking,
+      run: run("deployment.syncWithLocal"),
     },
     {
       id: "localFromRemote",
       label: "Local from Remote",
       icon: "download",
-      run: () => void executeAction("deployment.syncLocalFromRemote", server),
+      disabled: !tracking,
+      run: run("deployment.syncLocalFromRemote"),
     },
     {
       id: "remoteFromLocal",
       label: "Remote from Local",
       icon: "export",
-      run: () => void executeAction("deployment.syncRemoteFromLocal", server),
+      disabled: !tracking,
+      run: run("deployment.syncRemoteFromLocal"),
     },
+    { kind: "separator" },
+    { id: "trackingFolder", label: "Set Tracking Folder…", icon: "folder", run: run("deployment.setTrackingFolder") },
   ];
 }
 
@@ -81,6 +88,8 @@ function useCurrentServer() {
 export function RemoteHostView() {
   const tx = useTx();
   const { servers, server } = useCurrentServer();
+  const trackingFolders = useWorkflowSettings((s) => s.deployment.trackingFolders);
+  const projectName = useProject((s) => s.project?.root.replace(/\/+$/, "").split("/").pop() ?? "");
   const tree = useDeployment((s) => (server ? s.trees[server.id] : undefined)) ?? EMPTY_TREE;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const view = useRef<HTMLDivElement>(null);
@@ -108,6 +117,8 @@ export function RemoteHostView() {
     );
 
   const roots = tree.root ? tree.listings[tree.root] : undefined;
+  const tracking = trackingFolders[server.id];
+  const trackingLabel = tracking === undefined ? null : tracking ? `${projectName}/${tracking}` : projectName;
 
   const menuFor = (node: RemoteEntry | null, selection: Set<string>): MenuItem[] => {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
@@ -216,7 +227,9 @@ export function RemoteHostView() {
           aria-haspopup="menu"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            showContextMenu({ x: r.left, y: r.bottom + 2 }, syncMenu(server.id), { owner: e.currentTarget });
+            showContextMenu({ x: r.left, y: r.bottom + 2 }, syncMenu(server.id, tracking !== undefined), {
+              owner: e.currentTarget,
+            });
           }}
         />
         <IconButton
@@ -237,6 +250,13 @@ export function RemoteHostView() {
           {tree.root}
         </div>
       )}
+      <div className={styles.trackingFolder} title={trackingLabel ?? undefined}>
+        {trackingLabel === null ? (
+          <T>No tracking folder: syncing is off</T>
+        ) : (
+          tx("Tracking folder: {folder}").replace("{folder}", trackingLabel)
+        )}
+      </div>
       {tree.error ? (
         <div className={styles.viewError}>
           <span className={styles.error}>{tree.error}</span>
