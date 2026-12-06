@@ -141,7 +141,6 @@ fn skipped_empty_defaults() -> Vec<(&'static str, Json)> {
         ("agents/defaultAgent", json!("")),
         ("agents/mcpRegistryUrl", json!("")),
         ("agents/memory/providers", json!({})),
-        ("agents/memory/entries", json!({})),
         ("agents/plugins/marketplaces", json!([])),
         ("agents/plugins/entries", json!({})),
     ]
@@ -1269,7 +1268,7 @@ mod tests {
 
     #[test]
     fn skipped_empty_default_settings_set_and_round_trip() {
-        use ide_core::settings::AgentMemoryMode;
+        use ide_core::settings::AutoMemoryMode;
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
         let store = SettingsStore::load(&cfg, None);
@@ -1294,12 +1293,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(cfg.join("settings.toml")).unwrap(), "[agents]\ndefaultAgent = \"\"\n");
         // Map-valued skipped defaults become settable through their map entries.
         let s = store
-            .set_map_entry(SettingsScope::Global, "agents.memory.entries", "README.md", json!({ "mode": "off" }))
+            .set_map_entry(SettingsScope::Global, "agents.memory.providers", "claude", json!({ "autoMemory": "off" }))
             .unwrap();
-        assert_eq!(s.agents.memory.entries["README.md"].mode, AgentMemoryMode::Off);
+        assert_eq!(s.agents.memory.providers["claude"].auto_memory, AutoMemoryMode::Off);
         assert_eq!(
-            SettingsStore::load(&cfg, None).effective().agents.memory.entries["README.md"].mode,
-            AgentMemoryMode::Off
+            SettingsStore::load(&cfg, None).effective().agents.memory.providers["claude"].auto_memory,
+            AutoMemoryMode::Off
         );
         // Genuinely unknown keys are still rejected.
         let err = |key: &str, v: Json| store.set(SettingsScope::Global, key, v).unwrap_err().kind;
