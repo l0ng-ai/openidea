@@ -381,6 +381,17 @@ struct ClientHandler {
     taken_over: Arc<AtomicBool>,
 }
 
+impl ClientHandler {
+    /// Whether this machine trusts the connection's project. Until it does, the server may not
+    /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
+    fn trusted(&self) -> bool {
+        self.connection
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true))
+    }
+}
+
 impl Handler for ClientHandler {
     fn trace_payloads(&self) -> bool {
         false
@@ -390,12 +401,7 @@ impl Handler for ClientHandler {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
-                    let trusted = self
-                        .connection
-                        .get()
-                        .and_then(std::sync::Weak::upgrade)
-                        .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true));
-                    if ide_host::rpc::client_accepts(&m.event, trusted) {
+                    if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
                         // The server's windows are this window.
                         let _ = m.window;
                         TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
@@ -404,7 +410,7 @@ impl Handler for ClientHandler {
                 Err(e) => tracing::warn!("remote event: {e}"),
             },
             // Plugin code of this window's project runs on the server.
-            ide_host::plugins::remote_host::EVENT_NOTIFICATION => {
+            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
                     Ok(m) if ide_host::plugins::remote_host::forwarded(&m.event) => {
                         crate::commands::plugin::deliver_to(&self.window, m.event)
@@ -436,6 +442,9 @@ impl Handler for ClientHandler {
                 Ok(Value::Null)
             }
             // A remote plugin's request header needs a secret from this machine's keychain.
+            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST if !self.trusted() => {
+                Err((ide_jsonrpc::codes::INVALID_REQUEST, "Project is in Restricted Mode".into()))
+            }
             SECRET_REQUEST => {
                 let r: SecretRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
