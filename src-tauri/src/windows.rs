@@ -120,21 +120,9 @@ pub struct DeploymentLaunch {
     /// Deployment server id.
     pub server: String,
     pub paths: Vec<ide_core::IpcPath>,
-    /// Which way the Sync window pre-selects transfers; `None` = its normal defaults.
-    #[serde(default)]
-    pub direction: Option<SyncDirection>,
     /// Remote Host sync: compare the server's tracking folder with its whole root.
     #[serde(default)]
     pub tracked: bool,
-}
-
-/// Preselection of the Sync with Deployed window: normal defaults, or make one side match the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncDirection {
-    Both,
-    Download,
-    Upload,
 }
 
 /// A Git revision and how the comparison window names it.
@@ -2421,7 +2409,6 @@ pub fn open_deployment_window(
     parent: &WebviewWindow,
     server: String,
     paths: Vec<PathBuf>,
-    direction: Option<SyncDirection>,
     tracked: bool,
     background: Option<String>,
 ) -> IdeResult<()> {
@@ -2434,10 +2421,7 @@ pub fn open_deployment_window(
             title: "Sync with Deployed",
             size: AuxKind::Deployment.default_size(),
             min_size: AuxKind::Deployment.min_size(),
-            launch: Launch {
-                deployment: Some(DeploymentLaunch { server, paths, direction, tracked }),
-                ..Default::default()
-            },
+            launch: Launch { deployment: Some(DeploymentLaunch { server, paths, tracked }), ..Default::default() },
             background,
         },
     )

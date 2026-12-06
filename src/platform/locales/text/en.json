@@ -5929,11 +5929,6 @@
   "Other files ({count})": "Other files ({count})",
   "Sync…": "Sync…",
   "Sync with Local…": "Sync with Local…",
-  "Local from Remote": "Local from Remote",
-  "Remote from Local": "Remote from Local",
-  "{server} is already in sync with the local files": "{server} is already in sync with the local files",
-  "Local files already match {server}": "Local files already match {server}",
-  "{server} already matches the local files": "{server} already matches the local files",
   "Set Tracking Folder…": "Set Tracking Folder…",
   "No tracking folder: syncing is off": "No tracking folder: syncing is off",
   "Tracking folder: {folder}": "Tracking folder: {folder}",
@@ -5943,8 +5938,8 @@
   "Cannot set the tracking folder": "Cannot set the tracking folder",
   "Choose the project folder that mirrors the Remote Host server's whole root": "Choose the project folder that mirrors the Remote Host server's whole root",
   "Compare the Remote Host server with its tracking folder and synchronize them": "Compare the Remote Host server with its tracking folder and synchronize them",
-  "Download every file that is missing or different in the tracking folder from the Remote Host server": "Download every file that is missing or different in the tracking folder from the Remote Host server",
-  "Upload every file of the tracking folder that is missing or different on the Remote Host server": "Upload every file of the tracking folder that is missing or different on the Remote Host server",
   "Tracking Folder for {server}": "Tracking Folder for {server}",
-  "The folder overlaps the tracking folder of {server}": "The folder overlaps the tracking folder of {server}"
+  "The folder overlaps the tracking folder of {server}": "The folder overlaps the tracking folder of {server}",
+  "Cannot use this folder": "Cannot use this folder",
+  "{server} is already in sync with its tracking folder": "{server} is already in sync with its tracking folder"
 }

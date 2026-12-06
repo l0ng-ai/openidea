@@ -6,7 +6,6 @@ import {
   hasSyncWork,
   checkTrackingFolder,
   trackingFolderPath,
-  presetSyncAction,
   initialSyncChoices,
   joinRemote,
   localPathForRemote,
@@ -237,43 +236,7 @@ describe("remote paths", () => {
   });
 });
 
-describe("sync direction presets", () => {
-  const statuses = ["localOnly", "remoteOnly", "localNewer", "remoteNewer", "different", "same"] as const;
-
-  it("Local from Remote downloads what is missing or different locally", () => {
-    expect(Object.fromEntries(statuses.map((s) => [s, presetSyncAction(s, "download")]))).toEqual({
-      localOnly: "skip",
-      remoteOnly: "download",
-      localNewer: "download",
-      remoteNewer: "download",
-      different: "download",
-      same: "skip",
-    });
-  });
-
-  it("Remote from Local uploads what is missing or different remotely", () => {
-    expect(Object.fromEntries(statuses.map((s) => [s, presetSyncAction(s, "upload")]))).toEqual({
-      localOnly: "upload",
-      remoteOnly: "skip",
-      localNewer: "upload",
-      remoteNewer: "upload",
-      different: "upload",
-      same: "skip",
-    });
-  });
-
-  it("never preselects a delete", () => {
-    for (const direction of ["both", "download", "upload"] as const)
-      for (const status of statuses) expect(presetSyncAction(status, direction)).not.toMatch(/^delete/);
-  });
-
-  it("keeps the normal defaults without a direction", () => {
-    for (const status of statuses) expect(presetSyncAction(status, "both")).toBe(defaultSyncAction(status));
-    const entries = [{ path: "a", status: "localOnly" }] as SyncEntry[];
-    expect(initialSyncChoices(entries)).toEqual({ a: "upload" });
-    expect(initialSyncChoices(entries, "download")).toEqual({ a: "skip" });
-  });
-
+describe("Remote Host sync", () => {
   it("knows when there is nothing to do", () => {
     expect(hasSyncWork({})).toBe(false);
     expect(hasSyncWork({ a: "skip", b: "skip" })).toBe(false);
@@ -302,6 +265,10 @@ describe("sync direction presets", () => {
     expect(check("/work/app", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
     expect(check("/work/app/site", { b: "" })).toEqual({ problem: "overlap", server: "b" });
     expect(check("/work/app/sites", { b: "site" })).toEqual({ folder: "sites" });
+    // macOS: the folder dialog may drop the `/private` of `/private/tmp` and `/private/var`.
+    expect(checkTrackingFolder("/tmp/x/app/site", "/private/tmp/x/app", "a", {}, ids)).toEqual({ folder: "site" });
+    expect(checkTrackingFolder("/private/var/app", "/var/app", "a", {}, ids)).toEqual({ folder: "" });
+    expect(checkTrackingFolder("/private/tmpx/app", "/tmpx/app", "a", {}, ids)).toEqual({ problem: "outside" });
     // Its own folder, and folders of servers that no longer exist, do not count.
     expect(check("/work/app/site", { a: "site", gone: "site" })).toEqual({ folder: "site" });
   });

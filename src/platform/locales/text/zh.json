@@ -12819,11 +12819,6 @@
   "Other files ({count})": "其他文件 ({count})",
   "Sync…": "同步…",
   "Sync with Local…": "与本地同步…",
-  "Local from Remote": "以远程更新本地",
-  "Remote from Local": "以本地更新远程",
-  "{server} is already in sync with the local files": "{server} 已与本地文件同步",
-  "Local files already match {server}": "本地文件已与 {server} 一致",
-  "{server} already matches the local files": "{server} 已与本地文件一致",
   "Set Tracking Folder…": "设置跟踪文件夹…",
   "No tracking folder: syncing is off": "没有跟踪文件夹：同步已关闭",
   "Tracking folder: {folder}": "跟踪文件夹：{folder}",
@@ -12833,8 +12828,8 @@
   "Cannot set the tracking folder": "无法设置跟踪文件夹",
   "Choose the project folder that mirrors the Remote Host server's whole root": "选择与远程主机服务器整个根目录对应的项目文件夹",
   "Compare the Remote Host server with its tracking folder and synchronize them": "将远程主机服务器与其跟踪文件夹比较并同步",
-  "Download every file that is missing or different in the tracking folder from the Remote Host server": "从远程主机服务器下载跟踪文件夹中缺失或不同的所有文件",
-  "Upload every file of the tracking folder that is missing or different on the Remote Host server": "将跟踪文件夹中在远程主机服务器上缺失或不同的所有文件上传",
   "Tracking Folder for {server}": "{server} 的跟踪文件夹",
-  "The folder overlaps the tracking folder of {server}": "该文件夹与 {server} 的跟踪文件夹重叠"
+  "The folder overlaps the tracking folder of {server}": "该文件夹与 {server} 的跟踪文件夹重叠",
+  "Cannot use this folder": "无法使用此文件夹",
+  "{server} is already in sync with its tracking folder": "{server} 已与其跟踪文件夹同步"
 }

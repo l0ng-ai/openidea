@@ -1,6 +1,6 @@
 /** Pure helpers of the deployment feature: target paths, sync defaults, reports, remote paths. */
 import { tx } from "@/platform/i18n";
-import type { ResolvedMapping, SyncAction, SyncDirection, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
+import type { ResolvedMapping, SyncAction, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
 import type { DeploymentServerValid, DeploymentSettingsValid, SshAuthValid } from "@/platform/remoteSettings";
 
 /** Which part had focus last: the project view's selection or the editor's file is the target. */
@@ -79,24 +79,8 @@ export function syncChoices(entry: Pick<SyncEntry, "local" | "remote">): SyncCho
   return out;
 }
 
-/** How the Sync dialog preselects rows: its normal defaults, or make one side match the other. */
-export type { SyncDirection };
-
-/**
- * A row's preselected action for `direction`. The presets copy what is missing or different to the
- * side being updated and never delete: a file only on that side is skipped.
- */
-export function presetSyncAction(status: SyncStatus, direction: SyncDirection): SyncChoice {
-  if (direction === "both" || status === "same") return defaultSyncAction(status);
-  if (direction === "download") return status === "localOnly" ? "skip" : "download";
-  return status === "remoteOnly" ? "skip" : "upload";
-}
-
-export function initialSyncChoices(
-  entries: readonly SyncEntry[],
-  direction: SyncDirection = "both",
-): Record<string, SyncChoice> {
-  return Object.fromEntries(entries.map((e) => [e.path, presetSyncAction(e.status, direction)]));
+export function initialSyncChoices(entries: readonly SyncEntry[]): Record<string, SyncChoice> {
+  return Object.fromEntries(entries.map((e) => [e.path, defaultSyncAction(e.status)]));
 }
 
 /** Whether any row would transfer or delete something. */
@@ -109,6 +93,12 @@ export function trackingFolderPath(projectRoot: string, folder: string): string 
   const rel = folder.replace(/^\/+|\/+$/g, "");
   return rel ? `${projectRoot.replace(/\/+$/, "")}/${rel}` : projectRoot;
 }
+
+/**
+ * macOS: `/tmp`, `/var` and `/etc` are links to `/private/…`, and the folder dialog may return either
+ * form, so compare paths without the `/private` prefix.
+ */
+const withoutPrivateAlias = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, "");
 
 export type TrackingFolderCheck =
   | { folder: string }
@@ -127,8 +117,8 @@ export function checkTrackingFolder(
   folders: Readonly<Record<string, string>>,
   serverIds: readonly string[],
 ): TrackingFolderCheck {
-  const root = projectRoot.replace(/\/+$/, "");
-  const abs = path.replace(/\/+$/, "");
+  const root = withoutPrivateAlias(projectRoot.replace(/\/+$/, ""));
+  const abs = withoutPrivateAlias(path.replace(/\/+$/, ""));
   if (abs !== root && !abs.startsWith(`${root}/`)) return { problem: "outside" };
   const folder = abs.slice(root.length + 1);
   if (folder.split("/").some((part) => part === "." || part === "..")) return { problem: "outside" };

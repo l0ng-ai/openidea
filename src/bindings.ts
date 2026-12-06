@@ -3094,9 +3094,9 @@ export const commands = {
 	windowOpenConnect: (background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_connect", { background })),
 	/**
 	 *  Opens this window's Sync with Deployed window comparing `paths` with `server` (or hands them
-	 *  to the open one), preselecting transfers by `direction`; `tracked`: its tracking folder against its whole root. `background` (`#rrggbb`) paints a new window until its page has loaded.
+	 *  to the open one); `tracked` (Remote Host): the server's tracking folder against its whole root. `background` (`#rrggbb`) paints a new window until its page has loaded.
 	 */
-	windowOpenDeployment: (server: string, paths: string[], direction: "both" | "download" | "upload" | null, tracked: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_deployment", { server, paths, direction, tracked, background })),
+	windowOpenDeployment: (server: string, paths: string[], tracked: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_deployment", { server, paths, tracked, background })),
 	/**
 	 *  Opens a window showing `diff` next to this window ("Show Diff in New Window").
 	 *  `background` (`#rrggbb`) paints it until its page has loaded.
@@ -8569,8 +8569,6 @@ export type DeploymentLaunch = {
 	/**  Deployment server id. */
 	server: string,
 	paths: IpcPath[],
-	/**  Which way the Sync window pre-selects transfers; `None` = its normal defaults. */
-	direction?: SyncDirection | null,
 	/**  Remote Host sync: compare the server's tracking folder with its whole root. */
 	tracked?: boolean,
 };
@@ -18281,9 +18279,6 @@ export type SymbolMatch = {
 };
 
 export type SyncAction = "upload" | "download" | "deleteRemote" | "deleteLocal";
-
-/**  Preselection of the Sync with Deployed window: normal defaults, or make one side match the other. */
-export type SyncDirection = "both" | "download" | "upload";
 
 /**  One file of Sync with Deployed. */
 export type SyncEntry = {

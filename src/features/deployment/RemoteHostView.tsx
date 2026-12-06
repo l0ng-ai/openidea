@@ -58,20 +58,6 @@ function syncMenu(server: string, tracking: boolean): MenuItem[] {
       disabled: !tracking,
       run: run("deployment.syncWithLocal"),
     },
-    {
-      id: "localFromRemote",
-      label: "Local from Remote",
-      icon: "download",
-      disabled: !tracking,
-      run: run("deployment.syncLocalFromRemote"),
-    },
-    {
-      id: "remoteFromLocal",
-      label: "Remote from Local",
-      icon: "export",
-      disabled: !tracking,
-      run: run("deployment.syncRemoteFromLocal"),
-    },
     { kind: "separator" },
     { id: "trackingFolder", label: "Set Tracking Folder…", icon: "folder", run: run("deployment.setTrackingFolder") },
   ];

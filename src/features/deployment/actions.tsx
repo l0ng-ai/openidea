@@ -30,7 +30,7 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { chooseItem } from "@/workbench/inputDialogs";
-import { confirm } from "@/workbench/messages";
+import { confirm, showError } from "@/workbench/messages";
 import {
   defaultGroup,
   hasSyncWork,
@@ -41,7 +41,6 @@ import {
   summarizeReport,
   targetPaths,
   trackingFolderPath,
-  type SyncDirection,
 } from "./model";
 import { withSsh } from "./ssh";
 import { REMOTE_HOST_WINDOW, patchSync, useDeployment } from "./store";
@@ -335,26 +334,23 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
 
 /**
  * Sync with Deployed to: its own window on desktop (the browser build keeps the in-page dialog).
- * With a `direction` (Remote Host), the rows are preselected by it and nothing opens when there is
- * nothing to do.
+ * `tracked` (Remote Host): the server's tracking folder against its whole root; nothing opens when
+ * there is nothing to do.
  */
-async function openComparison(server: DeploymentServerValid, paths: string[], direction?: SyncDirection) {
-  // A direction comes from Remote Host, which compares the tracking folder with the server root.
-  const tracked = !!direction;
+async function openComparison(server: DeploymentServerValid, paths: string[], tracked = false) {
   if (!isTauri()) {
-    const result = await openSync(server, paths, { direction, tracked });
-    if (result === "inSync" && direction) notifyInSync(serverLabel(server), direction);
+    const result = await openSync(server, paths, { tracked });
+    if (result === "inSync") notifyInSync(serverLabel(server));
     return;
   }
   try {
-    await showDeploymentComparison(server.id, paths, direction, tracked);
+    await showDeploymentComparison(server.id, paths, tracked);
   } catch (error) {
     showFailure("Cannot open comparison for {server}", server, error);
   }
 }
 
 interface OpenSyncOptions {
-  direction?: SyncDirection;
   /**
    * Remote Host sync: compares the server's tracking folder with its whole root instead of its
    * mappings, and closes instead of showing a dialog where no row would change anything.
@@ -366,7 +362,7 @@ interface OpenSyncOptions {
 export async function openSync(
   server: DeploymentServerValid,
   paths: string[],
-  { direction = "both", tracked = false }: OpenSyncOptions = {},
+  { tracked = false }: OpenSyncOptions = {},
 ): Promise<"inSync" | undefined> {
   const coverage = tracked
     ? { paths, skipped: [] }
@@ -387,7 +383,6 @@ export async function openSync(
       entries: null,
       error: null,
       choices: {},
-      direction,
       tracked,
       hideSame: true,
       running: false,
@@ -405,7 +400,7 @@ export async function openSync(
     });
     const entries = [...new Map(groups.map((entry) => [entry.path, entry])).values()];
     if (useDeployment.getState().sync?.request !== request) return;
-    const choices = initialSyncChoices(entries, direction);
+    const choices = initialSyncChoices(entries);
     if (tracked && !hasSyncWork(choices)) {
       useDeployment.setState({ sync: null });
       return "inSync";
@@ -565,14 +560,14 @@ function notifyNoTrackingFolder(server: DeploymentServerValid) {
 }
 
 /** Sync from the Remote Host tool window: `serverId`'s tracking folder against its whole root. */
-async function syncFromRemoteHost(serverId: string, direction: SyncDirection) {
+async function syncFromRemoteHost(serverId: string) {
   const server = deployment().servers.find((s) => s.id === serverId);
   if (!server) return notifyNoServers();
   const root = projectRoot();
   const folder = deployment().trackingFolders[serverId];
   if (!root) return;
   if (folder === undefined) return notifyNoTrackingFolder(server);
-  await openComparison(server, [trackingFolderPath(root, folder)], direction);
+  await openComparison(server, [trackingFolderPath(root, folder)], true);
 }
 
 /** Asks for the project folder that mirrors `serverId`'s whole root, and saves it. */
@@ -581,26 +576,24 @@ async function setTrackingFolder(serverId: string) {
   const server = settings.servers.find((s) => s.id === serverId);
   const root = projectRoot();
   if (!server || !root) return;
-  const current = settings.trackingFolders[serverId];
   const picked = await choosePath({
     directory: true,
     title: txTemplate(`Tracking Folder for ${serverLabel(server)}`),
-    defaultPath: current === undefined ? root : trackingFolderPath(root, current),
+    defaultPath: root,
   });
   if (typeof picked !== "string") return;
   const ids = settings.servers.map((s) => s.id);
   const check = checkTrackingFolder(picked, root, serverId, settings.trackingFolders, ids);
   if ("problem" in check) {
     const other = check.problem === "overlap" ? settings.servers.find((s) => s.id === check.server) : null;
-    notifications().notify({
-      level: "error",
-      title: other
-        ? txTemplate(`The folder overlaps the tracking folder of ${serverLabel(other)}`)
-        : "Choose the project folder or a folder inside it",
-      body: other ? "A tracking folder cannot contain, or be inside, another server's tracking folder." : undefined,
-      group: GROUP,
-      key: "deployment.trackingFolder",
-    });
+    await showError(
+      "Cannot use this folder",
+      other
+        ? txTemplate(`The folder overlaps the tracking folder of ${serverLabel(other)}`) +
+            ". " +
+            tx("A tracking folder cannot contain, or be inside, another server's tracking folder.")
+        : tx("Choose the project folder or a folder inside it"),
+    );
     return;
   }
   // Drop folders of servers that no longer exist while saving.
@@ -632,10 +625,10 @@ const remoteHostServer = (arg: unknown) =>
   deployment().servers[0]?.id ||
   null;
 
-const runRemoteHostSync = (direction: SyncDirection) => (c: { arg?: unknown }) => {
+const runRemoteHostSync = (c: { arg?: unknown }) => {
   const server = remoteHostServer(c.arg);
   if (!server) return notifyNoServers();
-  void syncFromRemoteHost(server, direction);
+  void syncFromRemoteHost(server);
 };
 
 /** Runs `fn` with the targets, or explains how to pick some. */
@@ -816,28 +809,7 @@ export function registerDeploymentActions(): () => void {
       icon: "diff",
       when,
       keywords: ["deploy", "sftp", "remote host", "compare", "synchronize"],
-      run: runRemoteHostSync("both"),
-    },
-    {
-      id: "deployment.syncLocalFromRemote",
-      title: "Local from Remote",
-      description:
-        "Download every file that is missing or different in the tracking folder from the Remote Host server",
-      category: CATEGORY,
-      icon: "download",
-      when,
-      keywords: ["deploy", "sftp", "remote host", "synchronize", "download", "mirror"],
-      run: runRemoteHostSync("download"),
-    },
-    {
-      id: "deployment.syncRemoteFromLocal",
-      title: "Remote from Local",
-      description: "Upload every file of the tracking folder that is missing or different on the Remote Host server",
-      category: CATEGORY,
-      icon: "export",
-      when,
-      keywords: ["deploy", "sftp", "remote host", "synchronize", "upload", "mirror"],
-      run: runRemoteHostSync("upload"),
+      run: runRemoteHostSync,
     },
     {
       id: "deployment.deleteFromServer",

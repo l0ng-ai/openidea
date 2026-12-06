@@ -1,7 +1,7 @@
 /** Session state of the deployment feature: the Sync dialog, the SSH secret prompt and the Remote Host tree. */
 import { create } from "zustand";
 import type { TransferReport, ResolvedMapping, RemoteEntry, RequestId, SyncEntry } from "@/platform/ipc";
-import type { FocusedPart, SyncChoice, SyncDirection } from "./model";
+import type { FocusedPart, SyncChoice } from "./model";
 
 export const REMOTE_HOST_WINDOW = "remoteHost";
 
@@ -15,8 +15,6 @@ export interface SyncDialogState {
   entries: SyncEntry[] | null;
   error: string | null;
   choices: Record<string, SyncChoice>;
-  /** How the rows were preselected; Refresh keeps it. */
-  direction: SyncDirection;
   /** Remote Host sync: the tracking folder against the whole server root. */
   tracked: boolean;
   hideSame: boolean;
