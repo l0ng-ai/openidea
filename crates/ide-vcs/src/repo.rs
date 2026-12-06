@@ -363,6 +363,15 @@ impl Repo {
 
     /// `path` relative to the worktree, spelled as given but for Unicode composition ([`Self::git_spelling`]).
     pub(crate) fn given_rel_path(&self, path: &Path) -> IdeResult<String> {
+        let rel = self.literal_rel_path(path)?;
+        Ok(match self.git_spelling(Path::new(&rel)) {
+            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
+            Cow::Borrowed(_) => rel,
+        })
+    }
+
+    /// `path` relative to the worktree, spelled exactly as given.
+    pub(crate) fn literal_rel_path(&self, path: &Path) -> IdeResult<String> {
         let rel = if path.is_absolute() {
             self.strip_root(path)
                 .ok_or_else(|| IdeError::invalid(format!("{} is outside the repository", path.display())))?
@@ -382,11 +391,7 @@ impl Repo {
                 _ => return Err(IdeError::invalid(format!("invalid path {}", path.display()))),
             }
         }
-        let rel = parts.join("/");
-        Ok(match self.git_spelling(Path::new(&rel)) {
-            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
-            Cow::Borrowed(_) => rel,
-        })
+        Ok(parts.join("/"))
     }
 
     /// `rel` with its names precomposed (NFC) where Git precomposes them ([`precomposes_unicode`]):
