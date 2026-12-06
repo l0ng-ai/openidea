@@ -40,6 +40,10 @@
   gap: var(--space-0-5);
   max-width: 100%;
 }
+/* The tree actions and More Actions stay against the toolbar's right edge. */
+.changesToolsEnd {
+  margin-inline-start: auto;
+}
 .sep {
   width: 1px;
   height: 16px;
