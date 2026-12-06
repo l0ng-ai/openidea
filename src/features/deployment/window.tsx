@@ -24,7 +24,7 @@ import { SecretDialog } from "./Dialogs";
 import { SyncDialog } from "./SyncDialog";
 import { patchSync, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
-import { openDeploymentSource } from "./windowBridge";
+import { openDeploymentSource, reportInSync } from "./windowBridge";
 
 const LAUNCH_EVENT = "openidea://launch";
 
@@ -91,7 +91,13 @@ export function activateDeploymentWindow(parent: string): () => void {
         const server = workflowSettings().deployment.servers.find((item) => item.id === pending.deployment!.server);
         if (!server) throw new Error("The deployment server is no longer available.");
         await native.setTitle(`Diff Between 'local files' and 'files on ${server.name || server.id}'`);
-        await openSync(server, pending.deployment.paths);
+        const tracked = pending.deployment.tracked ?? false;
+        // Remote Host: nothing to do closes the window and tells the project window.
+        const result = await openSync(server, pending.deployment.paths, { tracked });
+        if (result === "inSync") {
+          await reportInSync(parent, server.name.trim() || server.id);
+          return;
+        }
         if (!useDeployment.getState().sync && !closing)
           throw new Error("No selected files are mapped to this deployment server.");
       })

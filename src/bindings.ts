@@ -708,7 +708,7 @@ export const commands = {
 	debugUnityProcesses: () => typedError<AttachableProcess[], IdeError>(__TAURI_INVOKE("debug_unity_processes")),
 	debugVariables: (session: DebugSessionId, reference: number) => typedError<Variable_Serialize[], IdeError>(__TAURI_INVOKE("debug_variables", { session, reference })),
 	dependencyVersions: (doc: DocId, offset: number | null, request: RequestId) => typedError<DependencyVersions[], IdeError>(__TAURI_INVOKE("dependency_versions", { doc, offset, request })),
-	deployCompare: (path: IpcPath, server: string | null, request: RequestId) => typedError<SyncEntry[], IdeError>(__TAURI_INVOKE("deploy_compare", { path, server, request })),
+	deployCompare: (path: IpcPath, server: string | null, tracked: boolean, request: RequestId) => typedError<SyncEntry[], IdeError>(__TAURI_INVOKE("deploy_compare", { path, server, tracked, request })),
 	deployCoverage: (paths: IpcPath[]) => typedError<DeploymentCoverage[], IdeError>(__TAURI_INVOKE("deploy_coverage", { paths })),
 	deployDeleteRemote: (paths: IpcPath[], server: string | null) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_delete_remote", { paths, server })),
 	deployDownload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_download", { paths, server, request })),
@@ -718,7 +718,7 @@ export const commands = {
 	webUrl: string | null,
 } | null, IdeError>(__TAURI_INVOKE("deploy_info", { path, server })),
 	deployServerRoot: (server: string) => typedError<DeploymentRoot, IdeError>(__TAURI_INVOKE("deploy_server_root", { server })),
-	deploySync: (steps: SyncStep[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_sync", { steps, server, request })),
+	deploySync: (steps: SyncStep[], server: string | null, tracked: boolean, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_sync", { steps, server, tracked, request })),
 	deployTestConnection: (connection: FsConnection, path: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("deploy_test_connection", { connection, path, password })),
 	deployUpload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload", { paths, server, request })),
 	/**
@@ -3094,9 +3094,9 @@ export const commands = {
 	windowOpenConnect: (background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_connect", { background })),
 	/**
 	 *  Opens this window's Sync with Deployed window comparing `paths` with `server` (or hands them
-	 *  to the open one). `background` (`#rrggbb`) paints a new window until its page has loaded.
+	 *  to the open one); `tracked` (Remote Host): the server's tracking folder against its whole root. `background` (`#rrggbb`) paints a new window until its page has loaded.
 	 */
-	windowOpenDeployment: (server: string, paths: string[], background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_deployment", { server, paths, background })),
+	windowOpenDeployment: (server: string, paths: string[], tracked: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_deployment", { server, paths, tracked, background })),
 	/**
 	 *  Opens a window showing `diff` next to this window ("Show Diff in New Window").
 	 *  `background` (`#rrggbb`) paints it until its page has loaded.
@@ -8569,6 +8569,8 @@ export type DeploymentLaunch = {
 	/**  Deployment server id. */
 	server: string,
 	paths: IpcPath[],
+	/**  Remote Host sync: compare the server's tracking folder with its whole root. */
+	tracked?: boolean,
 };
 
 export type DeploymentMapping = {
@@ -8618,6 +8620,11 @@ export type DeploymentSettings = {
 	preserveTimestamps?: boolean,
 	/**  File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI). */
 	exclude?: string[],
+	/**
+	 *  Remote Host sync: per server id, the project folder (project-relative; empty = the project
+	 *  root) that mirrors the server's whole root. Set from the Remote Host tool window.
+	 */
+	trackingFolders?: { [key in string]: string },
 };
 
 export type DeploymentType = "sftp" | "ftp" | 

@@ -23,8 +23,15 @@ const mocks = vi.hoisted(() => ({
   attachedPaths: [] as string[],
   desktop: false,
   openWindow: vi.fn(),
+  inSync: vi.fn(),
+  serverRoot: vi.fn(),
+  trackingFolders: {} as Record<string, string>,
+  choosePath: vi.fn(),
+  settingsSet: vi.fn(),
+  showError: vi.fn(),
 }));
-vi.mock("./windowBridge", () => ({ showDeploymentComparison: mocks.openWindow }));
+vi.mock("@/platform/choosePath", () => ({ choosePath: mocks.choosePath }));
+vi.mock("./windowBridge", () => ({ showDeploymentComparison: mocks.openWindow, notifyInSync: mocks.inSync }));
 vi.mock("@/editor/api", () => ({
   editorsFor: (path: string) => (mocks.attachedPaths.includes(path) ? [{}] : []),
   attachDocument: async () => ({ save: mocks.save, release: mocks.release }),
@@ -36,16 +43,21 @@ vi.mock("@/platform/actions", () => ({
     return () => {};
   },
 }));
-vi.mock("@/workbench/messages", () => ({ confirm: vi.fn() }));
+vi.mock("@/workbench/messages", () => ({ confirm: vi.fn(), showError: mocks.showError }));
 vi.mock("@/platform/openUrl", () => ({ openExternalUrl: vi.fn() }));
 vi.mock("@/platform/context", () => ({ getContext: () => ({}) }));
 vi.mock("@/platform/project", () => ({
   relativePath: (root: string, path: string) => path.replace(`${root}/`, ""),
-  useProject: { getState: () => ({ project: { root: "/project" } }) },
+  useProject: { getState: () => ({ project: { root: "/project" } }), setState: vi.fn() },
 }));
 vi.mock("@/platform/workflowSettings", () => ({
   workflowSettings: () => ({
-    deployment: { servers: mocks.servers, groups: mocks.groups, defaultServer: mocks.defaultServer },
+    deployment: {
+      servers: mocks.servers,
+      groups: mocks.groups,
+      defaultServer: mocks.defaultServer,
+      trackingFolders: mocks.trackingFolders,
+    },
   }),
 }));
 vi.mock("@/workbench/contributions", () => ({
@@ -69,6 +81,8 @@ vi.mock("@/platform/ipc", () => ({
     remoteOpen: mocks.remoteOpen,
     fsReadText: mocks.readText,
     deploySync: mocks.sync,
+    deployServerRoot: mocks.serverRoot,
+    settingsSet: mocks.settingsSet,
   },
 }));
 import { registerDeploymentActions, runSync } from "./actions";
@@ -106,7 +120,10 @@ beforeEach(() => {
   mocks.attachedPaths = [];
   mocks.desktop = false;
   mocks.openWindow.mockResolvedValue(undefined);
-  useDeployment.setState({ sync: null });
+  mocks.serverRoot.mockResolvedValue({ root: "/srv", mappings: [{ local: "/project", deployment: "/srv" }] });
+  mocks.trackingFolders = {};
+  mocks.settingsSet.mockImplementation(async () => ({}));
+  useDeployment.setState({ sync: null, trees: {}, remoteServer: null });
   registerDeploymentActions();
 });
 describe("server groups", () => {
@@ -160,7 +177,7 @@ describe("deployment eligibility", () => {
     mocks.desktop = true;
     mocks.choose.mockResolvedValue("one");
     await run("deployment.syncWith");
-    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"]));
+    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"], false));
     expect(useDeployment.getState().sync).toBeNull();
     expect(mocks.compare).not.toHaveBeenCalled();
   });
@@ -170,7 +187,7 @@ describe("deployment eligibility", () => {
     mocks.actions
       .find((action) => action.id === "deployment.syncWithDefault")!
       .run({ arg: ["/project/a", "/project/b"] });
-    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"]));
+    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/a", "/project/b"], false));
     expect(mocks.choose).not.toHaveBeenCalled();
     expect(useDeployment.getState().sync).toBeNull();
     expect(mocks.compare).not.toHaveBeenCalled();
@@ -266,8 +283,8 @@ describe("deployment eligibility", () => {
     const refreshed = { ...entries[0]!, remote: entries[0]!.local, status: "same" as const };
     mocks.compare.mockResolvedValueOnce([refreshed]);
     await runSync([{ path: "a", action: "upload" }], "selected");
-    expect(mocks.sync).toHaveBeenLastCalledWith([{ path: "a", action: "upload" }], "one", 1);
-    expect(mocks.compare).toHaveBeenLastCalledWith("/project/a", "one", 1);
+    expect(mocks.sync).toHaveBeenLastCalledWith([{ path: "a", action: "upload" }], "one", false, 1);
+    expect(mocks.compare).toHaveBeenLastCalledWith("/project/a", "one", false, 1);
     expect(useDeployment.getState().sync).toMatchObject({
       running: false,
       request: null,
@@ -311,6 +328,83 @@ describe("deployment eligibility", () => {
   });
 });
 
+describe("Remote Host sync", () => {
+  const entries = [
+    { path: "a", status: "remoteOnly", local: null, remote: {} },
+    { path: "b", status: "localOnly", local: {}, remote: null },
+    { path: "d", status: "same", local: {}, remote: {} },
+  ] as unknown as SyncEntry[];
+  const runSyncAction = (id: string) => mocks.actions.find((action) => action.id === id)!.run({ arg: "one" as never });
+
+  it("compares only the tracking folder with the server root, with the normal defaults", async () => {
+    mocks.trackingFolders = { one: "site" };
+    mocks.compare.mockResolvedValue(entries);
+    runSyncAction("deployment.syncWithLocal");
+    await vi.waitFor(() => expect(useDeployment.getState().sync?.entries).toBeTruthy());
+    expect(mocks.compare).toHaveBeenCalledWith("/project/site", "one", true, 1);
+    expect(useDeployment.getState().sync).toMatchObject({
+      tracked: true,
+      choices: { a: "download", b: "upload", d: "skip" },
+    });
+  });
+
+  it("says so instead of opening the dialog when there is nothing to do", async () => {
+    mocks.trackingFolders = { one: "" };
+    mocks.compare.mockResolvedValue([entries[2]]);
+    runSyncAction("deployment.syncWithLocal");
+    await vi.waitFor(() => expect(mocks.inSync).toHaveBeenCalledWith("one"));
+    expect(mocks.compare).toHaveBeenCalledWith("/project", "one", true, 1);
+    expect(useDeployment.getState().sync).toBeNull();
+  });
+
+  it("does not sync a server without a tracking folder and offers to set one", async () => {
+    runSyncAction("deployment.syncWithLocal");
+    await vi.waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: "warning",
+          actions: [expect.objectContaining({ label: "Set Tracking Folder…" })],
+        }),
+      ),
+    );
+    expect(mocks.compare).not.toHaveBeenCalled();
+    expect(mocks.openWindow).not.toHaveBeenCalled();
+  });
+
+  it("opens the comparison window for the tracking folder on desktop", async () => {
+    mocks.desktop = true;
+    mocks.trackingFolders = { one: "site" };
+    runSyncAction("deployment.syncWithLocal");
+    await vi.waitFor(() => expect(mocks.openWindow).toHaveBeenCalledWith("one", ["/project/site"], true));
+    expect(mocks.compare).not.toHaveBeenCalled();
+  });
+
+  it("opens the folder dialog at the project root and saves a folder inside the project", async () => {
+    mocks.trackingFolders = { one: "old", gone: "x" };
+    mocks.choosePath.mockResolvedValue("/project/site");
+    runSyncAction("deployment.setTrackingFolder");
+    await vi.waitFor(() =>
+      expect(mocks.settingsSet).toHaveBeenCalledWith("project", "deployment.trackingFolders", '{"one":"site"}'),
+    );
+    expect(mocks.choosePath).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true, defaultPath: "/project" }),
+    );
+  });
+
+  it("refuses a folder that overlaps another server's tracking folder, in an error dialog", async () => {
+    mocks.trackingFolders = { two: "site" };
+    mocks.choosePath.mockResolvedValue("/project/site/inner");
+    runSyncAction("deployment.setTrackingFolder");
+    await vi.waitFor(() =>
+      expect(mocks.showError).toHaveBeenCalledWith(
+        "Cannot use this folder",
+        expect.stringContaining("overlaps the tracking folder of two"),
+      ),
+    );
+    expect(mocks.settingsSet).not.toHaveBeenCalled();
+  });
+});
+
 describe("Compare with Deployed Version", () => {
   const entry: SyncEntry = {
     path: "a",
@@ -326,7 +420,7 @@ describe("Compare with Deployed Version", () => {
     mocks.compare.mockResolvedValue([entry]);
     await compare("deployment.compareWithDefault");
     expect(mocks.choose).not.toHaveBeenCalled();
-    expect(mocks.compare).toHaveBeenCalledWith("/project/a", "one", 1);
+    expect(mocks.compare).toHaveBeenCalledWith("/project/a", "one", false, 1);
     expect(mocks.execute).toHaveBeenCalledWith("vcs.openDiff", {
       path: "/project/a",
       title: "a",
@@ -342,7 +436,7 @@ describe("Compare with Deployed Version", () => {
     mocks.compare.mockResolvedValue([entry]);
     await compare("deployment.compareWith");
     expect(mocks.choose).toHaveBeenCalledWith({ title: "Compare with Deployed Version on…", items: ["one", "two"] });
-    expect(mocks.compare).toHaveBeenCalledWith("/project/a", "two", 1);
+    expect(mocks.compare).toHaveBeenCalledWith("/project/a", "two", false, 1);
     expect(mocks.execute).toHaveBeenCalledWith(
       "vcs.openDiff",
       expect.objectContaining({ right: expect.objectContaining({ label: "two: /deployed/a" }) }),

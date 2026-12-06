@@ -120,6 +120,9 @@ pub struct DeploymentLaunch {
     /// Deployment server id.
     pub server: String,
     pub paths: Vec<ide_core::IpcPath>,
+    /// Remote Host sync: compare the server's tracking folder with its whole root.
+    #[serde(default)]
+    pub tracked: bool,
 }
 
 /// A Git revision and how the comparison window names it.
@@ -2406,6 +2409,7 @@ pub fn open_deployment_window(
     parent: &WebviewWindow,
     server: String,
     paths: Vec<PathBuf>,
+    tracked: bool,
     background: Option<String>,
 ) -> IdeResult<()> {
     let paths = paths.into_iter().map(Into::into).collect();
@@ -2417,7 +2421,7 @@ pub fn open_deployment_window(
             title: "Sync with Deployed",
             size: AuxKind::Deployment.default_size(),
             min_size: AuxKind::Deployment.min_size(),
-            launch: Launch { deployment: Some(DeploymentLaunch { server, paths }), ..Default::default() },
+            launch: Launch { deployment: Some(DeploymentLaunch { server, paths, tracked }), ..Default::default() },
             background,
         },
     )

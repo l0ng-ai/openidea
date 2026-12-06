@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(),
   title: vi.fn(),
   emit: vi.fn(async () => {}),
+  inSync: vi.fn(async () => {}),
   closeRequested: null as null | ((event: { preventDefault(): void }) => Promise<void>),
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -42,7 +43,7 @@ vi.mock("@/editor/core/embeddedDocuments", () => ({
 }));
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask, showError: mocks.error }));
 vi.mock("./actions", () => ({ openSync: mocks.open, closeSync: mocks.cancel }));
-vi.mock("./windowBridge", () => ({ openDeploymentSource: vi.fn() }));
+vi.mock("./windowBridge", () => ({ openDeploymentSource: vi.fn(), reportInSync: mocks.inSync }));
 vi.mock("./Dialogs", () => ({ SecretDialog: () => null }));
 vi.mock("./SyncDialog", () => ({ SyncDialog: () => null }));
 vi.mock("@/workbench/OverlayHost", () => ({ OverlayHost: () => null }));
@@ -74,9 +75,24 @@ it("loads the parent project before comparing the launched server and local sele
   mocks.open.mockImplementation(async () => useDeployment.setState({ sync: { server: "s2" } as never }));
   stop = activateDeploymentWindow("project-2");
   await vi.waitFor(() =>
-    expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }), ["/second/a.php"]),
+    expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }), ["/second/a.php"], {
+      tracked: false,
+    }),
   );
   expect(useProject.getState().project).toBe(project);
+});
+
+it("tells the project window when a Remote Host sync has nothing to do", async () => {
+  const server = { ...DEFAULT_DEPLOYMENT_SERVER, id: "s2", name: "Second project" };
+  mocks.project.mockResolvedValue({ root: "/second", settings: { deployment: { servers: [server] } } });
+  mocks.launch.mockResolvedValueOnce({ deployment: { server: "s2", paths: ["/second"], tracked: true } });
+  mocks.open.mockResolvedValue("inSync");
+  stop = activateDeploymentWindow("project-2");
+  await vi.waitFor(() => expect(mocks.inSync).toHaveBeenCalledWith("project-2", "Second project"));
+  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }), ["/second"], {
+    tracked: true,
+  });
+  expect(mocks.error).not.toHaveBeenCalled();
 });
 
 it("keeps the window and unsaved local edits when closing is cancelled or saving fails", async () => {

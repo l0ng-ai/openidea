@@ -12816,5 +12816,20 @@
   "Subversion commands run by the IDE appear here.": "IDE 运行的 Subversion 命令会显示在这里。",
   "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
-  "Other files ({count})": "其他文件 ({count})"
+  "Other files ({count})": "其他文件 ({count})",
+  "Sync…": "同步…",
+  "Sync with Local…": "与本地同步…",
+  "Set Tracking Folder…": "设置跟踪文件夹…",
+  "No tracking folder: syncing is off": "没有跟踪文件夹：同步已关闭",
+  "Tracking folder: {folder}": "跟踪文件夹：{folder}",
+  "Set a tracking folder for {server} to sync with it": "为 {server} 设置跟踪文件夹后才能同步",
+  "Choose the project folder or a folder inside it": "请选择项目文件夹或其中的文件夹",
+  "A tracking folder cannot contain, or be inside, another server's tracking folder.": "跟踪文件夹不能包含其他服务器的跟踪文件夹，也不能位于其中。",
+  "Cannot set the tracking folder": "无法设置跟踪文件夹",
+  "Choose the project folder that mirrors the Remote Host server's whole root": "选择与远程主机服务器整个根目录对应的项目文件夹",
+  "Compare the Remote Host server with its tracking folder and synchronize them": "将远程主机服务器与其跟踪文件夹比较并同步",
+  "Tracking Folder for {server}": "{server} 的跟踪文件夹",
+  "The folder overlaps the tracking folder of {server}": "该文件夹与 {server} 的跟踪文件夹重叠",
+  "Cannot use this folder": "无法使用此文件夹",
+  "{server} is already in sync with its tracking folder": "{server} 已与其跟踪文件夹同步"
 }

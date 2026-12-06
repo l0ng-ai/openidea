@@ -5926,5 +5926,20 @@
   "Subversion commands run by the IDE appear here.": "Subversion commands run by the IDE appear here.",
   "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
-  "Other files ({count})": "Other files ({count})"
+  "Other files ({count})": "Other files ({count})",
+  "Sync…": "Sync…",
+  "Sync with Local…": "Sync with Local…",
+  "Set Tracking Folder…": "Set Tracking Folder…",
+  "No tracking folder: syncing is off": "No tracking folder: syncing is off",
+  "Tracking folder: {folder}": "Tracking folder: {folder}",
+  "Set a tracking folder for {server} to sync with it": "Set a tracking folder for {server} to sync with it",
+  "Choose the project folder or a folder inside it": "Choose the project folder or a folder inside it",
+  "A tracking folder cannot contain, or be inside, another server's tracking folder.": "A tracking folder cannot contain, or be inside, another server's tracking folder.",
+  "Cannot set the tracking folder": "Cannot set the tracking folder",
+  "Choose the project folder that mirrors the Remote Host server's whole root": "Choose the project folder that mirrors the Remote Host server's whole root",
+  "Compare the Remote Host server with its tracking folder and synchronize them": "Compare the Remote Host server with its tracking folder and synchronize them",
+  "Tracking Folder for {server}": "Tracking Folder for {server}",
+  "The folder overlaps the tracking folder of {server}": "The folder overlaps the tracking folder of {server}",
+  "Cannot use this folder": "Cannot use this folder",
+  "{server} is already in sync with its tracking folder": "{server} is already in sync with its tracking folder"
 }

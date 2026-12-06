@@ -15,6 +15,8 @@ export interface SyncDialogState {
   entries: SyncEntry[] | null;
   error: string | null;
   choices: Record<string, SyncChoice>;
+  /** Remote Host sync: the tracking folder against the whole server root. */
+  tracked: boolean;
   hideSame: boolean;
   running: boolean;
 }

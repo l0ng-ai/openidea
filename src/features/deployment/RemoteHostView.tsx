@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import type { RemoteEntry } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
   Button,
@@ -18,7 +19,7 @@ import {
   showContextMenu,
   type MenuItem,
 } from "@/ui";
-import { remoteParent, resolveServer, serverLabel } from "./model";
+import { remoteName, remoteParent, resolveServer, serverLabel } from "./model";
 import { OWNS_FILE_DROP } from "@/workbench/contributions";
 import { useRemoteUploadDrop } from "./useRemoteUploadDrop";
 import {
@@ -36,6 +37,32 @@ import {
 import { EMPTY_TREE, patchTree, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
 
+const ROOT_ENTRY: RemoteEntry = {
+  name: "",
+  path: "",
+  isDir: true,
+  isSymlink: false,
+  size: 0,
+  mtime: null,
+  permissions: "",
+};
+
+/** The Sync… menu of the toolbar: actions on the shown server; syncing needs a tracking folder. */
+function syncMenu(server: string, tracking: boolean): MenuItem[] {
+  const run = (action: string) => () => void executeAction(action, server);
+  return [
+    {
+      id: "syncWithLocal",
+      label: "Sync with Local…",
+      icon: "diff",
+      disabled: !tracking,
+      run: run("deployment.syncWithLocal"),
+    },
+    { kind: "separator" },
+    { id: "trackingFolder", label: "Set Tracking Folder…", icon: "folder", run: run("deployment.setTrackingFolder") },
+  ];
+}
+
 function useCurrentServer() {
   const settings = useWorkflowSettings((s) => s.deployment);
   const chosen = useDeployment((s) => s.remoteServer);
@@ -47,6 +74,8 @@ function useCurrentServer() {
 export function RemoteHostView() {
   const tx = useTx();
   const { servers, server } = useCurrentServer();
+  const trackingFolders = useWorkflowSettings((s) => s.deployment.trackingFolders);
+  const projectName = useProject((s) => s.project?.root.replace(/\/+$/, "").split("/").pop() ?? "");
   const tree = useDeployment((s) => (server ? s.trees[server.id] : undefined)) ?? EMPTY_TREE;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const view = useRef<HTMLDivElement>(null);
@@ -74,11 +103,16 @@ export function RemoteHostView() {
     );
 
   const roots = tree.root ? tree.listings[tree.root] : undefined;
+  const tracking = trackingFolders[server.id];
+  const trackingLabel = tracking === undefined ? null : tracking ? `${projectName}/${tracking}` : projectName;
 
   const menuFor = (node: RemoteEntry | null, selection: Set<string>): MenuItem[] => {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
     const entries = node && !selection.has(node.path) ? [node] : picked;
     const single = entries.length === 1 ? entries[0]! : null;
+    // Nothing selected: Download to… saves a copy of the whole root.
+    const downloads: RemoteEntry[] =
+      entries.length || !tree.root ? entries : [{ ...ROOT_ENTRY, path: tree.root, name: remoteName(tree.root) }];
     const folder = single?.isDir ? single.path : single ? null : tree.root;
     const target = node ? (node.isDir ? node.path : remoteParent(node.path)) : tree.root;
     return [
@@ -112,8 +146,8 @@ export function RemoteHostView() {
       {
         id: "downloadTo",
         label: "Download to…",
-        disabled: !entries.length,
-        run: () => void downloadTo(server, entries),
+        disabled: !downloads.length,
+        run: () => void downloadTo(server, downloads),
       },
       ...(server.kind === "sftp" && server.sshConfig
         ? [
@@ -173,6 +207,18 @@ export function RemoteHostView() {
         />
         <IconButton icon="refresh" size="small" title="Refresh" onClick={() => void refreshAll(server)} />
         <IconButton
+          icon="diff"
+          size="small"
+          title="Sync…"
+          aria-haspopup="menu"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            showContextMenu({ x: r.left, y: r.bottom + 2 }, syncMenu(server.id, tracking !== undefined), {
+              owner: e.currentTarget,
+            });
+          }}
+        />
+        <IconButton
           icon="collapse-all"
           size="small"
           title="Collapse All"
@@ -190,6 +236,13 @@ export function RemoteHostView() {
           {tree.root}
         </div>
       )}
+      <div className={styles.trackingFolder} title={trackingLabel ?? undefined}>
+        {trackingLabel === null ? (
+          <T>No tracking folder: syncing is off</T>
+        ) : (
+          tx("Tracking folder: {folder}").replace("{folder}", trackingLabel)
+        )}
+      </div>
       {tree.error ? (
         <div className={styles.viewError}>
           <span className={styles.error}>{tree.error}</span>

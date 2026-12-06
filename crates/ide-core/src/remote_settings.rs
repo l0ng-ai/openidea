@@ -102,6 +102,9 @@ pub struct DeploymentSettings {
     pub preserve_timestamps: bool,
     /// File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI).
     pub exclude: Vec<String>,
+    /// Remote Host sync: per server id, the project folder (project-relative; empty = the project
+    /// root) that mirrors the server's whole root. Set from the Remote Host tool window.
+    pub tracking_folders: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for DeploymentSettings {
@@ -116,6 +119,7 @@ impl Default for DeploymentSettings {
             exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"]
                 .map(String::from)
                 .to_vec(),
+            tracking_folders: Default::default(),
         }
     }
 }
