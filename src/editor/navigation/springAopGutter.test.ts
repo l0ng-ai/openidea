@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 
-const ipc = vi.hoisted(() => ({ lspSpringAopMarkers: vi.fn(), cancelRequest: vi.fn(async () => ({ status: "ok" })) }));
+const ipc = vi.hoisted(() => ({
+  lspSpringAopMarkers: vi.fn(),
+  lspSpringAopAdvised: vi.fn(),
+  cancelRequest: vi.fn(async () => ({ status: "ok" })),
+}));
 const nav = vi.hoisted(() => ({
   navigateTo: vi.fn(),
   openPopup: vi.fn(),
@@ -85,7 +89,8 @@ const marker = (
   name: string,
   direction: SpringAopMarker["direction"],
   targets: SpringAopTarget[],
-): SpringAopMarker => ({ range: range(line, col, name.length), name, direction, targets });
+  targetCount = targets.length,
+): SpringAopMarker => ({ range: range(line, col, name.length), name, direction, targetCount, targets });
 
 const BEFORE = target("/p/AuditAspect.java", 3, "before · AuditAspect.before()", "before", 1);
 const AROUND = target("/p/TimingAspect.java", 4, "timed · TimingAspect.timed()", "around", null);
@@ -97,13 +102,16 @@ const MARKERS: SpringAopMarker[] = [
   // Unsorted on purpose: the gutter orders icons by line.
   marker(6, 7, "place", "toAdvice", [AROUND, BEFORE]),
   marker(7, 7, "cancel", "toAdvice", [AFTER]),
-  marker(3, 7, "before", "toAdvised", [PLACE, CANCEL]),
+  // An advice's advised methods are fetched lazily; only its count is inline.
+  marker(3, 7, "before", "toAdvised", [], 2),
   // No target and a line past the end of the text: no icon.
   marker(2, 20, "unmatched", "toAdvice", []),
-  marker(99, 0, "gone", "toAdvised", [PLACE]),
+  marker(4, 4, "muted", "toAdvised", [], 0),
+  marker(99, 0, "gone", "toAdvised", [], 1),
 ];
 
 const answer = (markers: SpringAopMarker[] | null) => ({ status: "ok", data: markers });
+const advisedAnswer = (targets: SpringAopTarget[] | null) => ({ status: "ok", data: targets });
 
 describe("spring AOP gutter", () => {
   let view: EditorView | null = null;
@@ -123,6 +131,7 @@ describe("spring AOP gutter", () => {
   }
 
   const buttons = () => [...view!.dom.querySelectorAll<HTMLButtonElement>("[data-spring-aop]")];
+  const advisedButton = () => buttons().find((b) => b.dataset.springAop === "toAdvised")!;
   const button = (row: string) =>
     buttons().find((b) =>
       b.title
@@ -138,10 +147,12 @@ describe("spring AOP gutter", () => {
     expect(ipc.lspSpringAopMarkers).toHaveBeenCalledExactlyOnceWith(7, 1);
     expect(buttons().map((b) => b.dataset.springAop)).toEqual(["toAdvised", "toAdvice", "toAdvice"]);
     expect(buttons().map((b) => b.title.split("\n")[0])).toEqual([
-      "Navigate to Advised Methods",
+      "Navigate to Advised Methods (2 found)",
       "Navigate to AOP Advices",
       "Navigate to AOP Advices",
     ]);
+    // An advice's targets are only fetched when its icon is clicked.
+    expect(ipc.lspSpringAopAdvised).not.toHaveBeenCalled();
   });
 
   it("navigates to a single advice or advised method directly", async () => {
@@ -152,15 +163,17 @@ describe("spring AOP gutter", () => {
     await vi.waitFor(() =>
       expect(nav.navigateTo).toHaveBeenCalledWith({ ...AFTER.location, name: "sent · NotificationAspect.sent()" }),
     );
-    // An advice with one advised method navigates there too.
+    // An advice with one advised method fetches it lazily and navigates there too.
     ipc.lspSpringAopMarkers.mockResolvedValue(
-      answer([marker(3, 7, "cancel", "toAdvised", [CANCEL]), marker(7, 7, "cancel", "toAdvice", [AFTER])]),
+      answer([marker(3, 7, "cancel", "toAdvised", [], 1), marker(7, 7, "cancel", "toAdvice", [AFTER])]),
     );
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([CANCEL]));
     refresh.listeners.forEach((l) => l());
     await vi.waitFor(() => expect(buttons()).toHaveLength(2), { timeout: 2000 });
-    fireEvent.click(buttons()[0]!);
+    fireEvent.click(advisedButton());
     await vi.waitFor(() => expect(nav.navigateTo).toHaveBeenCalledTimes(2));
-    expect(nav.navigateTo.mock.calls[1]![0].path).toBe("/p/Service.java");
+    expect(ipc.lspSpringAopAdvised).toHaveBeenCalledExactlyOnceWith(7, 1, { line: 3, col: 7 });
+    expect(nav.navigateTo.mock.calls[1]![0]).toEqual({ ...CANCEL.location, name: CANCEL.label });
     expect(nav.openPopup).not.toHaveBeenCalled();
   });
 
@@ -182,16 +195,41 @@ describe("spring AOP gutter", () => {
 
   it("lists advised methods by their label only", async () => {
     ipc.lspSpringAopMarkers.mockResolvedValue(answer(MARKERS));
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([PLACE, CANCEL]));
     open();
     await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
-    fireEvent.click(button("place · Service.place()"));
+    fireEvent.click(advisedButton());
     await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
+    // The lazy answer is fetched for the advice marker's own position.
+    expect(ipc.lspSpringAopAdvised).toHaveBeenCalledExactlyOnceWith(7, 1, { line: 3, col: 7 });
     const chooser = nav.openPopup.mock.calls[0]![0];
     expect(chooser.title).toBe("Navigate to Advised Methods");
     expect(chooser.items).toEqual([
       { id: "0", label: "place · Service.place()" },
       { id: "1", label: "cancel · Service.cancel()" },
     ]);
+  });
+
+  it("navigates nowhere when the lazy answer is empty or fails", async () => {
+    ipc.lspSpringAopMarkers.mockResolvedValue(answer(MARKERS));
+    open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([]));
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+    expect(nav.openPopup).not.toHaveBeenCalled();
+    // The server went away: no navigation, and the marker refresh clears the icon.
+    ipc.lspSpringAopAdvised.mockResolvedValue({
+      status: "error",
+      error: { kind: "internal", message: "no server" },
+    });
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+    expect(nav.openPopup).not.toHaveBeenCalled();
   });
 
   it("writes each tooltip row like the chooser, kind and order included", async () => {
@@ -204,11 +242,24 @@ describe("spring AOP gutter", () => {
     expect(button("sent · NotificationAspect.sent()").title).toBe(
       "Navigate to AOP Advices\nsent · NotificationAspect.sent() — After advice · order 2",
     );
-    expect(buttons()[0]!.title).toBe("Navigate to Advised Methods\nplace · Service.place()\ncancel · Service.cancel()");
+    expect(advisedButton().title).toBe("Navigate to Advised Methods (2 found)");
     // The accessible name is the tooltip, so the icon works from the keyboard.
     expect(button("timed · TimingAspect.timed()").getAttribute("aria-label")).toBe(
       button("timed · TimingAspect.timed()").title,
     );
+  });
+
+  it("names the advised count in the current locale", async () => {
+    const texts = { "Navigate to Advised Methods ({count} found)": "导航到被通知的方法（找到 {count} 个）" };
+    useI18n.setState({ locale: "zh", texts });
+    try {
+      ipc.lspSpringAopMarkers.mockResolvedValue(answer(MARKERS));
+      open();
+      await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
+      expect(advisedButton().title).toBe("导航到被通知的方法（找到 2 个）");
+    } finally {
+      useI18n.setState({ locale: "en", texts: {} });
+    }
   });
 
   it("names advice kinds and orders in the current locale", async () => {
@@ -337,10 +388,8 @@ describe("spring AOP gutter", () => {
 });
 
 describe("aopTooltip", () => {
-  it("names each advice's kind and order, and each advised method by its label", () => {
-    expect(aopTooltip(MARKERS[2]!)).toBe(
-      "Navigate to Advised Methods\nplace · Service.place()\ncancel · Service.cancel()",
-    );
+  it("counts an advice's advised methods, and names each advice's kind and order", () => {
+    expect(aopTooltip(MARKERS[2]!)).toBe("Navigate to Advised Methods (2 found)");
     expect(aopTooltip(MARKERS[1]!)).toBe(
       "Navigate to AOP Advices\nsent · NotificationAspect.sent() — After advice · order 2",
     );
