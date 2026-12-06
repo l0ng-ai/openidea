@@ -23,6 +23,7 @@ mod go_scope;
 mod handler;
 mod injections;
 mod inspect;
+mod java_build_coordinator;
 pub mod java_project;
 pub mod jdtls;
 mod kotlin_lsp;
@@ -58,6 +59,7 @@ mod xml_comment;
 
 pub use injections::{InjectedRange, InjectionProvider, MAX_INJECTED_DOCUMENT_BYTES};
 pub use inspect::{CheckedServer, DocumentCheck, FileInspection, InspectHost, InspectOptions};
+pub use java_build_coordinator::JavaBuildCoordinator;
 pub use jdtls::exception_breakpoints::JdtExceptionBreakpoints;
 pub use jdtls::jvm_inspect::JdtJvmInspector;
 pub use jdtls::stream_trace::JdtStreamTracer;
@@ -338,6 +340,7 @@ pub struct LspManager {
     jdtls_shared_hook: RwLock<Option<Arc<JdtlsSharedFn>>>,
     locale_hook: RwLock<Option<Arc<LocaleFn>>>,
     jdtls_workspace: Mutex<JdtlsWorkspace>,
+    java_build_coordinator: RwLock<Arc<JavaBuildCoordinator>>,
     reconfigure_lock: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
     execution_allowed: AtomicBool,
@@ -669,6 +672,7 @@ impl LspManager {
             jdtls_shared_hook: RwLock::new(None),
             locale_hook: RwLock::new(None),
             jdtls_workspace: Mutex::new(Default::default()),
+            java_build_coordinator: RwLock::new(Arc::default()),
             reconfigure_lock: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
             execution_allowed: AtomicBool::new(true),
@@ -727,6 +731,11 @@ impl LspManager {
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
         self.jdtls_import_roots.read().clone()
+    }
+
+    /// Coordinates Java builders across all project windows of the host.
+    pub fn set_java_build_coordinator(&self, coordinator: Arc<JavaBuildCoordinator>) {
+        *self.java_build_coordinator.write() = coordinator;
     }
 
     /// Shares JDT LS within this manager; callers reconfigure after the hook's value changes.
@@ -1082,6 +1091,15 @@ impl LspManager {
 
     async fn run_instance(self: Arc<Self>, server: Arc<Server>, generation: u64) {
         let Some(cancel) = server.starting_status(generation, &self.sink) else { return };
+        let registration = if is_local_jdtls(&server.config) {
+            let coordinator = self.java_build_coordinator.read().clone();
+            match coordinator.register(&server, generation, self.server_workspace_roots(&server), &cancel).await {
+                Ok(registration) => Some(registration),
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
         // Includes settings/prepare, blocking-pool queueing, launch and initialize.
         let started = std::time::Instant::now();
         tracing::info!(server = ?server.id, generation, name = %server.name, "starting language server");
@@ -1242,7 +1260,7 @@ impl LspManager {
                 }
                 Self::kill_peer(&server, &peer).await;
                 // Treated like a crash so transient failures retry with backoff.
-                self.spawn_supervisor(server, generation, peer);
+                self.spawn_supervisor(server, generation, peer, registration);
                 return;
             }
         };
@@ -1309,13 +1327,24 @@ impl LspManager {
         self.check_vue_navigation(&server).await;
         server.refresh_busy_status(&self.sink);
         server.announce_ready(generation);
-        self.spawn_supervisor(server, generation, peer);
+        self.spawn_supervisor(server, generation, peer, registration);
     }
 
-    fn spawn_supervisor(&self, server: Arc<Server>, generation: u64, peer: ide_jsonrpc::Peer) {
+    fn spawn_supervisor(
+        &self,
+        server: Arc<Server>,
+        generation: u64,
+        peer: ide_jsonrpc::Peer,
+        registration: Option<java_build_coordinator::Registration>,
+    ) {
         let weak = self.me.clone();
         self.runtime.spawn(async move {
             let code = peer.closed().await;
+            if registration.is_some() && peer.pid().is_some() {
+                peer.kill();
+                peer.exited().await;
+            }
+            drop(registration);
             if let Some(me) = weak.upgrade() {
                 me.on_instance_closed(server, generation, code).await;
             }
@@ -4723,7 +4752,7 @@ impl LspManager {
                     continue;
                 }
             };
-            let current = s.effective_config();
+            let current = s.instance_config();
             let locale_changed = s.effective_locale().is_some_and(|l| l != next_locale);
             if next == current && !locale_changed {
                 continue;
@@ -5035,6 +5064,7 @@ impl LspManager {
         Self::kill_peer(server, &peer).await;
         if is_local_jdtls(&server.config) {
             let _startup = server.startup_lock.lock().await;
+            self.java_build_coordinator.read().retire(server.id, run.generation);
         }
         server.end_stop(run.generation, &self.sink);
         self.file_watch_roots_changed();
