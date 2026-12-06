@@ -1,4 +1,6 @@
 {
+  "Include file in commit": "将文件包含在提交中",
+  ", {count} included": "，已包含 {count} 个",
   "Group by Project": "按项目分组",
   "Copy string concatenation text to the clipboard": "将字符串拼接文本复制到剪贴板",
   "Copy string literal text to the clipboard": "将字符串字面量文本复制到剪贴板",

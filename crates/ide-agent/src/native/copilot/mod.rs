@@ -1404,8 +1404,7 @@ fn write_temp_image(session_id: &str, mime: &str, base64_data: &str) -> Option<P
     if bytes.is_empty() {
         return None;
     }
-    let dir = std::env::temp_dir().join("openidea-copilot");
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = ide_core::private_temp::dir("copilot").ok()?;
     let safe_sid: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let file = dir.join(format!("{safe_sid}-{}.{ext}", uuid::Uuid::new_v4().simple()));
     std::fs::write(&file, &bytes).ok()?;

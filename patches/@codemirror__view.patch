@@ -1,7 +1,16 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f..5dd5c4e 100644
+index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f29d5035ec 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
+@@ -4131,7 +4131,7 @@ class DOMReader {
+                     if (tile && !tile.parent)
+                         break;
+                     this.findPointAtEnd(cur);
+-                    if (tile ? tile.breakAfter : isBlockElement(cur) && !isEmptyToEnd(cur, end)) {
++                    if ((tile ? tile.breakAfter : isBlockElement(cur)) && !isEmptyToEnd(cur, end)) {
+                         this.lineBreak();
+                     }
+                 }
 @@ -4886,6 +4886,15 @@ class MouseSelection {
          this.mustSelect = mustSelect;
          this.scrollSpeed = { x: 0, y: 0 };
@@ -95,9 +104,18 @@ index a16387f..5dd5c4e 100644
                  }
              } : {}
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d5..8155d9a 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996eea95114d 100644
 --- a/dist/index.js
 +++ b/dist/index.js
+@@ -4127,7 +4127,7 @@ class DOMReader {
+                     if (tile && !tile.parent)
+                         break;
+                     this.findPointAtEnd(cur);
+-                    if (tile ? tile.breakAfter : isBlockElement(cur) && !isEmptyToEnd(cur, end)) {
++                    if ((tile ? tile.breakAfter : isBlockElement(cur)) && !isEmptyToEnd(cur, end)) {
+                         this.lineBreak();
+                     }
+                 }
 @@ -4882,6 +4882,15 @@ class MouseSelection {
          this.mustSelect = mustSelect;
          this.scrollSpeed = { x: 0, y: 0 };
