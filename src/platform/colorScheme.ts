@@ -603,6 +603,8 @@ const SCHEME_VARS = new Set<string>([
   "--bg-editor-inline",
   "--fg-completion-match",
   "--fg-search-match",
+  // The Find in Files preview's match colour (IntelliJ's SEARCH_RESULT_ATTRIBUTES), on the scheme's text.
+  "--bg-search-result",
   "--matched-brace-weight",
   "--bg-matched-tag",
 ]);
