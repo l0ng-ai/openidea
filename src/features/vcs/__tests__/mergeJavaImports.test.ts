@@ -1,0 +1,229 @@
+import { history } from "@codemirror/commands";
+import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
+import { describe, expect, it } from "vitest";
+import { resolveJavaImportConflicts } from "../mergeJavaImports";
+import { mergeField, mergeHistory, revertResolved, startMerge, summarize, unresolved } from "../mergeModel";
+
+function createMergeState(left: string, base: string, right: string) {
+  const start = startMerge(left, base, right);
+  let state = EditorState.create({
+    doc: start.text,
+    extensions: [history(), mergeHistory, mergeField.init(() => start.changes)],
+  });
+  const dispatch = (spec: TransactionSpec | null) => {
+    if (!spec) return false;
+    state = state.update(spec).state;
+    return true;
+  };
+  return {
+    get state() {
+      return state;
+    },
+    get text() {
+      return state.doc.toString();
+    },
+    dispatch,
+    resolveImports: () => dispatch(resolveJavaImportConflicts(state, left, right)),
+    revert: () => dispatch(revertResolved(state)),
+  };
+}
+
+describe("resolveJavaImportConflicts (#8326)", () => {
+  it("resolves two branches adding different imports to their deduplicated union and updates conflict count", () => {
+    const base = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");
+    const ours = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+    const theirs = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Set;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+
+    const m = createMergeState(ours, base, theirs);
+    expect(summarize(m.state).conflicts).toBe(1);
+
+    expect(m.resolveImports()).toBe(true);
+    expect(m.text).toBe(
+      [
+        "package com.example;",
+        "",
+        "import java.util.List;",
+        "import java.util.Map;",
+        "import java.util.Set;",
+        "",
+        "class App {}",
+        "",
+      ].join("\n"),
+    );
+    expect(summarize(m.state).conflicts).toBe(0);
+    expect(summarize(m.state).pending).toBe(0);
+    expect(summarize(m.state).revert).toBe(true);
+  });
+
+  it("deduplicates overlapping imports added by both sides and already present in base", () => {
+    const base = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");
+    const ours = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.Set;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+    const theirs = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Set;",
+      "import static java.util.Collections.emptyList;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+
+    const m = createMergeState(ours, base, theirs);
+    expect(m.resolveImports()).toBe(true);
+    expect(m.text).toBe(
+      [
+        "package com.example;",
+        "",
+        "import java.util.List;",
+        "import java.util.Map;",
+        "import java.util.Set;",
+        "import static java.util.Collections.emptyList;",
+        "",
+        "class App {}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("resolves imports added when base had no imports while keeping the blank line before class", () => {
+    const base = ["package com.example;", "", "class App {}", ""].join("\n");
+    const ours = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");
+    const theirs = ["package com.example;", "", "import java.util.Set;", "", "class App {}", ""].join("\n");
+
+    const m = createMergeState(ours, base, theirs);
+    expect(m.resolveImports()).toBe(true);
+    expect(m.text).toBe(
+      ["package com.example;", "", "import java.util.List;", "import java.util.Set;", "", "class App {}", ""].join(
+        "\n",
+      ),
+    );
+    expect(summarize(m.state).conflicts).toBe(0);
+  });
+
+  it("leaves conflicts spanning imports and code or outside the import block untouched", () => {
+    const base = ["package com.example;", "", "import java.util.List;", "class App { int x = 1; }", ""].join("\n");
+    const ours = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "class App { int x = 2; }",
+      "",
+    ].join("\n");
+    const theirs = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Set;",
+      "class App { int x = 3; }",
+      "",
+    ].join("\n");
+
+    const m = createMergeState(ours, base, theirs);
+    expect(summarize(m.state).conflicts).toBe(1);
+    expect(m.resolveImports()).toBe(false);
+    expect(summarize(m.state).conflicts).toBe(1);
+    expect(m.text).toBe(base);
+  });
+
+  it("resolves only the import conflict when a file also has a conflict in the class body", () => {
+    const base = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "",
+      "class App {",
+      "  int x = 1;",
+      "}",
+      "",
+    ].join("\n");
+    const ours = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "",
+      "class App {",
+      "  int x = 2;",
+      "}",
+      "",
+    ].join("\n");
+    const theirs = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Set;",
+      "",
+      "class App {",
+      "  int x = 3;",
+      "}",
+      "",
+    ].join("\n");
+
+    const m = createMergeState(ours, base, theirs);
+    expect(summarize(m.state).conflicts).toBe(2);
+    expect(m.resolveImports()).toBe(true);
+    expect(summarize(m.state).conflicts).toBe(1);
+    expect(m.text).toContain("import java.util.Map;\nimport java.util.Set;\n");
+    expect(m.text).toContain("int x = 1;");
+  });
+
+  it("brings the import conflict back on Revert Conflict Resolution", () => {
+    const base = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");
+    const ours = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+    const theirs = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Set;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+
+    const m = createMergeState(ours, base, theirs);
+    const spec = resolveJavaImportConflicts(m.state, ours, theirs);
+    expect(spec).not.toBeNull();
+    m.dispatch({ ...spec!, annotations: Transaction.addToHistory.of(false) });
+    expect(summarize(m.state).conflicts).toBe(0);
+
+    expect(m.revert()).toBe(true);
+    expect(m.text).toBe(base);
+    expect(summarize(m.state).conflicts).toBe(1);
+    expect(unresolved(m.state)).toHaveLength(1);
+  });
+});

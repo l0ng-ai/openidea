@@ -296,6 +296,21 @@ export const hasNonConflicting = (state: EditorState, side: MergeSide | "base") 
 /** Resolve Simple Conflicts: every change that can be resolved without a decision. */
 export const resolveSimple = (state: EditorState) => applyTo(state, allIndexes(state), { type: "auto", side: "base" });
 
+/** Resolves unresolved, unedited conflicts whose `resolve` callback returns merged text. */
+export function resolveConflictsWith(
+  state: EditorState,
+  resolve: (change: MergeChange) => string | null,
+): TransactionSpec | null {
+  const plans: Plan[] = [];
+  state.field(mergeField).forEach((c, index) => {
+    if (!isConflict(c) || edited(state.doc, c) || c.done.left || c.done.right) return;
+    const text = resolve(c);
+    if (text === null) return;
+    plans.push({ index, edit: replace(c, text), next: settled(c) });
+  });
+  return commit(state, plans, "input.resolve");
+}
+
 export const hasSimple = (state: EditorState) =>
   state.field(mergeField).some((c) => canResolveAutomatically(state.doc, c, "base"));
 
