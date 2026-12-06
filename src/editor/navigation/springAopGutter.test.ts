@@ -121,10 +121,10 @@ describe("spring AOP gutter", () => {
     vi.clearAllMocks();
   });
 
-  function open(language = "java", doc = 1) {
+  function open(language = "java", doc = 1, text = SOURCE) {
     const ctx = { doc, path: "/p/AuditAspect.java", language, virtual: false } as Parameters<typeof springAopGutter>[0];
     view = new EditorView({
-      state: EditorState.create({ doc: SOURCE, extensions: [springAopGutter(ctx), iconAreaExtension] }),
+      state: EditorState.create({ doc: text, extensions: [springAopGutter(ctx), iconAreaExtension] }),
       parent: document.body,
     });
     return view;
@@ -165,7 +165,7 @@ describe("spring AOP gutter", () => {
     );
     // An advice with one advised method fetches it lazily and navigates there too.
     ipc.lspSpringAopMarkers.mockResolvedValue(
-      answer([marker(3, 7, "cancel", "toAdvised", [], 1), marker(7, 7, "cancel", "toAdvice", [AFTER])]),
+      answer([marker(3, 7, "before", "toAdvised", [], 1), marker(7, 7, "cancel", "toAdvice", [AFTER])]),
     );
     ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([CANCEL]));
     refresh.listeners.forEach((l) => l());
@@ -210,13 +210,64 @@ describe("spring AOP gutter", () => {
     ]);
   });
 
-  it("navigates nowhere when the lazy answer is empty or fails", async () => {
+  it("clicks the advice whose line the icon moved to, not its position before the edit", async () => {
+    const text = [
+      "@Aspect", //             0
+      "class AuditAspect {", // 1
+      "  void before() {}", //  2  an advice, advising one method
+      "  void after() {}", //   3  another, on the next line
+      "}", //                   4
+    ].join("\n");
+    const advices = [marker(2, 7, "before", "toAdvised", [], 1), marker(3, 7, "after", "toAdvised", [], 1)];
+    ipc.lspSpringAopMarkers.mockResolvedValueOnce(answer(advices));
+    // The refresh after the edit never answers: the icons keep the lines the edit moved them to.
+    ipc.lspSpringAopMarkers.mockReturnValue(new Promise(() => {}));
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([PLACE]));
+    const view = open("java", 1, text);
+    await vi.waitFor(() => expect(buttons()).toHaveLength(2), { timeout: 2000 });
+    // A line inserted above both advices moves them down; the icons follow their lines at once,
+    // while the markers' own ranges still hold the positions the server answered for.
+    view.dispatch({ changes: { from: 0, insert: "\n" } });
+    fireEvent.click(buttons()[1]!);
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledOnce());
+    // The advice's current position, line 4, not the old line 3 the marker still says.
+    expect(advices[1]!.range.start).toEqual({ line: 3, col: 7 });
+    expect(ipc.lspSpringAopAdvised).toHaveBeenCalledExactlyOnceWith(7, 1, { line: 4, col: 7 });
+    await vi.waitFor(() => expect(nav.navigateTo).toHaveBeenCalledWith({ ...PLACE.location, name: PLACE.label }));
+    // Renamed under the icon: the line no longer names the advice, so nothing is asked.
+    const line = view.state.doc.line(5);
+    view.dispatch({ changes: { from: line.from + 7, to: line.from + 12, insert: "later" } });
+    fireEvent.click(buttons()[1]!);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.lspSpringAopAdvised).toHaveBeenCalledOnce();
+    expect(nav.navigateTo).toHaveBeenCalledOnce();
+  });
+
+  it("navigates nowhere when the lazy answer is empty, null or fails", async () => {
     ipc.lspSpringAopMarkers.mockResolvedValue(answer(MARKERS));
     open();
     await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
+    // The position is not an advice's name any more.
     ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([]));
     fireEvent.click(advisedButton());
-    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+    expect(nav.openPopup).not.toHaveBeenCalled();
+    // No capable server is left: `null`, not an empty list.
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer(null));
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+    expect(nav.openPopup).not.toHaveBeenCalled();
+    // An edit while the answer was on its way: the guard cancels it.
+    ipc.lspSpringAopAdvised.mockResolvedValue({
+      status: "error",
+      error: { kind: "cancelled", message: "cancelled" },
+    });
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(3));
     await new Promise((r) => setTimeout(r, 20));
     expect(nav.navigateTo).not.toHaveBeenCalled();
     expect(nav.openPopup).not.toHaveBeenCalled();
@@ -226,7 +277,7 @@ describe("spring AOP gutter", () => {
       error: { kind: "internal", message: "no server" },
     });
     fireEvent.click(advisedButton());
-    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(4));
     await new Promise((r) => setTimeout(r, 20));
     expect(nav.navigateTo).not.toHaveBeenCalled();
     expect(nav.openPopup).not.toHaveBeenCalled();

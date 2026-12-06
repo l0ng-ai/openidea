@@ -6,7 +6,7 @@
  * without them means no icons. Advice rows say their kind and, when statically known, their order.
  */
 import type { Extension, Text } from "@codemirror/state";
-import { GutterMarker } from "@codemirror/view";
+import { GutterMarker, type EditorView } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import { locationItems } from "@/editor/lsp/navigation";
 import { lspRequest } from "@/editor/lsp/lsp";
@@ -14,6 +14,7 @@ import {
   commands,
   isCancelled,
   nextRequestId,
+  type Pos,
   type SpringAopAdviceKind,
   type SpringAopMarker,
   type SpringAopTarget,
@@ -51,7 +52,10 @@ export function adviceDetail(target: SpringAopTarget): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
-/** Tooltip and accessible name: what clicking does, then each target, an advice with its kind and order. */
+/**
+ * Tooltip and accessible name: what clicking does. A `toAdvice` marker names each advice with its
+ * kind and order; a `toAdvised` marker only counts the methods the click will fetch.
+ */
 export function aopTooltip(marker: SpringAopMarker): string {
   // An advice's targets are fetched on click: its count says what the chooser will list.
   if (marker.direction === "toAdvised") return tx`Navigate to Advised Methods (${marker.targetCount} found)`;
@@ -81,11 +85,11 @@ export async function openAopTargets(marker: SpringAopMarker, anchor: { x: numbe
  * navigates directly, several open the chooser by label. A failed or empty answer does nothing:
  * the icon is cleared by the marker refresh when the server itself went away.
  */
-async function openAdvisedTargets(marker: SpringAopMarker, doc: number, anchor: { x: number; y: number }) {
+async function openAdvisedTargets(marker: SpringAopMarker, doc: number, pos: Pos, anchor: { x: number; y: number }) {
   let targets: SpringAopTarget[] | null;
   try {
     const request = nextRequestId();
-    targets = await lspRequest(() => commands.lspSpringAopAdvised(request, doc, marker.range.start));
+    targets = await lspRequest(() => commands.lspSpringAopAdvised(request, doc, pos));
   } catch (e) {
     if (!isCancelled(e)) console.debug("[springAop]", e);
     return;
@@ -102,15 +106,28 @@ class AopMarker extends GutterMarker {
   constructor(
     readonly marker: SpringAopMarker,
     private readonly ctx: EditorDocContext,
+    private readonly lineStart: number,
+    private readonly view: EditorView,
   ) {
     super();
     this.tooltip = aopTooltip(marker);
     this.icon = marker.direction === "toAdvice" ? "gutter-spring-aop-to-advice" : "gutter-spring-aop-to-advised";
   }
 
-  // The DOM holds the marker it navigates with: other targets need a new button.
+  /**
+   * The advice name's position now: the icon follows its line through edits, but the marker keeps
+   * the range the server answered for, so the line's current text is what names the advice.
+   */
+  private advicePosition(): Pos | null {
+    const line = this.view.state.doc.lineAt(this.lineStart);
+    const col = line.text.indexOf(this.marker.name);
+    return col < 0 ? null : { line: line.number - 1, col };
+  }
+
+  // The DOM holds the marker it navigates with, and the line its icon is on: both need a new
+  // button when either changes.
   override eq(other: GutterMarker): boolean {
-    return other instanceof AopMarker && other.marker === this.marker;
+    return other instanceof AopMarker && other.marker === this.marker && other.lineStart === this.lineStart;
   }
 
   override toDOM(): Node {
@@ -133,7 +150,12 @@ class AopMarker extends GutterMarker {
       const anchor = { x: rect.left, y: rect.bottom + 2 };
       // An advice's targets are fetched lazily; the marker request and its driver keep running.
       if (this.marker.direction === "toAdvice") void openAopTargets(this.marker, anchor);
-      else void openAdvisedTargets(this.marker, this.ctx.doc, anchor);
+      else {
+        const pos = this.advicePosition();
+        // The line no longer names the advice (renamed, or the icon outlived its line): the
+        // marker refresh repaints.
+        if (pos) void openAdvisedTargets(this.marker, this.ctx.doc, pos, anchor);
+      }
     });
     return button;
   }
@@ -146,7 +168,7 @@ export function springAopGutter(ctx: EditorDocContext): Extension {
     request: (request, doc) => commands.lspSpringAopMarkers(request, doc),
     refreshKind: "springAopMarkers",
     place: placeAopMarkers,
-    marker: (marker) => new AopMarker(marker, ctx),
+    marker: (marker, lineStart, view) => new AopMarker(marker, ctx, lineStart, view),
     order: 52,
   });
 }

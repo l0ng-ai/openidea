@@ -11140,6 +11140,42 @@ async fn spring_aop_advised_fetches_the_advised_methods_lazily() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_advised_drops_an_answer_for_older_text() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopAdvised": true });
+    let h = harness(&[("aop", caps)]);
+    let (doc, path) = h.open("a.mk", "class App {}\n");
+    h.wait_status("aop", ServerStatus::Ready).await;
+    let aop = h.launcher.state("aop");
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    // The answer is held until the test has edited the document under the request.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let uri = uri_of(&path);
+    *aop.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "java-analyzer/springAopAdvised").then(|| {
+            released.lock().recv().unwrap();
+            json!({ "targets": [{
+                "location": { "uri": uri, "range": { "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5} } },
+                "label": "App",
+                "adviceKind": null,
+                "order": null,
+            }] })
+        })
+    }));
+    let pending = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.spring_aop_advised(doc, Pos::new(0, 6), Default::default()).await }
+    });
+    eventually(|| !aop.requested("java-analyzer/springAopAdvised").is_empty()).await;
+    // Targets are read against the text the request was made for: an edit since drops them.
+    h.mgr.did_change(doc, 2, &[change(rng(0, 6, 0, 9), "AppTwo")], &|| "class AppTwo {}\n".to_owned());
+    release.send(()).unwrap();
+    let err = pending.await.unwrap().unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn spring_aop_advised_asks_no_server_without_the_capability() {
     // Markers without the lazy request: the marker capability alone does not opt in.
     let mut caps = incremental_caps();
