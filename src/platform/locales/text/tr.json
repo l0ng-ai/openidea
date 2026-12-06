@@ -2133,7 +2133,6 @@
   "sbt projects": "sbt projeleri",
   "No sbt projects": "sbt projesi bulunmuyor",
   "Reload sbt Projects": "sbt Projelerini Yeniden Yükle",
-  "Re-reads the projects of build.sbt": "build.sbt projelerini yeniden okur",
   "Run sbt Task": "sbt Görevini Çalıştır",
   "sbt Task": "sbt Görevi",
   "Open build.sbt": "build.sbt Dosyasını Aç",

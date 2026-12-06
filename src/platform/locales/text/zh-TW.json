@@ -8796,7 +8796,6 @@
   "sbt projects": "sbt 專案",
   "No sbt projects": "沒有 sbt 專案",
   "Reload sbt Projects": "重新載入 sbt 專案",
-  "Re-reads the projects of build.sbt": "重新讀取 build.sbt 中的專案",
   "Run sbt Task": "執行 sbt 任務",
   "sbt Task": "sbt 任務",
   "Open build.sbt": "開啟 build.sbt",

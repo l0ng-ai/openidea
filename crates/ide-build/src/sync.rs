@@ -86,6 +86,37 @@ struct GradleCache {
     test_tasks: bool,
 }
 
+/// What the sbt report plugin printed for the last sync of one build.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SbtCache {
+    at_ms: f64,
+    error: Option<String>,
+    #[serde(default)]
+    projects: Vec<crate::sbt::ReportedSbtProject>,
+}
+
+/// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
+/// length so the UI's root lookups do not re-read it on every call.
+pub fn reported_sbt_projects(cache_dir: &Path) -> Arc<Vec<crate::sbt::ReportedSbtProject>> {
+    type Memo = HashMap<PathBuf, (Option<SystemTime>, u64, Arc<Vec<crate::sbt::ReportedSbtProject>>)>;
+    static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Default::default);
+    let path = cache_dir.join(SBT_CACHE);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        MEMO.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+        return Arc::default();
+    };
+    let stamp = (meta.modified().ok(), meta.len());
+    let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((modified, len, projects)) = memo.get(&path)
+        && (*modified, *len) == stamp
+    {
+        return projects.clone();
+    }
+    let projects = Arc::new(read_cache::<SbtCache>(cache_dir, SBT_CACHE).map(|c| c.projects).unwrap_or_default());
+    memo.insert(path, (stamp.0, stamp.1, projects.clone()));
+    projects
+}
+
 /// Init script printing every project, its source sets and Java version once configured.
 const MODEL_INIT_SCRIPT: &str = include_str!("gradle-model.gradle");
 
@@ -150,6 +181,7 @@ fn sync_maven_options(options: &[String]) -> Vec<String> {
     out
 }
 const GRADLE_CACHE: &str = "gradle.json";
+const SBT_CACHE: &str = "sbt.json";
 const MAVEN_PROFILES: &str = "maven-profiles.json";
 const MAVEN_OFFLINE: &str = "maven-offline.json";
 
@@ -348,13 +380,25 @@ pub(crate) fn error_summary(output: &Output) -> String {
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| {
+            let l = l.trim_start();
             l.starts_with("[ERROR]")
+                || l.starts_with("[error]")
                 || l.starts_with("FAILURE:")
                 || l.starts_with("* What went wrong")
                 || l.starts_with("> ")
         })
-        .map(|l| l.trim_start_matches("[ERROR]").trim())
-        .filter(|l| !l.is_empty() && !l.starts_with("Re-run Maven") && !l.starts_with("To see the full stack trace"))
+        .map(|l| {
+            let l = l.trim_start();
+            let l = l.strip_prefix("[ERROR]").or_else(|| l.strip_prefix("[error]")).unwrap_or(l);
+            l.trim()
+        })
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("Re-run Maven")
+                && !l.starts_with("To see the full stack trace")
+                // sbt's interactive retry prompt when project loading fails.
+                && !l.starts_with("(r)etry")
+        })
         .take(4)
         .collect();
     let mut summary = if lines.is_empty() {
@@ -537,6 +581,68 @@ pub fn sync_gradle_model(
         test_tasks: true,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)
+}
+
+/// Runs this build's `openideaReport` task through the report plugin OpenIDEA writes into
+/// `project/` for the run, and caches what sbt evaluated. The plugin file is removed again
+/// once sbt exits, however that exit happens; a build whose launcher cannot start is
+/// cached as an error rather than failing the whole reload. Returns that error, if any.
+pub fn sync_sbt(
+    root: &Path,
+    cache_dir: &Path,
+    build: &crate::sbt::SbtBuild,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(SyncProgress),
+) -> IdeResult<Option<String>> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let build_root = root.join(&build.dir);
+    let cache_dir = crate::sbt::cache_dir(cache_dir, &build.dir);
+    std::fs::create_dir_all(&cache_dir)?;
+    let report = build_root.join(crate::sbt::REPORT_FILE);
+    if let Some(dir) = report.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Never overwrite a file of the same name the user wrote: only our own leftover from
+    // a killed run has the exact content below.
+    if let Ok(existing) = std::fs::read_to_string(&report)
+        && existing != crate::sbt::REPORT_PLUGIN
+    {
+        return Err(IdeError::invalid(format!(
+            "sbt import needs {} for this build, but that file already has different content",
+            crate::sbt::REPORT_FILE
+        )));
+    }
+    std::fs::write(&report, crate::sbt::REPORT_PLUGIN)?;
+    let args: Vec<String> = vec!["-batch".into(), "-Dsbt.color=false".into(), "openideaReport".into()];
+    let scope = if build.dir.is_empty() { String::new() } else { format!(" in {}", build.dir) };
+    progress(SyncProgress { message: format!("Reading sbt projects{scope}"), fraction: None });
+    let out = match run(&build.command, &args, &build_root, &options.env, cancel, |_| {}) {
+        Ok(out) => out,
+        Err(_) if cancel.is_cancelled() => {
+            let _ = std::fs::remove_file(&report);
+            return Err(IdeError::cancelled());
+        }
+        Err(error) if error.kind == ide_core::error::ErrorKind::Unavailable => {
+            let _ = std::fs::remove_file(&report);
+            Output { success: false, text: error.message, truncated: false }
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&report);
+            return Err(error);
+        }
+    };
+    let _ = std::fs::remove_file(&report);
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let projects = if out.success { crate::sbt::parse_reported_projects(&out.text) } else { Vec::new() };
+    let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects };
+    write_cache(&cache_dir, SBT_CACHE, &cache)?;
+    Ok(error)
 }
 
 #[cfg(test)]
@@ -1051,6 +1157,12 @@ mod tests {
         assert!(error_summary(&out(missing_jar, false)).starts_with("gradle/wrapper/gradle-wrapper.jar is missing"));
         // A truncated capture says so instead of hiding that lines are missing.
         assert!(error_summary(&out(text, true)).ends_with("this summary may miss lines]"));
+        // sbt prints lowercase `[error]` lines and, when loading fails, an interactive
+        // retry prompt that must not become the summary.
+        let sbt = "[warn] Project loading failed: (r)etry, (q)uit, (l)ast, or (i)gnore? (default: r)\n\
+                   [error] /p/build.sbt:1:8: not found: value garbage\n\
+                   [error] one error found\n";
+        assert_eq!(error_summary(&out(sbt, false)), "/p/build.sbt:1:8: not found: value garbage\none error found");
     }
 
     #[test]
@@ -1243,5 +1355,82 @@ mod tests {
         assert_eq!(build.sync_error, None);
         let lib = build.projects.iter().find(|p| p.path == ":lib").expect("the reported :lib project");
         assert!(lib.tasks.iter().any(|t| t.name == "compileJava"), "{:?}", lib.tasks);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_reports_evaluated_roots_and_removes_its_plugin_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        let report = serde_json::json!({
+            "id": "core", "base": root.join("core"),
+            "mainSrc": [root.join("core/src/main/scala")], "testSrc": [],
+            "mainRes": [], "testRes": [], "target": root.join("core/target"),
+        });
+        // The fake sbt records that the report plugin was in place while it ran, then
+        // prints the line the real plugin prints.
+        let launcher = root.join("sbt");
+        std::fs::write(
+            &launcher,
+            format!("#!/bin/sh\ntest -f project/openidea-report.scala && echo yes > plugin-was-there\nprintf '@openidea-model\\t{report}\\n'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let builds = crate::sbt::load(root);
+        assert_eq!(builds.len(), 1);
+        assert_eq!(builds[0].command, "./sbt");
+        let error =
+            sync_sbt(root, &cache, &builds[0], &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        assert_eq!(std::fs::read_to_string(root.join("plugin-was-there")).unwrap(), "yes\n");
+        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, "core");
+        let roots = crate::sbt_source_roots(root, &cache);
+        assert_eq!(
+            roots
+                .iter()
+                .map(|(d, k, _)| (d.strip_prefix(root).unwrap().to_string_lossy().into_owned(), *k))
+                .collect::<Vec<_>>(),
+            [
+                ("core/src/main/scala".to_string(), crate::gradle::ReportedRoot::Source),
+                ("core/target".to_string(), crate::gradle::ReportedRoot::Excluded),
+            ]
+        );
+    }
+
+    #[test]
+    fn sbt_sync_caches_a_launcher_that_cannot_start_and_honours_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        let build = crate::sbt::SbtBuild {
+            dir: String::new(),
+            command: "./missing-sbt".into(),
+            version: None,
+            projects: Vec::new(),
+        };
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(sync_sbt(root, &cache, &build, &SyncOptions::default(), &cancel, &|_| {}).is_err());
+        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
+        // A launcher that cannot start is an error of the sync, not of the whole reload.
+        let error =
+            sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(error.is_some());
+        let cached: SbtCache = read_cache(&crate::sbt::cache_dir(&cache, ""), SBT_CACHE).unwrap();
+        assert!(cached.error.is_some());
+        assert!(cached.projects.is_empty());
+        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
+        // A file of the same name the user wrote is never overwritten.
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::write(root.join(crate::sbt::REPORT_FILE), "// the user's own file").unwrap();
+        assert!(sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).is_err());
+        assert_eq!(std::fs::read_to_string(root.join(crate::sbt::REPORT_FILE)).unwrap(), "// the user's own file");
     }
 }

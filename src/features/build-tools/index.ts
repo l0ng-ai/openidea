@@ -50,6 +50,7 @@ import {
   unlinkProjects,
   cancelSync,
   loadModel,
+  syncSbt,
   changedOutsideIde,
   noteExternalBuildChange,
   noteIdeSave,
@@ -570,12 +571,12 @@ export function activate(): () => void {
       {
         id: "sbt.reload",
         title: "Reload sbt Projects",
-        description: "Re-reads the projects of build.sbt",
+        description: "Evaluates the sbt projects and their source roots",
         category: "sbt",
         icon: "refresh",
         when: SBT_WHEN,
         keywords: ["sbt", "scala", "refresh"],
-        run: () => loadModel(),
+        run: () => syncSbt(),
       },
       {
         id: "sbt.expandAll",
