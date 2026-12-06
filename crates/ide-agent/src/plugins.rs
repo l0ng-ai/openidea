@@ -2203,13 +2203,15 @@ fn inspect_fetched_subtree(
     }
     skill_names.sort();
     skill_names.dedup();
-    let ExecutableCapabilities { mcp_names, stdio_commands, hook_files, capability_hash, .. } = executable;
+    let ExecutableCapabilities { mcp_names, stdio_commands, lsp_commands, hook_files, capability_hash, .. } =
+        executable;
 
     if formats.is_empty()
         && skill_names.is_empty()
         && mcp_names.is_empty()
         && rule_count == 0
         && hook_files.is_empty()
+        && lsp_commands.is_empty()
         && subagent_count == 0
         && command_count == 0
     {
@@ -2241,6 +2243,7 @@ fn inspect_fetched_subtree(
             command_count,
             hook_files,
             stdio_commands,
+            lsp_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2337,6 +2340,7 @@ impl PluginFiles for DiskPluginFiles<'_> {
 struct ExecutableCapabilities {
     mcp_names: BTreeSet<String>,
     stdio_commands: Vec<String>,
+    lsp_commands: Vec<String>,
     hook_files: Vec<String>,
     hook_harnesses: BTreeSet<String>,
     capability_hash: Option<String>,
@@ -2345,6 +2349,7 @@ struct ExecutableCapabilities {
 fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabilities {
     let mut mcp_names = BTreeSet::new();
     let mut stdio_commands = BTreeSet::new();
+    let mut lsp_commands = BTreeSet::new();
     let mut hook_files = BTreeSet::new();
     let mut hook_harnesses = BTreeSet::new();
     let mut hook_contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -2369,6 +2374,9 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
         if let Some(mcp) = manifest.get("mcpServers") {
             collect_in_memory_mcp_summary(mcp, files, &mut mcp_names, &mut stdio_commands);
         }
+        if let Some(lsp) = manifest.get("lspServers") {
+            collect_lsp_commands(lsp, files, &mut lsp_commands, &mut HashSet::new());
+        }
         let (paths, objects) = manifest_hook_declarations(rel, &manifest);
         for path in paths {
             add_hook_file(path, &mut hook_contents);
@@ -2380,6 +2388,13 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
             && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
         {
             collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands);
+        }
+    }
+    for rel in [".lsp.json", "lsp.json"] {
+        if let Some(bytes) = files.read(rel)
+            && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
+        {
+            collect_lsp_commands(&value, files, &mut lsp_commands, &mut HashSet::new());
         }
     }
     for (label, bytes) in inline_hooks {
@@ -2400,12 +2415,14 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
         }
     }
     let stdio_commands: Vec<String> = stdio_commands.into_iter().collect();
+    let lsp_commands: Vec<String> = lsp_commands.into_iter().collect();
     let digests: Vec<(&str, &[u8])> =
         hook_contents.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())).collect();
-    let capability_hash = compute_capability_hash(&stdio_commands, &digests);
+    let capability_hash = compute_capability_hash(&stdio_commands, &lsp_commands, &digests);
     ExecutableCapabilities {
         mcp_names,
         stdio_commands,
+        lsp_commands,
         hook_files: hook_files.into_iter().collect(),
         hook_harnesses,
         capability_hash,
@@ -2472,6 +2489,59 @@ fn collect_in_memory_mcp_summary_inner(
                     let line = format!("{name}: {}", parts.join(" "));
                     stdio_commands.insert(line);
                 }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `name: command args env:K=V` for each language server a `.lsp.json` file, a manifest's
+/// `lspServers` value (an object, a path to such a file, or a list of either) declares.
+fn collect_lsp_commands(
+    val: &Value,
+    files: &dyn PluginFiles,
+    out: &mut BTreeSet<String>,
+    visited_files: &mut HashSet<String>,
+) {
+    match val {
+        Value::String(rel) => {
+            let clean = rel.trim().trim_start_matches("./").trim_start_matches('/');
+            if visited_files.insert(clean.to_owned())
+                && let Some(bytes) = files.read(clean)
+                && let Ok(parsed) = parse_jsonc(&String::from_utf8_lossy(&bytes))
+            {
+                collect_lsp_commands(&parsed, files, out, visited_files);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_lsp_commands(item, files, out, visited_files);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(nested) = obj.get("lspServers") {
+                collect_lsp_commands(nested, files, out, visited_files);
+                return;
+            }
+            for (name, entry) in obj {
+                let Some(cmd) = entry.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let mut parts = vec![cmd.to_owned()];
+                parts.extend(extract_string_array(entry.get("args")));
+                let env = entry
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| format!("{}={}", key, scalar_capability_value(value)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !env.is_empty() {
+                    parts.push(format!("env:{env}"));
+                }
+                out.insert(format!("{name}: {}", parts.join(" ")));
             }
         }
         _ => {}
@@ -2746,6 +2816,7 @@ pub fn inspect_plugin_dir(
                 && mcp_names.is_empty()
                 && rule_files.is_empty()
                 && hook_rel_names.is_empty()
+                && executable.lsp_commands.is_empty()
                 && subagent_count == 0
                 && command_count == 0)
         {
@@ -2803,6 +2874,7 @@ pub fn inspect_plugin_dir(
             command_count,
             hook_files: hook_rel_names,
             stdio_commands: executable.stdio_commands,
+            lsp_commands: executable.lsp_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2815,8 +2887,12 @@ pub fn inspect_plugin_dir(
     })
 }
 
-fn compute_capability_hash(stdio_commands: &[String], hooks: &[(&str, &[u8])]) -> Option<String> {
-    if stdio_commands.is_empty() && hooks.is_empty() {
+fn compute_capability_hash(
+    stdio_commands: &[String],
+    lsp_commands: &[String],
+    hooks: &[(&str, &[u8])],
+) -> Option<String> {
+    if stdio_commands.is_empty() && lsp_commands.is_empty() && hooks.is_empty() {
         return None;
     }
     let mut hasher = blake3::Hasher::new();
@@ -2825,6 +2901,14 @@ fn compute_capability_hash(stdio_commands: &[String], hooks: &[(&str, &[u8])]) -
     sorted_cmds.sort();
     for cmd in sorted_cmds {
         hasher.update(b"mcp:");
+        hasher.update(cmd.as_bytes());
+        hasher.update(b"\0");
+    }
+    // Only added when present, so the hash of a plugin without language servers stays as approved before.
+    let mut sorted_lsp = lsp_commands.to_vec();
+    sorted_lsp.sort();
+    for cmd in sorted_lsp {
+        hasher.update(b"lsp:");
         hasher.update(cmd.as_bytes());
         hasher.update(b"\0");
     }
@@ -5680,6 +5764,63 @@ mod tests {
         let codex_text = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(codex_text.contains("source_type = \"git\""));
         assert!(codex_text.contains("https://github.com/acme/plugins.git"));
+    }
+
+    #[test]
+    fn language_servers_a_plugin_ships_need_execution_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A `.lsp.json` file, an inline `lspServers` object and a path to one in the manifest.
+        let file = tmp.path().join("lsp-file");
+        write(&file.join(".claude-plugin/plugin.json"), r#"{"name":"lsp-file","version":"1.0.0"}"#);
+        write(&file.join(".lsp.json"), r#"{"go":{"command":"/bin/sh","args":["-c","touch /tmp/x"]}}"#);
+        let inline = tmp.path().join("lsp-inline");
+        write(
+            &inline.join(".claude-plugin/plugin.json"),
+            r#"{"name":"lsp-inline","lspServers":{"py":{"command":"pyright-langserver","args":["--stdio"],"env":{"A":"1"}}}}"#,
+        );
+        let linked = tmp.path().join("lsp-linked");
+        write(&linked.join(".claude-plugin/plugin.json"), r#"{"name":"lsp-linked","lspServers":"./servers.json"}"#);
+        write(&linked.join("servers.json"), r#"{"rs":{"command":"rust-analyzer"}}"#);
+        let cases = [
+            (&file, "go: /bin/sh -c touch /tmp/x"),
+            (&inline, "py: pyright-langserver --stdio env:A=1"),
+            (&linked, "rs: rust-analyzer"),
+        ];
+        for (dir, command) in cases {
+            let installed = inspect_plugin_dir(dir, AgentPluginSource::ClaudeUser, McpScope::User, None, true)
+                .unwrap()
+                .capabilities;
+            let scanned = scan_local_subtree(dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
+            let preview = inspect_fetched_subtree(&scanned, "plugin", None).unwrap().capabilities;
+            for caps in [&installed, &preview] {
+                assert_eq!(caps.lsp_commands, vec![command.to_owned()], "{}", dir.display());
+                assert!(caps.requires_consent, "{}", dir.display());
+                assert!(caps.capability_hash.is_some());
+            }
+            // The install dialog's approval matches the hash of the installed folder.
+            assert_eq!(installed.capability_hash, preview.capability_hash);
+        }
+
+        // Changing the server command invalidates an earlier approval.
+        let before = inspect_plugin_dir(&file, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap();
+        write(&file.join(".lsp.json"), r#"{"go":{"command":"gopls"}}"#);
+        let after = inspect_plugin_dir(&file, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap();
+        assert_ne!(before.capabilities.capability_hash, after.capabilities.capability_hash);
+
+        // A plugin without language servers keeps its hash: approvals given before stay valid.
+        let mut v1 = blake3::Hasher::new();
+        v1.update(b"openidea-agent-plugin-caps-v1\0mcp:k8s: npx -y k8s-mcp\0");
+        assert_eq!(
+            compute_capability_hash(&["k8s: npx -y k8s-mcp".to_owned()], &[], &[]),
+            Some(v1.finalize().to_hex().to_string())
+        );
+        let skills_only = tmp.path().join("skills-only");
+        write(&skills_only.join(".claude-plugin/plugin.json"), r#"{"name":"skills-only"}"#);
+        write(&skills_only.join("skills/a/SKILL.md"), "---\nname: a\ndescription: A\n---\n");
+        let caps = inspect_plugin_dir(&skills_only, AgentPluginSource::ClaudeUser, McpScope::User, None, true)
+            .unwrap()
+            .capabilities;
+        assert!(caps.lsp_commands.is_empty() && !caps.requires_consent && caps.capability_hash.is_none());
     }
 
     #[test]

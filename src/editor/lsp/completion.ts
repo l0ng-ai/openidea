@@ -805,8 +805,8 @@ export function makeCompletion(item: CompletionItem, req: RequestContext): LspCo
 
 /**
  * Sources other features contribute via the `openideaCompletion` language-data
- * key (live templates, postfix, SQL). Results starting where the first one
- * does are merged into one list. Options may carry `icon` (an icon name, `null`
+ * key (live templates, postfix, SQL). Results matching the longest typed
+ * prefix are merged into one list. Options may carry `icon` (an icon name, `null`
  * for none) and `typeText` (the right-aligned type column), like LSP items.
  */
 const contributedSource: CompletionSource = async (ctx) => {
@@ -819,13 +819,16 @@ const contributedSource: CompletionSource = async (ctx) => {
 export function mergeResults(results: readonly CompletionResult[]): CompletionResult | null {
   const [first] = results;
   if (!first || results.length === 1) return first ?? null;
-  const same = results.filter((r) => r.from === first.from);
+  // A contextual prefix such as a template path includes the word a generic source matches.
+  const longest = results.reduce((best, r) => (r.from < best.from ? r : best), first);
+  const same = results.filter((r) => r.from === longest.from);
+  if (same.length === 1) return longest;
   const validFor = same.every(
-    (r) => r.validFor instanceof RegExp && r.validFor.source === (first.validFor as RegExp | undefined)?.source,
+    (r) => r.validFor instanceof RegExp && r.validFor.source === (longest.validFor as RegExp | undefined)?.source,
   )
-    ? first.validFor
+    ? longest.validFor
     : undefined;
-  return { from: first.from, to: first.to, options: same.flatMap((r) => r.options), validFor };
+  return { from: longest.from, to: longest.to, options: same.flatMap((r) => r.options), validFor };
 }
 
 /** Rendering extras of contributed (non-LSP) options. */

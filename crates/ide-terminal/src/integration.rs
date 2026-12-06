@@ -178,15 +178,11 @@ const POWERSHELL_ARGS: [&str; 5] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-C
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
 /// release, two checkouts on one machine) never rewrite each other's files under a starting shell.
-fn scripts_dir() -> PathBuf {
+fn scripts_dir() -> std::io::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC).hash(&mut hasher);
-    std::env::temp_dir().join(format!(
-        "openidea-shell-integration-{}-{:016x}",
-        env!("CARGO_PKG_VERSION"),
-        hasher.finish()
-    ))
+    ide_core::private_temp::dir(&format!("shell-integration-{}-{:016x}", env!("CARGO_PKG_VERSION"), hasher.finish()))
 }
 
 /// Writes through a temporary file and a rename, so a shell (or another process doing the
@@ -228,10 +224,9 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         return false;
     }
     let shell_name = if windows_bash { "bash" } else { shell_name };
-    let dir = scripts_dir();
     let result = match shell_name {
         "zsh" => (|| -> std::io::Result<()> {
-            let zdir = dir.join("zsh");
+            let zdir = scripts_dir()?.join("zsh");
             write_if_changed(&zdir.join(".zshenv"), ZSHENV)?;
             write_if_changed(&zdir.join(".zprofile"), ZPROFILE)?;
             write_if_changed(&zdir.join(".zshrc"), ZSHRC)?;
@@ -249,7 +244,7 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
                 return false;
             }
             (|| -> std::io::Result<()> {
-                let rc = dir.join("bash").join("openidea.bashrc");
+                let rc = scripts_dir()?.join("bash").join("openidea.bashrc");
                 write_if_changed(&rc, BASHRC)?;
                 if args.iter().any(|a| a == "-l" || a == "--login") {
                     env.insert("OPENIDEA_LOGIN".into(), "1".into());

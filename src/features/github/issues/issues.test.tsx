@@ -21,6 +21,7 @@ import {
   issueSearchQuery,
 } from "./model";
 import { loadIssueSearchHistory, loadLastIssueSearch } from "./searchHistory";
+import { fieldValue, setFieldText } from "@/test/editorField";
 
 const repo = { owner: "acme", name: "app", host: "code.example" };
 const user = (login: string, name: string | null = null): GHUser => ({
@@ -207,13 +208,13 @@ it("keeps a failed comment draft and shows the confirmed comment after retry", a
     .mockResolvedValueOnce({ id: "comment", body: "Confirmed locally", author: null, createdAt: issue.createdAt });
   const { container } = render(<IssueEditor input={input} />);
   const submit = await screen.findByRole("button", { name: "Comment" });
-  const field = container.querySelector("textarea")!;
-  fireEvent.change(field, { target: { value: "Confirmed locally" } });
+  const field = container.querySelector<HTMLElement>(".cm-content")!;
+  setFieldText(field, "Confirmed locally");
   fireEvent.click(submit);
   await screen.findByText("Network unavailable");
-  expect(field.value).toBe("Confirmed locally");
+  expect(fieldValue(field)).toBe("Confirmed locally");
   fireEvent.click(submit);
-  await waitFor(() => expect(field.value).toBe(""));
+  await waitFor(() => expect(fieldValue(field)).toBe(""));
   expect(await screen.findByText("Confirmed locally")).toBeTruthy();
   expect(post.mock.calls).toEqual([
     ["issue-id", "Confirmed locally"],

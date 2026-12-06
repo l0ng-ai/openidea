@@ -1,0 +1,235 @@
+/**
+ * Per-document gutter markers answered by one language-server request: Spring bean and Spring
+ * AOP navigation (`lspSpringBeanMarkers`, `lspSpringAopMarkers`). One cancellable request per
+ * document and 500 ms debounce; late answers are dropped. The markers follow their lines through
+ * edits, and are asked again when the server says they changed, when it settles, and when a
+ * source server stops or is removed. Library sources and documents without Gutter Icons ask
+ * nothing; a navigation the user waits for is served first.
+ */
+import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { iconAreaSource, mapLineStart } from "@/editor/core/cm/iconArea";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
+import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
+import { debounce, lspRequest } from "@/editor/lsp/lsp";
+import { onLspRefresh, onServerSettled } from "@/editor/lsp/availability";
+import { inForeground, onForeground } from "@/editor/lsp/foreground";
+import {
+  commands,
+  isCancelled,
+  nextRequestId,
+  onIdeEvent,
+  type IdeError,
+  type LspRefreshKind,
+  type RequestId,
+} from "@/platform/ipc";
+import { editorPrefs } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
+
+const DEBOUNCE_MS = 500;
+
+export interface PlacedMarker<M> {
+  marker: M;
+  /** Start of the marker's line in the current state. */
+  pos: number;
+}
+
+export interface MarkerGutterOptions<M> {
+  /** Ask the server for this document's markers; `null` when no attached server provides them. */
+  request: (
+    request: RequestId,
+    doc: number,
+  ) => Promise<{ status: "ok"; data: M[] | null } | { status: "error"; error: IdeError }>;
+  /** The refresh kind the server sends when these markers may have changed. */
+  refreshKind: LspRefreshKind;
+  /** Markers to show, left to right within a line. */
+  place: (doc: Text, markers: readonly M[]) => PlacedMarker<M>[];
+  /** The gutter icon (a button) for one placed marker. */
+  marker: (value: M) => GutterMarker;
+  /** Position in the shared icon area, after the inheritance icons (50). */
+  order: number;
+}
+
+interface LivePlugin {
+  readonly refreshKind: LspRefreshKind;
+  refreshSoon(): void;
+  yieldToNavigation(): void;
+  resumeAfterNavigation(): void;
+}
+
+const live = new Set<LivePlugin>();
+const watchedKinds = new Set<LspRefreshKind>();
+let watching = false;
+
+function refreshAll(kind?: LspRefreshKind) {
+  for (const plugin of live) if (kind === undefined || plugin.refreshKind === kind) plugin.refreshSoon();
+}
+
+function watchChanges(kind: LspRefreshKind) {
+  if (!watchedKinds.has(kind)) {
+    watchedKinds.add(kind);
+    // The server's own "markers changed" (another file edited, a re-import).
+    onLspRefresh(kind, () => refreshAll(kind));
+  }
+  if (watching) return;
+  watching = true;
+  // Answers given while a server was importing may be incomplete.
+  onServerSettled(() => refreshAll());
+  // A stopped or removed source must not leave icons that navigate to old targets.
+  onIdeEvent("languageServer", (e) => {
+    if (e.status === "stopped" || e.status === "crashed") refreshAll();
+  });
+  onIdeEvent("languageServerRemoved", () => refreshAll());
+  // Requests the user waits for go first (Go to Declaration, a refactoring), as for the inheritance icons.
+  onForeground((foreground) => {
+    for (const plugin of live) {
+      if (foreground) plugin.yieldToNavigation();
+      else plugin.resumeAfterNavigation();
+    }
+  });
+}
+
+/** Gutter markers of `ctx`'s document, placed as `options` says and drawn by its `marker` factory. */
+export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterOptions<M>): Extension {
+  const setPlaced = StateEffect.define<PlacedMarker<M>[]>();
+
+  const field = StateField.define<PlacedMarker<M>[]>({
+    create: () => [],
+    update(value, tr) {
+      for (const e of tr.effects) if (e.is(setPlaced)) return e.value;
+      if (!tr.docChanged || !value.length) return value;
+      return value.map((p) => ({ ...p, pos: mapLineStart(tr, p.pos) }));
+    },
+  });
+
+  /** Marker sets by field value: the icon area asks on every view update (caret moves, scrolling). */
+  const markerSets = new WeakMap<readonly PlacedMarker<M>[], RangeSet<GutterMarker>>();
+
+  function placedSet(placed: readonly PlacedMarker<M>[]): RangeSet<GutterMarker> {
+    let set = markerSets.get(placed);
+    if (!set) {
+      set = RangeSet.of(
+        placed.map(({ marker, pos }) => options.marker(marker).range(pos)),
+        true,
+      );
+      markerSets.set(placed, set);
+    }
+    return set;
+  }
+
+  class MarkerPlugin implements LivePlugin {
+    readonly refreshKind = options.refreshKind;
+    private refresh = debounce(() => void this.run(), DEBOUNCE_MS);
+    private generation = 0;
+    private skipped = false;
+    private request: RequestId | null = null;
+    /** A pass was cancelled or held back by a navigation: run again once it is done. */
+    private yielded = false;
+    private offSettings: () => void;
+
+    constructor(private view: EditorView) {
+      live.add(this);
+      watchChanges(options.refreshKind);
+      this.refresh();
+      // Turning Gutter Icons back on asks again.
+      this.offSettings = useProject.subscribe((s, prev) => {
+        if (s.settings !== prev.settings) this.refresh();
+      });
+    }
+
+    /** The markers on screen may be stale: an answer already on its way is dropped. */
+    refreshSoon() {
+      this.generation++;
+      this.cancelRequest();
+      this.refresh();
+    }
+
+    yieldToNavigation() {
+      if (this.request === null) return;
+      this.generation++;
+      this.cancelRequest();
+      this.yielded = true;
+    }
+
+    resumeAfterNavigation() {
+      if (!this.yielded) return;
+      this.yielded = false;
+      this.refresh();
+    }
+
+    update(u: ViewUpdate) {
+      if (u.docChanged) {
+        this.generation++;
+        this.cancelRequest();
+        this.refresh();
+      } else if (this.skipped && shownAgain(u)) this.refresh();
+      // A local Gutter Icons override can turn the icons on.
+      else if (u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false))
+        this.refresh();
+    }
+
+    private cancelRequest() {
+      if (this.request === null) return;
+      void commands.cancelRequest(this.request).catch(() => {});
+      this.request = null;
+    }
+
+    private show(placed: PlacedMarker<M>[]) {
+      const current = this.view.state.field(field);
+      if (current.length || placed.length) this.view.dispatch({ effects: setPlaced.of(placed) });
+    }
+
+    private async run() {
+      const view = this.view;
+      this.skipped = !view.dom.isConnected;
+      if (this.skipped) return;
+      if (inForeground()) {
+        this.yielded = true;
+        return;
+      }
+      const gen = ++this.generation;
+      this.cancelRequest();
+      // Checked on every pass, as Code Vision does: excluding or including a folder changes it.
+      if (isLibrarySource(ctx) || !gutterIconsOn(view.state, undefined, editorPrefs())) {
+        this.show([]);
+        return;
+      }
+      const text = view.state.doc;
+      const stale = () => gen !== this.generation || view.state.doc !== text;
+      const request = (this.request = nextRequestId());
+      try {
+        const markers = await lspRequest(
+          () => options.request(request, ctx.doc),
+          () => !stale(),
+        );
+        if (stale()) return;
+        this.show(options.place(text, markers ?? []));
+      } catch (e) {
+        if (stale()) return;
+        // A failed answer leaves no icon that could navigate to an old target.
+        this.show([]);
+        if (!isCancelled(e)) console.debug("[lspMarkers]", e);
+      } finally {
+        if (this.request === request) this.request = null;
+      }
+    }
+
+    destroy() {
+      this.refresh.cancel();
+      this.cancelRequest();
+      this.offSettings();
+      this.generation++;
+      live.delete(this);
+    }
+  }
+
+  return [
+    field,
+    ViewPlugin.define((view) => new MarkerPlugin(view)),
+    // In the shared icon area, beside the inheritance icons and the other language markers.
+    iconAreaSource.of({
+      order: options.order,
+      markers: (view) => (gutterIconsOn(view.state) ? placedSet(view.state.field(field)) : RangeSet.empty),
+    }),
+  ];
+}
