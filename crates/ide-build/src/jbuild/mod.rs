@@ -149,7 +149,12 @@ impl JavaBuildService {
             }
         }
         if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
-            return Ok(IncrementalOutcome { failed: false, compiled_files: 0, outputs_changed: false });
+            return Ok(IncrementalOutcome {
+                failed: false,
+                compiled_files: 0,
+                outputs_changed: false,
+                ..Default::default()
+            });
         }
         // Processors that aggregate (or name no originating source) can't be followed class by class.
         let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
@@ -199,6 +204,7 @@ impl JavaBuildService {
 
         let total = source_stamps.len();
         let mut compiled: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut written_classes: Vec<PathBuf> = Vec::new();
         let mut server = None;
         loop {
             if cancel.is_cancelled() {
@@ -276,8 +282,15 @@ impl JavaBuildService {
                     failed: true,
                     compiled_files: compiled.len(),
                     outputs_changed: false,
+                    ..Default::default()
                 });
             }
+            written_classes.extend(
+                written
+                    .iter()
+                    .filter(|(path, _)| path.extension().is_some_and(|e| e == "class"))
+                    .map(|(path, _)| path.clone()),
+            );
             // javac names sources as they were passed; other spellings are matched canonically,
             // and classes of sources outside the set (processors' output) are unowned.
             let canonical: HashMap<PathBuf, &PathBuf> =
@@ -325,10 +338,14 @@ impl JavaBuildService {
             state.log(now_generation(), changed, !had_state || constants_changed);
         }
         model::write_json(&set.state_file, &state)?;
+        written_classes.sort();
+        written_classes.dedup();
+        written_classes.retain(|path| path.is_file());
         Ok(IncrementalOutcome {
             failed: false,
             compiled_files: compiled.len(),
             outputs_changed: !compiled.is_empty() || !gone_empty,
+            written_classes,
         })
     }
 }
@@ -361,6 +378,8 @@ pub struct IncrementalOutcome {
     pub failed: bool,
     pub compiled_files: usize,
     pub outputs_changed: bool,
+    /// The class files javac wrote in this build: what a hot swap reloads.
+    pub written_classes: Vec<PathBuf>,
 }
 
 /// One build of the IDE's Java build service.
@@ -447,6 +466,9 @@ pub struct LaunchOutputs {
     /// Why the build failed; the class folders keep the last successful classes.
     pub failure: Option<String>,
     pub messages: Vec<BuildMessage>,
+    /// The class files javac wrote in this build, dependencies included: a hot swap reloads
+    /// exactly these instead of scanning the output folders for changes.
+    pub written_classes: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -860,6 +882,7 @@ impl JavaBuild<'_> {
         };
         let mut messages = Vec::new();
         let mut class_path = Vec::new();
+        let mut written_classes = Vec::new();
         for top in tops {
             let dir = model::reactor_dir(self.cache, &top.key());
             let lock = self.service.lock(&dir);
@@ -952,7 +975,7 @@ impl JavaBuild<'_> {
                     fraction: Some(i as f32 / total.max(1) as f32),
                 });
                 let set = SetBuild { top, dir: &dir, project, test: *tests, outputs: &outputs, force: &force };
-                if self.compile_set(&set, cancel, on_event, &mut messages)? {
+                if self.compile_set(&set, cancel, on_event, &mut messages, &mut written_classes)? {
                     let errors: Vec<String> = messages
                         .iter()
                         .filter(|m| m.severity == Severity::Error)
@@ -964,11 +987,12 @@ impl JavaBuild<'_> {
                         class_paths: class_path,
                         failure: Some(failure),
                         messages,
+                        written_classes,
                     }));
                 }
             }
         }
-        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages }))
+        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages, written_classes }))
     }
 
     /// The reactor's model, from the record when it is current, else from a prepare run.
@@ -1097,6 +1121,7 @@ impl JavaBuild<'_> {
                 class_paths: Vec::new(),
                 failure: Some(format!("{} could not process the resources", top.name())),
                 messages: result.messages,
+                ..Default::default()
             }));
         }
         for (project, test, stamp) in changed {
@@ -1152,6 +1177,7 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
+        written_classes: &mut Vec<PathBuf>,
     ) -> IdeResult<bool> {
         let SetBuild { top, dir, project, test, outputs, force } = *build;
         let set = project.set(test);
@@ -1198,6 +1224,7 @@ impl JavaBuild<'_> {
             clean: false,
         };
         let outcome = self.service.compile_incremental(&incremental_set, cancel, on_event, messages)?;
+        written_classes.extend(outcome.written_classes);
         Ok(outcome.failed)
     }
 
