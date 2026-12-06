@@ -1771,7 +1771,7 @@ fn edit_path_calls_have_soft_and_hard_deadlines() {
         let stats = host.info_of("misbehave").unwrap().stats;
         assert_eq!((stats.crashes, stats.activations), (0, 1), "{stats:?}");
     }
-    assert!(crashed);
+    assert!(crashed, "{:?}", host.info_of("misbehave").unwrap().stats);
     let info = host.info_of("misbehave").unwrap();
     assert_eq!(info.stats.crashes, 1, "{:?}", info.error);
     assert!(info.error.as_deref().is_some_and(|e| e.contains("timed out after 400ms")), "{:?}", info.error);
