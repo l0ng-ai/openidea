@@ -1651,6 +1651,7 @@ export const commands = {
 	pluginFormatters: () => typedError<FormatterChoice[], IdeError>(__TAURI_INVOKE("plugin_formatters")),
 	/**  Confirms a plugin waiting for consent (project plugins, new capabilities). */
 	pluginGrant: (id: string, consent: Consent) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_grant", { id, consent })),
+	pluginGutterActions: (doc: DocId) => typedError<PluginGutterActions, IdeError>(__TAURI_INVOKE("plugin_gutter_actions", { doc })),
 	/**
 	 *  Installs the plugin package in `path` (a folder with `plugin.toml`) with
 	 *  the capabilities the user accepted on the install page.
@@ -14737,6 +14738,16 @@ export type PluginFileFilter = {
 	extensions: string[],
 };
 
+/**
+ *  The gutter actions of plugin language visuals alone: asking again for the plugins that were
+ *  too late leaves the document's injections, colors and hover actions as they are.
+ */
+export type PluginGutterActions = {
+	actions: ([string, GutterAction])[],
+	/**  As [`PluginLanguageVisuals::late_gutter_actions`]. */
+	late: string[],
+};
+
 /**  A plugin's own icon (`icon`, `icon-dark` of its manifest): sanitised SVG markup. */
 export type PluginIcon = {
 	light: string,
@@ -14821,6 +14832,11 @@ export type PluginLanguageVisuals = {
 	colors: ([string, ColorInfo])[],
 	gutterActions: ([string, GutterAction])[],
 	hoverActions: ([string, HoverAction])[],
+	/**
+	 *  Plugins whose gutter-actions call ran past the edit-path budget and was dropped: they
+	 *  gave no answer, so the editor asks again.
+	 */
+	lateGutterActions: string[],
 };
 
 export type PluginLocation = {
