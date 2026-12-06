@@ -5,6 +5,7 @@ import {
   defaultSyncAction,
   hasSyncWork,
   checkTrackingFolder,
+  trackedName,
   trackingFolderPath,
   initialSyncChoices,
   joinRemote,
@@ -241,6 +242,13 @@ describe("Remote Host sync", () => {
     expect(hasSyncWork({})).toBe(false);
     expect(hasSyncWork({ a: "skip", b: "skip" })).toBe(false);
     expect(hasSyncWork({ a: "skip", b: "download" })).toBe(true);
+  });
+
+  it("names Remote Host rows relative to the tracking folder", () => {
+    expect(trackedName("site/a/b.txt", "/work/app", "/work/app/site")).toBe("a/b.txt");
+    expect(trackedName("a.txt", "/work/app", "/work/app")).toBe("a.txt");
+    expect(trackedName("site/a.txt", "/work/app", null)).toBe("site/a.txt");
+    expect(trackedName("sites/a.txt", "/work/app", "/work/app/site")).toBe("sites/a.txt");
   });
 
   it("resolves tracking folders against the project root", () => {

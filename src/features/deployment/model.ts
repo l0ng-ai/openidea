@@ -100,6 +100,19 @@ export function trackingFolderPath(projectRoot: string, folder: string): string 
  */
 const withoutPrivateAlias = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, "");
 
+/**
+ * A Sync row's name (`path`, project-relative): relative to the tracking folder `trackingPath`
+ * (absolute) when the comparison is a Remote Host one, else as it is.
+ */
+export function trackedName(path: string, projectRoot: string | null, trackingPath: string | null): string {
+  if (!projectRoot || !trackingPath) return path;
+  const root = projectRoot.replace(/\/+$/, "");
+  const folder = trackingPath.replace(/\/+$/, "");
+  if (!folder.startsWith(`${root}/`)) return path;
+  const prefix = `${folder.slice(root.length + 1)}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
 export type TrackingFolderCheck =
   | { folder: string }
   | { problem: "outside" }
