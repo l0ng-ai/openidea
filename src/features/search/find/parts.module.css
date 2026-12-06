@@ -26,12 +26,12 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: var(--bg-app);
+  background: var(--bg-editor, var(--bg-app));
   font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
   font-size: var(--openidea-editor-font-size, var(--fs-code));
   line-height: var(--openidea-editor-line-height, var(--lh-code));
-  color: var(--fg);
+  color: var(--fg-editor, var(--fg));
 }
 .previewEditor {
   position: absolute;
@@ -69,7 +69,7 @@
   text-align: right;
   color: var(--fg-gutter);
   background: inherit;
-  background-color: var(--bg-app);
+  background-color: var(--bg-editor-gutter, var(--bg-editor, var(--bg-app)));
 }
 .code {
   padding-right: 16px;

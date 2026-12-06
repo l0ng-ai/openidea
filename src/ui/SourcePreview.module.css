@@ -5,12 +5,12 @@
   min-height: 0;
   height: 100%;
   overflow: auto;
-  background: var(--bg-app);
+  background: var(--bg-editor, var(--bg-app));
   font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
   font-size: var(--openidea-editor-font-size, var(--fs-code));
   line-height: var(--openidea-editor-line-height, var(--lh-code));
-  color: var(--fg);
+  color: var(--fg-editor, var(--fg));
   /* The workbench disables selection globally; preview text stays selectable/copyable. */
   -webkit-user-select: text;
   user-select: text;
@@ -46,7 +46,7 @@
   padding-right: var(--space-3);
   text-align: right;
   color: var(--fg-gutter);
-  background-color: var(--bg-app);
+  background-color: var(--bg-editor-gutter, var(--bg-editor, var(--bg-app)));
   /* Copying the code leaves the line numbers out. */
   -webkit-user-select: none;
   user-select: none;

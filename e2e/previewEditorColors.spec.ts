@@ -1,0 +1,81 @@
+import { expect, openFromTree, test } from "./fixtures";
+import type { Page } from "@playwright/test";
+
+test.setTimeout(60_000);
+
+async function applyAppearance(page: Page, theme: string, scheme: string) {
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog
+    .locator('[role="treeitem"][aria-level="2"]')
+    .filter({ hasText: /^Appearance$/ })
+    .click();
+  for (const [control, label] of [
+    ["Theme", theme],
+    ["Editor color scheme", scheme],
+  ] as const) {
+    await page.getByRole("button", { name: control, exact: true }).click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+  }
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+}
+
+const colors = (el: Element) => {
+  const style = getComputedStyle(el);
+  return { bg: style.backgroundColor, fg: style.color };
+};
+
+for (const [theme, scheme] of [
+  ["Islands Light", "Islands Dark"],
+  ["Islands Dark", "Islands Light"],
+] as const) {
+  test(`${theme} with the ${scheme} scheme: source previews paint with the editor's colours`, async ({
+    workbench: page,
+  }, info) => {
+    await page.setViewportSize({ width: 1000, height: 760 });
+    await openFromTree(page, "build.gradle.kts");
+    await applyAppearance(page, theme, scheme);
+    await page.evaluate(async () => {
+      const projectModule = "/src/platform/project.ts";
+      const problemsModule = "/src/features/code-insight/problemsStore.ts";
+      const { useProject } = await import(/* @vite-ignore */ projectModule);
+      const { applyDiagnosticsEvent } = await import(/* @vite-ignore */ problemsModule);
+      const path = `${useProject.getState().project.root}/build.gradle.kts`;
+      applyDiagnosticsEvent(path, "kotlin", [
+        {
+          range: { start: { line: 1, col: 2 }, end: { line: 1, col: 8 } },
+          severity: "error",
+          source: "kotlin",
+          message: "Invalid plugin configuration",
+        },
+      ]);
+    });
+
+    await page.getByRole("button", { name: "Problems", exact: true }).click();
+    const pane = page.locator('[data-toolwindow="problems"]');
+    await pane.getByRole("button", { name: "Options", exact: true }).click();
+    const showPreview = page.getByRole("menuitemcheckbox", { name: "Show Preview", exact: true });
+    if ((await showPreview.getAttribute("aria-checked")) !== "true") await showPreview.click();
+    else await page.keyboard.press("Escape");
+    await pane
+      .getByRole("tree", { name: "Problems" })
+      .getByRole("treeitem", { name: /Invalid plugin configuration/ })
+      .click();
+    const preview = pane.getByRole("region", { name: "Preview", exact: true });
+    await expect(preview).toContainText("class OrderController");
+    await pane.screenshot({ path: info.outputPath("problems-preview.png"), animations: "disabled" });
+
+    const editor = await page.locator(".cm-editor").first().evaluate(colors);
+    expect(await preview.evaluate(colors)).toEqual(editor);
+    const gutter = preview.locator('[data-line="0"] > span').first();
+    expect(await gutter.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+      await page
+        .locator(".cm-editor .cm-gutters")
+        .first()
+        .evaluate((el) => getComputedStyle(el).backgroundColor),
+    );
+  });
+}
