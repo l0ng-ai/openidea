@@ -1,4 +1,5 @@
 /** The agent session holding focus, and those shown elsewhere, for actions scoped to a task view. */
+import { useEffect, type RefObject } from "react";
 import { setContext } from "@/platform/context";
 
 export interface FocusedSession {
@@ -38,3 +39,32 @@ export function registerReachableSession(session: FocusedSession): () => void {
 }
 
 export const focusedSession = () => focused;
+
+/**
+ * The editor area and auxiliary-window initial-focus logic target the editor kind's
+ * `[data-editor-focus]` wrapper. Forward that focus to the composer's editable content so a
+ * newly opened or focused agent window/tab accepts typing immediately without an extra click.
+ */
+export function useForwardComposerFocus(
+  root: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  onFallback?: () => void,
+) {
+  useEffect(() => {
+    if (!enabled) return;
+    const container = root.current;
+    const host = container?.closest<HTMLElement>("[data-editor-focus]");
+    if (!container || !host) return;
+    const forward = () => {
+      const input = container.querySelector<HTMLElement>(".cm-content");
+      if (input) input.focus({ preventScroll: true });
+      else onFallback?.();
+    };
+    const onFocus = (event: FocusEvent) => {
+      if (event.target === host) forward();
+    };
+    host.addEventListener("focus", onFocus);
+    if (document.activeElement === host) forward();
+    return () => host.removeEventListener("focus", onFocus);
+  }, [root, enabled, onFallback]);
+}

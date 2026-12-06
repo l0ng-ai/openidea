@@ -158,6 +158,12 @@ export function activateEditorWindow(parent: string): () => void {
       useEditorWindow.setState({ path });
       const title = input ? tabTitle(input, useContributions.getState().editorKinds) : basename(path);
       showCaption(`${project.name} — ${title}`);
+      void getCurrentWindow()
+        .setFocus()
+        .catch(() => {});
+      requestAnimationFrame(() => {
+        if (!disposed) editorService().focus?.();
+      });
       await reportReady(parent, { path, ok: true });
     } catch (error) {
       const message = String(error);

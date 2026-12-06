@@ -1040,6 +1040,8 @@ pub fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    crate::macos::focus_webview(window);
 }
 
 pub fn hide_windows(windows: Vec<WebviewWindow>) {
@@ -1231,6 +1233,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         window.show().map_err(|e| IdeError::internal(format!("cannot show window: {e}")))?;
         if focused {
             let _ = window.set_focus();
+            #[cfg(target_os = "macos")]
+            crate::macos::focus_webview(&window);
         }
     }
     Ok(window)
