@@ -236,7 +236,8 @@ mod tests {
 
     fn cfg(data: &Path) -> LanguageServerConfig {
         let languages = ide_language::LanguageRegistry::load(None).unwrap();
-        let mut cfg = languages.get(&ide_core::LanguageId::new("java")).unwrap().language_servers.remove(0);
+        let java = languages.get(&ide_core::LanguageId::new("java")).unwrap();
+        let mut cfg = java.language_servers.iter().find(|s| s.name == "jdtls").unwrap().clone();
         cfg.args = vec!["-data".into(), data.to_string_lossy().into_owned()];
         cfg
     }
