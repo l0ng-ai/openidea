@@ -14,6 +14,7 @@ mod cargo;
 pub mod connection;
 mod debugpy;
 mod disassembly;
+mod dotnet_symbols;
 mod exception_classes;
 pub mod jdwp;
 mod js_cdp;
@@ -29,6 +30,8 @@ mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
+
+pub use dotnet_symbols::{fetch_source, set_cache_root};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -243,6 +246,19 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub instruction_pointer_reference: Option<String>,
+    /// `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_url: Option<String>,
+    /// Why the frame has no source to show: `symbols` (none loaded for its module) or
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub missing_source: Option<String>,
+    /// The module (DLL file name) of a frame missing its symbols.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub module: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -658,6 +674,9 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
             .map(str::to_owned),
+        source_url: None,
+        missing_source: None,
+        module: None,
     }
 }
 
@@ -1490,6 +1509,13 @@ impl DebugManager {
             arguments["port"] = json!(port);
         }
         s.jvm_located.send_replace(true);
+        if s.adapter == dotnet_symbols::ADAPTER
+            && request == "launch"
+            && arguments.get("justMyCode") == Some(&Value::Bool(false))
+            && let Some(program) = arguments.get("program").and_then(Value::as_str)
+        {
+            dotnet_symbols::prefetch(s, Path::new(program)).await;
+        }
         // Launch/attach may wait for a slow runtime or a remote target. Let the adapter report
         // failure; Stop cancels configuration and a closed connection fails the pending reply.
         // Many adapters answer only after `configurationDone`, so don't wait for the reply yet.
@@ -1973,7 +1999,18 @@ impl DebugManager {
             }
             frame
         };
-        Ok(raw.iter().map(frame).collect())
+        let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
+        if session.adapter == dotnet_symbols::ADAPTER {
+            // Reads PDBs from disk the first time a module shows up.
+            let s = session.clone();
+            frames = tokio::task::spawn_blocking(move || {
+                dotnet_symbols::annotate(&s, &raw, &mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        Ok(frames)
     }
 
     pub async fn scopes(&self, s: DebugSessionId, frame_id: i64) -> IdeResult<Vec<Scope>> {
