@@ -288,6 +288,7 @@ async fn replace(host: &Host, window: &str, info: &ide_workspace::DocumentInfo, 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn typing_is_debounced_versioned_and_scoped_to_document_project_and_window_lifetimes() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
     let path = root.join("a.txt");
