@@ -483,9 +483,46 @@ pub struct FormatterChoice {
     pub id: String,
     pub name: String,
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub markdown_code_fences: bool,
 }
+
+pub(crate) struct MarkdownFenceSettings {
+    pub respect_tags: bool,
+    pub space_in_keyword_argument: bool,
+    pub space_in_named_parameter: bool,
+}
+
 impl PluginHost {
-    pub fn formatter_choices(&self) -> Vec<FormatterChoice> {
+    /// A Markdown formatter opts in by declaring a boolean `formatMarkdownCodeFences`
+    /// setting. An undeclared key in project settings must not opt in an unrelated provider.
+    pub(crate) fn markdown_fence_settings(
+        &self,
+        id: &str,
+        settings: &ide_core::settings::Settings,
+    ) -> Option<MarkdownFenceSettings> {
+        if !self.providers.plugins_for(ProviderKind::Formatting, "markdown").iter().any(|p| p == id) {
+            return None;
+        }
+        let declarations = self.ui.items(super::ui_points::SETTINGS, Some(id));
+        let properties = declarations.iter().find_map(|i| i.decl.get("properties")?.as_array())?;
+        let boolean = |key: &str| {
+            let property = properties.iter().find(|p| p["key"] == key && p["type"] == "boolean")?;
+            settings
+                .plugins
+                .get(id)
+                .and_then(|p| p.get(key))
+                .and_then(serde_json::Value::as_bool)
+                .or_else(|| property["default"].as_bool())
+        };
+        boolean("formatMarkdownCodeFences")?.then(|| MarkdownFenceSettings {
+            respect_tags: boolean("respectFormatterTags").unwrap_or(true),
+            space_in_keyword_argument: boolean("pythonSpaceAroundEqInKeywordArgument").unwrap_or(false),
+            space_in_named_parameter: boolean("pythonSpaceAroundEqInNamedParameter").unwrap_or(false),
+        })
+    }
+
+    pub fn formatter_choices(&self, settings: &ide_core::settings::Settings) -> Vec<FormatterChoice> {
         let mut out = std::collections::BTreeMap::<String, FormatterChoice>::new();
         for (id, languages) in self.providers.formatter_declarations() {
             let Ok(p) = self.get(&id) else {
@@ -495,7 +532,12 @@ impl PluginHost {
                 continue;
             }
             out.entry(id.clone())
-                .or_insert_with(|| FormatterChoice { id, name: p.pkg.manifest.name.clone(), languages: vec![] })
+                .or_insert_with(|| FormatterChoice {
+                    id,
+                    name: p.pkg.manifest.name.clone(),
+                    languages: vec![],
+                    markdown_code_fences: false,
+                })
                 .languages
                 .extend(languages);
         }
@@ -503,6 +545,7 @@ impl PluginHost {
             .map(|mut c| {
                 c.languages.sort();
                 c.languages.dedup();
+                c.markdown_code_fences = self.markdown_fence_settings(&c.id, settings).is_some();
                 c
             })
             .collect()

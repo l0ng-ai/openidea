@@ -32,6 +32,24 @@ fn format_context() -> String {
 
 impl LanguageFeatures for Fixture {
     fn format(&mut self, d: &Document, r: Option<Range>, _: FormatOptions) -> Result<Vec<TextEdit>, Error> {
+        if d.language == "markdown" {
+            if d.text == "example placeholder" {
+                return Ok(vec![TextEdit { range: range(0, 19), text: "```sql\nselect example\n```\n".into() }]);
+            }
+            // Deliberately offer the same sentinel edit even inside @formatter:off.
+            return Ok(d
+                .text
+                .match_indices("#   ")
+                .filter_map(|(at, _)| {
+                    let edit = Range { start: text::position(&d.text, at + 1), end: text::position(&d.text, at + 3) };
+                    r.is_none_or(|r| {
+                        (r.start.line, r.start.character) <= (edit.start.line, edit.start.character)
+                            && (edit.end.line, edit.end.character) <= (r.end.line, r.end.character)
+                    })
+                    .then_some(TextEdit { range: edit, text: String::new() })
+                })
+                .collect());
+        }
         let output = match d.text.as_str() {
             "format-context" => format_context(),
             "format-context-error" => return Err(Error::Failed(format_context())),

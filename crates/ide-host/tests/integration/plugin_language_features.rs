@@ -219,29 +219,34 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     // servers the hook returns by then: a still-open `q.sql` could reach the fake SQL server.
     ops::doc::doc_close(&host, "main", sql_doc.id).await.unwrap();
     set_editor_providers(Some(&p));
-    markdown_formats_the_fence_body_with_the_selected_language_provider(&host, &p, &root).await;
-    p.set_enabled("openidea.markdown-formatter", false).unwrap();
     injected_lsp(&host, &p, &root, &peer).await;
-    assert!(ops::lsp::plugin_formatters().unwrap().is_empty());
+    p.set_enabled(ID, false).unwrap();
+    assert!(ops::lsp::plugin_formatters(&host, "main").unwrap().is_empty());
     set_editor_providers(None);
 }
 
-async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
-    host: &Host,
-    plugins: &PluginHost,
-    root: &Path,
-) {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/markdown-formatter");
-    plugins.install_from_dir(&package, &Consent::all()).unwrap();
-    host.project("main")
-        .unwrap()
-        .settings
-        .set(
-            ide_workspace::SettingsScope::Project,
-            "languages.pluginFormatters",
-            serde_json::json!({"markdown":"openidea.markdown-formatter","sql":ID}),
-        )
-        .unwrap();
+#[tokio::test(flavor = "multi_thread")]
+async fn markdown_formats_the_fence_body_with_the_selected_language_provider() {
+    let _providers = crate::common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host = &Host::new(common::host_config(tmp.path()));
+    host.open_project("main", &root).unwrap();
+    let p = plugins(tmp.path());
+    set_editor_providers(Some(&p));
+    let select = |id| {
+        host.project("main")
+            .unwrap()
+            .settings
+            .set(
+                ide_workspace::SettingsScope::Project,
+                "languages.pluginFormatters",
+                serde_json::json!({"markdown":id,"sql":ID}),
+            )
+            .unwrap();
+    };
+    select(ID);
     let active = "#   Title\n\n> ```sql\n> select x\n> ```\n\n```text\nuntouched.\n```\n\n";
     let disabled = "<!-- @formatter:off -->\n\n#   Preserved\n\n```sql\nselect y\n```\n\n";
     let resume = "<!-- @formatter:ON -->\n\n#   After\n";
@@ -256,6 +261,59 @@ async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
     std::fs::write(&path, &source).unwrap();
     let doc = ops::doc::doc_open(host, "main", path.clone()).await.unwrap();
     let format = |range, options| ops::lsp::lsp_format(host, "main", doc.id, range, options);
+    // Restricted Mode does not run host fence formatters or filter the outer provider's edits.
+    host.set_project_trust(&root, false, false).await.unwrap();
+    let outer_only = source.replace("#   ", "# ");
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(None, opts.clone()).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), outer_only);
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    // The same guest without the declaration is an ordinary Markdown formatter.
+    const PLAIN: &str = "test.plain-formatter";
+    let package = tmp.path().join("plain");
+    std::fs::create_dir_all(package.join("dist")).unwrap();
+    std::fs::copy(fixture().join("dist/plugin.wasm"), package.join("dist/plugin.wasm")).unwrap();
+    std::fs::write(package.join("plugin.toml"), format!(
+        "id='{PLAIN}'\nname='Plain'\nversion='1.0.0'\nengines.openidea='^1.21'\nwasm='dist/plugin.wasm'\n[[contributes.providers]]\nkinds=['formatting']\nlanguages=['markdown']"
+    )).unwrap();
+    p.install_from_dir(&package, &Consent::all()).unwrap();
+    select(PLAIN);
+    // Raw settings cannot opt in a provider that never declared support.
+    let settings = &host.project("main").unwrap().settings;
+    settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "plugins",
+            serde_json::json!({(PLAIN): {"formatMarkdownCodeFences": true}}),
+        )
+        .unwrap();
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(None, opts.clone()).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), outer_only);
+    select(ID);
+    settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "plugins",
+            serde_json::json!({(ID): {"formatMarkdownCodeFences": false}}),
+        )
+        .unwrap();
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(None, opts.clone()).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), outer_only);
+    let reports_fences = |id| {
+        ops::lsp::plugin_formatters(host, "main")
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .markdown_code_fences
+    };
+    assert!(!reports_fences(ID));
+    settings.set(ide_workspace::SettingsScope::Project, "plugins", serde_json::json!({})).unwrap();
+    assert!(reports_fences(ID));
+    assert!(!reports_fences(PLAIN));
     let mut buffer = ide_text::Document::new(&source);
     buffer.apply_edits(&format(None, opts.clone()).await.unwrap()).unwrap();
     assert_eq!(buffer.text(), expected);
@@ -266,6 +324,18 @@ async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
     let off = u32::try_from(active.lines().count()).unwrap();
     let selection = Range::new(Pos::new(off + 2, 0), Pos::new(off + 6, 0));
     assert!(format(Some(selection), opts.clone()).await.unwrap().is_empty());
+
+    settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "plugins",
+            serde_json::json!({(ID): {"respectFormatterTags": false}}),
+        )
+        .unwrap();
+    let mut buffer = ide_text::Document::new(&source);
+    buffer.apply_edits(&format(None, opts.clone()).await.unwrap()).unwrap();
+    assert_eq!(buffer.text(), outer_only.replace("select x", "formatted").replace("select y", "formatted"));
+    settings.set(ide_workspace::SettingsScope::Project, "plugins", serde_json::json!({})).unwrap();
 
     let on_save = ide_lsp::types::FormatOptions { on_save: true, ..opts };
     assert!(format(None, on_save.clone()).await.unwrap().is_empty());
@@ -279,6 +349,15 @@ async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
     assert_eq!(buffer.text(), expected);
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 
+    // An outer edit may introduce a fence, but cannot choose input for another formatter.
+    let input = "example placeholder";
+    let opts = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let edits =
+        ops::lsp::lsp_format_text(host, "main", root.join("placeholder.md"), input.into(), opts.clone()).await.unwrap();
+    let mut buffer = ide_text::Document::new(input);
+    buffer.apply_edits(&edits).unwrap();
+    assert_eq!(buffer.text(), "```sql\nselect example\n```\n");
+
     let path = root.join("python-examples.md");
     let source = concat!(
         "```python\nvalues=['alpha','beta',]\nsize=  len(values)\nmessage='hello'\n```\n\n",
@@ -290,7 +369,6 @@ async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
         "```py\nprint(1)\nresult = (\n```\n\n",
         "```python\na = [1, 2, ]\nb = (1, 2,)\nd = {\"key\": 1, }\ne = f(1, 2, )\nf = items[1:2]\ng = items[1:  3]\nh = 1 .real\n```\n",
     );
-    let opts = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
     let edits = ops::lsp::lsp_format_text(host, "main", path.clone(), source.into(), opts.clone()).await.unwrap();
     let mut buffer = ide_text::Document::new(source);
     buffer.apply_edits(&edits).unwrap();
@@ -384,11 +462,7 @@ async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
         host.project("main")
             .unwrap()
             .settings
-            .set(
-                ide_workspace::SettingsScope::Project,
-                "plugins",
-                serde_json::json!({"openidea.markdown-formatter": style}),
-            )
+            .set(ide_workspace::SettingsScope::Project, "plugins", serde_json::json!({(ID): style}))
             .unwrap();
         let changes =
             Box::pin(ops::lsp::lsp_format_text(host, "main", root.join("spacing.md"), source.into(), opts.clone()))
@@ -426,6 +500,7 @@ async fn markdown_formats_the_fence_body_with_the_selected_language_provider(
     let mut buffer = ide_text::Document::new(source);
     buffer.apply_edits(&edits).unwrap();
     assert_eq!(buffer.text(), "```python\nfn('abc', 1)\nfn('ééé', 1)\n```\n");
+    set_editor_providers(None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

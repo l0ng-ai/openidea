@@ -1,5 +1,9 @@
 {
   "properties": {
+    "formatMarkdownCodeFences": { "type": "boolean", "title": "Format embedded code", "default": true },
+    "respectFormatterTags": { "type": "boolean", "title": "Respect formatter tags", "default": true },
+    "pythonSpaceAroundEqInKeywordArgument": { "type": "boolean", "title": "Space in keyword arguments", "default": false },
+    "pythonSpaceAroundEqInNamedParameter": { "type": "boolean", "title": "Space in named parameters", "default": false },
     "formatScope": { "type": "string", "title": "Formatter scope marker", "default": "global" }
   }
 }

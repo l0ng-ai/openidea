@@ -2979,8 +2979,13 @@ pub async fn plugin_color_presentations(
     .await
 }
 #[command(trust = trusted)]
-pub fn plugin_formatters() -> IdeResult<Vec<crate::plugins::language_features::FormatterChoice>> {
-    Ok(crate::plugins::editor_plugin_host().map(|p| p.formatter_choices()).unwrap_or_default())
+pub fn plugin_formatters(
+    host: &Host,
+    window: &str,
+) -> IdeResult<Vec<crate::plugins::language_features::FormatterChoice>> {
+    let settings =
+        host.project(window).map(|p| p.settings.effective()).unwrap_or_else(|_| host.global_settings.effective());
+    Ok(crate::plugins::editor_plugin_host().map(|p| p.formatter_choices(&settings)).unwrap_or_default())
 }
 
 #[cfg(test)]

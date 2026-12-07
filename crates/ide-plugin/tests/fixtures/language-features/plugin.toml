@@ -13,6 +13,10 @@ kinds = ["formatting", "signature-help", "document-highlights", "document-links"
 languages = ["plaintext", "text", "sql"]
 
 [[contributes.providers]]
+kinds = ["formatting"]
+languages = ["markdown"]
+
+[[contributes.providers]]
 kinds = ["completion", "hover", "diagnostics"]
 languages = ["sql"]
 

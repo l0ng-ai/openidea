@@ -12,7 +12,7 @@ import { isolateHistory } from "@codemirror/commands";
 import type { EditorState, Text, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ExternalFormatter } from "@/bindings";
-import { commands, IpcError } from "@/platform/ipc";
+import { call, commands, IpcError } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
@@ -204,7 +204,8 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   // The server formats the backend's copy: let pending keystrokes reach it first.
   if (view) await whenSynced(view);
   const state = view?.state ?? stateBeforeSync;
-  const fence =
+  const provider = settings?.languages?.pluginFormatters?.markdown;
+  const candidate =
     view &&
     opts.explicit &&
     !opts.onSave &&
@@ -214,8 +215,17 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
     opts.selectionOnly !== false &&
     state.selection.main.empty &&
     doc.language === "markdown" &&
-    settings?.languages?.pluginFormatters?.markdown === "openidea.markdown-formatter"
+    project?.trusted &&
+    provider
       ? pythonFenceAtCaret(state)
+      : null;
+  // Only ask about the selected provider when the caret could change the command's scope.
+  const fence =
+    candidate &&
+    (await call(commands.pluginFormatters())
+      .then((choices) => choices.some((c) => c.id === provider && c.markdownCodeFences))
+      .catch(() => false))
+      ? candidate
       : null;
   const targets = fence ? [fence] : targetRanges(state, opts);
   if (!targets.length) return NOTHING;

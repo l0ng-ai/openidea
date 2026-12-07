@@ -10345,6 +10345,7 @@ export type FormatterChoice = {
 	id: string,
 	name: string,
 	languages: string[],
+	markdownCodeFences?: boolean,
 };
 
 /**  A port of the remote host reachable on this machine at `localhost:local_port`. */

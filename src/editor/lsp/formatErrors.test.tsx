@@ -135,11 +135,14 @@ describe.each(["prettier", "oxfmt", "biome", "dprint", "ruff", "csharpier"])("%s
 
 describe("Reformat Code in Markdown", () => {
   it("scopes the explicit command to the Python fence at the caret, but not save", async () => {
-    const previous = useProject.getState().settings;
+    const { settings: previous, project } = useProject.getState();
+    const provider = "fixture.external";
+    const trusted = { name: "Project", root: "/project", isGit: false, settings: DEFAULT_SETTINGS, trusted: true };
     useProject.setState({
+      project: trusted,
       settings: {
         ...DEFAULT_SETTINGS,
-        languages: { ...DEFAULT_SETTINGS.languages, pluginFormatters: { markdown: "openidea.markdown-formatter" } },
+        languages: { ...DEFAULT_SETTINGS.languages, pluginFormatters: { markdown: provider } },
       },
     });
     const text = "# Note\n\n> ```py\n> x=1\n> ```\n\n```python\ny=2\n```\n";
@@ -159,6 +162,10 @@ describe("Reformat Code in Markdown", () => {
       return [] as never;
     });
     const lspFormat = vi.spyOn(commands, "lspFormat").mockResolvedValue({ status: "ok", data: [] });
+    const choices = vi.spyOn(commands, "pluginFormatters").mockResolvedValue({
+      status: "ok",
+      data: [{ id: provider, name: "Fixture", languages: ["markdown"], markdownCodeFences: true }],
+    });
     try {
       await formatDocument(view);
       expect(lspFormat).toHaveBeenLastCalledWith(
@@ -171,11 +178,23 @@ describe("Reformat Code in Markdown", () => {
       );
       await formatDocument(view, { explicit: false, selectionOnly: false, onSave: true });
       expect(lspFormat).toHaveBeenLastCalledWith(1, null, expect.objectContaining({ onSave: true }));
+      expect(choices).toHaveBeenCalledTimes(1);
+      useProject.setState({ project: { ...trusted, trusted: false } });
+      await formatDocument(view);
+      expect(lspFormat).toHaveBeenLastCalledWith(1, null, expect.anything());
+      expect(choices).toHaveBeenCalledTimes(1);
+      useProject.setState({ project: trusted });
+      choices.mockResolvedValue({
+        status: "ok",
+        data: [{ id: provider, name: "Fixture", languages: ["markdown"], markdownCodeFences: false }],
+      });
+      await formatDocument(view);
+      expect(lspFormat).toHaveBeenLastCalledWith(1, null, expect.anything());
       view.dispatch({ selection: { anchor: 0 } });
       await formatDocument(view);
       expect(lspFormat).toHaveBeenLastCalledWith(1, null, expect.anything());
     } finally {
-      useProject.setState({ settings: previous });
+      useProject.setState({ settings: previous, project });
     }
   });
 });

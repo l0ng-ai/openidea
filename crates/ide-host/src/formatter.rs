@@ -712,18 +712,20 @@ async fn format_source(
     options: FormatOptions,
 ) -> IdeResult<Vec<TextEdit>> {
     let settings = project.settings.effective();
-    let markdown = snap.language.as_str() == "markdown"
-        && options.tool.is_none()
-        && settings.languages.plugin_formatters.get("markdown").is_some_and(|id| id == "openidea.markdown-formatter")
-        && project.require_trust().is_ok();
-    let fenced = markdown.then(|| (snap.path.0.clone(), snap.text.clone(), options.clone(), settings.clone()));
+    let fenced = (snap.language.as_str() == "markdown" && options.tool.is_none() && project.require_trust().is_ok())
+        .then(|| {
+            let id = settings.languages.plugin_formatters.get("markdown")?;
+            let style = crate::plugins::editor_plugin_host()?.markdown_fence_settings(id, &settings)?;
+            Some((snap.path.0.clone(), snap.text.clone(), options.clone(), settings.clone(), style))
+        })
+        .flatten();
     let alignment = php_alignment(&settings, &snap.language);
     let original = alignment.any().then(|| (snap.language.clone(), snap.text.clone()));
     let Some(mut edits) = provider_edits(host, window, project, snap, settings, range, options).await? else {
         return Ok(Vec::new());
     };
-    if let Some((path, text, mut options, settings)) = fenced {
-        let disabled = markdown_disabled_ranges(&text, &settings);
+    if let Some((path, text, mut options, settings, style)) = fenced {
+        let disabled = markdown_disabled_ranges(&text, style.respect_tags);
         edits.retain(|edit| !markdown_disabled_at(&disabled, edit.range.start, edit.range.end));
         // The outer provider already checked whether format on save is enabled.
         options.on_save = false;
@@ -731,7 +733,7 @@ async fn format_source(
         return Ok(tokio::time::timeout_at(
             tokio::time::Instant::from_std(deadline),
             Box::pin(format_markdown_fences(
-                host, window, project, &path, &text, &edits, range, options, &settings, deadline,
+                host, window, project, &path, &text, &edits, range, options, &settings, &style, deadline,
             )),
         )
         .await
@@ -766,14 +768,8 @@ struct MarkdownFence<'a> {
 
 /// A control marker applies from the start of its line. Protection covers
 /// both the Markdown provider and any formatter invoked for a code fence.
-fn markdown_disabled_ranges(text: &str, settings: &Settings) -> Vec<Range> {
-    if settings
-        .plugins
-        .get("openidea.markdown-formatter")
-        .and_then(|p| p.get("respectFormatterTags"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(false)
-    {
+fn markdown_disabled_ranges(text: &str, respect_tags: bool) -> Vec<Range> {
+    if !respect_tags {
         return Vec::new();
     }
     let mut ranges = Vec::new();
@@ -846,6 +842,25 @@ fn markdown_fences<'a>(syntax: &Syntax, text: &'a str) -> Vec<MarkdownFence<'a>>
         .unwrap_or_default()
 }
 
+fn fence_input(body: &str, prefix: &str) -> Option<(String, Vec<u32>)> {
+    let mut code = String::new();
+    let mut prefix_cols = Vec::new();
+    for line in body.split_inclusive('\n') {
+        let used = if line.starts_with(prefix) {
+            prefix
+        } else {
+            let blank = line.trim_end_matches(['\r', '\n']);
+            if blank.trim_end_matches([' ', '\t']) != prefix.trim_end_matches([' ', '\t']) {
+                return None;
+            }
+            blank
+        };
+        prefix_cols.push(used.len() as u32);
+        code.push_str(&line[used.len()..]);
+    }
+    (!code.trim().is_empty()).then_some((code, prefix_cols))
+}
+
 fn formatter_right_margin(
     settings: &Settings,
     editorconfig: &ide_workspace::editorconfig::EditorConfig,
@@ -876,6 +891,7 @@ async fn format_markdown_fences(
     selection: Option<Range>,
     options: FormatOptions,
     settings: &Settings,
+    style: &crate::plugins::language_features::MarkdownFenceSettings,
     deadline: std::time::Instant,
 ) -> Option<Vec<TextEdit>> {
     if selection.is_some_and(|range| range.start == range.end) {
@@ -905,18 +921,36 @@ async fn format_markdown_fences(
         None => None,
     };
     let text = intermediate.text();
-    let disabled = markdown_disabled_ranges(&text, settings);
+    let disabled = markdown_disabled_ranges(&text, style.respect_tags);
     let syntax = host.syntax();
     let fences = markdown_fences(&syntax, &text);
-    let plugin = settings.plugins.get("openidea.markdown-formatter");
-    let enabled = |key: &str| plugin.and_then(|p| p.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    if fences.is_empty() {
+        return None;
+    }
+    // Guest edits may reindent or move a fence, but must not supply a new language or input
+    // to another plugin, language server, or external tool. Only delegate original snippets.
+    let mut original_inputs = (!markdown_edits.is_empty()).then(|| {
+        let disabled = markdown_disabled_ranges(source, style.respect_tags);
+        let mut inputs = std::collections::HashMap::<String, std::collections::HashMap<String, usize>>::new();
+        for fence in markdown_fences(&syntax, source) {
+            if !markdown_disabled_at(
+                &disabled,
+                original.byte_to_pos(fence.body.start),
+                original.byte_to_pos(fence.body.end),
+            ) && let Some((code, _)) = fence_input(&source[fence.body], fence.prefix)
+            {
+                *inputs.entry(fence.tag).or_default().entry(code).or_default() += 1;
+            }
+        }
+        inputs
+    });
     let equals_spacing = python_snippets::EqualsSpacing {
-        keyword_argument: enabled("pythonSpaceAroundEqInKeywordArgument"),
-        named_parameter: enabled("pythonSpaceAroundEqInNamedParameter"),
+        keyword_argument: style.space_in_keyword_argument,
+        named_parameter: style.space_in_named_parameter,
     };
     let mut replacements = Vec::new();
     for MarkdownFence { tag, body, prefix, marker } in fences {
-        if std::time::Instant::now() >= deadline {
+        if !project.is_trusted() || std::time::Instant::now() >= deadline {
             return None;
         }
         let start = intermediate.byte_to_pos(body.start);
@@ -938,24 +972,13 @@ async fn format_markdown_fences(
         else {
             continue;
         };
-        let mut prefix_cols = Vec::new();
-        let code: Option<String> = text[body.clone()]
-            .split_inclusive('\n')
-            .map(|line| {
-                let used = if line.starts_with(prefix) {
-                    prefix
-                } else {
-                    let blank = line.trim_end_matches(['\r', '\n']);
-                    if blank.trim_end_matches([' ', '\t']) != prefix.trim_end_matches([' ', '\t']) {
-                        return None;
-                    }
-                    blank
-                };
-                prefix_cols.push(used.len() as u32);
-                Some(&line[used.len()..])
-            })
-            .collect();
-        let Some(code) = code.filter(|code| !code.trim().is_empty()) else { continue };
+        let Some((code, prefix_cols)) = fence_input(&text[body.clone()], prefix) else { continue };
+        if let Some(inputs) = &mut original_inputs {
+            let Some(count) = inputs.get_mut(&tag).and_then(|bodies| bodies.get_mut(&code)).filter(|n| **n > 0) else {
+                continue;
+            };
+            *count -= 1;
+        }
         let mut snippet = ide_text::Document::new(&code);
         let virtual_path = path.with_extension(format!("md-fence-{}.{extension}", start.line));
         let prefix_at = |line: u32| prefix_cols.get(line as usize).copied().unwrap_or_default();

@@ -14,6 +14,7 @@ pub enum ParameterLabel {
 pub struct FormatOptions {
     pub tab_size: u32,
     pub insert_spaces: bool,
+    /// Available to the guest as `settings.get("@openidea/format/right-margin")` only during this call.
     pub right_margin: Option<u32>,
 }
 /// Parameter data.
