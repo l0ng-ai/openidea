@@ -243,17 +243,23 @@ impl ProjectIndex {
     /// graph from it, so it needs no language server's type hierarchy.
     pub fn inheritance(&self) -> Vec<ClassDecl> {
         let data = self.shared.data.read();
-        let mut out = Vec::new();
+        let classes: usize = data
+            .files
+            .iter()
+            .flatten()
+            .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+            .sum();
+        let mut out = Vec::with_capacity(classes);
         for entry in data.files.iter().flatten() {
-            for s in data.symbols_of(entry) {
-                if s.kind != SymbolKind::Class {
+            for i in entry.sym_start..entry.sym_start + entry.sym_len {
+                if data.syms.kind(i) != SymbolKind::Class {
                     continue;
                 }
                 out.push(ClassDecl {
                     path: entry.path.clone(),
-                    name: s.name.to_owned(),
-                    range: s.range,
-                    bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    name: data.syms.name(i).to_owned(),
+                    range: data.syms.range(i),
+                    bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 });
             }
         }
