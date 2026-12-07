@@ -10,7 +10,7 @@
   gap: var(--space-1);
   padding: 8px 10px;
   border-radius: var(--radius-small);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border);
   background: var(--bg-elev);
   font-size: var(--fs-small);
   color: var(--fg-muted);
@@ -18,7 +18,7 @@
 }
 
 .sourceBannerOverride {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   background: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
 }
 
@@ -45,7 +45,7 @@
 .pendingBanner {
   padding: 7px 10px;
   border-radius: var(--radius-small);
-  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border-subtle));
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
   background: color-mix(in srgb, var(--warning) 10%, var(--bg-elev));
   color: var(--fg);
   font-size: var(--fs-small);
