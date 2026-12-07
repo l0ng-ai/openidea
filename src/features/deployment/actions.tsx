@@ -323,7 +323,7 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
 
 /** Compares every covered selection with `server`. */
 /** Sync with Deployed to: its own window on desktop (the browser build keeps the in-page dialog). */
-async function openComparison(server: DeploymentServerValid, paths: string[]) {
+export async function openComparison(server: DeploymentServerValid, paths: string[]) {
   if (!isTauri()) return openSync(server, paths);
   try {
     await showDeploymentComparison(server.id, paths);
@@ -536,6 +536,17 @@ export function registerDeploymentActions(): () => void {
         const value = arg as { server: string; target: string } | undefined;
         const server = value && resolveServer(deployment(), value.server);
         if (server && value?.target) await (await import("./remoteHost")).chooseUploadFiles(server, value.target);
+      },
+    },
+    {
+      id: "deployment.syncWithLocal",
+      title: "Sync with Local…",
+      category: CATEGORY,
+      hidden: true,
+      run: async ({ arg }) => {
+        const value = arg as { server: string; path: string } | undefined;
+        const server = value && resolveServer(deployment(), value.server);
+        if (server && value?.path) await (await import("./remoteHost")).syncWithLocal(server, value.path);
       },
     },
     {

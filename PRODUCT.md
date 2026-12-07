@@ -48,7 +48,7 @@ Other facts:
 
 ## Brand Commitments
 
-- Name: OpenIDEA. Wordmarks are in `src-tauri/icons/source/` (`openidea-wordmark.svg` and `openidea-wordmark-dark.svg`).
+- Name: OpenIDEA. Edit the logo in `src/assets/openidea-logo.svg` and run `pnpm gen:icons` to rebuild the desktop and documentation assets. Wordmarks are in `src-tauri/icons/source/` (`openidea-wordmark.svg` and `openidea-wordmark-dark.svg`).
 - Not affiliated with JetBrains. IntelliJ IDEA is a trademark of JetBrains s.r.o.
 - Voice is plain, short and factual. It states measurements with their conditions rather than superlatives.
 
