@@ -164,6 +164,7 @@ import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
+import { commitLegend, type LegendChunk } from "./commitLegend";
 import styles from "./CommitView.module.css";
 
 const EMPTY_ATTACHED: AttachedProject[] = [];
@@ -1567,8 +1568,11 @@ export function CommitMessageField({
   chooseAmendTarget,
   onOpenToolWindow,
   focusOnRequest,
+  legend,
 }: {
   runner: CommitRunner;
+  /** The Commit window's included-changes legend (the dialog has its own under the tree). */
+  legend?: readonly LegendChunk[];
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
   /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
@@ -1659,6 +1663,25 @@ export function CommitMessageField({
         {tooLong && (
           <span className={clsx(styles.lineLen, styles.lineLenWarn)} title={tx("Subject line length")}>
             {first.length}/{cfg.subjectLimit}
+          </span>
+        )}
+        {legend && legend.length > 0 && (
+          // IDEA's CommitStatusPanel: the included changes at the right of the message toolbar,
+          // in the short form (`+2 *1`) when the row is too narrow for the full one.
+          <span
+            className={styles.legend}
+            role="status"
+            aria-label={tx("Included changes")}
+            title={legend.map((c) => c.text).join(", ")}
+          >
+            {legend.map((c) => (
+              <span key={c.kind} className={styles[`legend-${c.kind}`]}>
+                <span className={styles.legendFull}>{c.text}</span>
+                <span className={styles.legendCompact} aria-hidden>
+                  {c.compact}
+                </span>
+              </span>
+            ))}
           </span>
         )}
       </div>
@@ -1807,6 +1830,7 @@ function CommitPanel({ included }: { included: number }) {
   const authorRef = useRef<HTMLButtonElement>(null);
   const [optionsOpen, setOptionsOpen] = useState<"options" | "author" | null>(null);
   const runner = useCommitRunner(included);
+  const legend = commitLegend(useIncludedFiles());
   const { canCommit } = runner;
   // After Fixup… / Squash Into…, the second button commits and autosquashes the target.
   const fixup = useCommit((s) => pendingFixup(s.message, s.fixupTarget));
@@ -1824,7 +1848,7 @@ function CommitPanel({ included }: { included: number }) {
 
   return (
     <div className={styles.commit}>
-      <CommitMessageField runner={runner} chooseAmendTarget focusOnRequest />
+      <CommitMessageField runner={runner} chooseAmendTarget focusOnRequest legend={legend} />
       {(author || authorDate) && (
         <div className={styles.commitAuthor}>
           {author && (
