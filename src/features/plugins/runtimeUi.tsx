@@ -97,7 +97,7 @@ import {
 } from "./views/viewStore";
 import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
-import { openPluginDialog } from "./views/dialog";
+import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
 import { isLive, runPluginCommand, usePlugins } from "./store";
 
@@ -1090,9 +1090,12 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view) && !revealCustomEditorTab(e.pluginId, e.view)) {
-        revealWindowView(e.pluginId, e.view);
-      }
+      if (
+        !openPluginDialog(e.pluginId, e.view) &&
+        !revealCustomEditorTab(e.pluginId, e.view) &&
+        !revealWindowView(e.pluginId, e.view)
+      )
+        deferPluginDialog(e.pluginId, e.view);
       return true;
     case "viewBadgeChanged":
       viewBadgesRevision++;
