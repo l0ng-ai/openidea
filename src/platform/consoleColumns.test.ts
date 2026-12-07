@@ -37,7 +37,7 @@ it("resumes from a growing last line the store replaced with a copy", () => {
     { id: 2, text: "de" },
   ];
   expect(widest.measure(first)).toBe(3);
-  const text = vi.spyOn(String.prototype, "codePointAt");
+  const text = vi.spyOn(String.prototype, "charCodeAt");
   // Line 2 grew into a new object; only it and the lines after it are measured.
   const next = [first[0]!, { id: 2, text: "defgh\n" }, { id: 3, text: "ij\n" }];
   expect(widest.measure(next)).toBe(5);
