@@ -83,19 +83,6 @@ mod imp {
         wit::ui::notify(level, title, body, &actions).map_err(error)
     }
 
-    pub fn show_popup(title: &str, line: u32, items: &[PopupItem]) -> Result<(), Error> {
-        let items: Vec<_> = items
-            .iter()
-            .map(|i| wit::ui::PopupItem {
-                label: i.label.clone(),
-                detail: i.detail.clone(),
-                command: i.command.clone(),
-                argument: i.argument.clone(),
-            })
-            .collect();
-        wit::ui::show_popup(title, line, &items).map_err(error)
-    }
-
     pub fn notify_project(
         p: &ProjectRes,
         level: NotificationLevel,
@@ -260,6 +247,10 @@ mod imp {
 
     pub fn pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
         wit::ui::pick(title, &pick_items(items)).map_err(error)
+    }
+
+    pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+        wit::ui::pick_at(title, path, line, &pick_items(items)).map_err(error)
     }
 
     pub fn pick_file(title: &str, dialog: &FileDialog) -> Result<Option<String>, Error> {
@@ -2427,6 +2418,15 @@ pub fn pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
     imp::pick(title, items)
 }
 
+/// `pick` shown as the native list popup at 0-based `line` of `path` when that
+/// file's editor is visible in the call's window (API 1.22); elsewhere it falls
+/// back to the centred `pick`. Returns the chosen key, or `none` when dismissed.
+/// Same rules as `pick`: no capability needed, waiting is outside the call's
+/// budget, and it fails with `invalid` outside a window.
+pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+    imp::pick_at(title, path, line, items)
+}
+
 /// Like [`pick`], with any number of items chosen.
 pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
     imp::pick_many(title, items)
@@ -2668,17 +2668,6 @@ pub fn notify_with_actions(
     actions: &[NotificationAction],
 ) -> Result<(), Error> {
     imp::notify_with_actions(level, title, body, actions)
-}
-
-/// Shows the native list popup anchored to `line` (0-based) of the focused
-/// editor, in the window the call serves (API 1.22). Choosing a row runs one of
-/// this plugin's declared commands. At most 100 items; an invalid item, an
-/// undeclared command or no invoking window fails the call and shows nothing.
-/// With a valid invoking window the call emits the popup and returns success:
-/// showing it is best effort (no focused editor or an out-of-range line shows
-/// nothing). Needs no capability.
-pub fn show_popup(title: &str, line: u32, items: &[PopupItem]) -> Result<(), Error> {
-    imp::show_popup(title, line, items)
 }
 
 #[cfg(target_arch = "wasm32")]

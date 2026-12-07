@@ -26,12 +26,13 @@ pub struct ActionNotification {
     pub actions: Vec<NotificationAction>,
 }
 
-/// A popup shown with [`crate::host::show_popup`], recorded by the mock.
+/// An anchored `pick-at` call recorded by the mock.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Popup {
+pub struct PickAtCall {
     pub title: String,
+    pub path: String,
     pub line: u32,
-    pub items: Vec<PopupItem>,
+    pub keys: Vec<String>,
 }
 
 /// A task the plugin began.
@@ -130,7 +131,7 @@ struct State {
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
-    popups: Vec<Popup>,
+    pick_at_calls: Vec<PickAtCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
     window_status: BTreeMap<String, StatusItem>,
@@ -612,9 +613,9 @@ impl MockHost {
         self.state.borrow().project_notifications.clone()
     }
 
-    /// Popups shown with [`crate::host::show_popup`], in order.
-    pub fn popups(&self) -> Vec<Popup> {
-        self.state.borrow().popups.clone()
+    /// Anchored `pick-at` calls, in order.
+    pub fn pick_at_calls(&self) -> Vec<PickAtCall> {
+        self.state.borrow().pick_at_calls.clone()
     }
 
     pub fn logs(&self) -> Vec<(LogLevel, String)> {
@@ -1332,34 +1333,32 @@ pub mod current {
         Ok(())
     }
 
-    /// Shows a popup, with the host's count/byte limits and declared-command
-    /// checks; unattended (no invoking window) is `Denied`. A successful call
-    /// only emits the popup: showing it is best effort on the host.
-    pub fn show_popup(title: &str, line: u32, items: &[PopupItem]) -> Result<(), Error> {
+    /// `pick` anchored at 0-based `line` of `path`: records the anchor and
+    /// resolves from the queued answers, like `pick`.
+    pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+        let b = path.as_bytes();
+        let absolute = path.starts_with('/')
+            || path.starts_with("\\")
+            || (b.first().is_some_and(u8::is_ascii_alphabetic)
+                && b.get(1) == Some(&b':')
+                && matches!(b.get(2), Some(b'/' | b'\\')));
+        if !absolute || path.len() > 8192 || path.chars().any(char::is_control) {
+            return Err(Error::Invalid("expected an absolute UI path of at most 8192 bytes".into()));
+        }
+        let keys = pick_many(title, items)?;
+        let chosen = match keys {
+            Some(keys) if keys.len() > 1 => return Err(Error::Invalid("more than one item chosen".into())),
+            keys => keys.and_then(|keys| keys.into_iter().next()),
+        };
         with(|s| {
-            if s.unattended {
-                return Err(Error::Denied("show-popup needs an interactive call".into()));
-            }
-            if items.len() > 100 {
-                return Err(Error::Invalid("a popup has at most 100 items".into()));
-            }
-            for (i, item) in items.iter().enumerate() {
-                if item.label.trim().is_empty() || item.label.len() > 256 || item.label.chars().any(char::is_control) {
-                    return Err(Error::Invalid(format!("popup item {i}: invalid label {:?}", item.label)));
-                }
-                if item.detail.as_ref().is_some_and(|d| d.len() > 256 || d.chars().any(char::is_control)) {
-                    return Err(Error::Invalid(format!("popup item {i}: invalid detail")));
-                }
-                if !s.declared_commands.contains(&item.command) {
-                    return Err(Error::Invalid(format!("popup item {i}: undeclared command {:?}", item.command)));
-                }
-                if item.argument.as_ref().is_some_and(|arg| arg.len() > 64 << 10) {
-                    return Err(Error::Invalid("a popup item argument is limited to 64 KiB".into()));
-                }
-            }
-            s.popups.push(Popup { title: title.into(), line, items: items.to_vec() });
-            Ok(())
-        })
+            s.pick_at_calls.push(PickAtCall {
+                title: title.into(),
+                path: path.into(),
+                line,
+                keys: chosen.clone().into_iter().collect(),
+            });
+        });
+        Ok(chosen)
     }
 
     /// The checks of `notify_with_actions`; a project no longer open is `NotFound`.

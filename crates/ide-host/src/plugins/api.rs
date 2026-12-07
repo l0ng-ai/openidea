@@ -2721,27 +2721,6 @@ impl HostApi for PluginApi {
         self.pkg.manifest.needs_api(what, minor).map_err(HostError::Invalid)
     }
 
-    fn show_popup(
-        &self,
-        client: Option<&str>,
-        title: String,
-        line: u32,
-        items: Vec<ide_plugin::PopupItem>,
-    ) -> Result<(), HostError> {
-        let client = from_window(client, "show a popup")?;
-        let commands = self.shared.ui.items(super::COMMANDS, Some(self.id()));
-        if let Some(item) = items.iter().find(|i| !commands.iter().any(|c| c.key == i.command)) {
-            return Err(HostError::NotFound(format!("the plugin declares no command {:?}", item.command)));
-        }
-        // Showing is best-effort: the host only emits the event. The frontend
-        // shows nothing when the window has no focused editor or `line` is out
-        // of range; the call still returns Ok once the event is emitted.
-        self.shared
-            .sink
-            .emit(Some(client), PluginEvent::ShowPopup { plugin_id: self.id().to_owned(), title, line, items });
-        Ok(())
-    }
-
     fn notify(
         &self,
         client: Option<&str>,
@@ -4957,70 +4936,6 @@ mod tests {
             Arc::new(ide_extension::ExtensionRegistry::new()),
         );
         PluginApi { pkg: Package::new(manifest, dir.to_path_buf()), shared }
-    }
-
-    #[test]
-    fn show_popup_emits_the_event_and_rejects_undeclared_commands() {
-        let dir = tempfile::tempdir().unwrap();
-        let captured: Arc<Mutex<Vec<(Option<String>, PluginEvent)>>> = Arc::default();
-        let sink: Arc<dyn PluginEventSink> = {
-            let captured = Arc::clone(&captured);
-            Arc::new(move |client: Option<&str>, event: PluginEvent| {
-                captured.lock().push((client.map(str::to_owned), event));
-            })
-        };
-        let manifest = ide_extension::Manifest::parse(
-            "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.22\"\n",
-        )
-        .unwrap();
-        let shared = Shared::new(
-            sink,
-            dir.path().join(".data"),
-            Arc::default(),
-            ide_extension::UiStore::new(),
-            Arc::default(),
-            Arc::new(ide_extension::ExtensionRegistry::new()),
-        );
-        let api = PluginApi { pkg: Package::new(manifest, dir.path().to_path_buf()), shared };
-        let _command = api.shared.ui.insert(ide_extension::UiContribution {
-            plugin_id: "acme.lint".into(),
-            point: super::super::COMMANDS.into(),
-            key: "run".into(),
-            decl: serde_json::json!({}),
-        });
-        let item = |command: &str| ide_plugin::PopupItem {
-            label: "Fix it".into(),
-            detail: Some("quick fix".into()),
-            command: command.into(),
-            argument: Some("arg".into()),
-        };
-
-        // A declared command emits ShowPopup to the invoking window and returns Ok.
-        api.show_popup(Some("main"), "Refactor".into(), 3, vec![item("run")]).unwrap();
-        let emitted = captured.lock().clone();
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0].0.as_deref(), Some("main"));
-        assert_eq!(
-            emitted[0].1,
-            PluginEvent::ShowPopup {
-                plugin_id: "acme.lint".into(),
-                title: "Refactor".into(),
-                line: 3,
-                items: vec![item("run")],
-            }
-        );
-
-        // An undeclared command is rejected and nothing is emitted.
-        captured.lock().clear();
-        assert!(matches!(
-            api.show_popup(Some("main"), "Refactor".into(), 3, vec![item("unknown")]),
-            Err(HostError::NotFound(_))
-        ));
-        assert!(captured.lock().is_empty());
-
-        // No invoking window is rejected too.
-        assert!(api.show_popup(None, "Refactor".into(), 3, vec![item("run")]).is_err());
-        assert!(captured.lock().is_empty());
     }
 
     #[test]

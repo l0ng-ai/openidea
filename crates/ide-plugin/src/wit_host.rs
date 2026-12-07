@@ -572,6 +572,7 @@ impl StoreData {
         title: String,
         items: Vec<ui::PickItem>,
         multiple: bool,
+        anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
@@ -587,7 +588,7 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple })
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -683,47 +684,7 @@ fn notification_actions(actions: Vec<ui::NotificationAction>) -> Result<Vec<crat
     Ok(checked)
 }
 
-/// Checks `ui.show-popup` rows; the host checks that their commands are declared.
-fn popup_items(items: Vec<ui::PopupItem>) -> Result<Vec<crate::PopupItem>, wit::Error> {
-    const MAX_ITEMS: usize = 100;
-    if items.len() > MAX_ITEMS {
-        return Err(wit::Error::Invalid(format!("a popup has at most {MAX_ITEMS} items")));
-    }
-    let line = |text: &str, what: &str| {
-        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
-            Err(wit::Error::Invalid(format!("invalid popup {what} {text:?}")))
-        } else {
-            Ok(())
-        }
-    };
-    let mut checked = Vec::with_capacity(items.len());
-    for item in items {
-        line(&item.label, "label")?;
-        if let Some(detail) = &item.detail {
-            line(detail, "detail")?;
-        }
-        if item.argument.as_ref().is_some_and(|arg| arg.len() > 64 << 10) {
-            return Err(wit::Error::Invalid("a popup argument is limited to 64 KiB".into()));
-        }
-        checked.push(crate::PopupItem {
-            label: item.label,
-            detail: item.detail,
-            command: item.command,
-            argument: item.argument,
-        });
-    }
-    Ok(checked)
-}
-
 impl ui::Host for StoreData {
-    fn show_popup(&mut self, title: String, line: u32, items: Vec<ui::PopupItem>) -> Fallible<()> {
-        let items = match popup_items(items) {
-            Ok(items) => items,
-            Err(e) => return Ok(Err(e)),
-        };
-        Ok(self.host.show_popup(self.client(), clip(title, MAX_TITLE), line, items).map_err(to_wit))
-    }
-
     fn notify(
         &mut self,
         level: wit::NotificationLevel,
@@ -953,7 +914,22 @@ impl ui::Host for StoreData {
     }
 
     fn pick(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<String>> {
-        let answer = self.pick_prompt(title, items, false);
+        let answer = self.pick_prompt(title, items, false, None);
+        Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
+    }
+
+    fn pick_at(
+        &mut self,
+        title: String,
+        path: String,
+        line: u32,
+        items: Vec<ui::PickItem>,
+    ) -> Fallible<Option<String>> {
+        if let Err(error) = validate_ui_path(&path) {
+            return Ok(Err(error));
+        }
+        let anchor = crate::PickAnchor { path, line };
+        let answer = self.pick_prompt(title, items, false, Some(anchor));
         Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
     }
 
@@ -987,7 +963,7 @@ impl ui::Host for StoreData {
     }
 
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
-        Ok(self.pick_prompt(title, items, true))
+        Ok(self.pick_prompt(title, items, true, None))
     }
 
     fn input(&mut self, prompt: String, value: Option<String>) -> Fallible<Option<String>> {

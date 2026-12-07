@@ -448,19 +448,6 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<Option<String>, HostError>;
 
-    /// Shows the native anchored list popup next to `line` of the focused
-    /// editor in `client`'s window; `items` name commands the plugin declares
-    /// (API 1.22). Hosts that don't support popups leave this as a no-op error.
-    fn show_popup(
-        &self,
-        _client: Option<&str>,
-        _title: String,
-        _line: u32,
-        _items: Vec<crate::PopupItem>,
-    ) -> Result<(), HostError> {
-        Err(HostError::Invalid("popups are unavailable on this host".into()))
-    }
-
     /// Shows a notification; `actions` name commands the plugin declares.
     fn notify(
         &self,

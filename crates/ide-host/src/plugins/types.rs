@@ -322,12 +322,6 @@ pub enum PluginEvent {
         /// Buttons running the plugin's own commands (`ui.notify`).
         actions: Vec<ide_plugin::NotificationAction>,
     },
-    /// Show the native anchored list popup next to a focused editor line
-    /// (`ui.show-popup`, API 1.22); each item runs the plugin's own command.
-    /// Display is best-effort: a window without a focused editor, or a line
-    /// outside the document, shows nothing.
-    #[serde(rename_all = "camelCase")]
-    ShowPopup { plugin_id: String, title: String, line: u32, items: Vec<ide_plugin::PopupItem> },
     /// A plugin's status bar item was set (`item`) or removed.
     #[serde(rename_all = "camelCase")]
     StatusItemChanged { plugin_id: String, id: String, item: Option<StatusItem> },

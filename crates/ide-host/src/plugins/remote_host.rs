@@ -151,7 +151,6 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::EditorOpen { .. }
             | PluginEvent::EditorRanges { .. }
             | PluginEvent::Notification { .. }
-            | PluginEvent::ShowPopup { .. }
             | PluginEvent::StatusItemChanged { .. }
             | PluginEvent::WindowStatusItemChanged { .. }
             | PluginEvent::OutputChanged { .. }

@@ -41,7 +41,7 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
-import { activeEditor, editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -613,10 +613,14 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         return null;
       }
     }
-    case "quickPick":
+    case "quickPick": {
       // A plugin asks for a pick precisely so the user can choose from what it searched; the
       // list is often longer than a screen, and even a short one is easier to narrow than to
       // arrow through. So the field is always there, not gated on the item count.
+      if (prompt.anchor && !prompt.multiple) {
+        const anchored = await anchoredPick(prompt, signal);
+        if (anchored) return anchored.answer;
+      }
       return pickItems({
         title: prompt.title,
         items: prompt.items,
@@ -625,6 +629,7 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         verbatim: true,
         filter: true,
       });
+    }
     case "input": {
       const text = await promptInput({
         title: prompt.prompt,
@@ -744,16 +749,23 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
 }
 
 /**
- * Shows a plugin's native list popup anchored at the gutter edge of `line` in the focused editor.
- * Showing is best-effort: without a focused editor, or with an out-of-range line, nothing opens.
+ * Shows a plugin's `pick-at` list at the gutter edge of `line` of `path` when that
+ * editor is visible, resolving with the chosen key (or `null` when dismissed).
+ * Returns `null` without opening when no visible editor shows `path` or the line
+ * is out of range, so the caller falls back to the centred `pick`.
  */
-function showPluginPopup(e: Extract<PluginEvent, { type: "showPopup" }>) {
-  const editor = activeEditor();
-  if (!editor) return;
+function anchoredPick(
+  prompt: Extract<Prompt, { kind: "quickPick" }>,
+  signal: AbortSignal,
+): Promise<{ answer: string[] | null } | null> {
+  const anchor = prompt.anchor;
+  if (!anchor) return Promise.resolve(null);
+  const editor = editorsFor(anchor.path)[0];
+  if (!editor) return Promise.resolve(null);
   const view = editor.view;
   const doc = view.state.doc;
-  if (e.line < 0 || e.line >= doc.lines) return;
-  const docLine = doc.line(e.line + 1);
+  if (anchor.line >= doc.lines) return Promise.resolve(null);
+  const docLine = doc.line(anchor.line + 1);
   const coords = view.coordsAtPos(docLine.from);
   const x =
     view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
@@ -772,16 +784,32 @@ function showPluginPopup(e: Extract<PluginEvent, { type: "showPopup" }>) {
     y =
       docLine.number <= firstRendered ? visible.top : docLine.number > lastRendered ? visible.bottom - 2 : visible.top;
   }
-  openPopup({
-    kind: "list",
-    anchor: { x, y },
-    title: e.title,
-    items: e.items.map((item, index) => ({
-      id: `${e.pluginId}/${item.command}/${index}`,
-      label: item.label,
-      detail: item.detail ?? undefined,
-      run: () => void runPluginCommand(e.pluginId, item.command, item.argument ?? null),
-    })),
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: string[] | null) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve({ answer: value });
+    };
+    const onAbort = () => finish(null);
+    if (signal.aborted) {
+      finish(null);
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    openPopup({
+      kind: "list",
+      anchor: { x, y },
+      title: prompt.title,
+      items: prompt.items.map((item) => ({
+        id: item.key,
+        label: item.label,
+        detail: item.description ?? undefined,
+        run: () => finish([item.key]),
+      })),
+      onClose: () => finish(null),
+    });
   });
 }
 
@@ -793,9 +821,6 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "decorationsChanged":
       setPluginDecorations(e.pluginId, e.sets);
-      return true;
-    case "showPopup":
-      showPluginPopup(e);
       return true;
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);

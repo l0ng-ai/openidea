@@ -454,15 +454,14 @@ matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
   and code-lens actions, console links, notification actions, status bar items,
   `[[contributes.menus]]`, `[[contributes.keymaps]]`, `prepareCommand` and
   `host::execute_command`. Use it for plumbing commands that need an argument.
-- **`host::show_popup(title, line, items)`** (`ui.show-popup`) shows the IDE's
-  native list popup anchored to `line` (0-based) in the focused editor. Each
-  `PopupItem { label, detail?, command, argument? }` runs one of the plugin's own
-  declared commands when chosen, like a notification action. At most 100 items;
-  label/detail one line (≤256 bytes), argument ≤64 KiB. Host-side validation
-  failures (no invoking window, undeclared command, oversized fields) fail the
-  call; with a valid window the call returns success and showing is best-effort —
-  no focused editor or an out-of-range line simply shows nothing. Needs no
-  capability.
+- **`host::pick_at(title, path, line, items)`** (`ui.pick-at`) is `pick` shown
+  as the IDE's native list popup at 0-based `line` of `path` when that file's
+  editor is visible in the calling window; elsewhere it falls back to the centred
+  `pick`. It takes the same `PickItem { key, label, description? }` list and
+  returns the chosen `key` (or `None` when dismissed), which the plugin handles
+  itself — no command declaration is needed. Same rules as `pick`: no capability,
+  the wait is outside the call's budget, and it fails with `invalid` outside a
+  window. An out-of-range line falls back to the centred `pick`.
 
 ### API 1.21
 
