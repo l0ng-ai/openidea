@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 /// How long a cancelled git's process group (remote helpers, `ssh`, credential helpers) gets
 /// to exit on `SIGTERM` before `SIGKILL`: git removes its `index.lock` on `SIGTERM`.
 const KILL_GRACE: Duration = Duration::from_millis(20);
+/// Longest the wait for a captured child sleeps before it looks at cancellation again.
+const POLL: Duration = Duration::from_millis(20);
 
 /// A throwaway index file in the repository's Git directory.
 pub(crate) struct TempIndex(PathBuf);
@@ -57,6 +59,12 @@ static ASKPASS: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::ne
 
 pub fn set_askpass_env(env: Vec<(String, String)>) {
     *ASKPASS.write().unwrap_or_else(|e| e.into_inner()) = env;
+}
+
+/// The environment [`set_askpass_env`] installed, for other tools that start `ssh`
+/// (`svn+ssh://`).
+pub fn askpass_env() -> Vec<(String, String)> {
+    ASKPASS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Called once per git child with its id, success flag, and stderr.
@@ -210,7 +218,7 @@ pub(crate) fn batch_paths(base_len: usize, paths: &[String], limit: usize) -> Ve
 /// [`run`] with a list of paths appended after `--`, split into as many invocations as
 /// the platform's command-line limit needs (a large rollback would otherwise fail with
 /// `os error 206` on Windows). `args` must already carry `--literal-pathspecs` and
-/// end with `--`; the first error stops the remaining batches.
+/// end with `--`; the output joins every batch's, and the first error stops the rest.
 pub(crate) fn run_paths_env(
     root: &Path,
     args: &[&str],
@@ -226,7 +234,10 @@ pub(crate) fn run_paths_env(
     for batch in batch_paths(base_len, paths, command_line_limit()) {
         let mut full: Vec<&str> = args.to_vec();
         full.extend(batch.iter().map(String::as_str));
-        out = run_env(root, &full, stdin, env)?;
+        let batch = run_env(root, &full, stdin, env)?;
+        out.stdout.extend(batch.stdout);
+        out.stderr.extend(batch.stderr);
+        out.code = batch.code;
     }
     Ok(out)
 }
@@ -278,6 +289,12 @@ pub fn restrict(cmd: &mut Command) {
     }
     cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
 }
+
+/// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
+/// converted to UTF-8 from the encoding it names, instead of being printed in
+/// `i18n.logOutputEncoding`, which defaults to `i18n.commitEncoding`. Not for every git: `git stash`
+/// writes HEAD's subject into its own message in that encoding.
+pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
 
 /// Builds a `git` command with the environment every invocation needs.
 pub(crate) fn command(root: &Path) -> IdeResult<Command> {
@@ -621,13 +638,31 @@ fn run_capture(
     Ok(out)
 }
 
+enum StdoutSink<'a> {
+    Buffer { max: usize },
+    Lines(&'a mut (dyn FnMut(&[u8]) + Send)),
+}
+
 pub(crate) fn capture_command(
-    mut cmd: Command,
+    cmd: Command,
     stdin: Option<&[u8]>,
     cancel: &CancellationToken,
     max: usize,
     program: &str,
 ) -> IdeResult<Output> {
+    capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max }, max, true, program)
+}
+
+fn capture_with_stdout(
+    mut cmd: Command,
+    stdin: Option<&[u8]>,
+    cancel: &CancellationToken,
+    stdout_sink: StdoutSink<'_>,
+    stderr_max: usize,
+    fail_on_stderr_overflow: bool,
+    program: &str,
+) -> IdeResult<Output> {
+    use std::io::BufRead;
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -643,63 +678,154 @@ pub(crate) fn capture_command(
             error.into()
         }
     })?;
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(data), Some(mut pipe)) => {
-            let data = data.to_vec();
-            Some(std::thread::spawn(move || {
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdin_pipe = child.stdin.take();
+    std::thread::scope(|scope| {
+        let writer = match (stdin, stdin_pipe) {
+            (Some(data), Some(mut pipe)) => Some(scope.spawn(move || {
                 // A broken pipe just means git stopped reading early; its exit status tells the story.
-                let _ = pipe.write_all(&data);
-            }))
-        }
-        _ => None,
-    };
-    let capture = |mut pipe: Box<dyn Read + Send>| {
-        let overflow = overflow.clone();
-        std::thread::spawn(move || {
+                let _ = pipe.write_all(data);
+            })),
+            _ => None,
+        };
+        // When both readers finish, their senders disconnect the channel and wake the child wait.
+        let (closed_tx, closed) = mpsc::channel::<()>();
+        let out_closed = closed_tx.clone();
+        let out_overflow = overflow.clone();
+        let stdout_max = match stdout_sink {
+            StdoutSink::Buffer { max } => max,
+            StdoutSink::Lines(_) => stderr_max,
+        };
+        let stdout = scope.spawn(move || {
+            let _closed_tx = out_closed;
+            match stdout_sink {
+                StdoutSink::Buffer { max } => {
+                    let mut pipe = stdout_pipe;
+                    let mut bytes = Vec::new();
+                    (&mut pipe).take(max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
+                    if bytes.len() > max {
+                        out_overflow.store(true, std::sync::atomic::Ordering::Release);
+                        std::io::copy(&mut pipe, &mut std::io::sink())?;
+                    }
+                    Ok::<_, std::io::Error>(bytes)
+                }
+                StdoutSink::Lines(on_line) => {
+                    let mut reader = std::io::BufReader::with_capacity(1 << 16, stdout_pipe);
+                    let mut carry = Vec::new();
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let buf = reader.fill_buf()?;
+                        if buf.is_empty() {
+                            if !carry.is_empty() {
+                                on_line(&carry);
+                            }
+                            break;
+                        }
+                        let mut consumed = 0;
+                        while let Some(pos) = buf[consumed..].iter().position(|&b| b == b'\n') {
+                            let end = consumed + pos + 1;
+                            if carry.is_empty() {
+                                on_line(&buf[consumed..end]);
+                            } else {
+                                carry.extend_from_slice(&buf[consumed..end]);
+                                on_line(&carry);
+                                carry.clear();
+                            }
+                            consumed = end;
+                        }
+                        if consumed < buf.len() {
+                            carry.extend_from_slice(&buf[consumed..]);
+                        }
+                        let len = buf.len();
+                        reader.consume(len);
+                    }
+                    Ok(Vec::new())
+                }
+            }
+        });
+        let err_overflow = overflow.clone();
+        let stderr = scope.spawn(move || {
+            let _closed_tx = closed_tx;
             let mut bytes = Vec::new();
-            (&mut pipe).take(max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
-            if bytes.len() > max {
-                overflow.store(true, std::sync::atomic::Ordering::Release);
-                std::io::copy(&mut pipe, &mut std::io::sink())?;
+            (&mut stderr_pipe).take(stderr_max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
+            if bytes.len() > stderr_max {
+                if fail_on_stderr_overflow {
+                    err_overflow.store(true, std::sync::atomic::Ordering::Release);
+                } else {
+                    bytes.truncate(stderr_max);
+                }
+                std::io::copy(&mut stderr_pipe, &mut std::io::sink())?;
             }
-            Ok(bytes)
-        })
-    };
-    let stdout = capture(Box::new(child.stdout.take().expect("piped stdout")));
-    let stderr = capture(Box::new(child.stderr.take().expect("piped stderr")));
-    let status = loop {
-        if cancel.is_cancelled() || overflow.load(std::sync::atomic::Ordering::Acquire) {
-            terminate_tree(&mut child, KILL_GRACE);
-            let _ = stdout.join();
-            let _ = stderr.join();
-            if let Some(w) = writer {
-                let _ = w.join();
+            Ok::<_, std::io::Error>(bytes)
+        });
+        let mut pipes_open = true;
+        let mut backoff = Duration::from_micros(100);
+        let status = loop {
+            if cancel.is_cancelled() || overflow.load(std::sync::atomic::Ordering::Acquire) {
+                terminate_tree(&mut child, KILL_GRACE);
+                let _ = stdout.join();
+                let _ = stderr.join();
+                if let Some(w) = writer {
+                    let _ = w.join();
+                }
+                return Err(if cancel.is_cancelled() {
+                    IdeError::cancelled()
+                } else {
+                    IdeError::invalid(format!("{program} output exceeds {stdout_max} bytes"))
+                });
             }
-            return Err(if cancel.is_cancelled() {
-                IdeError::cancelled()
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if pipes_open {
+                // Cancellation and overflow are only noticed between wake-ups, so wait at most one
+                // `POLL` for them; the pipes closing ends the wait at once.
+                pipes_open = !matches!(closed.recv_timeout(POLL), Err(mpsc::RecvTimeoutError::Disconnected));
             } else {
-                IdeError::invalid(format!("{program} output exceeds {max} bytes"))
-            });
+                // Reap promptly after EOF, but back off if the child keeps running without its pipes.
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(POLL);
+            }
+        };
+        if let Some(w) = writer {
+            let _ = w.join();
         }
-        if let Some(status) = child.try_wait()? {
-            break status;
+        let join = |thread: std::thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>| {
+            thread
+                .join()
+                .map_err(|_| IdeError::internal(format!("{program} output reader panicked")))?
+                .map_err(IdeError::from)
+        };
+        let out = Output { stdout: join(stdout)?, stderr: join(stderr)?, code: status.code() };
+        if out.stdout.len() > stdout_max || (fail_on_stderr_overflow && out.stderr.len() > stderr_max) {
+            return Err(IdeError::invalid(format!("{program} output exceeds {stdout_max} bytes")));
         }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    if let Some(w) = writer {
-        let _ = w.join();
+        Ok(out)
+    })
+}
+
+/// Hands git's stdout to `on_line` one line at a time (each with its `\n`, if any) instead
+/// of holding it, for output too large to keep; cancellation kills git. Fails like
+/// [`run_cancellable`] on a non-zero exit status.
+pub(crate) fn run_cancellable_lines(
+    root: &Path,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_line: &mut (dyn FnMut(&[u8]) + Send),
+) -> IdeResult<()> {
+    const STDERR_MAX: usize = 1 << 20;
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
     }
-    let join = |thread: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
-        thread
-            .join()
-            .map_err(|_| IdeError::internal(format!("{program} output reader panicked")))?
-            .map_err(IdeError::from)
-    };
-    let out = Output { stdout: join(stdout)?, stderr: join(stderr)?, code: status.code() };
-    if out.stdout.len() > max || out.stderr.len() > max {
-        return Err(IdeError::invalid(format!("{program} output exceeds {max} bytes")));
-    }
-    Ok(out)
+    let mut cmd = command(root)?;
+    cmd.args(args);
+    let mut session = CommandSession::start(&mut cmd);
+    let out = capture_with_stdout(cmd, None, cancel, StdoutSink::Lines(on_line), STDERR_MAX, false, "git")?;
+    session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
+    if out.code == Some(0) { Ok(()) } else { Err(failure(args, &out.stderr, b"", out.code)) }
 }
 
 /// Runs git and maps a non-zero exit status to an error carrying git's message.
@@ -1243,5 +1369,92 @@ mod index_lock_tests {
         out.stdout.clear();
         out.code = Some(1);
         assert!(!retryable_index_conflict(&["reset"], &out));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod capture_tests {
+    use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    #[test]
+    fn a_cancelled_capture_kills_a_long_running_child() {
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            trigger.cancel();
+        });
+        let start = Instant::now();
+        let error = capture_command(sh("sleep 60"), None, &cancel, usize::MAX, "sh").err().unwrap();
+        canceller.join().unwrap();
+        assert_eq!(error.to_string(), IdeError::cancelled().to_string());
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn cancelling_before_the_start_spawns_nothing() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let mut cmd = sh(r#"touch "$1""#);
+        cmd.arg("sh").arg(&marker);
+        assert!(capture_command(cmd, None, &cancel, usize::MAX, "sh").is_err());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn megabytes_on_both_streams_are_captured_whole() {
+        // Both pipes fill at once: a wait that stopped draining one while blocked on the other,
+        // or on the exit, would deadlock here.
+        const SIZE: usize = 6_000_000;
+        let script = format!("(yes e | head -c {SIZE} >&2) & yes o | head -c {SIZE}; wait; exit 3");
+        let out = capture_command(sh(&script), None, &CancellationToken::new(), usize::MAX, "sh").unwrap();
+        assert_eq!((out.stdout.len(), out.stderr.len()), (SIZE, SIZE));
+        assert!(out.stdout.chunks(2).all(|c| c.starts_with(b"o")));
+        assert!(out.stderr.chunks(2).all(|c| c.starts_with(b"e")));
+        assert_eq!(out.code, Some(3));
+    }
+
+    #[test]
+    fn exit_status_and_both_streams_are_preserved() {
+        let out = capture_command(sh("echo out; echo err >&2; exit 7"), None, &CancellationToken::new(), 1 << 20, "sh")
+            .unwrap();
+        assert_eq!((out.stdout, out.stderr, out.code), (b"out\n".to_vec(), b"err\n".to_vec(), Some(7)));
+    }
+
+    #[test]
+    fn stdin_reaches_the_child() {
+        let out = capture_command(sh("cat"), Some(b"piped"), &CancellationToken::new(), 1 << 20, "sh").unwrap();
+        assert_eq!(out.stdout, b"piped");
+    }
+
+    #[test]
+    fn output_over_the_limit_stops_the_child() {
+        let start = Instant::now();
+        let error = capture_command(sh("yes"), None, &CancellationToken::new(), 1000, "sh").err().unwrap();
+        assert!(error.to_string().contains("exceeds 1000 bytes"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_child_that_closes_its_pipes_but_keeps_running_is_still_cancellable() {
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            trigger.cancel();
+        });
+        let start = Instant::now();
+        let error = capture_command(sh("exec >&- 2>&-; sleep 60"), None, &cancel, usize::MAX, "sh").err().unwrap();
+        canceller.join().unwrap();
+        assert_eq!(error.to_string(), IdeError::cancelled().to_string());
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 }

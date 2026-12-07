@@ -9,7 +9,8 @@ import { confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { choosePath, choosePaths } from "@/platform/choosePath";
 import {
   call,
   commands,
@@ -147,10 +148,15 @@ export const PROFILE_RELOAD_DELAY_MS = 800;
 let profileReload: ReturnType<typeof setTimeout> | undefined;
 const profileRoots = new Set<string | null>();
 
-export function setProfile(profile: string | MavenProfile, checked: boolean) {
+export function setProfile(profile: string | MavenProfile, checked: boolean | undefined) {
   const id = typeof profile === "string" ? profile : profileKey(profile);
   const projectRoot = typeof profile === "string" ? null : (profile.projectRoot ?? null);
-  updateSettings((s) => ({ ...s, maven: { ...s.maven, profiles: { ...s.maven.profiles, [id]: checked } } }));
+  updateSettings((s) => {
+    const profiles = { ...s.maven.profiles };
+    if (checked === undefined) delete profiles[id];
+    else profiles[id] = checked;
+    return { ...s, maven: { ...s.maven, profiles } };
+  });
   // The Java language server and Build Project resolve the project with the profiles of the
   // last sync, so a new choice reloads it (IDEA re-imports on a profile change too).
   scheduleMavenReload(projectRoot);
@@ -284,7 +290,10 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
     } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
     else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
   }
-  if (linked) setPomsSkipped(poms, false);
+  if (linked) {
+    setPomsSkipped(poms, false);
+    linkedByUser.add("maven");
+  }
   if (unlinked === unlinkedBefore && extra === linkedBefore) return;
   if (unlinked !== unlinkedBefore)
     await call(commands.settingsSet("project", UNLINKED_PROJECTS, JSON.stringify(unlinked)));
@@ -427,15 +436,12 @@ export function classifyPickedPoms(root: string, picked: readonly string[]): { l
 export async function addProjects(dialogTitle?: string) {
   const root = useProject.getState().project?.root;
   if (!root || useProject.getState().project?.workspace || !isTauri()) return;
-  const { open } = await import("@/platform/dialog");
-  const picked = await open({
+  const paths = await choosePaths({
     title: dialogTitle ?? tx`Add Maven Projects`,
     directory: false,
-    multiple: true,
     defaultPath: root,
     filters: [{ name: "pom.xml", extensions: ["xml"] }],
   });
-  const paths = typeof picked === "string" ? [picked] : (picked ?? []);
   if (!paths.length) return;
   const { link, rejected } = classifyPickedPoms(root, paths);
   if (link.length) await setLinked(root, link, true);
@@ -456,41 +462,133 @@ export function mavenPomForImport(picked: string): string {
   return isPomFileName(path) ? path : `${path}/pom.xml`;
 }
 
+/** Gradle files that make a directory a Gradle build, most specific first. */
+const GRADLE_BUILD_FILES = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"];
+
 /**
- * Project Structure › Modules › Import Module from Existing Sources.
- * A directory is the module folder; a `pom.xml` is that file. Either way the
- * opened folder stays the project root and the existing link pipeline stores the POM.
+ * How a picked module directory (or its `pom.xml`) is imported: by its `pom.xml`, else by its
+ * Gradle settings or build script, else as plain sources. One listing of the directory itself,
+ * not a scan of its children; `null` when it can't be read.
+ */
+export async function moduleImportKind(
+  picked: string,
+): Promise<{ kind: "maven" | "gradle"; file: string } | { kind: "sources"; dir: string } | null> {
+  const path = lexicalPath(comparablePath(picked)).replace(/\/$/, "");
+  const dir = isPomFileName(path) ? path.slice(0, path.lastIndexOf("/")) || "/" : path;
+  const files = await fileNames(dir);
+  if (!files) return null;
+  const has = (name: string) =>
+    hostOs() === "windows" ? [...files].find((f) => f.toLowerCase() === name.toLowerCase()) : files.has(name) && name;
+  const child = (name: string) => `${dir === "/" ? "" : dir}/${name}`;
+  const pom = has("pom.xml");
+  if (pom) return { kind: "maven", file: child(pom) };
+  for (const name of GRADLE_BUILD_FILES) {
+    const found = has(name);
+    if (found) return { kind: "gradle", file: child(found) };
+  }
+  return { kind: "sources", dir };
+}
+
+/**
+ * Project Structure › Modules › Import Module from Existing Sources: any directory, like IDEA.
+ * A `pom.xml` is linked as a Maven project, a Gradle settings or build script as a Gradle build;
+ * the opened folder stays the project root and no build file is edited. A directory without
+ * either outside the project is attached as another root, where its sources are detected; one
+ * inside the project is already part of it.
  */
 export async function importModuleFromExistingSources() {
-  const root = useProject.getState().project?.root;
-  if (!root || useProject.getState().project?.workspace || !isTauri()) return;
-  try {
-    const { toolWindowService } = await import("@/workbench/contributions");
-    toolWindowService().show("maven");
-  } catch {
-    /* Tests and hosts without the tool-window service still link the POM. */
-  }
-  const { open } = await import("@/platform/dialog");
-  const picked = await open({
+  const project = useProject.getState().project;
+  const root = project?.root;
+  if (!root || !isTauri()) return;
+  const path = await choosePath({
     title: tx`Import Module from Existing Sources`,
     directory: true,
-    multiple: false,
-    defaultPath: root,
+    defaultPath: project.workspace?.projects[0] ?? root,
   });
-  const path = typeof picked === "string" ? picked : picked?.[0];
   if (!path) return;
-  const pom = mavenPomForImport(path);
-  if (!(await directoryListsPom(pom))) {
+  // A window with several projects has no single build to link into: each attached root is a
+  // project with its own build, so the directory joins as another one, as Attach Project does.
+  if (project.workspace) {
+    const dir = lexicalPath(comparablePath(path)).replace(/\/$/, "");
+    const inside = project.workspace.projects
+      .map((p) => lexicalPath(comparablePath(p)).replace(/\/$/, ""))
+      .find((p) => dir === p || isInsideRoot(p, dir));
+    if (inside) {
+      const name = dir.split("/").pop() || dir;
+      notifications().notify({
+        group: "tools",
+        level: "info",
+        title: tx`Already in the project`,
+        body: tx`${name} is inside the opened project, so its sources are already part of it.`,
+        key: "module-import-inside",
+      });
+      return;
+    }
+    await executeAction("project.attachFolder", path);
+    return;
+  }
+  const found = await moduleImportKind(path);
+  if (!found) {
     notifications().notify({
       group: "tools",
       level: "warning",
-      title: tx`Maven project was not imported`,
-      body: tx`This directory has no pom.xml, so it was not imported.`,
-      key: "maven-import-no-pom",
+      title: tx`Module was not imported`,
+      body: tx`Cannot read ${path}.`,
+      key: "module-import-unreadable",
     });
     return;
   }
-  const { link, rejected } = classifyPickedPoms(root, [pom]);
+  const showTool = async (id: string) => {
+    try {
+      const { toolWindowService } = await import("@/workbench/contributions");
+      toolWindowService().show(id);
+    } catch {
+      /* Tests and hosts without the tool-window service still link the build. */
+    }
+  };
+  if (found.kind === "gradle") {
+    await showTool("gradle");
+    await linkGradleBuildFiles(root, [found.file]);
+    return;
+  }
+  if (found.kind === "sources") {
+    const dir = lexicalPath(comparablePath(found.dir));
+    const base = lexicalPath(comparablePath(root).replace(/\/$/, ""));
+    const name = dir.split("/").pop() || dir;
+    if (dir === base || isInsideRoot(base, dir)) {
+      notifications().notify({
+        group: "tools",
+        level: "info",
+        title: tx`Already in the project`,
+        body: tx`${name} is inside the opened project, so its sources are already part of it.`,
+        key: "module-import-inside",
+      });
+      return;
+    }
+    const attach = getAction("project.attachFolder");
+    if (!attach || !isActionEnabled(attach)) {
+      // Another root can't be attached here (a remote window): say so instead of offering it.
+      notifications().notify({
+        group: "tools",
+        level: "warning",
+        title: tx`Module was not imported`,
+        body: tx`${name} has no pom.xml or Gradle build file, and a folder outside the project can't be attached as another root in this window. Move it into the project folder, or add a pom.xml or Gradle build file to it.`,
+        key: "module-import-no-attach",
+      });
+      return;
+    }
+    if (
+      await confirm({
+        title: tx`Import Module from Existing Sources`,
+        message: tx`${name} has no pom.xml or Gradle build file. Attach it to this project as another root? Its source folders are detected automatically.`,
+        ok: tx`Attach`,
+      })
+    )
+      await executeAction("project.attachFolder", path);
+    return;
+  }
+  await showTool("maven");
+  const { link, rejected } = classifyPickedPoms(root, [found.file]);
   if (link.length) await setLinked(root, link, true);
   if (rejected.length)
     notifications().notify({
@@ -502,22 +600,19 @@ export async function importModuleFromExistingSources() {
     });
 }
 
-/** One directory listing: the selection's own `pom.xml`, not a scan of its children. */
-async function directoryListsPom(pom: string): Promise<boolean> {
-  const slash = pom.lastIndexOf("/");
-  const dir = slash > 0 ? pom.slice(0, slash) : slash === 0 ? "/" : "";
-  const name = pom.slice(slash + 1);
-  if (!dir) return false;
+/** The names of the regular files (or links to one) in `dir`; `null` when it can't be listed. */
+async function fileNames(dir: string): Promise<Set<string> | null> {
+  if (!dir) return null;
   try {
     const { call, commands } = await import("@/platform/ipc");
     const entries = await call(commands.fsReadDir(dir));
-    return entries.some(
-      (entry) =>
-        (hostOs() === "windows" ? entry.name.toLowerCase() === name.toLowerCase() : entry.name === name) &&
-        (entry.kind === "file" || (entry.kind === "symlink" && entry.targetKind === "file")),
+    return new Set(
+      entries
+        .filter((entry) => entry.kind === "file" || (entry.kind === "symlink" && entry.targetKind === "file"))
+        .map((entry) => entry.name),
     );
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -532,18 +627,24 @@ export async function linkGradleProjects() {
     !isTauri()
   )
     return;
-  const { open } = await import("@/platform/dialog");
-  const picked = await open({
+  const paths = await choosePaths({
     title: tx`Link Gradle Projects`,
     directory: false,
-    multiple: true,
     defaultPath: root,
     filters: [{ name: "Gradle build files", extensions: ["gradle", "kts"] }],
   });
-  const paths = typeof picked === "string" ? [picked] : picked;
-  if (!paths?.length || useProject.getState().project?.root !== root || gen !== generation) return;
+  if (!paths.length || useProject.getState().project?.root !== root || gen !== generation) return;
+  await linkGradleBuildFiles(root, paths);
+}
+
+/** Links the Gradle builds of `paths` (settings or build scripts) into the project at `root`. */
+async function linkGradleBuildFiles(root: string, paths: string[]) {
+  const gen = generation;
+  if (useProject.getState().project?.trusted === false) return;
+  const before = new Set(useBuild.getState().model?.gradle?.map((g) => g.dir));
   const model = await call(commands.gradleLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  for (const build of model.gradle ?? []) if (!before.has(build.dir)) linkedByUser.add(`gradle:${build.dir}`);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
@@ -596,6 +697,9 @@ const TITLES: Record<BuildTool, string> = { maven: "Syncing Maven projects", gra
 /** Tools to sync again once their running sync ends: its options changed meanwhile. */
 const queuedSyncs = new Map<BuildTool, Set<string | null>>();
 
+/** Builds linked this session (`maven`, `gradle:<dir>`): their first sync starts like a root build's. */
+export const linkedByUser = new Set<string>();
+
 /** Syncs `tool` now, or right after the sync in progress (which used the previous options). */
 export function requestSync(tool: BuildTool, buildDir: string | null = null) {
   if (useBuild.getState().syncing[tool]) {
@@ -642,6 +746,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
               settings.maven.profiles,
             )
           : [];
+      // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
       next = await call(commands.buildSync(tool, request, offline, profiles, dir, channel));
     }
     if (!next) return;
@@ -705,6 +810,7 @@ export function resetBuild() {
   profileReload = undefined;
   profileRoots.clear();
   queuedSyncs.clear();
+  linkedByUser.clear();
   useAnalyzer.setState({ module: null });
   for (const tool of ["maven", "gradle"] as const) {
     cancelSync(tool);
@@ -727,7 +833,12 @@ export function resetBuild() {
 // Running (through the run feature's actions)
 
 export function runConfig(config: RunConfig, mode: "run" | "debug") {
-  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", { config, temporary: true });
+  // `select: false`: running a goal or task from the tool window leaves the selected configuration alone, like IDEA.
+  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", {
+    config,
+    temporary: true,
+    select: false,
+  });
 }
 
 /** Runs `config` in the Run tool window; resolves with its exit code (`null` when it didn't start or was stopped). */
@@ -752,6 +863,7 @@ export async function generateSources(pom?: string | null): Promise<void> {
   const projects = maven.projects.filter((p) => (pom ? p.pom === pom : !p.aggregated));
   let ran = false;
   for (const project of projects) {
+    // oxlint-disable-next-line no-await-in-loop -- goals run one project at a time in the Run tool window and stop on cancellation
     const code = await runToExit(mavenGoalConfig(project, ["generate-sources"], maven, settings.maven));
     if (code === null) return;
     ran ||= code === 0;

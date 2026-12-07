@@ -11,7 +11,7 @@
 
 use ide_core::{Range, SymbolKind};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Bit set of the (lower-cased) ASCII letters/digits/punctuation present in a
@@ -42,8 +42,8 @@ pub(crate) fn mask_bit(b: u8) -> u64 {
     match b.to_ascii_lowercase() {
         c @ b'a'..=b'z' => 1 << (c - b'a'),
         c @ b'0'..=b'9' => 1 << (26 + c - b'0'),
-        b'_' => 1 << 36,
-        b'-' => 1 << 37,
+        // One bit: file and folder matching takes `-` and `_` for each other.
+        b'_' | b'-' => 1 << 36,
         b'.' => 1 << 38,
         b'/' => 1 << 39,
         b'$' => 1 << 40,
@@ -106,6 +106,9 @@ pub(crate) struct StoredSymbol {
     pub kind: SymbolKind,
     pub container: Option<String>,
     pub range: Range,
+    /// Whether the declaration carries its implementation (not a C/C++ prototype).
+    #[serde(default)]
+    pub definition: bool,
     /// Base names of a class definition; empty for every other symbol.
     #[serde(default)]
     pub bases: Vec<String>,
@@ -117,6 +120,7 @@ pub(crate) struct SymRef<'a> {
     pub kind: SymbolKind,
     pub container: Option<&'a str>,
     pub range: Range,
+    pub definition: bool,
     /// Base names joined with `'\0'`; empty when the symbol has none.
     pub bases: &'a str,
 }
@@ -407,6 +411,7 @@ pub(crate) struct SymTable {
     container: Vec<Span>,
     kind: Vec<SymbolKind>,
     range: Vec<Range>,
+    definition: Vec<bool>,
     /// Base names joined with `'\0'`, one interned span per symbol (`NONE` for none).
     bases: Vec<Span>,
     text: String,
@@ -459,6 +464,11 @@ impl SymTable {
         self.range[i as usize]
     }
 
+    #[inline]
+    pub(crate) fn definition(&self, i: u32) -> bool {
+        self.definition[i as usize]
+    }
+
     fn intern(&mut self, s: &str) -> Span {
         let span = Span::of(&self.text, s);
         self.text.push_str(s);
@@ -483,6 +493,7 @@ impl SymTable {
             self.container.push(container);
             self.kind.push(s.kind);
             self.range.push(s.range);
+            self.definition.push(s.definition);
             self.bases.push(bases);
         }
         (start, agg_mask)
@@ -497,6 +508,7 @@ impl SymTable {
                     && self.container(i) == s.container.as_deref()
                     && self.kind(i) == s.kind
                     && self.range(i) == s.range
+                    && self.definition(i) == s.definition
                     && self.base_list(i) == s.bases.iter().map(String::as_str).collect::<Vec<_>>()
             })
     }
@@ -514,6 +526,7 @@ impl SymTable {
         let mut container = Vec::with_capacity(head.capacity());
         let mut kind = Vec::with_capacity(head.capacity());
         let mut range = Vec::with_capacity(head.capacity());
+        let mut definition = Vec::with_capacity(head.capacity());
         let mut bases = Vec::with_capacity(head.capacity());
         let mut live = 0u32;
         for (slot, row) in rows.iter_mut().enumerate() {
@@ -541,6 +554,7 @@ impl SymTable {
                 }
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
+                definition.push(self.definition[i as usize]);
                 let bases_span = self.bases[i as usize];
                 if bases_span.start == u32::MAX {
                     bases.push(Span::NONE);
@@ -556,6 +570,7 @@ impl SymTable {
         self.container = container;
         self.kind = kind;
         self.range = range;
+        self.definition = definition;
         self.bases = bases;
         self.text = text;
         self.dead_rows = 0;
@@ -566,6 +581,7 @@ impl SymTable {
         self.container.shrink_to_fit();
         self.kind.shrink_to_fit();
         self.range.shrink_to_fit();
+        self.definition.shrink_to_fit();
         self.bases.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -588,6 +604,9 @@ pub(crate) struct IndexData {
     free: Vec<u32>,
     pub file_count: u32,
     pub symbol_count: u32,
+    /// Full passes over `by_path` made to remove folders.
+    #[cfg(test)]
+    pub key_scans: usize,
 }
 
 impl IndexData {
@@ -610,6 +629,7 @@ impl IndexData {
         self.syms.container.reserve(symbols);
         self.syms.kind.reserve(symbols);
         self.syms.range.reserve(symbols);
+        self.syms.definition.reserve(symbols);
         self.syms.bases.reserve(symbols);
     }
 
@@ -674,6 +694,7 @@ impl IndexData {
                     kind: s.kind,
                     container: s.container.map(str::to_owned),
                     range: s.range,
+                    definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 })
                 .collect(),
@@ -701,6 +722,7 @@ impl IndexData {
             kind: syms.kind(i),
             container: syms.container(i),
             range: syms.range(i),
+            definition: syms.definition(i),
             bases: syms.bases(i),
         })
     }
@@ -792,9 +814,15 @@ impl IndexData {
         Some(old)
     }
 
-    /// Removes every file at or below `dir`; returns their paths.
-    pub(crate) fn remove_tree(&mut self, dir: &Path) -> Vec<PathBuf> {
-        let doomed: Vec<PathBuf> = self.by_path.keys().filter(|p| p.starts_with(dir)).cloned().collect();
+    /// Removes every file at or below any of `dirs` in a single pass over the
+    /// indexed paths; returns their paths.
+    pub(crate) fn remove_trees(&mut self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
+        #[cfg(test)]
+        {
+            self.key_scans += 1;
+        }
+        let doomed: Vec<PathBuf> =
+            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
@@ -859,12 +887,17 @@ mod tests {
                     kind: SymbolKind::Function,
                     container: None,
                     range: Range::default(),
+                    definition: true,
                     bases: Vec::new(),
                 })
                 .collect(),
             ..Default::default()
         };
         FileEntry::new(PathBuf::from("/r").join(path), path.to_owned(), record)
+    }
+
+    fn path_set(paths: &[&str]) -> HashSet<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
     }
 
     fn insert(d: &mut IndexData, path: &str, symbols: usize) {
@@ -944,8 +977,22 @@ mod tests {
         d.remove(Path::new("/r/a/b/c.rs"));
         assert!(!d.dirs.contains_key("a/b/"));
         assert_consistent(&d);
-        d.remove_tree(Path::new("/r/a"));
+        d.remove_trees(&path_set(&["/r/a"]));
         assert!(d.dirs.is_empty());
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn remove_trees_takes_only_files_below_the_given_folders() {
+        let mut d = IndexData::default();
+        for path in ["a/x.rs", "a/b/y.rs", "ab/z.rs", "c/d/w.rs", "c/keep.rs", "top.rs"] {
+            insert(&mut d, path, 1);
+        }
+        let mut gone = d.remove_trees(&path_set(&["/r/a", "/r/a/b", "/r/c/d", "/r/missing"]));
+        gone.sort();
+        assert_eq!(gone, ["/r/a/b/y.rs", "/r/a/x.rs", "/r/c/d/w.rs"].map(PathBuf::from));
+        assert_eq!(d.file_count, 3);
+        assert!(["/r/ab/z.rs", "/r/c/keep.rs", "/r/top.rs"].iter().all(|p| d.get(Path::new(p)).is_some()));
         assert_consistent(&d);
     }
 
@@ -964,7 +1011,7 @@ mod tests {
         insert(&mut d, "d.rs", 0);
         assert_eq!(d.files.len(), 2, "slot reused");
         assert_consistent(&d);
-        assert_eq!(d.remove_tree(Path::new("/r/a")), vec![PathBuf::from("/r/a/b.rs")]);
+        assert_eq!(d.remove_trees(&path_set(&["/r/a"])), vec![PathBuf::from("/r/a/b.rs")]);
         assert_eq!((d.file_count, d.symbol_count), (1, 0));
         let e = d.get(Path::new("/r/d.rs")).unwrap();
         assert_eq!((e.name(), e.dir()), ("d.rs", ""));
@@ -999,6 +1046,7 @@ mod tests {
             kind: SymbolKind::Function,
             container: None,
             range: Range::default(),
+            definition: true,
             bases: Vec::new(),
         }
     }
@@ -1039,7 +1087,7 @@ mod tests {
         insert(&mut d, "a/b/two.rs", 3);
         insert(&mut d, "a/three.rs", 1);
         insert(&mut d, "elsewhere/four.rs", 1);
-        assert_eq!(d.remove_tree(Path::new("/r/a")).len(), 3);
+        assert_eq!(d.remove_trees(&path_set(&["/r/a"])).len(), 3);
         assert_consistent(&d);
         assert_eq!(d.hot.rows.iter().filter(|r| r.live).count(), 1);
         assert!(d.hot.row(0).is_none(), "removed slots have no live row");

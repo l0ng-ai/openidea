@@ -22,7 +22,7 @@ import { IconButton } from "./Button";
 import { Menu, type MenuItem } from "./Menu";
 import { HiddenTabsPopup } from "./HiddenTabsPopup";
 import { tooltipAttrs } from "./Tooltip";
-import { isOutsideWindow, registerDropTarget, startPointerDrag } from "./pointerDrag";
+import { isOutsideWindow, registerDropTarget, startPointerDrag, type DragData } from "./pointerDrag";
 import { Given } from "./T";
 import styles from "./Tabs.module.css";
 import { tx, useGivenTx } from "@/platform/i18n";
@@ -32,6 +32,8 @@ export interface TabItem {
   label: ReactNode;
   /** Plain text used by the overflow menu and type-ahead when `label` isn't a string. */
   text?: string;
+  /** The label is data (a file, session or result name): shown as written, never looked up in the catalog. */
+  verbatim?: boolean;
   icon?: IconName | (string & {});
   closable?: boolean;
   /** With `onTogglePin`, the tab shows Unpin in the action slot. */
@@ -69,6 +71,9 @@ export interface TabsDnd {
   type: string;
   payload: (id: string) => string;
   onDrop: (payload: string, index: number) => void;
+  /** Extra drag payloads accepted onto this strip (shown with the cross-strip insertion line). */
+  accepts?: (data: DragData) => boolean;
+  onExternalDrop?: (data: DragData, index: number) => void;
   /**
    * A dragged tab released with no accepting target (the pointer left the
    * window): the editor uses it to detach the tab into a new window. Gets the
@@ -111,6 +116,10 @@ function previewOrder(ids: readonly string[], id: string, index: number): Map<st
 export interface TabStripHandle {
   closeSelected(): boolean;
   togglePinSelected(): boolean;
+  /** Selects the tab after (1) or before (-1) the selected one, wrapping; false with fewer than two tabs. */
+  selectAdjacent?(delta: 1 | -1): boolean;
+  /** Whether `selectAdjacent` has another tab to select. */
+  canSelectAdjacent?(): boolean;
 }
 
 /**
@@ -131,6 +140,8 @@ export interface TabsProps {
   /** Shift+left-click a tab closes it (editor tabs; plain clicks still select). */
   closeOnShiftClick?: boolean;
   onDoubleClick?: (id: string) => void;
+  /** Double click on the empty part of the strip (not on a tab or button), e.g. to maximize the editor. */
+  onBlankDoubleClick?: () => void;
   onContextMenu?: (id: string, e: MouseEvent) => void;
   /** `editor`: 30px with separators (editor tabs); `compact`: 28px plain (popups, tool window sub-tabs). */
   variant?: "editor" | "compact";
@@ -155,6 +166,11 @@ export interface TabsProps {
   closePosition?: "right" | "left";
   /** `vertical`: a column of tabs (editor tabs placed left / right); always scrolls, `layout` is ignored. */
   orientation?: "horizontal" | "vertical";
+  /**
+   * Clicking a tab leaves keyboard focus where it was (a scope strip under a search field, like the
+   * Find in Files scopes); keyboard navigation of a focused strip is unchanged.
+   */
+  keepFocusOnClick?: boolean;
 }
 
 export function Tabs({
@@ -166,6 +182,7 @@ export function Tabs({
   onTogglePin,
   closeOnShiftClick,
   onDoubleClick,
+  onBlankDoubleClick,
   onContextMenu,
   variant = "editor",
   trailing,
@@ -177,6 +194,7 @@ export function Tabs({
   hiddenTabsOnly = false,
   closePosition = "right",
   orientation = "horizontal",
+  keepFocusOnClick = false,
   ...aria
 }: TabsProps) {
   const vertical = orientation === "vertical";
@@ -184,6 +202,7 @@ export function Tabs({
   const given = useGivenTx();
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const middlePressedTab = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => setMenuOpen(false), [setMenuOpen]);
@@ -192,9 +211,9 @@ export function Tabs({
   const [dragging, setDragging] = useState<string | null>(null);
 
   const register = useContext(TabStripRegistry);
-  const latest = useRef({ items, activeId, onClose, onTogglePin, protectPinned });
+  const latest = useRef({ items, activeId, onSelect, onClose, onTogglePin, protectPinned });
   useLayoutEffect(() => {
-    latest.current = { items, activeId, onClose, onTogglePin, protectPinned };
+    latest.current = { items, activeId, onSelect, onClose, onTogglePin, protectPinned };
   });
   useEffect(
     () =>
@@ -210,6 +229,14 @@ export function Tabs({
           const { items, activeId, onTogglePin } = latest.current;
           if (!onTogglePin || !items.some((it) => it.id === activeId)) return false;
           onTogglePin(activeId!);
+          return true;
+        },
+        canSelectAdjacent: () => latest.current.items.length > 1,
+        selectAdjacent: (delta) => {
+          const { items, activeId, onSelect } = latest.current;
+          if (items.length < 2) return false;
+          const at = items.findIndex((it) => it.id === activeId);
+          onSelect(items[(at + delta + items.length) % items.length]!.id);
           return true;
         },
       }),
@@ -241,12 +268,15 @@ export function Tabs({
       return next ? items.indexOf(next) : items.length;
     };
     return registerDropTarget(el, {
-      accepts: (type) => type === dropState.current.dnd?.type,
+      accepts: (type, data) => type === dropState.current.dnd?.type || !!dropState.current.dnd?.accepts?.(data),
       over: (_, x, y) => setDrop(indexAt(x, y)),
       leave: () => setDrop(null),
       drop: (data, x, y) => {
         setDrop(null);
-        dropState.current.dnd?.onDrop(data.payload, indexAt(x, y));
+        const current = dropState.current.dnd;
+        const at = indexAt(x, y);
+        if (data.type === current?.type) current.onDrop(data.payload, at);
+        else current?.onExternalDrop?.(data, at);
       },
     });
   }, [dndType]);
@@ -353,7 +383,10 @@ export function Tabs({
 
   const menuItems: MenuItem[] = items.map((t) => ({
     id: t.id,
-    label: given(t.text ?? (typeof t.label === "string" ? t.label : t.id)),
+    label: t.verbatim
+      ? (t.text ?? (typeof t.label === "string" ? t.label : t.id))
+      : given(t.text ?? (typeof t.label === "string" ? t.label : t.id)),
+    verbatim: true,
     icon: t.icon,
     checked: t.id === activeId ? true : undefined,
     run: () => onSelect(t.id),
@@ -379,7 +412,18 @@ export function Tabs({
   );
 
   return (
-    <div className={stripClass} ref={stripRef}>
+    <div
+      className={stripClass}
+      ref={stripRef}
+      onDoubleClick={
+        onBlankDoubleClick
+          ? (e) => {
+              // Only the strip's own background counts: tabs, buttons and trailing content handle their own clicks.
+              if (e.target === e.currentTarget || e.target === scrollRef.current) onBlankDoubleClick();
+            }
+          : undefined
+      }
+    >
       {vertical && trailing && <div className={styles.trailing}>{trailing}</div>}
       <div
         ref={scrollRef}
@@ -458,10 +502,20 @@ export function Tabs({
                   : undefined
               }
               onMouseDown={(e) => {
-                if (e.button === 1 && closable) {
-                  e.preventDefault();
-                  onClose!(item.id);
-                }
+                if (e.button !== 1 || !closable) return;
+                e.preventDefault();
+                middlePressedTab.current = e.currentTarget;
+              }}
+              onMouseLeave={(e) => {
+                if (middlePressedTab.current === e.currentTarget) middlePressedTab.current = null;
+              }}
+              onMouseUp={(e) => {
+                if (e.button !== 1 || middlePressedTab.current !== e.currentTarget) return;
+                middlePressedTab.current = null;
+                if (!closable) return;
+                // WebKitGTK pastes the primary selection on release. Cancel it before closing the tab moves focus.
+                e.preventDefault();
+                onClose!(item.id);
               }}
               onContextMenu={onContextMenu ? (e) => onContextMenu(item.id, e) : undefined}
             >
@@ -479,6 +533,7 @@ export function Tabs({
                 tabIndex={selected || (!activeId && index === 0) ? 0 : -1}
                 className={clsx(styles.tabButton, item.dimmed && styles.dimmed)}
                 style={item.color ? { color: item.color } : undefined}
+                onMouseDown={keepFocusOnClick ? (e) => e.preventDefault() : undefined}
                 onClick={(e) => {
                   // Shift+click is mouse-only: a keyboard Enter with Shift held still selects.
                   if (closeOnShiftClick && e.shiftKey && e.detail > 0 && closable) {
@@ -497,7 +552,7 @@ export function Tabs({
               >
                 {item.icon && <Icon name={item.icon} size={14} className={styles.tabIcon} />}
                 <span className={clsx(styles.tabLabel, item.italic && styles.italic, item.error && styles.error)}>
-                  {typeof item.label === "string" ? <Given>{item.label}</Given> : item.label}
+                  {typeof item.label === "string" && !item.verbatim ? <Given>{item.label}</Given> : item.label}
                 </span>
                 {item.trailing}
                 {item.modified && !showClose && !pinModified && (

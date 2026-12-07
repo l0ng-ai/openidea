@@ -3,10 +3,10 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { branchMenu, inRepo } from "../branchMenu";
-import { commitKey, commitRepo, type RepoCommit } from "../multiRoot";
+import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
 import { browseRepositoryAt } from "../RevisionBrowser";
-import { currentRepoRoot, useVcs } from "../store";
+import { currentRepoRoot, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
 
 /**
@@ -21,6 +21,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   if ((c as RepoCommit).readOnly)
     return [
       { kind: "action", action: "vcs.log.copyRevision", arg: c },
+      { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: selection },
       { kind: "separator" },
       { label: "Show Repository at Revision", run: () => browseRepositoryAt(c) },
       ...(fileHistoryTarget
@@ -37,7 +38,8 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   const branchInfo = repo ? vcs.heads[repo] : vcs.branch;
   const head = branchInfo?.head ?? null;
   const operation = repo ? vcs.operations[repo] : vcs.branch?.operation;
-  const cannotApply = commits.some((commit) => commit.parents.length > 1 || (commit as RepoCommit).readOnly);
+  const isSvn = vcsKindOf(repo ?? currentRepoRoot()) === "subversion";
+  const cannotApply = !canApplyCommits(commits);
   const compareArg: Commit[] | FileHistoryCommitsArg = fileHistoryTarget
     ? { kind: "file-history-commits", commits: selection, target: fileHistoryTarget }
     : selection;
@@ -76,7 +78,10 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   const branchActions: MenuItem[] = many
     ? []
     : branches.map((branch) => {
-        const menu = branchMenu(branch, head, undefined, { headCommit: branchInfo?.headCommit ?? null });
+        const menu = branchMenu(branch, head, undefined, {
+          headCommit: branchInfo?.headCommit ?? null,
+          repo: checkoutRepo,
+        });
         return {
           label: tx`Branch '${branch.name}'`,
           submenu: repo ? inRepo(repo, menu) : menu,
@@ -93,6 +98,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
 
   return [
     { kind: "action", action: "vcs.log.copyRevision", arg: many ? selection : c },
+    { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
     {
       kind: "action",
@@ -103,15 +109,22 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     },
     { kind: "separator" },
     ...checkout,
-    { label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) },
+    // Browses Git's tree of the commit (`git ls-tree`).
+    ...(vcsKindOf(repo) === "git"
+      ? [{ label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) }]
+      : []),
     ...(fileHistoryTarget ? [single("vcs.log.showFileAtRevision", { arg: actionCommit })] : []),
     ...(selection.length === 2 && many
       ? [{ kind: "action" as const, action: "vcs.log.compareVersions", arg: compareArg, icon: null }]
       : []),
     single("vcs.log.compareWithLocal", { arg: actionCommit }),
+    ...(fileHistoryTarget ? [single("vcs.showCommit", { label: "Show in Git Log" })] : []),
     { kind: "separator" },
     single("vcs.log.resetToHere", { icon: "revert" }),
     { kind: "action", action: "vcs.log.revert", arg: many ? selection : c, icon: null, disabled: cannotApply },
+    ...(isSvn && !many
+      ? [{ kind: "action" as const, action: "svn.revertRevision", arg: actionCommit, icon: null }]
+      : []),
     // Editing one commit is hidden, not disabled, for a multiple selection.
     ...(many
       ? []

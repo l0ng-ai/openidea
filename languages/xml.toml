@@ -1,6 +1,6 @@
 id = "xml"
 name = "XML"
-extensions = ["xml", "xsd", "xsl", "xslt", "svg", "plist", "csproj", "fsproj", "vbproj", "props", "targets", "nuspec", "xaml", "axaml", "resx", "wsdl", "fxml", "iml", "jnlp", "rss", "atom", "xliff", "xlf", "storyboard", "xib", "tld", "pom"]
+extensions = ["xml", "xsd", "xsl", "xslt", "svg", "plist", "entitlements", "xcprivacy", "csproj", "fsproj", "vbproj", "props", "targets", "nuspec", "xaml", "resx", "wsdl", "fxml", "iml", "jnlp", "rss", "atom", "xliff", "xlf", "storyboard", "xib", "tld", "pom"]
 filenames = ["NuGet.Config", "Directory.Build.targets", "web.config", "app.config"]
 first-line = "^<\\?xml\\b"
 block-comment = ["<!--", "-->"]
@@ -16,3 +16,14 @@ tags = ["OpenTag", "CloseTag", "SelfClosingTag"]
 name = "lemminx"
 command = "lemminx"
 install-hint = "Install Eclipse LemMinX (https://github.com/redhat-developer/vscode-xml/releases) and put the lemminx binary on PATH"
+
+# PHPantom, where it is the project's PHP server: the same for Symfony's XML
+# configuration, Doctrine's XML mappings and XLIFF translation catalogues.
+[[language-servers]]
+name = "phpantom"
+command = "phpantom_lsp"
+args = []
+root-markers = ["composer.json", ".phpantom.toml", "index.php"]
+joins = "php"
+files = ["**/*.xml", "**/*.xlf", "**/*.xliff"]
+install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"

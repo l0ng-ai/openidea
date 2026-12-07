@@ -1,75 +1,393 @@
-import type { AgentChange, AgentCommit, AgentConfigOption, AgentEntry, AgentTask } from "@/bindings";
+import type {
+  AgentChange,
+  AgentCommand,
+  AgentCommit,
+  AgentConfigOption,
+  AgentEntry,
+  AgentQueued,
+  AgentTask,
+  SendKey,
+  SessionSchedule_Serialize as SessionSchedule,
+} from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
-import { useProject } from "@/platform/project";
-import { Icon, IconButton, T, type IconName } from "@/ui";
+import { isMacHost } from "@/platform/keymap";
+import { isErrorKind } from "@/platform/ipc";
+import { basename, useProject } from "@/platform/project";
+import {
+  Button,
+  Icon,
+  IconButton,
+  Select,
+  T,
+  fileIconName,
+  type IconName,
+  type MenuItem,
+  type SelectOption,
+} from "@/ui";
 import { notifications, useEditorShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Composer } from "../Composer";
 import { ConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
+import { MemoryPicker } from "../MemoryPicker";
 import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
-import { SessionAssets } from "../SessionAssets";
+import autoStyles from "../Automations.module.css";
 import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "../agentSettings";
-import { canSend, emptyDraft } from "../composerModel";
+import {
+  defaultAutomationsBackend,
+  formatLoopInterval,
+  formatShortTimestamp,
+  openAutomationDialog,
+  parseScheduleSlashCommand,
+  refreshAutomations,
+  useAutomations,
+  useAutomationsSync,
+} from "../automationsModel";
+import { canSend, emptyDraft, retryParts } from "../composerModel";
+import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { isBusy } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
+  cancelQueuedEdit,
+  clearQueuedEdit,
+  dismissInterruptedTask,
   stopTask,
   editQueued,
   refreshTaskModels,
   removeQueued,
+  resumeTask,
   sendMessage,
   sendQueuedNow,
   setTaskConfig,
   setTaskMcpOverrides,
+  setTaskMemoryOverrides,
+  setTaskRecoveryWindow,
   setTaskSkillOverrides,
   stopBackgroundTask,
+  updateComposer,
   useAgentCommands,
   useAgents,
 } from "../store";
+import { openChangeDiff } from "./ChangesTab";
+import { ContextMeter } from "./ContextMeter";
 import { PermissionLine } from "./QuestionForm";
-import { SessionStatus } from "./SessionStatus";
 import { Elapsed } from "./WorkingRow";
+import { useNow } from "./shared";
 import { WorkingSubagents } from "./toolEntries";
 
+const STOP_PENDING_MAX_MS = 10_000;
+/** Ignore stray clicks on the button that replaces Stop right after cancellation lands. */
+const STOP_LANDED_CLICK_GUARD_MS = 500;
+
+type StopPhase = "pending" | "timedOut" | "landed" | null;
+
+function useStopPhase(taskId: string, canStop: boolean) {
+  const [phase, setPhase] = useState<{ taskId: string; value: StopPhase }>({ taskId, value: null });
+  const stopPhase = phase.taskId === taskId ? phase.value : null;
+  if ((stopPhase === "pending" || stopPhase === "timedOut") && !canStop) {
+    setPhase({ taskId, value: "landed" });
+  } else if (stopPhase === "landed" && canStop) {
+    setPhase({ taskId, value: null });
+  }
+  const setStopPhase = (value: StopPhase) => setPhase({ taskId, value });
+
+  useEffect(() => {
+    if (stopPhase === "pending") {
+      const timer = window.setTimeout(
+        () => setPhase((p) => (p.taskId === taskId && p.value === "pending" ? { taskId, value: "timedOut" } : p)),
+        STOP_PENDING_MAX_MS,
+      );
+      return () => window.clearTimeout(timer);
+    }
+    if (stopPhase === "landed") {
+      const timer = window.setTimeout(
+        () => setPhase((p) => (p.taskId === taskId && p.value === "landed" ? { taskId, value: null } : p)),
+        STOP_LANDED_CLICK_GUARD_MS,
+      );
+      return () => window.clearTimeout(timer);
+    }
+  }, [taskId, stopPhase]);
+
+  return [stopPhase, setStopPhase] as const;
+}
+
+/** Tracks whether the alternate-send modifier (⌘/Ctrl in Enter mode, or ⌘⇧/Ctrl+Shift in Mod+Enter mode) is held. */
+function useAlternateModifier(active: boolean, sendWith: SendKey): boolean {
+  const [held, setHeld] = useState(false);
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (!active && held) setHeld(false);
+  }
+  useEffect(() => {
+    if (!active) return;
+    const matches = (e: KeyboardEvent) => {
+      const mod = isMacHost() ? e.metaKey : e.ctrlKey;
+      return sendWith === "enter" ? mod : mod && e.shiftKey;
+    };
+    const onKey = (e: KeyboardEvent) => setHeld(matches(e));
+    const reset = () => setHeld(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", reset);
+    };
+  }, [active, sendWith]);
+  return active && held;
+}
+
+const SESSION_WINDOW_OPTIONS: readonly SelectOption<string>[] = [
+  { value: "default", label: "Default window" },
+  { value: "0", label: "Off (ask)" },
+  { value: "15", label: "15m window" },
+  { value: "60", label: "1h window" },
+  { value: "240", label: "4h window" },
+  { value: "1440", label: "24h window" },
+];
+
+function RecoveryWindowPicker({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const value = task.recoveryWindowMins == null ? "default" : String(task.recoveryWindowMins);
+  return (
+    <Select
+      variant="chip"
+      aria-label={tx("Session recovery window")}
+      title="Auto-retry window on network drop"
+      value={value}
+      options={SESSION_WINDOW_OPTIONS}
+      onChange={(next) => {
+        const mins = next === "default" ? null : Number(next);
+        void setTaskRecoveryWindow(task.id, mins).catch((e: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: tx("Couldn't change the setting"),
+            body: String(e),
+          }),
+        );
+      }}
+    />
+  );
+}
+
+function InterruptedBanner({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const [resuming, setResuming] = useState(false);
+  const intr = task.interrupted!;
+  return (
+    <div className={styles.banner} role="status">
+      <Icon name="pause" size={14} className={styles.bannerIcon} />
+      <span className={styles.bannerText}>
+        {tx(interruptionBannerText(intr.reason, intr.wasWaitingForInput))}{" "}
+        <span className={styles.bannerMeta}>{age(intr.atMs ?? 0)}</span>
+      </span>
+      <div className={styles.bannerActions}>
+        {intr.reason !== "cursorCapacity" && <RecoveryWindowPicker task={task} />}
+        <Button
+          size="small"
+          variant="primary"
+          icon="agent-resume"
+          disabled={resuming}
+          onClick={() => {
+            setResuming(true);
+            void resumeTask(task.id)
+              .catch((e: unknown) =>
+                notifications().notify({
+                  level: "error",
+                  title: tx("Couldn't resume agent tasks"),
+                  body: String(e),
+                }),
+              )
+              .finally(() => setResuming(false));
+          }}
+        >
+          {intr.reason === "cursorCapacity" ? <T>Retry</T> : <T>Resume</T>}
+        </Button>
+        <IconButton
+          icon="close"
+          size="small"
+          title="Dismiss"
+          onClick={() => void dismissInterruptedTask(task.id).catch(() => {})}
+        />
+      </div>
+    </div>
+  );
+}
+
+function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const now = useNow(1000);
+  const retry = task.retry!;
+  const { wait } = retryParts(retry, now);
+  const remaining = formatDuration(Math.max(0, (retry.deadlineMs ?? now) - now));
+  return (
+    <div className={styles.banner} role="status">
+      <Icon name="clock" size={14} className={styles.bannerIcon} />
+      <span className={styles.bannerText} title={retry.error ?? undefined}>
+        {wait > 0
+          ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
+          : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`}
+      </span>
+      <div className={styles.bannerActions}>
+        <RecoveryWindowPicker task={task} />
+        <Button
+          size="small"
+          variant="primary"
+          icon="agent-resume"
+          onClick={() =>
+            void resumeTask(task.id).catch((e: unknown) =>
+              notifications().notify({
+                level: "error",
+                title: tx("Couldn't resume agent tasks"),
+                body: String(e),
+              }),
+            )
+          }
+        >
+          <T>Resume Now</T>
+        </Button>
+        <Button size="small" icon="stop" onClick={() => void stopTask(task.id).catch(() => {})}>
+          <T>Stop</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /**
- * What needs the user or tells where the agent is, above the composer: an approval it
- * waits for (answered with 1, 2, 3… when the focus isn't in a text field), the plan,
- * then what runs and what is queued, and a line saying what it does now.
+ * Unified Activity bar attached flush above the composer: priority-ordered live state only
+ * (1. pending approval, 2. plan + edits summary with inline drawers, 3. running subagents,
+ * background tasks, schedules, and queued messages). Disappears completely when empty.
  */
-function Tray({ task, entries, children }: { task: AgentTask; entries: AgentEntry[] | null; children: ReactNode }) {
+function ActivityBar({
+  task,
+  entries,
+  changes,
+  commits,
+  schedules,
+  onOpenChanges,
+  onOpenSubagent,
+}: {
+  task: AgentTask;
+  entries: AgentEntry[] | null;
+  changes: AgentChange[] | null;
+  commits: readonly AgentCommit[];
+  schedules: readonly SessionSchedule[];
+  onOpenChanges: () => void;
+  onOpenSubagent: (id: string) => void;
+}) {
   const tx = useTx();
   const pending = entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
   const plan = entries?.findLast((e): e is Extract<AgentEntry, { type: "plan" }> => e.type === "plan");
-  const [planOpen, setPlanOpen] = useState(false);
+  const [drawer, setDrawer] = useState<"plan" | "edits" | null>(null);
   const done = plan?.items.filter((i) => i.status === "completed").length ?? 0;
-  const planShown = plan && plan.items.length > 0 && done < plan.items.length;
+  const planShown = !!plan && plan.items.length > 0 && done < plan.items.length;
+  const activeStep = plan?.items.find((i) => i.status === "in_progress")?.content ?? null;
+
+  const changeCount = changes?.length ?? 0;
+  const commitCount = commits.length;
+  const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
+  const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
+  const hasEdits = changeCount > 0 || commitCount > 0;
+
+  const workingSubagents = (entries ?? []).some(
+    (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
+  );
+  const hasBackground = (task.background ?? []).some((b) => b.kind !== "local_agent");
+  const hasSummaryRow = planShown || hasEdits;
+  const hasAnything =
+    !!pending || hasSummaryRow || workingSubagents || hasBackground || schedules.length > 0 || task.queue.length > 0;
+
+  if (!hasAnything) return null;
+
+  const openDrawer = (drawer === "plan" && planShown) || (drawer === "edits" && changeCount > 0) ? drawer : null;
+  const filesLabel =
+    changeCount > 0
+      ? tx(changeCount === 1 ? "1 changed file" : "{count} changed files").replace("{count}", String(changeCount))
+      : "";
+  const commitsLabel =
+    commitCount > 0
+      ? tx(commitCount === 1 ? "1 commit" : "{count} commits").replace("{count}", String(commitCount))
+      : "";
+
   return (
-    <div className={styles.tray}>
+    <div className={styles.activityBar} data-testid="activity-bar">
       {pending && <PendingPermission task={task} entry={pending} />}
-      {planShown && (
-        <div className={styles.trayStrip}>
-          <button
-            type="button"
-            className={styles.trayChip}
-            aria-expanded={planOpen}
-            onClick={() => setPlanOpen(!planOpen)}
-          >
-            <Icon name="todo" size={13} />
-            {tx`Plan ${done}/${plan.items.length}`}
-          </button>
+      {hasSummaryRow && (
+        <div className={styles.activityStrip}>
+          <div className={styles.activityStripMain}>
+            {planShown && (
+              <button
+                type="button"
+                className={styles.activityChip}
+                aria-expanded={openDrawer === "plan"}
+                onClick={() => setDrawer((d) => (d === "plan" ? null : "plan"))}
+              >
+                <Icon
+                  name="chevron-right"
+                  size={11}
+                  className={clsx(styles.activityChevron, openDrawer === "plan" && styles.activityChevronOpen)}
+                />
+                <Icon name="todo" size={12} />
+                <span className={styles.activityChipText}>
+                  {activeStep ? activeStep : tx`Plan ${done}/${plan.items.length}`}
+                </span>
+                {activeStep && (
+                  <span className={styles.muted}>
+                    {done}/{plan.items.length}
+                  </span>
+                )}
+              </button>
+            )}
+            {planShown && hasEdits && <span className={styles.activitySep} aria-hidden="true" />}
+            {changeCount > 0 && (
+              <button
+                type="button"
+                className={styles.activityChip}
+                aria-expanded={openDrawer === "edits"}
+                title={filesLabel}
+                onClick={() => setDrawer((d) => (d === "edits" ? null : "edits"))}
+              >
+                <Icon
+                  name="chevron-right"
+                  size={11}
+                  className={clsx(styles.activityChevron, openDrawer === "edits" && styles.activityChevronOpen)}
+                />
+                <Icon name="edit" size={12} />
+                <span className={styles.activityChipText}>{filesLabel}</span>
+                {added > 0 && <span className={styles.added}>+{added}</span>}
+                {removed > 0 && <span className={styles.removed}>−{removed}</span>}
+              </button>
+            )}
+            {commitCount > 0 && (
+              <button type="button" className={styles.activityChip} title={commitsLabel} onClick={onOpenChanges}>
+                <Icon name="commit" size={12} />
+                <span className={styles.activityChipText}>{commitsLabel}</span>
+              </button>
+            )}
+          </div>
+          {hasEdits && (
+            <div className={styles.activityStripActions}>
+              <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
+                <T>Review</T>
+              </button>
+            </div>
+          )}
         </div>
       )}
-      {planShown && planOpen && (
-        <div className={styles.trayPlan}>
+      {openDrawer === "plan" && plan && (
+        <div className={styles.activityDrawer}>
           {plan.items.map((item, i) => (
             <div
+              // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
               key={i}
               className={clsx(
                 styles.planItem,
@@ -86,7 +404,37 @@ function Tray({ task, entries, children }: { task: AgentTask; entries: AgentEntr
           ))}
         </div>
       )}
-      {children}
+      {openDrawer === "edits" && changes && changes.length > 0 && (
+        <div className={styles.activityDrawer}>
+          {changes.map((c) => {
+            const rel = c.relPath || c.path;
+            const name = basename(rel);
+            const slash = rel.lastIndexOf("/");
+            const dir = slash > 0 ? rel.slice(0, slash) : "";
+            return (
+              <button
+                key={c.path}
+                type="button"
+                className={styles.activityFileRow}
+                title={rel}
+                onClick={() => void openChangeDiff(task, c.path)}
+              >
+                <Icon name={fileIconName(name, c.path)} size={13} className={styles.activityFileIcon} />
+                <span className={styles.activityFileName}>{name}</span>
+                {dir && <span className={styles.activityFileDir}>{dir}</span>}
+                <span className={styles.activityFileStats}>
+                  {c.added > 0 && <span className={styles.added}>+{c.added}</span>}
+                  {c.removed > 0 && <span className={styles.removed}>−{c.removed}</span>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
+      <BackgroundTasks task={task} />
+      {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
+      {task.queue.length > 0 && <Queue task={task} />}
     </div>
   );
 }
@@ -138,22 +486,18 @@ export function SessionComposer({
   focusRequest,
   focusRoot,
   entries,
-  head,
   changes,
   commits,
-  changesOpen,
-  onToggleChanges,
+  onOpenChanges,
   onOpenSubagent,
 }: {
   task: AgentTask;
   focusRequest: number;
   focusRoot: RefObject<HTMLDivElement | null>;
   entries: AgentEntry[] | null;
-  head: string | null;
   changes: AgentChange[] | null;
   commits: readonly AgentCommit[];
-  changesOpen: boolean;
-  onToggleChanges: () => void;
+  onOpenChanges: () => void;
   onOpenSubagent: (id: string) => void;
 }) {
   const { sendWith, whileRunning } = useAgentSettings();
@@ -200,13 +544,47 @@ export function SessionComposer({
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
-  const [assetFocus, setAssetFocus] = useState(0);
-  const agentCommands = useAgentCommands(task.provider, task.id, task.commands);
+  const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
+  useAutomationsSync();
+  const sessionSchedules = useAutomations((s) => s.snapshot.sessionSchedules);
+  const taskSchedules = useMemo(
+    () => sessionSchedules.filter((sc) => sc.taskId === task.id),
+    [sessionSchedules, task.id],
+  );
+  const rawAgentCommands = useAgentCommands(task.provider, task.id, task.commands);
+  const agentCommands = useMemo<AgentCommand[]>(() => {
+    const builtins: AgentCommand[] = [
+      {
+        name: "loop",
+        description: tx("Repeat a prompt in this session on an interval"),
+        hint: "<10m|1h> <prompt>",
+      },
+      {
+        name: "after",
+        description: tx("Send a prompt later after a delay"),
+        hint: "<15m|2h> <prompt>",
+      },
+      {
+        name: "automate",
+        description: tx("Create a persistent scheduled automation from this session"),
+        hint: "<prompt>",
+      },
+    ];
+    const existing = new Set(rawAgentCommands.map((c) => c.name));
+    return [...rawAgentCommands, ...builtins.filter((b) => !existing.has(b.name))];
+  }, [rawAgentCommands]);
   const busy = isBusy(task.status);
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
-  // ↑ recalls this conversation's messages, newest first.
+  const queuedEdit = useAgents((s) => s.queuedEdits.get(task.id) ?? null);
+  const canStop = busy || shellRunning;
+  const [stopPhase, setStopPhase] = useStopPhase(task.id, canStop);
+  const hasDraft = canSend(composer);
+  const submitDisabled = !hasDraft || sending || configuring !== null || task.status === "archived";
+  const showStopButton = canStop || stopPhase === "pending" || stopPhase === "timedOut";
+  const showSubmitButton = !showStopButton || hasDraft;
+  // ↑ recalls this conversation's messages, newest first (excluding synthetic recovery turns).
   const history = useMemo(
-    () => (entries ?? []).flatMap((e) => (e.type === "user" && e.text ? [e.text] : [])).reverse(),
+    () => (entries ?? []).flatMap((e) => (e.type === "user" && !e.recovery && e.text ? [e.text] : [])).reverse(),
     [entries],
   );
   // Only a running turn of an agent that takes messages mid-turn can be steered: otherwise
@@ -216,8 +594,78 @@ export function SessionComposer({
     !!task.capabilities?.steer &&
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
+  const canAlternate = busy && (whileRunning === "queue" || steers);
+  const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
+  const defaultNow = steers;
+  const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
+  const submitLabel = !busy ? "Send" : effectiveNow ? (steers ? "Steer" : "Send now") : "Queue";
+  const primaryKey = sendWith === "enter" ? "↵" : isMacHost() ? "⌘↵" : "Ctrl+↵";
+  const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
+  // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
+  const altShortcut = altHeld ? primaryKey : alternateKey;
+  const submitTooltip = !busy
+    ? tx("Send")
+    : !canAlternate
+      ? tx("Queue")
+      : effectiveNow
+        ? steers
+          ? tx`Steer (${altShortcut} to queue)`
+          : tx`Send now (${altShortcut} to queue)`
+        : steers
+          ? tx`Queue (${altShortcut} to steer)`
+          : tx`Queue (${altShortcut} to send now)`;
+  const onStop = () => {
+    if (stopPhase === "pending") return;
+    setStopPhase("pending");
+    void stopTask(task.id);
+  };
+  const onEditLastQueued = () => {
+    const last = task.queue.at(-1);
+    if (!last) return;
+    void editQueued(task.id, last.id).catch((e: unknown) => {
+      if (!isErrorKind(e, "outOfSync"))
+        notifications().notify({ level: "error", title: "Couldn't update the queue", body: String(e) });
+    });
+  };
   const send = (now: boolean) => {
     if (!canSend(composer) || sending || configChange.current || task.status === "archived") return;
+    const rawSlashName = /^\/([a-z0-9_-]+)/i.exec(composer.text.trim())?.[1]?.toLowerCase();
+    const providerOwnsSlash = !!rawSlashName && rawAgentCommands.some((c) => c.name.toLowerCase() === rawSlashName);
+    const parsedSchedule =
+      composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
+    if (parsedSchedule) {
+      if (parsedSchedule.kind === "automate") {
+        clearQueuedEdit(task.id);
+        updateComposer(task.id, emptyDraft());
+        openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillSettings: task });
+        return;
+      }
+      setSending(true);
+      const kind =
+        parsedSchedule.kind === "loop"
+          ? ({ kind: "loop", intervalSecs: parsedSchedule.intervalSecs } as const)
+          : ({ kind: "sendLater", runAtMs: Date.now() + parsedSchedule.delaySecs * 1000 } as const);
+      void defaultAutomationsBackend
+        .createSessionSchedule({
+          taskId: task.id,
+          prompt: { text: parsedSchedule.prompt, files: [], images: [] },
+          kind,
+        })
+        .then(async () => {
+          clearQueuedEdit(task.id);
+          updateComposer(task.id, emptyDraft());
+          await refreshAutomations();
+        })
+        .catch((e: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: "Couldn't schedule message",
+            body: String(e),
+          }),
+        )
+        .finally(() => setSending(false));
+      return;
+    }
     setSending(true);
     sendMessage(task.id, now && (whileRunning !== "steer" || steers))
       .catch((e: unknown) =>
@@ -256,41 +704,55 @@ export function SessionComposer({
   };
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
+  const openMemory = () => setMemoryOpenRequest((n) => n + 1);
   const shown = useEditorShown();
   const effortAnnouncement = useEffortFocus(focusRoot, shown && task.status !== "archived", task.config, setOption);
+  const hasBanners = task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
   return (
     <div className={styles.composerArea}>
-      {task.status === "archived" && (
-        <div className={styles.banner}>
-          <span className={styles.bannerText}>
-            <T>This task is archived. Unarchive it to continue the conversation.</T>
-          </span>
-          <IconButton
-            icon="undo"
-            title="Unarchive"
-            onClick={() => void executeAction("agents.unarchiveTasks", [task.id])}
-          />
+      <ActivityBar
+        task={task}
+        entries={entries}
+        changes={changes}
+        commits={commits}
+        schedules={taskSchedules}
+        onOpenChanges={onOpenChanges}
+        onOpenSubagent={onOpenSubagent}
+      />
+      {hasBanners && (
+        <div className={styles.bannerStack} data-composer-banner-stack="">
+          {task.status === "archived" && (
+            <div className={clsx(styles.banner, styles.bannerNeutral)}>
+              <span className={styles.bannerText}>
+                <T>This task is archived. Unarchive it to continue the conversation.</T>
+              </span>
+              <IconButton
+                icon="undo"
+                title="Unarchive"
+                onClick={() => void executeAction("agents.unarchiveTasks", [task.id])}
+              />
+            </div>
+          )}
+          {isWaitingForNetwork(task) && <WaitingForNetworkBanner task={task} />}
+          {isInterrupted(task) && <InterruptedBanner task={task} />}
+          {queuedEdit && <QueuedEditBanner taskId={task.id} hasStashed={!!queuedEdit.stashed} />}
         </div>
       )}
-      <Tray task={task} entries={entries}>
-        <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
-        <BackgroundTasks task={task} />
-        {task.queue.length > 0 && <Queue task={task} />}
-      </Tray>
-      <SessionAssets task={task} entries={entries} head={head} onFocusComposer={() => setAssetFocus((n) => n + 1)} />
       <Composer
         id={task.id}
-        focusRequest={focusRequest + assetFocus}
+        focusRequest={focusRequest}
         placeholder={
-          !busy
-            ? "Reply to the agent"
-            : steers
-              ? "Send into the agent's turn"
-              : whileRunning === "steer"
-                ? "Queue a message for when the agent is done"
-                : sendWith === "enter"
-                  ? "Queue a message for when the agent is done (⌘↵ sends it now)"
-                  : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
+          queuedEdit
+            ? "Edit queued message"
+            : !busy
+              ? "Reply to the agent"
+              : steers
+                ? "Send into the agent's turn"
+                : whileRunning === "steer"
+                  ? "Queue a message for when the agent is done"
+                  : sendWith === "enter"
+                    ? "Queue a message for when the agent is done (⌘↵ sends it now)"
+                    : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
@@ -299,12 +761,24 @@ export function SessionComposer({
         config={task.config}
         onConfig={setOption}
         onSubmit={send}
+        onEditLastQueued={task.queue.length > 0 ? onEditLastQueued : undefined}
         onOpenMcp={openMcp}
         onOpenSkills={openSkills}
+        onOpenMemory={openMemory}
+        suggestions={!busy && !queuedEdit && task.status !== "archived" ? task.promptSuggestions : undefined}
         disabled={task.status === "archived"}
         addMenu={[
           { id: "mcp", label: "MCP Servers…", icon: "plugin", disabled: task.status === "archived", run: openMcp },
-          { id: "skills", label: "Skills…", icon: "bulb", disabled: task.status === "archived", run: openSkills },
+          { id: "skills", label: "Skills…", icon: "skills", disabled: task.status === "archived", run: openSkills },
+          { id: "memory", label: "Memory…", icon: "history", disabled: task.status === "archived", run: openMemory },
+          { kind: "separator" },
+          {
+            id: "schedule",
+            label: "Schedule or Loop Message",
+            icon: "clock",
+            disabled: task.status === "archived",
+            submenu: scheduleMenuItems(task, composer.text),
+          },
         ]}
         toolbar={
           <>
@@ -359,31 +833,56 @@ export function SessionComposer({
                 )
               }
             />
+            <MemoryPicker
+              provider={task.provider}
+              overrides={task.memoryOverrides}
+              disabled={task.status === "archived"}
+              busy={busy}
+              openRequest={memoryOpenRequest}
+              hideTrigger
+              onChange={(next) =>
+                void setTaskMemoryOverrides(task.id, next).catch((e: unknown) =>
+                  notifications().notify({
+                    level: "error",
+                    title: "Couldn't change the setting",
+                    body: String(e),
+                  }),
+                )
+              }
+            />
           </>
         }
         actions={
           <>
-            {(busy || shellRunning) && <IconButton icon="stop" title="Stop" onClick={() => void stopTask(task.id)} />}
-            <SubmitButton
-              label={busy ? "Queue" : "Send"}
-              pending={sending}
-              variant={busy ? "secondary" : "primary"}
-              disabled={!canSend(composer) || sending || configuring !== null || task.status === "archived"}
-              onClick={() => send(false)}
-            />
+            <ComposerContextMeter task={task} onOpenMemory={task.status === "archived" ? undefined : openMemory} />
+            {showSubmitButton && (
+              <SubmitButton
+                label={submitLabel}
+                tooltip={submitTooltip}
+                pending={sending}
+                variant={busy && !effectiveNow ? "secondary" : "primary"}
+                disabled={submitDisabled}
+                onClick={() => {
+                  if (stopPhase === "landed") return;
+                  send(effectiveNow);
+                }}
+              />
+            )}
+            {showStopButton && (
+              <SubmitButton
+                label={stopPhase === "pending" ? "Stopping…" : "Stop"}
+                pending={stopPhase === "pending"}
+                variant="secondary"
+                disabled={stopPhase === "pending"}
+                onClick={onStop}
+              />
+            )}
           </>
         }
       />
-      <SessionStatus
-        task={task}
-        entries={entries}
-        head={head}
-        changes={changes}
-        commits={commits}
-        changesOpen={changesOpen}
-        onToggleChanges={onToggleChanges}
-        effortAnnouncement={effortAnnouncement}
-      />
+      <span className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
+        {effortAnnouncement ? tx("Effort: {level}").replace("{level}", effortAnnouncement) : ""}
+      </span>
     </div>
   );
 }
@@ -429,23 +928,316 @@ function BackgroundTasks({ task }: { task: AgentTask }) {
 }
 
 function Queue({ task }: { task: AgentTask }) {
-  const fail = (e: unknown) =>
-    notifications().notify({
-      level: "error",
-      title: "Couldn't update the queue",
-      body: String(e),
-    });
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
       {task.queue.map((q) => (
-        <div key={q.id} className={styles.queued}>
-          <Icon name="pause" size={12} className={styles.muted} />
-          <span className={styles.queuedText} title={q.prompt.text}>
-            {q.prompt.text || <T>Image</T>}
+        <QueueRow key={q.id} task={task.id} item={q} />
+      ))}
+    </div>
+  );
+}
+
+function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: boolean }) {
+  const [pending, setPending] = useState(false);
+  return (
+    <div className={styles.queuedEditBanner} role="status">
+      <Icon name="edit" size={12} className={styles.muted} />
+      <span className={styles.queuedEditLabel}>
+        <T>Editing queued message</T>
+        {hasStashed && (
+          <span className={styles.queuedEditHint}>
+            {" · "}
+            <T>Draft preserved</T>
           </span>
-          <IconButton icon="arrow-up" title="Send now" onClick={() => void sendQueuedNow(task.id, q.id).catch(fail)} />
-          <IconButton icon="edit" title="Edit" onClick={() => void editQueued(task.id, q.id).catch(fail)} />
-          <IconButton icon="close" title="Remove" onClick={() => void removeQueued(task.id, q.id).catch(fail)} />
+        )}
+      </span>
+      <Button
+        size="small"
+        variant="ghost"
+        disabled={pending}
+        onClick={() => {
+          setPending(true);
+          void cancelQueuedEdit(taskId)
+            .catch((e: unknown) =>
+              notifications().notify({ level: "error", title: "Couldn't restore the queued message", body: String(e) }),
+            )
+            .finally(() => setPending(false));
+        }}
+      >
+        <T>Cancel</T>
+      </Button>
+    </div>
+  );
+}
+
+function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
+  const tx = useTx();
+  const [pending, setPending] = useState(false);
+  const fileCount = item.prompt.files.length;
+  const imageCount = item.prompt.images.length;
+  const attachmentCount = fileCount + imageCount;
+  async function run(action: (task: string, queued: string) => Promise<unknown>) {
+    if (pending) return;
+    setPending(true);
+    try {
+      await action(task, item.id);
+    } catch (e) {
+      // The backend already published the current queue when it found the item gone.
+      if (!isErrorKind(e, "outOfSync"))
+        notifications().notify({ level: "error", title: "Couldn't update the queue", body: String(e) });
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <div className={styles.queued}>
+      <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
+      <span className={styles.queuedBody}>
+        <span className={styles.queuedText} title={item.prompt.text}>
+          {item.prompt.text || <T>Image</T>}
+        </span>
+        {attachmentCount > 0 && (
+          <span
+            className={styles.queuedAttachments}
+            aria-label={attachmentCount === 1 ? tx("1 attachment") : tx`${attachmentCount} attachments`}
+          >
+            <Icon name="paperclip" size={11} />
+            {attachmentCount}
+          </span>
+        )}
+      </span>
+      <span className={styles.queuedActions}>
+        <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />
+        <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
+        <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Compact context-window meter tucked into the composer's right rail; clicking it opens
+ * the unified Session Info popover with cost, context breakdown, turn tokens and limits.
+ */
+function ComposerContextMeter({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => void }) {
+  const show = useProject((s) => s.settings?.agents);
+  const busy = isBusy(task.status);
+  const now = useNow(60_000);
+  const usage = show?.showContextUsage !== false ? task.usage : null;
+  const reported = useAgents((s) => s.limits.get(task.provider));
+  const limits = show?.showUsageLimits !== false ? (reported ?? []) : [];
+  const cost = show?.showCost === true ? (task.usage?.cost ?? null) : null;
+  const turnTokens = show?.showContextUsage !== false && !busy ? (task.stats?.tokens ?? null) : null;
+
+  if (!usage && limits.length === 0 && !cost && !turnTokens) return null;
+
+  return (
+    <span className={styles.meters} data-composer-meters="">
+      <ContextMeter
+        key={task.id}
+        task={task}
+        usage={usage}
+        limits={limits}
+        cost={cost}
+        turnTokens={turnTokens}
+        now={now}
+        onOpenMemory={onOpenMemory}
+      />
+    </span>
+  );
+}
+
+function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
+  const hasDraft = !!draftText.trim();
+
+  const scheduleDelayed = async (delaySecs: number) => {
+    const text = draftText.trim();
+    if (!text) return;
+    try {
+      await defaultAutomationsBackend.createSessionSchedule({
+        taskId: task.id,
+        prompt: { text, files: [], images: [] },
+        kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
+      });
+      updateComposer(task.id, emptyDraft());
+      await refreshAutomations();
+    } catch (e: unknown) {
+      notifications().notify({
+        level: "error",
+        title: "Couldn't schedule message",
+        body: String(e),
+      });
+    }
+  };
+
+  const scheduleLoop = async (intervalSecs: number) => {
+    const text = draftText.trim();
+    if (!text) return;
+    try {
+      await defaultAutomationsBackend.createSessionSchedule({
+        taskId: task.id,
+        prompt: { text, files: [], images: [] },
+        kind: { kind: "loop", intervalSecs },
+      });
+      updateComposer(task.id, emptyDraft());
+      await refreshAutomations();
+    } catch (e: unknown) {
+      notifications().notify({
+        level: "error",
+        title: "Couldn't schedule message",
+        body: String(e),
+      });
+    }
+  };
+
+  return [
+    {
+      kind: "item",
+      id: "later-15m",
+      label: "Send in 15 minutes",
+      icon: "clock",
+      disabled: !hasDraft,
+      run: () => void scheduleDelayed(15 * 60),
+    },
+    {
+      kind: "item",
+      id: "later-1h",
+      label: "Send in 1 hour",
+      icon: "clock",
+      disabled: !hasDraft,
+      run: () => void scheduleDelayed(60 * 60),
+    },
+    {
+      kind: "item",
+      id: "later-tomorrow",
+      label: "Send tomorrow at 09:00",
+      icon: "clock",
+      disabled: !hasDraft,
+      run: () => {
+        const next = new Date();
+        next.setDate(next.getDate() + 1);
+        next.setHours(9, 0, 0, 0);
+        const delaySecs = Math.max(10, Math.round((next.getTime() - Date.now()) / 1000));
+        void scheduleDelayed(delaySecs);
+      },
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
+      id: "loop-10m",
+      label: "Loop every 10 minutes (/loop 10m)",
+      icon: "refresh",
+      disabled: !hasDraft,
+      run: () => void scheduleLoop(10 * 60),
+    },
+    {
+      kind: "item",
+      id: "loop-1h",
+      label: "Loop every 1 hour (/loop 1h)",
+      icon: "refresh",
+      disabled: !hasDraft,
+      run: () => void scheduleLoop(60 * 60),
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
+      id: "save-automation",
+      label: "Save as Persistent Automation…",
+      icon: "plus",
+      run: () => {
+        const prefill = draftText.trim();
+        if (prefill) updateComposer(task.id, emptyDraft());
+        openAutomationDialog({ prefillPrompt: prefill, prefillSettings: task });
+      },
+    },
+  ];
+}
+
+function SessionScheduleStrip({ schedules }: { schedules: readonly SessionSchedule[] }) {
+  return (
+    <div className={autoStyles.sessionSchedules} data-testid="session-schedule-strip">
+      {schedules.map((sc) => (
+        <div key={sc.id} className={autoStyles.sessionScheduleRow} data-testid={`session-schedule-${sc.id}`}>
+          <div className={autoStyles.sessionScheduleInfo}>
+            <Icon name={sc.kind.kind === "loop" ? "refresh" : "clock"} size={12} />
+            <strong>
+              {sc.kind.kind === "loop" ? (
+                <>
+                  <T>Every</T> {formatLoopInterval(sc.kind.intervalSecs)}
+                </>
+              ) : (
+                <>
+                  <T>Send at</T> {formatShortTimestamp(sc.kind.runAtMs)}
+                </>
+              )}
+            </strong>
+            {sc.paused && (
+              <span className={autoStyles.tag} title={sc.pausedReason ?? undefined}>
+                <T>Paused</T>
+              </span>
+            )}
+            <span className={autoStyles.sessionSchedulePrompt} title={sc.prompt.text}>
+              {sc.prompt.text}
+            </span>
+            {sc.pausedReason && (
+              <span className={autoStyles.fieldHint} style={{ color: "var(--warning)" }}>
+                {sc.pausedReason}
+              </span>
+            )}
+          </div>
+          <div className={autoStyles.rowActions}>
+            <IconButton
+              icon="arrow-up"
+              size="small"
+              title="Send Now"
+              onClick={() =>
+                void defaultAutomationsBackend
+                  .runSessionScheduleNow(sc.id)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
+              }
+            />
+            <IconButton
+              icon={sc.paused ? "resume" : "pause"}
+              size="small"
+              title={sc.paused ? "Resume" : "Pause"}
+              onClick={() =>
+                void defaultAutomationsBackend
+                  .setSessionSchedulePaused(sc.id, !sc.paused)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
+              }
+            />
+            <IconButton
+              icon="close"
+              size="small"
+              title="Cancel Schedule"
+              onClick={() =>
+                void defaultAutomationsBackend
+                  .deleteSessionSchedule(sc.id)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
+              }
+            />
+          </div>
         </div>
       ))}
     </div>

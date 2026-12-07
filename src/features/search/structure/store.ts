@@ -9,7 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { editorsFor, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { call, commands, IpcError, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { loadJson, saveJson } from "../common/open";
@@ -47,6 +47,8 @@ let consumers = 0;
 let stop: (() => void) | null = null;
 let seq = 0;
 let flutterSeq = 0;
+let reloadOutline: (() => void) | null = null;
+let inheritedRequest: { doc: number; path: string } | null = null;
 
 /** A backend document id for `path` while `fn` runs (open editors are reused). */
 async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promise<T> {
@@ -60,7 +62,7 @@ async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promis
   }
 }
 
-const supertypesOf = (doc: number, pos: Pos) => call(commands.lspTypeHierarchy(doc, pos, "incoming"));
+const supertypesOf = (doc: number, pos: Pos) => call(commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"));
 
 /** Python's supertypes: its servers declare no `typeHierarchyProvider`, the IDE's graph answers instead. */
 async function pythonSupertypesOf(path: string, pos: Pos) {
@@ -99,16 +101,31 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
         ? true
         : await probeHierarchy(doc, types);
   if (my !== seq) return;
-  if (!supported || !useStructureOptions.getState().showInherited) {
+  const requested = inheritedRequest?.doc === doc && inheritedRequest.path === path;
+  if (!supported || !(useStructureOptions.getState().showInherited || requested)) {
+    if (requested) inheritedRequest = null;
     useOutline.setState({ inheritedSupported: supported, inherited: null });
     return;
   }
+  useOutline.setState({ inheritedSupported: true });
   const deps = inheritedDeps(path, doc, language === "python");
   const entries = await Promise.all(
     types.map(async (t) => [typeKey(t), await inheritedMembers(path, t, deps).catch(() => [])] as const),
   );
-  if (my === seq)
-    useOutline.setState({ inheritedSupported: true, inherited: new Map(entries.filter(([, m]) => m.length)) });
+  if (my === seq) useOutline.setState({ inherited: new Map(entries.filter(([, m]) => m.length)) });
+}
+
+/** Loads inherited members for a temporary popup filter without changing persisted options. */
+export function requestInheritedMembers() {
+  const { doc, path, inherited } = useOutline.getState();
+  if (doc === null || path === null) return;
+  inheritedRequest = { doc, path };
+  if (inherited === null) reloadOutline?.();
+}
+
+/** Ends a popup's temporary inherited-member request when its filter is restored or it closes. */
+export function releaseInheritedMembers() {
+  inheritedRequest = null;
 }
 
 async function loadFlutter(doc: number, language: string) {
@@ -153,6 +170,7 @@ function start(): () => void {
     if (!ctx) {
       seq++;
       flutterSeq++;
+      inheritedRequest = null;
       useOutline.setState({
         path: null,
         doc: null,
@@ -167,6 +185,7 @@ function start(): () => void {
     }
     void load(ctx.doc, ctx.path, ctx.language);
   };
+  reloadOutline = reloadNow;
   reloadNow();
   const unsubActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active?.ctx.doc !== prev.active?.ctx.doc || s.active?.ctx.path !== prev.active?.ctx.path) reloadNow();
@@ -188,6 +207,8 @@ function start(): () => void {
   return () => {
     clearTimeout(timer);
     flutterSeq++;
+    if (reloadOutline === reloadNow) reloadOutline = null;
+    inheritedRequest = null;
     unsubFlutter();
     unsubActive();
     unsubInherited();
@@ -268,6 +289,8 @@ const outlinePreferences = (s: StructureOptions) => ({
   showOnlyWidgets: s.showOnlyWidgets,
 });
 
+type OutlinePreferences = ReturnType<typeof outlinePreferences>;
+
 function outlineNodes(
   items: OutlineState["items"],
   flutter: OutlineState["flutter"],
@@ -285,12 +308,20 @@ function outlineNodes(
   return flutter && options.showOnlyWidgets ? onlyWidgets(nodes) : nodes;
 }
 
-export function useOutlineNodes(widgets = false) {
+/** Snapshot builder for query-event transitions, which cannot call hooks. */
+export function getOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
+  const { items, flutter, inheritedSupported, inherited } = useOutline.getState();
+  const options = { ...outlinePreferences(useStructureOptions.getState()), ...overrides };
+  return outlineNodes(items, widgets ? flutter : null, inheritedSupported ? inherited : null, options);
+}
+
+export function useOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
   const items = useOutline((s) => s.items);
   const flutter = useOutline((s) => (widgets ? s.flutter : null));
   const inherited = useOutline((s) => (s.inheritedSupported ? s.inherited : null));
   const options = useStructureOptions(useShallow(outlinePreferences));
-  return useMemo(() => outlineNodes(items, flutter, inherited, options), [items, flutter, inherited, options]);
+  const effective = useMemo(() => (overrides ? { ...options, ...overrides } : options), [options, overrides]);
+  return useMemo(() => outlineNodes(items, flutter, inherited, effective), [items, flutter, inherited, effective]);
 }
 
 function collapseStructure() {

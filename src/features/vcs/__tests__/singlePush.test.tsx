@@ -13,6 +13,12 @@ const mocks = vi.hoisted(() => ({
   editRemote: vi.fn(),
   branchInfo: vi.fn(),
   failure: vi.fn(),
+  ask: vi.fn(),
+}));
+
+vi.mock("@/workbench/messages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workbench/messages")>()),
+  ask: mocks.ask,
 }));
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
@@ -106,6 +112,7 @@ beforeEach(() => {
     operation: null,
   });
   mocks.failure.mockReset();
+  mocks.ask.mockReset();
   useProject.setState({ settings: null });
   provideNotificationService({ notify: () => {}, expire: () => {} });
   useVcs.setState({
@@ -277,13 +284,17 @@ it("suggests successful non-default destinations when the same branch is pushed 
     "review/old",
     "review/upstream",
   ]) {
+    // oxlint-disable-next-line no-await-in-loop -- each iteration drives one full push dialog and mock setup before the next
     await act(() => showPushDialog());
+    // oxlint-disable-next-line no-await-in-loop -- the field belongs to the dialog opened in this iteration
     const field = await screen.findByRole("combobox", { name: "Target branch" });
     fireEvent.change(field, { target: { value: name } });
     if (name === "review/tags") fireEvent.click(screen.getByRole("checkbox", { name: "Push tags:" }));
     if (name === "review/upstream") fireEvent.click(screen.getByRole("checkbox", { name: "Set upstream" }));
     fireEvent.click(screen.getByRole("button", { name: "Push" }));
+    // oxlint-disable-next-line no-await-in-loop -- this dialog must close before the next iteration opens another
     await waitFor(() => expect(field).not.toBeInTheDocument());
+    // oxlint-disable-next-line no-await-in-loop -- remoteBusy is shared state; the next push must wait for this one to settle
     await waitFor(() => expect(useVcs.getState().remoteBusy).toBeNull());
   }
   await act(() => showPushDialog());
@@ -452,6 +463,27 @@ it("remembers the submitted tag option for the project without saving cancelled 
   await submit(turnOff);
   expect(mocks.remote).toHaveBeenLastCalledWith(expect.objectContaining({ tags: null }));
   expect(await open()).not.toBeChecked();
+});
+
+it("asks again before a force push to the same target in another project", async () => {
+  mocks.inspect.mockReturnValue({ state: "ready", localTip: "c2", remoteTip: "r1", remoteCommits: 0 });
+  mocks.ask.mockResolvedValue({ button: "force", checked: true });
+  render(<VcsDialogHost />);
+  const forcePush = async () => {
+    await act(() => showPushDialog());
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Force (with lease)" }));
+    const before = mocks.remote.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Force Push" }));
+    await waitFor(() => expect(mocks.remote).toHaveBeenCalledTimes(before + 1));
+    await waitFor(() => expect(useVcs.getState().remoteBusy).toBeNull());
+  };
+  await forcePush();
+  await forcePush();
+  expect(mocks.ask).toHaveBeenCalledTimes(1);
+
+  useVcs.setState({ root: "/other", repo: "/other", roots: ["/other"] });
+  await forcePush();
+  expect(mocks.ask).toHaveBeenCalledTimes(2);
 });
 
 it("offers to define another remote without changing the destination being reviewed", async () => {

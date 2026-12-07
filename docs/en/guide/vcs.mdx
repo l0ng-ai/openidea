@@ -1,9 +1,9 @@
 ---
 title: "Version control"
-description: "Commit, branch, merge, rebase, stash and review history with the built-in Git integration."
+description: "Commit, branch, merge, rebase, stash and review history with the built-in Git integration, and work in Subversion working copies."
 ---
 
-OpenIDEA has built-in Git support. Git is the only version control system it supports.
+OpenIDEA has built-in Git support, and works in [Subversion](#subversion) working copies with the same windows and shortcuts. The rest of this page describes Git unless it says otherwise.
 
 It reads repository state (status, diffs, blame, log) in-process, and runs the `git` executable for everything that changes the repository, so hooks, credentials, signing and your Git config behave as on the command line. You need Git installed. OpenIDEA finds it through `OPENIDEA_GIT`, then `PATH`, then the usual install locations; set an explicit path in **Settings › Version Control › Git › Path to Git executable** and click **Test** to check it.
 
@@ -91,7 +91,7 @@ Changelists group local changes without touching Git. The default list is called
 The gear button (**Commit Options**) next to **Commit** has:
 
 - **Author:** to commit as someone else (`Name <email>`), and **Sign-off commit**.
-- **Commit Checks**: **Reformat code**, **Optimize imports**, **Cleanup** (applies fix-all code actions) and **Run Git hooks** (off adds `--no-verify`).
+- **Commit Checks**: **Reformat code**, **Optimize imports**, **Cleanup** (applies fix-all code actions), **Fix Ruff safe lint issues** (`ruff check --fix-only` on Python files before composing the commit, separate from formatting) and **Run Git hooks** (off adds `--no-verify`).
 - **Advanced Commit Checks**: **Analyze code** (errors and warnings from the language servers) and **Check TODO** (matches from **Settings › Editor › TODO** in changed lines).
 
 Create named TODO filters in **Settings › Editor › TODO**. Choose one from **Configure** beside **Check TODO** to check only its patterns. The Commit tool window and TODO tool window save their selections separately for each project. **Review TODOs** opens a tab in the TODO tool window with every finding and a preview of the checked content. Open a finding to jump to its source or diff. If a selected file cannot be checked, the result lists the file and the reason so you can address it before retrying.
@@ -102,13 +102,15 @@ In the Commit tool window, choose a run configuration and turn on **Run Tests** 
 
 Before committing, OpenIDEA also warns about committing in detached HEAD or during a rebase, file names that cause problems on other systems, files larger than 50 MB, and CRLF line endings. A warning stops the commit once; click **Commit Anyway** to go ahead.
 
-### Sign commits with GPG
+### Sign commits with GPG or SSH
 
-Open **Settings › Version Control › Git › Configure GPG Signature** in a trusted project. Choose the repository, enable **Sign commits with GPG**, and select an OpenPGP signing key. OpenIDEA saves the settings to that repository's Git config. Subsequent commits use the repository's configured signer.
+Open **Settings › Version Control › Git › Configure GPG Signature** in a trusted project. Choose the repository and a **Signing format**, enable signing, and select a key. OpenIDEA saves the settings to that repository's Git config (`gpg.format`, `commit.gpgsign`, `user.signingkey`). Subsequent commits use the repository's configured signer.
+
+For SSH, the list shows the keys ssh-agent holds, then the public keys in `~/.ssh`. A key with a passphrase must be in ssh-agent (`ssh-add`), since a commit from the IDE cannot ask for it. SSH signing needs Git 2.34 or later. To see your SSH-signed commits as verified in the log, list your key in the file that `gpg.ssh.allowedSignersFile` names, as on the command line.
 
 ### Modal commit
 
-With **Use non-modal commit interface** turned off (**Settings › Version Control › Commit**), there is no Commit tool window: **Local Changes**, **Shelf** and **Stash** become tabs of the Git tool window, and **Commit…** opens a **Commit Changes** dialog.
+With **Use non-modal commit interface** turned off (**Settings › Version Control › Commit**), there is no Commit tool window: **Local Changes**, **Shelf** and **Stash** become tabs of the Git tool window, and **Commit…** opens a **Commit Changes** dialog. The dialog shows the selected file's diff below the message; **Preview Diff** in its toolbar hides or shows it.
 
 ## Changes in the editor
 
@@ -138,7 +140,7 @@ The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and
 Other ways to compare:
 
 - **Compare with Branch or Revision…** and **Compare with Revision…** for the current file, or for folders (a list of changed files).
-- **Compare With…** (`⌘D` / `Ctrl+D` in the Project view), **Compare Files**, **Compare Directories** (with copy left/right) and **View › Compare with Clipboard**.
+- **Compare With…** (`⌘D` / `Ctrl+D` in the Project view), **Compare Files**, **Compare File with Editor** (the selected file against the active editor's, at its caret), **Compare Directories** (with copy left/right) and **View › Compare with Clipboard**.
 
 ## Branches
 
@@ -202,7 +204,7 @@ The **Log** tab of the Git tool window shows the commit graph.
 - The details pane shows the changed files, the commit message, who committed it, which branches contain it and its signature.
 - In the **Signature** column, hover over a badge to see the verification result, signer, and key fingerprint when available. After changing your verification keys or trust settings, click **Refresh** in the log toolbar to check again.
 
-Right-click a commit for **Copy Revision Number** (`⌥⇧⌘C` / `Ctrl+Alt+Shift+C`), **Create Patch…**, **Cherry-Pick**, **Checkout Revision**, **Show Repository at Revision**, **Compare with Local**, **Reset Current Branch to Here…**, **Revert Commit**, **Undo Commit…**, **New Branch…**, **New Tag…**, **View in Browser** and more. With two commits selected, **Compare Versions** diffs them. With the commit list focused, `F2` edits the commit message, `⌥⌘N` / `Ctrl+Alt+N` creates a branch, `←` / `→` go to the child or parent commit, and `F3` / `F11` toggles a commit bookmark (`⌥F3` / `Ctrl+F11` with a mnemonic).
+Right-click a commit for **Copy Revision Number** (`⌥⇧⌘C` / `Ctrl+Alt+Shift+C`), **Create Patch…**, **Cherry-Pick**, **Checkout Revision**, **Show Repository at Revision**, **Compare with Local**, **Reset Current Branch to Here…**, **Revert Commit**, **Undo Commit…**, **New Branch…**, **New Tag…**, **View in Browser** and more. With two commits selected, **Compare Versions** diffs them. With the commit list focused, `F2` edits the commit message, `⌥⌘N` / `Ctrl+Alt+N` creates a branch, `←` / `→` go to the child or parent commit, and `F3` / `F11` toggles a commit bookmark (`⌥F3` / `Ctrl+F11` with a mnemonic). **Copy Commit Subject**, run from **Find Action** or a shortcut you assign in **Settings › Keymap**, copies the subject lines of the selected commits, one per line.
 
 In the changed-files pane, use **Apply Selected Changes** to bring only the selected files' changes into the working tree.
 Use **Extract Selected Changes** on part of a commit to move those files' changes into a new commit immediately after it. The operation preserves the tip's tree, local edits, and staged changes. The success notification offers **Undo** while HEAD still points to the rewritten tip.
@@ -247,6 +249,9 @@ Turn on **Combine stashes and shelves in one tab** in the Git settings to show b
 ## Blame and history
 
 - **Annotate with Git Blame** shows author and date per line in the gutter (also from the gutter's context menu). Click an entry to open the commit in the log. **Show inline blame for the current line** in the Git settings shows the author at the end of the caret line; a click on it opens the commit unless **Open the commit when the inline blame is clicked** is off.
+- **Options › Colors** in the gutter's context menu tints the gutter by **Author**, by **Order** of changes (the default) or not at all (**Hide**) in every annotated editor.
+- **Options › Names** in the gutter's context menu shows authors as **Initials**, **Last Name** (the default), **First Name** or **Full Name** in every annotated editor.
+- **Annotate Revision** in an annotated line's menu opens the file as it was at that commit, annotated, next to the working copy. A file renamed since then is read under its name at that commit.
 - **Annotate Previous Revision** in an annotated line's menu opens the file as it was before that commit, annotated, next to the commit's version.
 - **Annotate at Revision…** picks any revision the file has and shows it annotated next to the working copy.
 - **Show History** opens the file's history in a tab of the Git tool window.
@@ -273,14 +278,48 @@ Retention is set in the **Local History** section of **Settings › Appearance &
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Commit**             | Non-modal commit interface, clearing the message after commit, message inspections (blank line after subject, subject and body length, right margin), default commit checks.                                                                      |
 | **Confirmation**       | What to do when files are created or deleted, **Show options before Update**, confirm before dropping commits, highlight modified folders in the Project view, history row limit.                                                                 |
-| **Directory Mappings** | Add and remove Git repository mappings and exclude auto-detected repositories from Git integration.                                                                                                                                               |
+| **Directory Mappings** | Add and remove Git repository mappings and exclude auto-detected repositories from Git integration. Unreachable mapped repositories are marked unavailable while other repositories keep working.                                                 |
 | **Issue Navigation**   | Regex patterns that turn issue IDs in commit messages into links (presets for JIRA, YouTrack and GitHub).                                                                                                                                         |
 | **Log**                | Reference and time display, visible columns.                                                                                                                                                                                                      |
 | **Shelf**              | Remove applied files from the shelf.                                                                                                                                                                                                              |
 | **Git**                | Git executable, inline blame, commit warnings, sign-off default, push options and protected branches, update method (merge or rebase), incoming-commit checks, saved passwords, combining stash and shelf, branch operations on all repositories. |
 | **GitHub**             | See [GitHub](/en/guide/github).                                                                                                                                                                                                                   |
+| **Subversion**         | svn executable, interactive mode, custom configuration directory. See [Subversion](#subversion).                                                                                                                                                  |
+
+## Subversion
+
+A project inside a Subversion working copy uses the same Commit tool window, log, annotate, diff viewer, branch widget and shortcuts as a Git project. What only Git has (push, pull, fetch, stash, rebase, cherry-pick, tags, worktrees, remotes, submodules, amend) is hidden for it.
+
+OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and saved logins are the ones the command line uses. Working copies are found in trusted projects only. Opening a folder inside a checkout works on that folder, not the whole checkout.
+
+| Git                         | In a Subversion working copy                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Commit (`⌘K` / `Ctrl+K`)    | Commits the checked files to the server. There is no staging area and no **Commit and Push**. Unversioned files you check are added.   |
+| Update Project (`⌘T`)       | `svn update`. Conflicts open the conflicts dialog.                                                                                     |
+| Branch widget               | Shows `trunk`, `branches/x` or `tags/x`. The popup lists them; clicking one switches the working copy (`svn switch`).                  |
+| **New Branch…**             | **Create Branch or Tag**: copies the current line on the server to `branches/<name>` (or `tags/<name>` as typed), then switches to it. |
+| Log, annotate, file history | The same views, read with `svn log` and `svn blame`. Revisions are numbers.                                                            |
+| Rollback, **Add to VCS**    | `svn revert`, `svn add`. Files you create, delete, move or rename in the IDE are added, deleted and moved in Subversion too.           |
+| Changelists                 | The Commit window's lists are `svn changelist`s: lists made on the command line show up, and moving files in the IDE moves them there. |
+| Shelf                       | Not available: shelves are Git patches. In a project with Git repositories too, files of Git repositories can still be shelved.        |
+
+**Conflicts** use the same conflicts dialog and three-way merge editor. Applying a merge result marks the file resolved (`svn resolve --accept working`); **Accept Yours** and **Accept Theirs** take one side whole. Property conflicts show both values, and tree conflicts show what happened (for example "local file edit, incoming file delete upon update") with **Mark Resolved**, **Accept Deletion** and **Show Incoming Change**.
+
+The **Subversion** submenu (in the **Git** main menu and the file context menus) has what only Subversion has: **Cleanup**, **Lock…** and **Unlock**, **Relocate…** and **Properties…**. A file with `svn:needs-lock` is locked when you start editing it.
+
+To get a project, choose **Subversion** under **Version control** in **File › Project from Version Control…** and enter the URL to check out.
+
+**Settings › Version Control › Subversion** has:
+
+- **Path to Subversion executable**: found on `PATH` or in the usual install locations when empty. **Test** shows its version.
+- **Enable interactive mode** (on by default; not available on Windows, where svn asks on a console the IDE cannot show, so svn there always runs non-interactive): svn runs as in a terminal, and its questions (user name, password, the passphrase of a client certificate, whether to trust a server certificate) open dialogs. With it off, svn never asks; when a login is rejected, OpenIDEA asks for a user name and password once and retries. `svn+ssh://` passphrases use the same prompt as Git over SSH.
+- **Use custom configuration directory**: passes `--config-dir` to every svn command instead of `~/.subversion`.
+
+Directory externals and checkouts nested in the project are working copies of their own, listed with their changes like nested Git repositories. In a project with Git repositories and Subversion working copies, a file's or a commit's menu offers the actions of its own system, and the Commit window shows Git's options (Amend, Commit and Push, author, sign-off, hooks) for checked Git files. With the staging area on, Git files are staged as usual and a working copy's files keep their checkboxes under Changes: neither changes how the other commits.
+
+Not available for Subversion yet: History for Selection, committing only part of a file's changes, merging branches from the IDE, and the shelf.
 
 ## Not supported
 
-- Mercurial, Subversion, Perforce and other systems.
+- Mercurial, Perforce and other systems.
 - Git LFS beyond the large-file warning.

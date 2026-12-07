@@ -41,7 +41,8 @@ test("project switcher keeps names and metadata on separate lines and highlights
 
   await page.getByRole("button", { name: "acme-api", exact: true }).click();
   const popup = page.getByRole("dialog", { name: "Projects" });
-  await expect(popup.getByText("Release Tools")).toBeVisible();
+  await expect(popup.getByText("Recent Projects")).toBeVisible();
+  await expect(popup.getByText("Release Tools")).toHaveCount(0);
   const local = popup.getByRole("option", { name: new RegExp(NAME) });
   await expectBelow(local, NAME, PATH);
   await expectBelow(local, PATH, BRANCH);
@@ -50,8 +51,9 @@ test("project switcher keeps names and metadata on separate lines and highlights
   );
 
   const remote = popup.getByRole("option", { name: /Payment Ledger/ });
-  await expectBelow(remote, "Payment Ledger", HOST);
-  await expectBelow(remote, HOST, REMOTE_PATH);
+  await expect(remote.locator("[data-remote-badge]")).toHaveCount(1);
+  await expect(local.locator("[data-remote-badge]")).toHaveCount(0);
+  await expectBelow(remote, "Payment Ledger", `${HOST}:${REMOTE_PATH}`);
 
   await page.setViewportSize({ width: 960, height: 700 });
   await page.keyboard.type(HOST);
@@ -63,7 +65,7 @@ test("project switcher keeps names and metadata on separate lines and highlights
 
   await page.keyboard.press("Escape");
   await page.keyboard.type(`${HOST}:${REMOTE_PATH}`);
-  await expect(remote.locator("mark")).toHaveText([HOST, REMOTE_PATH]);
+  await expect(remote.locator("mark")).toHaveText(`${HOST}:${REMOTE_PATH}`);
 
   await page.keyboard.press("Escape");
   await page.keyboard.type("acme-api");

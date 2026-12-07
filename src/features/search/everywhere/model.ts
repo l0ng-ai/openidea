@@ -9,8 +9,10 @@ import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
 import { byScore, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
+import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
-export type SeTab = "all" | "classes" | "files" | "symbols" | "actions" | "text" | SearchCategoryId;
+export type SeTab = "all" | "classes" | "files" | "symbols" | "endpoints" | "actions" | "text" | SearchCategoryId;
 export const isCustomTab = (tab: string): tab is SearchCategoryId => tab.startsWith("plugin:");
 export function searchTabs(): ReadonlyArray<{ id: SeTab; label: string }> {
   return [...TABS, ...searchCategories().map((c) => ({ id: c.id, label: c.title }))];
@@ -34,6 +36,7 @@ export const TABS: ReadonlyArray<{ id: SeTab; label: string }> = [
   { id: "classes", label: "Classes" },
   { id: "files", label: "Files" },
   { id: "symbols", label: "Symbols" },
+  { id: "endpoints", label: "Endpoints" },
   { id: "actions", label: "Actions" },
   { id: "text", label: "Text" },
 ];
@@ -78,7 +81,7 @@ export function sectionsFor(tab: SeTab, emptyQuery: boolean): SectionId[] {
   return tab === "all" ? ["classes", "files", "symbols", "endpoints", "actions", "text"] : [tab];
 }
 
-export const ALL_TAB_LIMIT = 6;
+export const ALL_TAB_LIMIT = 15;
 export const TAB_LIMIT = 50;
 export const MORE_STEP_ALL = 15;
 export const MORE_STEP_TAB = 50;
@@ -220,11 +223,14 @@ export function matchOutsideFiles(files: readonly OutsideFile[], query: string):
     .toLowerCase();
   if (!q) return [];
   const byPath = q.includes("/");
+  // `-` and `_` match each other, as in the index's file matching; the boost keeps the exact spelling first.
+  const fold = (s: string) => s.replaceAll("_", "-");
+  const folded = fold(q);
   const out: FileMatch[] = [];
   for (const f of files) {
     const name = basename(f.relPath);
     const nameStart = f.relPath.length - name.length;
-    const m = byPath ? wordMatch(f.relPath, q) : wordMatch(name, q);
+    const m = byPath ? wordMatch(fold(f.relPath), folded) : wordMatch(fold(name), folded);
     if (!m) continue;
     const boost = nameBoost(name, byPath ? q.slice(q.lastIndexOf("/") + 1) : q);
     out.push({
@@ -261,6 +267,29 @@ export function symbolItem(m: SymbolMatch): SymbolItem {
 
 const isExact = (name: string, query: string) => name.toLowerCase() === query.trim().toLowerCase();
 
+/**
+ * A qualified symbol query, as the symbol index reads it: `Foo.bar`, `Foo::bar`, `Foo#bar`
+ * (container `Foo`, name `bar`). Whitespace is ignored; a longer qualifier keeps its last part.
+ */
+export function splitSymbolQuery(query: string): { container: string | null; name: string } {
+  const q = query.replace(/\s+/g, "");
+  for (const sep of ["::", "#", "."]) {
+    const at = q.lastIndexOf(sep);
+    if (at > 0) {
+      const container = q.slice(0, at);
+      return { container: container.split(/[.:#]/).filter(Boolean).pop() ?? container, name: q.slice(at + sep.length) };
+    }
+  }
+  return { container: null, name: query };
+}
+
+/** The last segment of a language server's container name (`App\Models\Category` -> `Category`). */
+const containerTail = (container: string) =>
+  container
+    .split(/[\\/.:#]/)
+    .filter(Boolean)
+    .pop() ?? container;
+
 const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${line}\u0000${name}`;
 
 /**
@@ -268,6 +297,13 @@ const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${
  * index doesn't know are scored locally and appended (or interleaved when they
  * clearly match better, e.g. an exact name hit).
  */
+/** A library class (`jdt://`, `jar:`, or java-analyzer cache) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
+function libraryLocation(path: string): string {
+  if (isVirtualUri(path)) return virtualContainer(path).split(" › ")[0] ?? path;
+  const container = materializedLibraryContainer(path);
+  return container ? (container.split(" › ")[0] ?? container) : path;
+}
+
 export function mergeSymbols(
   index: readonly SymbolMatch[],
   lsp: readonly WorkspaceSymbol[],
@@ -285,6 +321,7 @@ export function mergeSymbols(
     // Backend order is authoritative within each tier (exact name / other).
     scored.push({ item: symbolItem(m), score: (isExact(m.name, query) ? 4000 : 3000) - i });
   });
+  const qualified = splitSymbolQuery(query);
   for (const s of lsp) {
     if (!keep(s.kind)) continue;
     const path = s.location.path;
@@ -293,10 +330,11 @@ export function mergeSymbols(
     const line = s.location.range.start.line;
     const k = dedupeKey(path, line, s.name);
     if (seen.has(k)) continue;
-    const hit = matchText(s.name, query);
+    const hit = matchText(s.name, qualified.name);
     if (!hit) continue;
+    if (qualified.container && !(s.container && matchText(containerTail(s.container), qualified.container))) continue;
     seen.add(k);
-    const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : path;
+    const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : libraryLocation(path);
     scored.push({
       item: {
         kind: "symbol",
@@ -313,7 +351,7 @@ export function mergeSymbols(
         lsp: true,
       },
       // Exact LSP hits follow exact index hits but beat fuzzy ones.
-      score: isExact(s.name, query) ? 3500 : hit.score,
+      score: isExact(s.name, qualified.name) ? 3500 : hit.score,
     });
   }
   const sorted = byScore(scored).map((s) => s.item);
@@ -467,15 +505,44 @@ const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints",
  */
 export const TEXT_WEIGHT = 350;
 
+/**
+ * A Files, Classes or Symbols query without IDEA's `*` wildcard, when it has one and a name is
+ * left to search for. Those searches match a subsequence already, so `*` needs no character of its
+ * own; the query as typed is searched first, so a name that really contains `*` is still found.
+ */
+export function withoutWildcards(query: string, root?: string | null): string | null {
+  if (!query.includes("*")) return null;
+  const q = query.replaceAll("*", "");
+  // What the index would search for (`normalize_file_query`): an empty query lists recent files instead.
+  let rest = q.replace(/\s+/g, "").replace(/(:\d+)+$/, "");
+  // A drive-letter root compares like Windows, where case does not matter.
+  const base = root?.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (base && rest.toLowerCase().startsWith(base.toLowerCase())) rest = rest.slice(base.length);
+  return rest.replace(/^(\.?\/)+/, "") ? q : null;
+}
+
 /** Comparable match degree of an item's name against the query (IDEA's `MatchingDegree`). */
 export function itemWeight(item: SeItem, query: string): number {
-  const name = (text: string) => matchText(text, query)?.score;
   switch (item.kind) {
-    case "file":
-      return name(item.name) ?? (name(item.rel) ?? 0) - 200;
-    case "symbol":
+    case "file": {
+      // As file search does: the query as typed, else without its `*` wildcards.
+      const weigh = (q: string) => {
+        const byName = matchText(item.name, q)?.score;
+        if (byName !== undefined) return byName;
+        const byPath = matchText(item.rel, q)?.score;
+        return byPath === undefined ? undefined : byPath - 200;
+      };
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? -200;
+    }
+    case "symbol": {
       if (item.score !== undefined) return item.score;
-      return name(item.name) ?? (item.container ? name(`${item.container}.${item.name}`) : undefined) ?? 0;
+      const weigh = (q: string) =>
+        matchText(item.name, q)?.score ??
+        (item.container ? matchText(`${item.container}.${item.name}`, q)?.score : undefined);
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? 0;
+    }
     case "action":
     case "setting":
       return item.score;

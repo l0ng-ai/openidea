@@ -39,6 +39,7 @@ import {
   CLEAR_COLOR,
   listSchemes,
   customSchemes,
+  inheritChain,
   type AttributeDef,
 } from "@/platform/colorScheme";
 import { HEX_COLOR } from "../../model/schema";
@@ -46,12 +47,13 @@ import { Row, Select } from "../../components/Form";
 import { useSetting } from "../../components/context";
 import styles from "./Editor.module.css";
 import { executeAction, registerActions } from "@/platform/actions";
-import { call, commands } from "@/platform/ipc";
+import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
 import { ask, confirm, showError } from "@/workbench/messages";
 import { useContributions } from "@/workbench/contributions";
 import { parseIcls, SchemeParseError, importScheme, deleteScheme, exportIcls } from "@/platform/icls";
 import { tx, txPart, useTx } from "@/platform/i18n";
 import { selectPage } from "../../model/staging";
+import { usePlugins } from "@/features/plugins/store";
 
 type Overrides = Record<string, Record<string, TextAttributesOverride>>;
 
@@ -134,9 +136,10 @@ function previewVars(
   customs: CustomColorSchemes,
   language?: string,
   redGreen = false,
+  themeTokens?: Record<string, string>,
 ): CSSProperties {
   const vars: Record<string, string> = {};
-  const tokens = resolvedSchemeTokens(id, customs, redGreen, o);
+  const tokens = resolvedSchemeTokens(id, customs, redGreen, o, themeTokens);
   for (const [k, v] of tokens)
     if (
       k.startsWith("--syn-") ||
@@ -194,11 +197,13 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
   const italic = t === "comment" ? "var(--syn-comment-style)" : attr.defaultItalic ? "italic" : "inherit";
   const bold = attr.defaultBold ? "var(--fw-code-bold, 700)" : "inherit";
   const effect = attr.defaultEffect === "underline" ? "underline" : "none";
-  // An inheriting token shows its parent's values while its own are unset.
+  // An inheriting token shows its parent's values while its own are unset, and so on up the chain.
+  const chain = inheritChain(attr);
   const v = (suffix: string, fallback?: string) =>
-    attr.inherit
-      ? `var(--syn-${t}${suffix}, var(--syn-${attr.inherit}${suffix}${fallback ? `, ${fallback}` : ""}))`
-      : `var(--syn-${t}${suffix}${fallback ? `, ${fallback}` : ""})`;
+    chain.reduceRight<string | undefined>(
+      (inner, name) => `var(--syn-${name}${suffix}${inner ? `, ${inner}` : ""})`,
+      fallback,
+    )!;
   return {
     color: v(""),
     fontWeight: v("-bold", bold) as CSSProperties["fontWeight"],
@@ -224,6 +229,7 @@ function revealPreviewAttr(attrId: string, ids: Set<string>, reveal: (id: string
 }
 
 type Seg = [string, string?];
+
 interface CodeSample {
   code: Seg[][];
   /** Line shown with the caret-row background. */
@@ -357,6 +363,11 @@ const SAMPLES: Record<string, CodeSample> = {
         [" MAX", "constant"],
         [" = ", "operator"],
         ["0xff", "number"],
+        [";", "operator"],
+      ],
+      [
+        ["  static", "staticSymbol"],
+        [" counter", "staticField"],
         [";", "operator"],
       ],
       [
@@ -629,7 +640,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [")", "pyParentheses"],
       ],
       [],
-      [["@property", "pyDecorator"]],
+      [["    @property", "pyDecorator"]],
       [
         ["    def ", "pyKeyword"],
         ["alias", "pyProperty"],
@@ -751,20 +762,39 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["public class ", "java.keyword"],
         ["Greeter", "java.className"],
+        ["<", "java.operator"],
+        ["T", "java.typeParameter"],
+        ["> ", "java.operator"],
+        ["extends ", "java.keyword"],
+        ["Shape", "java.abstractClass"],
+        [" implements ", "java.keyword"],
+        ["Named", "java.interface"],
         [" {", "java.operator"],
+      ],
+      [
+        ["    private ", "java.keyword"],
+        ["Mode", "java.enum"],
+        [" mode", "java.instanceField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["    private static ", "java.keyword"],
+        ["int", "java.keyword"],
+        [" count", "java.staticField"],
+        [";", "java.operator"],
       ],
       [
         ["    private static final ", "java.keyword"],
         ["int", "java.keyword"],
-        [" MAX", "java.constant"],
+        [" MAX", "java.staticFinalField"],
         [" = ", "java.operator"],
         ["3", "java.number"],
         [";", "java.operator"],
       ],
       [
-        ["    private ", "java.keyword"],
+        ["    private final ", "java.keyword"],
         ["String", "java.className"],
-        [" name", "java.field"],
+        [" name", "java.instanceFinalField"],
         [" = ", "java.operator"],
         ['"a', "java.string"],
         ["\\n", "java.escape"],
@@ -774,19 +804,47 @@ const SAMPLES: Record<string, CodeSample> = {
       [["    /** doc comment */", "java.docComment"]],
       [
         ["    public ", "java.keyword"],
-        ["void", "java.keyword"],
+        ["void ", "java.keyword"],
         ["greet", "java.functionDeclaration"],
         ["(", "java.operator"],
         ["String", "java.className"],
         [" name", "java.parameter"],
+        [", ", "java.operator"],
+        ["String", "java.className"],
+        [" ", "text"],
+        ["title", "java.reassignedParameter"],
         [")", "java.operator"],
         [" {", "java.operator"],
       ],
       [
         ["        ", "text"],
+        ["title", "java.reassignedParameter"],
+        [" = ", "java.operator"],
+        ["title", "java.reassignedParameter"],
+        [".", "java.operator"],
+        ["trim", "java.functionCall"],
+        ["();", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["int ", "java.keyword"],
+        ["times", "java.reassignedLocal"],
+        [" = ", "java.operator"],
+        ["0", "java.number"],
+        [";", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["times", "java.reassignedLocal"],
+        [" += ", "java.operator"],
+        ["count", "java.staticField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
         ["System", "java.predefined"],
         [".", "java.operator"],
-        ["out", "java.field"],
+        ["out", "java.staticFinalField"],
         [".", "java.operator"],
         ["println", "java.functionCall"],
         ["(", "java.operator"],
@@ -798,7 +856,7 @@ const SAMPLES: Record<string, CodeSample> = {
         ["        ", "text"],
         ["Greeter", "java.className"],
         [".", "java.operator"],
-        ["MAX", "java.staticSymbol"],
+        ["MAX", "java.staticFinalField"],
       ],
       [["    }", "java.operator"]],
       [["}", "java.operator"]],
@@ -919,6 +977,17 @@ const SAMPLES: Record<string, CodeSample> = {
         ["];", "javascript.operator"],
       ],
       [
+        ["type ", "javascript.keyword"],
+        ["Pair", "javascript.typeAlias"],
+        ["<", "javascript.operator"],
+        ["T", "javascript.typeParameter"],
+        ["> = [", "javascript.operator"],
+        ["T", "javascript.typeParameter"],
+        [", ", "javascript.operator"],
+        ["T", "javascript.typeParameter"],
+        ["];", "javascript.operator"],
+      ],
+      [
         ["@Component", "javascript.decorator"],
         ["({ ", "javascript.operator"],
         ["selector", "javascript.field"],
@@ -929,6 +998,8 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["export class ", "javascript.keyword"],
         ["Quiz", "javascript.className"],
+        [" implements ", "javascript.keyword"],
+        ["Named", "javascript.interface"],
         [" {", "javascript.operator"],
       ],
       [
@@ -941,8 +1012,16 @@ const SAMPLES: Record<string, CodeSample> = {
         [");", "javascript.operator"],
       ],
       [
+        ["  static ", "javascript.keyword"],
+        ["empty", "javascript.staticMethod"],
+        ["() { ", "javascript.operator"],
+        ["return new ", "javascript.keyword"],
+        ["Quiz", "javascript.className"],
+        ["(); }", "javascript.operator"],
+      ],
+      [
         ["  ", "text"],
-        ["count", "javascript.functionDeclaration"],
+        ["count", "javascript.instanceMethod"],
         ["(", "javascript.operator"],
         ["n", "javascript.parameter"],
         [": ", "javascript.operator"],
@@ -968,7 +1047,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [".", "javascript.operator"],
         ["store", "javascript.field"],
         [".", "javascript.operator"],
-        ["add", "javascript.functionCall"],
+        ["add", "javascript.instanceMethod"],
         ["(", "javascript.operator"],
         ["total", "javascript.identifier"],
         [");", "javascript.operator"],
@@ -1059,27 +1138,50 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["public class ", "csharp.keyword"],
         ["Greeter", "csharp.className"],
+        ["<", "csharp.operator"],
+        ["T", "csharp.typeParameter"],
+        ["> : ", "csharp.operator"],
+        ["IGreeter", "csharp.interface"],
       ],
       [["{", "csharp.operator"]],
       [
-        ["    private const int ", "csharp.keyword"],
+        ["    private ", "csharp.keyword"],
+        ["Mode", "csharp.enum"],
+        [" mode", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private ", "csharp.keyword"],
+        ["Point", "csharp.struct"],
+        [" origin", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private const ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["MaxRetries", "csharp.constant"],
         [" = ", "csharp.operator"],
         ["3", "csharp.number"],
         [";", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Name", "csharp.field"],
         [" { ", "csharp.operator"],
         ["get", "csharp.keyword"],
         ["; }", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Greet", "csharp.functionDeclaration"],
         ["(", "csharp.operator"],
-        ["int ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["count", "csharp.parameter"],
         [")", "csharp.operator"],
       ],
@@ -1095,7 +1197,7 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
       [
         ["        return ", "csharp.keyword"],
-        ["string", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
         [".", "csharp.operator"],
         ["Format", "csharp.functionCall"],
         ["(", "csharp.operator"],
@@ -1106,6 +1208,90 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
       [["    }", "csharp.operator"]],
       [["}", "csharp.operator"]],
+    ],
+  },
+  "C/C++": {
+    code: [
+      [
+        ["#include ", "cpp.keyword"],
+        ["<iostream>", "cpp.string"],
+      ],
+      [["// Greets the user", "cpp.lineComment"]],
+      [
+        ["#define ", "cpp.keyword"],
+        ["LOG", "cpp.metadata"],
+        ["(msg) ", "cpp.operator"],
+        ["std", "cpp.packageReference"],
+        ["::", "cpp.operator"],
+        ["cout", "cpp.predefined"],
+        [" << msg", "cpp.operator"],
+      ],
+      [],
+      [
+        ["namespace ", "cpp.keyword"],
+        ["app", "cpp.packageReference"],
+        [" {", "cpp.operator"],
+      ],
+      [
+        ["constexpr ", "cpp.keyword"],
+        ["std", "cpp.packageReference"],
+        ["::", "cpp.operator"],
+        ["size_t", "cpp.predefinedType"],
+        [" MaxRetries", "cpp.constant"],
+        [" = ", "cpp.operator"],
+        ["3", "cpp.number"],
+        [";", "cpp.operator"],
+      ],
+      [],
+      [
+        ["class ", "cpp.keyword"],
+        ["Greeter", "cpp.className"],
+        [" {", "cpp.operator"],
+      ],
+      [["public:", "cpp.keyword"]],
+      [
+        ["    void ", "cpp.keyword"],
+        ["greet", "cpp.functionDeclaration"],
+        ["(", "cpp.operator"],
+        ["int ", "cpp.keyword"],
+        ["count", "cpp.parameter"],
+        [") ", "cpp.operator"],
+        ["const", "cpp.keyword"],
+        [" {", "cpp.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["LOG", "cpp.metadata"],
+        ["(", "cpp.operator"],
+        ['"Hello, ', "cpp.string"],
+        ["\\n", "cpp.escape"],
+        ['"', "cpp.string"],
+        [");", "cpp.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["format", "cpp.functionCall"],
+        ["(", "cpp.operator"],
+        ["name_", "cpp.field"],
+        [", ", "cpp.operator"],
+        ["count", "cpp.parameter"],
+        [", ", "cpp.operator"],
+        ["nullptr", "cpp.literalKeyword"],
+        [");", "cpp.operator"],
+      ],
+      [["    }", "cpp.operator"]],
+      [],
+      [["private:", "cpp.keyword"]],
+      [
+        ["    ", "text"],
+        ["std", "cpp.packageReference"],
+        ["::", "cpp.operator"],
+        ["string", "cpp.predefinedType"],
+        [" name_", "cpp.field"],
+        [";", "cpp.operator"],
+      ],
+      [["};", "cpp.operator"]],
+      [["}", "cpp.operator"]],
     ],
   },
   PHP: {
@@ -1442,11 +1628,16 @@ function GitPreview({
         <div className={styles.gitSectionTitle}>{tx("Editor inline blame")}</div>
         <div className={styles.gitEditor}>
           {GIT_EDITOR_LINES.map((line, i) => (
-            <div key={i} className={`${styles.previewLine} ${line.blame ? styles.previewCaretLine : ""}`}>
+            <div
+              // oxlint-disable-next-line react/no-array-index-key -- sample lines repeat; position is the identity
+              key={i}
+              className={`${styles.previewLine} ${line.blame ? styles.previewCaretLine : ""}`}
+            >
               <span className={styles.previewGutter}>{i + 1}</span>
               <code>
                 {line.segs.map(([text, attrId], j) => (
                   <span
+                    // oxlint-disable-next-line react/no-array-index-key -- coloured segments repeat; position is the identity
                     key={j}
                     style={tokenStyle(attrId ? A(attrId) : undefined)}
                     className={attrId ? styles.clickable : undefined}
@@ -1484,6 +1675,7 @@ function GitPreview({
                 <span className={styles.gitSuffix}>
                   {suffixOf(root).map((s, j) => (
                     <span
+                      // oxlint-disable-next-line react/no-array-index-key -- suffix segments repeat; position is the identity
                       key={j}
                       className={`${styles.gitSuffixSegment} ${styles.clickable}`}
                       style={tokenStyle(A(s.attr))}
@@ -1654,6 +1846,10 @@ export function ColorSchemePage({
     crossPageReveal = null;
   });
   const id = effectiveScheme(scheme, undefined, customs);
+  // A scheme that follows the IDE theme shows a plugin theme's colours, as the editor does (`schemeCss`).
+  const pluginTheme = usePlugins((s) => s.activeTheme);
+  const followed = pluginTheme && id !== scheme ? pluginTheme.theme : undefined;
+  const themeTokens = followed?.tokens;
   const mine = overrides?.[id];
   /** Keys of every group containing an overridden attribute, so the blue marks the path to the root. */
   const modifiedKeys = useMemo(() => {
@@ -1672,25 +1868,32 @@ export function ColorSchemePage({
   const attr = ATTRIBUTES.find((a) => a.id === selected);
   const language = attr?.language;
   const inherited = useMemo(
-    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen) : {}),
-    [id, attr, customs, redGreen],
+    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens, mine) : {}),
+    [id, attr, customs, redGreen, themeTokens, mine],
   );
   const vars = useMemo(() => {
     const next = {
-      ...previewVars(id, mine, customs, language, redGreen),
+      ...previewVars(id, mine, customs, language, redGreen, themeTokens),
       ...fontWeightVars(weight, boldFontWeight),
     } as CSSProperties & Record<string, string>;
     // Console preview sits on the console background, not the editor surface.
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
-  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen]);
+  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
+  // The attribute list and its controls sit on the UI's surface: they take the scheme's editor
+  // tokens, not its UI ones (`--fg-strong`, `--bg-app`, `--border-*`), which a scheme other than
+  // the theme's own would turn into unreadable text on the theme's background.
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, redGreen),
+        ...Object.fromEntries(
+          Object.entries(previewVars(id, mine, customs, undefined, redGreen, themeTokens)).filter(
+            ([key]) => !/^--(?:fg|bg|border)-(?!editor)/.test(key),
+          ),
+        ),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
-    [id, mine, customs, weight, boldFontWeight, redGreen],
+    [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],
   );
   const update = (attrId: string, v: TextAttributesOverride | undefined) => {
     const next: Overrides = { ...(overrides ?? {}) };
@@ -1727,7 +1930,7 @@ export function ColorSchemePage({
             .split(/[\\/]/)
             .at(-1)
             ?.replace(/\.[^.]+$/, "") || "Imported scheme";
-        const parsed = parseIcls(await call(commands.fsReadText(path)), fallbackName);
+        const parsed = parseIcls(await readDesktopText(path), fallbackName);
         let overwrite = false;
         if (schemes.some((s) => s.name === parsed.scheme.name)) {
           const canOverwrite = Object.values(customs).some((s) => s.name === parsed.scheme.name);
@@ -1758,10 +1961,7 @@ export function ColorSchemePage({
             filters: [{ name: tx("IntelliJ Color Scheme"), extensions: ["icls"] }],
           }));
         if (!path) return;
-        const bytes = Array.from(new TextEncoder().encode(exportIcls(id, customs, mine)));
-        // The save dialog already confirmed replacing an existing file.
-        await call(commands.fsDelete(path)).catch(() => {});
-        await call(commands.fsCreateFileBytes(path, bytes));
+        await writeDesktopText(path, exportIcls(id, customs, mine));
         setReport(tx("Scheme exported."));
       },
       delete: async () => {
@@ -1845,7 +2045,9 @@ export function ColorSchemePage({
         </div>
       )}
       {scheme === "theme-default" && (
-        <div className={styles.note}>{tx`Follows the IDE theme: currently ${txPart(schemeName)}.`}</div>
+        <div
+          className={styles.note}
+        >{tx`Follows the IDE theme: currently ${txPart(followed?.name ?? schemeName)}.`}</div>
       )}
       {redGreen && (id === "dark" || id === "light") && (
         <div className={styles.note}>
@@ -1914,7 +2116,11 @@ export function ColorSchemePage({
             ) : (
               <pre className={styles.schemePreview} style={vars} aria-label={tx("Color scheme preview")}>
                 {sample.code.map((line, i) => (
-                  <div key={i} className={`${styles.previewLine} ${i === sample.caret ? styles.previewCaretLine : ""}`}>
+                  <div
+                    // oxlint-disable-next-line react/no-array-index-key -- sample lines repeat; position is the identity
+                    key={i}
+                    className={`${styles.previewLine} ${i === sample.caret ? styles.previewCaretLine : ""}`}
+                  >
                     <span className={styles.previewGutter}>{i + 1}</span>
                     <code>
                       {line.map(([text, attrId], j) => {
@@ -1922,6 +2128,7 @@ export function ColorSchemePage({
                         const inPage = attr !== undefined && ids.has(attrId!);
                         return (
                           <span
+                            // oxlint-disable-next-line react/no-array-index-key -- coloured segments repeat; position is the identity
                             key={j}
                             style={tokenStyle(attr)}
                             className={attr ? styles.clickable : undefined}

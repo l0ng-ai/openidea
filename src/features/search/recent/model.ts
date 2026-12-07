@@ -5,6 +5,7 @@ import type { CodeToken } from "@/editor/lsp/markdown";
 import { basename, relDir, symbolDisplayName } from "../common/open";
 import type { RecentLocation } from "../common/locations";
 import { matchText } from "../common/rank";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
 
@@ -54,9 +55,27 @@ export function filterRecentFiles(
       if (hit) indices = hit.indices;
       else if (!matchText(rel, query)) continue;
     }
-    out.push({ path, rel, name, dir: isVirtualUri(path) ? virtualContainer(path) : relDir(rel), indices });
+    out.push({
+      path,
+      rel,
+      name,
+      dir: isVirtualUri(path) ? virtualContainer(path) : (materializedLibraryContainer(path) ?? relDir(rel)),
+      indices,
+    });
   }
   return out;
+}
+
+/** Names that more than one listed file has; IDEA shows the directory only to tell those apart. */
+export function sharedFileNames(items: readonly RecentFileItem[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const item of items) {
+    if (item.editor) continue;
+    if (seen.has(item.name)) shared.add(item.name);
+    else seen.add(item.name);
+  }
+  return shared;
 }
 
 /** IDEA preselects the previous file so ⌘E ↵ toggles between the last two. */

@@ -8,6 +8,7 @@
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::{WalkBuilder, WalkState};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,19 @@ fn rel_string(rel: &Path) -> String {
         out.push_str(&c.as_os_str().to_string_lossy());
     }
     out
+}
+
+/// [`rel_string`] without the allocation when the path already reads as
+/// `/`-separated components (`src/a.rs` on Unix, no `.`/`..` or empty segments).
+fn rel_str(rel: &Path) -> Cow<'_, str> {
+    fn plain(s: &str) -> bool {
+        s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+            && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
+    }
+    match rel.as_os_str().to_str() {
+        Some(s) if plain(s) => Cow::Borrowed(s),
+        _ => Cow::Owned(rel_string(rel)),
+    }
 }
 
 /// Whether `path` below `root` matches the exclude globs.
@@ -214,17 +228,23 @@ impl PathFilter {
     }
 
     /// `/`-separated path relative to its root, as displayed; paths in extra
-    /// content roots start with the root's folder name.
-    pub(crate) fn rel(&self, path: &Path) -> Option<String> {
+    /// content roots start with the root's folder name. The second element is
+    /// whether the path is also a key of the persistent store.
+    pub(crate) fn relative<'a>(&self, path: &'a Path) -> Option<(Cow<'a, str>, bool)> {
         let (base, prefix) = self.base_of(path)?;
-        let rel = rel_string(path.strip_prefix(base).ok()?);
+        let rel = rel_str(path.strip_prefix(base).ok()?);
         if rel.is_empty() {
             return None;
         }
         Some(match prefix {
-            Some(p) => format!("{p}/{rel}"),
-            None => rel,
+            Some(p) => (Cow::Owned(format!("{p}/{rel}")), false),
+            None => (rel, true),
         })
+    }
+
+    /// `/`-separated path relative to its root, as displayed.
+    pub(crate) fn rel<'a>(&self, path: &'a Path) -> Option<Cow<'a, str>> {
+        self.relative(path).map(|(rel, _)| rel)
     }
 
     /// Key of `path` in the persistent store: only files below the project root
@@ -233,8 +253,8 @@ impl PathFilter {
         if !self.include_root || self.extra.iter().any(|e| path.starts_with(&e.path)) {
             return None;
         }
-        let rel = rel_string(path.strip_prefix(&self.root).ok()?);
-        (!rel.is_empty()).then_some(rel)
+        let rel = rel_str(path.strip_prefix(&self.root).ok()?);
+        (!rel.is_empty()).then(|| rel.into_owned())
     }
 
     /// Recent Files' stored form: the store key for a project file, the absolute
@@ -259,23 +279,23 @@ impl PathFilter {
     /// Git-ignore rules classify files as filename-only, not excluded.
     pub(crate) fn is_excluded(&self, path: &Path) -> bool {
         let Some((base, _)) = self.base_of(path) else { return true };
-        let rel = path.strip_prefix(base).map(rel_string).unwrap_or_default();
+        let Ok(rel) = path.strip_prefix(base) else { return true };
+        let rel = rel_str(rel);
         if rel.is_empty() {
             return true;
         }
         let excludes = self.excludes_of(base);
-        let mut prefix = String::new();
+        // Match each ancestor prefix in place instead of growing a String.
+        let mut end = 0;
         for seg in rel.split('/') {
             if Self::skip_name(seg) {
                 return true;
             }
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(seg);
-            if excludes.is_match(&prefix) {
+            end += seg.len();
+            if excludes.is_match(&rel[..end]) {
                 return true;
             }
+            end += 1; // the separator after the segment
         }
         false
     }
@@ -303,6 +323,18 @@ impl PathFilter {
     pub(crate) fn dirs(&self, dir: &Path) -> Vec<PathBuf> {
         let Some(builder) = self.walker(dir) else { return Vec::new() };
         builder.build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_dir())).map(|e| e.into_path()).collect()
+    }
+
+    /// The folders directly in `dir` that the index would walk.
+    pub(crate) fn child_dirs(&self, dir: &Path) -> Vec<PathBuf> {
+        let Some(mut builder) = self.walker(dir) else { return Vec::new() };
+        builder
+            .max_depth(Some(1))
+            .build()
+            .flatten()
+            .filter(|e| e.depth() == 1 && e.file_type().is_some_and(|t| t.is_dir()))
+            .map(|e| e.into_path())
+            .collect()
     }
 
     pub(crate) fn directories_with_names(&self, names: &HashSet<&OsStr>) -> Vec<PathBuf> {
@@ -426,8 +458,11 @@ mod tests {
             &vec![].into(),
             &["**/node_modules".into(), "target".into(), "/build".into(), "docs/**".into()],
         );
-        let mut found: Vec<String> =
-            filter.walk(&root, &AtomicBool::new(false)).iter().filter_map(|f| filter.rel(&f.path)).collect();
+        let mut found: Vec<String> = filter
+            .walk(&root, &AtomicBool::new(false))
+            .iter()
+            .filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned()))
+            .collect();
         found.sort();
         assert_eq!(found, vec![".github/workflows/ci.yml", ".gitignore", "src/a.rs", "src/deep/b.rs"]);
 
@@ -480,7 +515,7 @@ src/local/
         let mut found: Vec<(String, bool)> = filter
             .walk(&root, &AtomicBool::new(false))
             .iter()
-            .filter_map(|f| Some((filter.rel(&f.path)?, f.ignored)))
+            .filter_map(|f| Some((filter.rel(&f.path)?.into_owned(), f.ignored)))
             .collect();
         found.sort();
         let expected = [
@@ -499,12 +534,16 @@ src/local/
         assert_eq!(found, expected.map(|(p, i)| (p.to_owned(), i)));
 
         // One directory at a time (watcher updates): same classification, no descent.
-        let mut listed: Vec<(String, bool)> =
-            filter.list_dir(&root.join("pkg")).iter().filter_map(|f| Some((filter.rel(&f.path)?, f.ignored))).collect();
+        let mut listed: Vec<(String, bool)> = filter
+            .list_dir(&root.join("pkg"))
+            .iter()
+            .filter_map(|f| Some((filter.rel(&f.path)?.into_owned(), f.ignored)))
+            .collect();
         listed.sort();
         let expected = [("pkg/.gitignore", false), ("pkg/gen.rs", true), ("pkg/keep.rs", false)];
         assert_eq!(listed, expected.map(|(p, i)| (p.to_owned(), i)));
-        let top: Vec<String> = filter.list_dir(&root).iter().filter_map(|f| filter.rel(&f.path)).collect();
+        let top: Vec<String> =
+            filter.list_dir(&root).iter().filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned())).collect();
         assert!(top.iter().all(|p| !p.contains('/')), "{top:?}");
 
         for rel in
@@ -516,6 +555,77 @@ src/local/
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].path, root.join("src/local/secrets.json"));
         assert!(listed[0].ignored);
+    }
+
+    #[test]
+    fn root_anchored_gitignore_is_honoured_and_does_not_match_nested_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for f in ["src/a.rs", "build/gen.rs", "build/nested/out.rs", "packages/foo/build/x.rs", "tmp/scratch.rs"] {
+            touch(&root, f);
+        }
+        std::fs::write(
+            root.join(".gitignore"),
+            "# Flutter-style root build output
+/build/
+tmp/
+",
+        )
+        .unwrap();
+        let filter = PathFilter::new(&root, &vec![].into(), &[]);
+        let mut found: Vec<(String, bool)> = filter
+            .walk(&root, &AtomicBool::new(false))
+            .iter()
+            .filter_map(|f| Some((filter.rel(&f.path)?.into_owned(), f.ignored)))
+            .collect();
+        found.sort();
+        // Root-anchored `/build/` ignores only the root `build/` tree. Unanchored
+        // `tmp/` is also filename-only. A nested directory named `build` is kept.
+        assert_eq!(
+            found,
+            [
+                (".gitignore", false),
+                ("build/gen.rs", true),
+                ("build/nested/out.rs", true),
+                ("packages/foo/build/x.rs", false),
+                ("src/a.rs", false),
+                ("tmp/scratch.rs", true),
+            ]
+            .map(|(p, i)| (p.to_owned(), i))
+        );
+        for rel in ["build/gen.rs", "build/nested/out.rs", "packages/foo/build/x.rs", "tmp/scratch.rs", "src/a.rs"] {
+            assert!(!filter.is_excluded(&root.join(rel)), "{rel}");
+        }
+        let mut listed: Vec<(String, bool)> = filter
+            .list_dir(&root.join("build"))
+            .iter()
+            .filter_map(|f| Some((filter.rel(&f.path)?.into_owned(), f.ignored)))
+            .collect();
+        listed.sort();
+        assert_eq!(listed, [("build/gen.rs", true)].map(|(p, i)| (p.to_owned(), i)));
+    }
+
+    #[test]
+    fn root_anchored_exclude_file_is_honoured() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        touch(&root, "src/a.rs");
+        touch(&root, "build/gen.rs");
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(
+            root.join(".git/info/exclude"),
+            "/build/
+",
+        )
+        .unwrap();
+        let filter = PathFilter::new(&root, &vec![].into(), &[]);
+        let mut found: Vec<(String, bool)> = filter
+            .walk(&root, &AtomicBool::new(false))
+            .iter()
+            .filter_map(|f| Some((filter.rel(&f.path)?.into_owned(), f.ignored)))
+            .collect();
+        found.sort();
+        assert_eq!(found, [("build/gen.rs", true), ("src/a.rs", false)].map(|(p, i)| (p.to_owned(), i)));
     }
 
     #[test]
@@ -531,8 +641,11 @@ src/local/
         std::fs::write(base.join("projects/nested/.gitignore"), "out/\n").unwrap();
         let root = base.join("projects/nested");
         let filter = PathFilter::new(&root, &vec![].into(), &[]);
-        let mut found: Vec<String> =
-            filter.walk(&root, &AtomicBool::new(false)).iter().filter_map(|f| filter.rel(&f.path)).collect();
+        let mut found: Vec<String> = filter
+            .walk(&root, &AtomicBool::new(false))
+            .iter()
+            .filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned()))
+            .collect();
         found.sort();
         assert_eq!(found, [".gitignore", "out/x.rs", "src/a.rs"]);
     }
@@ -551,7 +664,7 @@ src/local/
         let mut found: Vec<String> = filter
             .roots()
             .flat_map(|r| filter.walk(r, &AtomicBool::new(false)))
-            .filter_map(|f| filter.rel(&f.path))
+            .filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned()))
             .collect();
         found.sort();
         assert_eq!(found, ["shared-lib/.gitignore", "shared-lib/out/x.rs", "shared-lib/src/b.rs", "src/a.rs"]);
@@ -581,7 +694,7 @@ src/local/
         let mut found: Vec<String> = filter
             .roots()
             .flat_map(|r| filter.walk(r, &AtomicBool::new(false)))
-            .filter_map(|f| filter.rel(&f.path))
+            .filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned()))
             .collect();
         found.sort();
         // `lib` has exclusions of its own; `shared` shares the project's.
@@ -613,7 +726,7 @@ src/local/
         let mut found: Vec<String> = filter
             .roots()
             .flat_map(|r| filter.walk(r, &AtomicBool::new(false)))
-            .filter_map(|f| filter.rel(&f.path))
+            .filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned()))
             .collect();
         found.sort();
         assert_eq!(
@@ -647,7 +760,7 @@ src/local/
         let mut found = filter.walk(&root, &AtomicBool::new(false));
         found.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(
-            found.iter().map(|f| filter.rel(&f.path).unwrap()).collect::<Vec<_>>(),
+            found.iter().map(|f| filter.rel(&f.path).unwrap().into_owned()).collect::<Vec<_>>(),
             [".gitignore", "internal/build/source.ts", "notes/nested/todo.ts"]
         );
         assert!(found[1..].iter().all(|f| f.ignored));

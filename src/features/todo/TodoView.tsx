@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
+import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
 import { basename, relativeDir, useProject } from "@/platform/project";
@@ -67,6 +68,7 @@ type Tab = ScopeTab | ReviewId;
 interface ReviewTab {
   id: ReviewId;
   review: TodoReview;
+  collapsed: Set<string>;
 }
 
 function isReviewId(tab: Tab): tab is ReviewId {
@@ -126,6 +128,13 @@ export const useTodoView = create<ViewState>((set) => ({
 
 let reviewSequence = 0;
 
+/** Collapsed file groups of review `id`, or of the scope tabs. */
+function setCollapsed(id: ReviewId | null, collapsed: Set<string>) {
+  useTodoView.setState((state) =>
+    id ? { reviewTabs: state.reviewTabs.map((tab) => (tab.id === id ? { ...tab, collapsed } : tab)) } : { collapsed },
+  );
+}
+
 function closeReview(id: string) {
   useTodoView.setState((state) => {
     const at = state.reviewTabs.findIndex((tab) => tab.id === id);
@@ -146,7 +155,7 @@ export function installTodoReviews() {
       const existing = state.reviewTabs.find((tab) => tab.review === review);
       if (existing) return { activeReview: existing.id };
       const id: ReviewId = `review:${++reviewSequence}`;
-      return { reviewTabs: [...state.reviewTabs, { id, review }], activeReview: id };
+      return { reviewTabs: [...state.reviewTabs, { id, review, collapsed: new Set() }], activeReview: id };
     });
     toolWindowService().show("todo", true);
   });
@@ -301,6 +310,7 @@ function ChangelistBar() {
         value={value}
         options={lists.map((l) => ({
           value: l.id,
+          verbatim: true,
           label: l.name,
           detail: l.files.length === 1 ? tx`${l.files.length} file` : tx`${l.files.length} files`,
         }))}
@@ -316,7 +326,13 @@ function ScopeBar() {
   const custom = useCustomScopeList();
   const options = [
     ...BUILTIN_TODO_SCOPES,
-    ...custom.map((c) => ({ value: `custom:${c.name}` as TodoScope, label: c.name, detail: c.pattern })),
+    ...custom.map((c) => ({
+      value: `custom:${c.name}` as TodoScope,
+      verbatim: true,
+      verbatimDetail: true,
+      label: c.name,
+      detail: c.pattern,
+    })),
   ];
   return (
     <div className={styles.scopeBar}>
@@ -373,7 +389,18 @@ function ItemText({ item }: { item: TodoItem }) {
   );
 }
 
-function TodoToolbar({ review }: { review: boolean }) {
+function TodoToolbar({ review, groups }: { review: boolean; groups: readonly TodoGroup[] }) {
+  const activeReview = useTodoView((s) => s.activeReview);
+  // The scope tabs share one collapsed set: touch only the groups shown here.
+  const setShownCollapsed = (collapse: boolean) => {
+    const state = useTodoView.getState();
+    const next = new Set(state.reviewTabs.find(({ id }) => id === activeReview)?.collapsed ?? state.collapsed);
+    for (const { path } of groups) {
+      if (collapse) next.add(path);
+      else next.delete(path);
+    }
+    setCollapsed(activeReview, next);
+  };
   const settings = useTodoSettings();
   const hidden = useTodoView((s) => s.hidden);
   const toggleKeyword = useTodoView((s) => s.toggleKeyword);
@@ -421,6 +448,8 @@ function TodoToolbar({ review }: { review: boolean }) {
     <Toolbar aria-label="TODO actions" orientation="vertical" className={styles.toolbar}>
       <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" />
       <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" />
+      <IconButton icon="expand-all" title="Expand All" size="small" onClick={() => setShownCollapsed(false)} />
+      <IconButton icon="collapse-all" title="Collapse All" size="small" onClick={() => setShownCollapsed(true)} />
       {!review && (
         <>
           <IconButton
@@ -566,7 +595,7 @@ export function TodoView() {
 
   return (
     <div className={styles.view}>
-      {(!review || groups.length > 0) && <TodoToolbar review={!!review} />}
+      {(!review || groups.length > 0) && <TodoToolbar review={!!review} groups={groups} />}
       <div className={styles.content}>
         {!review && tab === "project" && limitHit && (
           <div className={styles.banner}>
@@ -630,9 +659,8 @@ function itemKey({ path, line, col }: TodoItem) {
 }
 
 function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: ReactNode; review?: TodoReview }) {
-  const liveCollapsed = useTodoView((s) => s.collapsed);
-  const [reviewCollapsed, setReviewCollapsed] = useState(() => new Set<string>());
-  const collapsed = review ? reviewCollapsed : liveCollapsed;
+  const activeReview = useTodoView((s) => s.activeReview);
+  const collapsed = useTodoView((s) => s.reviewTabs.find(({ id }) => id === s.activeReview)?.collapsed ?? s.collapsed);
   const root = useProject((s) => s.project?.root ?? "");
   const showPreview = useTodoViewOptions((o) => o.preview);
   const tree = useRef<TreeHandle>(null);
@@ -720,8 +748,7 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
             const updated = new Set(collapsed);
             if (isExpanded) updated.delete(node.key);
             else updated.add(node.key);
-            if (review) setReviewCollapsed(updated);
-            else useTodoView.setState({ collapsed: updated });
+            setCollapsed(activeReview, updated);
           }}
           renderNode={renderNode}
           onActivate={(node) => {
@@ -756,6 +783,7 @@ function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview 
   const highlights = item ? [{ line: item.line, ranges: [[item.col, item.col + item.text.length] as const] }] : [];
   const snapshot: TodoReviewFile | undefined = review?.files.find(({ path }) => path === item?.path);
   const load = useCallback(async () => snapshot?.text ?? "", [snapshot]);
+  const tabSize = useFileTabSize(snapshot?.path ?? null);
   if (review)
     return (
       <SourcePreview
@@ -764,6 +792,7 @@ function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview 
         highlights={highlights}
         load={load}
         colorize={previewColors}
+        tabSize={tabSize}
       />
     );
   return (

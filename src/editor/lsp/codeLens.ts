@@ -3,7 +3,11 @@
  * construction: only declarations in (and near) the viewport are counted, one
  * debounced pass after edits / scrolling, results cached per document text
  * and symbol until the project's documents change, and at most a few reference
- * requests in flight. Counts run the same references query the Find Usages
+ * requests in flight. Dart is the exception: inherited Flutter lifecycle methods
+ * (`@override build`, `initState`, …) resolve to the framework and a single
+ * isolate cannot cancel `textDocument/references` promptly, so those methods are
+ * skipped and remaining Dart counts run one at a time, never overlapping a
+ * request that has not finished. Counts run the same references query the Find Usages
  * panel runs (including the plugin indexers' anchors), scoped to what the
  * server analyses: opening candidate files or the libraries for every count
  * would trigger expensive server analysis, so only an explicit Find Usages
@@ -16,14 +20,28 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { codeLenses, isLibrarySource, onEditorEvent, shownAgain, type CodeLens } from "@/editor/api";
 import { onNavigationProvidersChanged } from "@/editor/navigationProviders";
 import { executeAction } from "@/platform/actions";
-import { commands, nextRequestId, onIdeEvent, type OutlineItem, type RequestId, type SymbolKind } from "@/platform/ipc";
+import {
+  commands,
+  nextRequestId,
+  onIdeEvent,
+  type OutlineItem,
+  type Pos,
+  type RequestId,
+  type SymbolKind,
+} from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { debounce, docOf, isUnavailable, lspRequest } from "./lsp";
+import { dedupeLocations } from "./navigation";
+import { overriddenMethods, overriddenReferences, type OutlineCache } from "./overriddenReferences";
 import { posToOffset } from "./positions";
 import { featureBackoff, onLspRefresh, onServerSettled } from "./availability";
+import { inForeground, onForeground } from "./foreground";
 import { editorPrefs } from "@/platform/editorSettings";
 import { authorLabel, authorSummary, authorTooltip, blameFor, onBlameInvalidated } from "./authorLens";
 import { tx } from "@/platform/i18n";
+import { languageInfo, languagesForPath } from "@/editor/core/cm/languages";
+import { overrideKey, userFileType, validateFileTypeOverrides, validateFileTypes } from "@/platform/fileTypes";
+import { showFileUsages } from "@/editor/refactor";
 
 const LENS_KINDS = new Set<SymbolKind>([
   "class",
@@ -40,6 +58,8 @@ const LENS_KINDS = new Set<SymbolKind>([
 
 const MAX_PER_PASS = 40;
 const CONCURRENCY = 4;
+/** The Dart analyzer is a single isolate; overlapping references stall completion. */
+const DART_CONCURRENCY = 1;
 /** Lines above/below the viewport that are counted too, so scrolling feels instant. */
 const MARGIN_LINES = 10;
 /**
@@ -49,6 +69,32 @@ const MARGIN_LINES = 10;
  */
 const INCOMPLETE_RETRIES = 3;
 const usagesBackoff = featureBackoff();
+
+/**
+ * Whether a change on disk can alter a reference count: some changed path is a file a language
+ * server analyses. A path no language claims counts too when it has no extension (a folder, or a
+ * script told by its first line), and so does any path while the languages are not loaded: a
+ * missed recount leaves a stale number, an extra one only repeats a pass.
+ */
+function touchesSource(e: { created: string[]; modified: string[]; removed: string[] }): boolean {
+  const { settings, project } = useProject.getState();
+  const assoc = validateFileTypes(settings?.files?.fileTypes);
+  const overrides = validateFileTypeOverrides(settings?.files?.fileTypeOverrides);
+  const root = project?.root ?? null;
+  const served = (l: { languageServers?: string[] }) => !!l.languageServers?.length;
+  const isSource = (path: string) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const assigned = overrides[overrideKey(path, root)] ?? userFileType(assoc, name);
+    if (assigned) {
+      const info = languageInfo(assigned);
+      return !info || served(info);
+    }
+    const languages = languagesForPath(path);
+    if (!languages) return true;
+    return languages.length ? languages.some(served) : name.lastIndexOf(".") <= 0;
+  };
+  return e.created.some(isSource) || e.modified.some(isSource) || e.removed.some(isSource);
+}
 
 export interface LensTarget {
   name: string;
@@ -72,7 +118,8 @@ export function lensTargets(items: readonly OutlineItem[]): LensTarget[] {
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
-          col: it.selection_range.start.col,
+          // A CSS selector (`.button`): the name past `.` / `#`, where CSS Modules Kit maps the class.
+          col: it.selection_range.start.col + (/^[.#][\w-]/.test(it.name) ? 1 : 0),
           startLine: it.range.start.line,
           endLine: it.range.end.line,
         });
@@ -89,6 +136,46 @@ export function lensTargets(items: readonly OutlineItem[]): LensTarget[] {
 export function usagesLabel(n: number): string {
   if (n === 0) return tx("no usages");
   return n === 1 ? tx("1 usage") : tx`${n} usages`;
+}
+
+/**
+ * Flutter / Dart `@override` lifecycle and Object methods. A references query
+ * for any of them walks the framework (and the project) from the superclass.
+ */
+const DART_INHERITED_LIFECYCLE = new Set([
+  "build",
+  "createState",
+  "initState",
+  "dispose",
+  "didUpdateWidget",
+  "didChangeDependencies",
+  "deactivate",
+  "activate",
+  "reassemble",
+  "toString",
+  "hashCode",
+  "==",
+]);
+
+/** Outline names for `operator ==` (`==`, `operator ==`). */
+function dartMethodName(name: string): string {
+  return name.replace(/^operator\s+/, "").trim();
+}
+
+/**
+ * Whether Code Vision should skip a usages query for this declaration: a Dart
+ * method whose name is a framework lifecycle / Object member, with `@override`
+ * on or just above the name. Exported for tests.
+ */
+export function skipInheritedLifecycleUsages(language: string, name: string, text: Text, line: number): boolean {
+  if (language !== "dart") return false;
+  if (!DART_INHERITED_LIFECYCLE.has(dartMethodName(name))) return false;
+  const from = Math.max(1, line + 1 - 4);
+  const to = Math.min(text.lines, line + 1);
+  for (let n = from; n <= to; n++) {
+    if (/@override\b/.test(text.line(n).text)) return true;
+  }
+  return false;
 }
 
 const setLenses = StateEffect.define<CodeLens[]>();
@@ -129,7 +216,7 @@ class UsagesLensPlugin {
   /** `${line}:${col}:${name}` → count, valid for `cacheDoc`. */
   private cache = new Map<string, number>();
   private cacheDoc: Text | null = null;
-  private outline: { doc: Text; targets: LensTarget[] } | null = null;
+  private outline: { doc: Text; items: OutlineItem[]; targets: LensTarget[] } | null = null;
   private generation = 0;
   private pending = new Set<RequestId>();
   /** Keys whose count came back incomplete (the server was indexing): not shown, asked again once it settles. */
@@ -141,7 +228,15 @@ class UsagesLensPlugin {
   private offSettled: () => void;
   private offBlame: () => void;
   private offChanges: () => void;
+  private offNavigation: () => void;
   private skipped = false;
+  /** A pass was cut short or held back by a foreground request, and runs once it is done. */
+  private yielded = false;
+  /** Reference requests still running on the server, including ones already cancelled. */
+  private inflight = 0;
+  /** A Dart pass is waiting for `inflight` to reach 0 before asking again. */
+  private drain = false;
+  private closed = false;
 
   constructor(private view: EditorView) {
     this.refresh();
@@ -157,6 +252,19 @@ class UsagesLensPlugin {
       this.refresh();
     });
     this.offBlame = onBlameInvalidated(() => this.refresh());
+    // Requests the user waits for go first (Go to Declaration, ⌥↵, a refactoring): counts search
+    // the whole project on the same server, so in-flight ones are cancelled and asked again once
+    // the user's request is done.
+    this.offNavigation = onForeground((foreground) => {
+      if (foreground) {
+        if (!this.pending.size) return;
+        this.cancel();
+        this.yielded = true;
+      } else if (this.yielded) {
+        this.yielded = false;
+        this.schedule();
+      }
+    });
     // Counts cover the whole project, so a change anywhere can outdate them
     // while this view is hidden and skips its passes: another document's edit
     // (the call sites) or a closed unsaved buffer, a backend patch (a
@@ -172,7 +280,9 @@ class UsagesLensPlugin {
     });
     const offBackend = [
       onIdeEvent("workspaceEditApplied", () => this.invalidate()),
-      onIdeEvent("fsChanged", () => this.invalidate()),
+      onIdeEvent("fsChanged", (e) => {
+        if (touchesSource(e)) this.invalidate();
+      }),
       onNavigationProvidersChanged(() => this.invalidate()),
     ];
     this.offChanges = () => {
@@ -213,6 +323,15 @@ class UsagesLensPlugin {
     if (this.skipped) return;
     const doc = docOf(view);
     if (!doc) return;
+    if (inForeground()) {
+      this.yielded = true;
+      return;
+    }
+    // Dart's analyzer does not cancel promptly; a new wave on top of a cancelled one stalls it.
+    if (doc.language === "dart" && this.inflight > 0) {
+      this.drain = true;
+      return;
+    }
     const gen = this.generation;
     const usagesWanted = usagesEnabled() && !isLibrarySource(doc);
     const usages = usagesWanted && !usagesBackoff.active(doc.doc);
@@ -235,7 +354,7 @@ class UsagesLensPlugin {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
         if (!wanted()) return;
-        this.outline = { doc: text, targets: lensTargets(items) };
+        this.outline = { doc: text, items, targets: lensTargets(items) };
       }
       const { from, to } = view.viewport;
       const firstLine = Math.max(0, text.lineAt(from).number - 1 - MARGIN_LINES);
@@ -244,28 +363,47 @@ class UsagesLensPlugin {
         .filter((t) => t.line >= firstLine && t.line <= lastLine)
         .slice(0, MAX_PER_PASS);
       const key = (t: LensTarget) => `${t.line}:${t.col}:${t.name}`;
-      const todo = usages ? visible.filter((t) => !this.cache.has(key(t)) && !this.incomplete.has(key(t))) : [];
+      const todo = usages
+        ? visible.filter(
+            (t) =>
+              !this.cache.has(key(t)) &&
+              !this.incomplete.has(key(t)) &&
+              !skipInheritedLifecycleUsages(doc.language, t.name, text, t.line),
+          )
+        : [];
       let unavailable = false;
       let retry = false;
-      for (let i = 0; i < todo.length && !unavailable; i += CONCURRENCY) {
+      // A base file is outlined once per pass, however many of its methods are overridden here.
+      const outlines: OutlineCache = new Map([[doc.path, Promise.resolve(this.outline.items)]]);
+      const concurrency = doc.language === "dart" ? DART_CONCURRENCY : CONCURRENCY;
+      for (let i = 0; i < todo.length && !unavailable; i += concurrency) {
+        if (inForeground()) {
+          this.yielded = true;
+          return;
+        }
+        if (!wanted()) return;
+        // oxlint-disable-next-line no-await-in-loop -- batched in groups of CONCURRENCY; a batch's flags decide whether the next batch runs
         await Promise.all(
-          todo.slice(i, i + CONCURRENCY).map(async (t) => {
+          todo.slice(i, i + concurrency).map(async (t) => {
             const request = nextRequestId();
+            this.inflight++;
             try {
-              const { locations: refs, incomplete } = await lspRequest(() => {
-                this.pending.add(request);
-                // Opening candidate files for each count triggers expensive server analysis.
-                // Only an explicit Find Usages should widen the server's scope.
-                return commands.lspReferences(
-                  request,
-                  doc.doc,
-                  { line: t.line, col: t.col },
-                  false,
-                  false,
-                  false,
-                  new Channel(),
-                );
-              }, wanted);
+              // Opening candidate files for each count triggers expensive server analysis.
+              // Only an explicit Find Usages should widen the server's scope.
+              const references = (target: number, at: Pos) =>
+                lspRequest(() => {
+                  this.pending.add(request);
+                  return commands.lspReferences(request, target, at, false, false, false, new Channel());
+                }, wanted);
+              const at = { line: t.line, col: t.col };
+              const own = await references(doc.doc, at);
+              if (!wanted()) return;
+              const methods = await overriddenMethods(doc.path, doc.doc, at, outlines);
+              const inherited = await overriddenReferences(methods, references);
+              const refs = inherited.length
+                ? dedupeLocations([own, ...inherited].flatMap((r) => r.locations))
+                : own.locations;
+              const incomplete = [own, ...inherited].some((r) => r.incomplete);
               if (wanted()) {
                 if (!incomplete) this.cache.set(key(t), refs.length);
                 else {
@@ -279,6 +417,11 @@ class UsagesLensPlugin {
               if (wanted() && isUnavailable(e)) unavailable = true;
             } finally {
               this.pending.delete(request);
+              this.inflight--;
+              if (this.inflight === 0 && this.drain && !this.closed) {
+                this.drain = false;
+                this.schedule();
+              }
             }
           }),
         );
@@ -298,6 +441,18 @@ class UsagesLensPlugin {
       }
       const allowNoUsages = editorPrefs().inlay.codeVisionNoUsages;
       const lenses: CodeLens[] = [];
+      // WebStorm's Code Vision on a Vue single-file component: its usages from other files, on request.
+      if (usagesWanted && doc.language === "vue" && !doc.virtual) {
+        const path = doc.path;
+        lenses.push({
+          pos: 0,
+          title: tx("Show component usages"),
+          tooltip: tx("Find where this component is imported and used"),
+          order: 5,
+          kind: "usages",
+          run: () => void showFileUsages(path),
+        });
+      }
       for (const t of visible) {
         const offset = posToOffset(text, { line: t.line, col: t.col });
         const who = lines && authorSummary(lines, t.startLine, t.endLine);
@@ -341,12 +496,14 @@ class UsagesLensPlugin {
   }
 
   destroy() {
+    this.closed = true;
     this.schedule.cancel();
     this.unsubscribe();
     this.offReady();
     this.offSettled();
     this.offBlame();
     this.offChanges();
+    this.offNavigation();
     this.cancel();
   }
 }

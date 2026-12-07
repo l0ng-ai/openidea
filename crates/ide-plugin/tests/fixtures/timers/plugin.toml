@@ -1,0 +1,21 @@
+id = "timers"
+name = "Timers test"
+version = "0.1.0"
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+required = ["storage"]
+
+[[contributes.commands]]
+id = "schedule"
+title = "Set the timer given as `<id> <ms>`"
+
+[[contributes.commands]]
+id = "cancel"
+title = "Cancel the timer given"
+
+[[contributes.commands]]
+id = "fired"
+title = "Read the ids of the timers that fired"

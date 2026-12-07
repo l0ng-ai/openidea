@@ -6,7 +6,7 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings};
+use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -31,7 +31,8 @@ pub fn setting_path(root: &Path, s: &str) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { root.join(p) })
 }
 
-fn toml_has_table(file: &Path, table: &str) -> bool {
+/// Whether the TOML `file` has the dotted `table` (`tool.ruff`).
+pub fn toml_has_table(file: &Path, table: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(file) else { return false };
     let Ok(value) = toml::from_str::<toml::Value>(&text) else { return false };
     table.split('.').try_fold(&value, |value, key| value.get(key)).is_some_and(toml::Value::is_table)
@@ -66,9 +67,10 @@ pub fn ruff_configuration(root: &Path, configured: &str) -> IdeResult<Option<Pat
 
 /// The project interpreter: the configured one, else a project virtualenv
 /// (`.venv`, `venv`, …) or pixi environment (`.pixi/envs/<env>`) in the project
-/// root, else the Python the project pins for mise / asdf. A configured
-/// interpreter whose executable is gone (uninstalled, moved) is skipped like
-/// PyCharm's "Invalid" SDKs, so runs fall back instead of failing on a dead path.
+/// root, else the project's Pipenv environment, else its `default` Hatch environment,
+/// else the Python the project pins for mise / asdf. A configured interpreter whose executable is gone (uninstalled,
+/// moved) is skipped like PyCharm's "Invalid" SDKs, so runs fall back instead of
+/// failing on a dead path.
 /// `None` when the project interpreter is a run target's (see [`crate::container_python`]).
 pub fn python_interpreter(root: &Path, s: &Settings) -> Option<PathBuf> {
     if s.languages.python.run_target().is_some() {
@@ -78,6 +80,72 @@ pub fn python_interpreter(root: &Path, s: &Settings) -> Option<PathBuf> {
         .filter(|p| p.is_file())
         .or_else(|| project_venv_python(root))
         .or_else(|| pinned::pinned_python(root))
+}
+
+/// An absolute or `~/` path from the settings; `None` for anything else.
+pub fn absolute_setting_path(s: &str) -> Option<PathBuf> {
+    setting_path(Path::new(""), s).filter(|p| p.is_absolute())
+}
+
+/// Why a folder added to an interpreter's paths stays off the import path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UserPathProblem {
+    /// Not an existing folder.
+    Missing,
+    /// Not absolute or `~/`, or it holds the separator of `PYTHONPATH`.
+    Invalid,
+}
+
+/// A folder added to an interpreter's paths (All Interpreters › Show Paths), as it goes on the
+/// import path.
+pub fn user_path(s: &str) -> Result<PathBuf, UserPathProblem> {
+    let path = absolute_setting_path(s).ok_or(UserPathProblem::Invalid)?;
+    // `PYTHONPATH` cannot hold a path with its separator in it: joining would fail every launch.
+    if std::env::join_paths([&path]).is_err() {
+        return Err(UserPathProblem::Invalid);
+    }
+    if !path.is_dir() {
+        return Err(UserPathProblem::Missing);
+    }
+    Ok(path)
+}
+
+/// Whether the settings key `key` names the interpreter `python`. Paths are compared as
+/// written, not through symlinks: a virtualenv's `python` links to its base interpreter, and
+/// the two are different interpreters.
+fn names_interpreter(key: &str, python: &Path) -> bool {
+    let Some(key) = absolute_setting_path(key) else { return false };
+    if cfg!(windows) {
+        let fold = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+        fold(&key) == fold(python)
+    } else {
+        key == python
+    }
+}
+
+/// The folders the user added to `python`'s paths that can be imported from.
+pub fn interpreter_user_paths(python: &Path, s: &Settings) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (interpreter, paths) in &s.languages.python.interpreter_paths {
+        if !names_interpreter(interpreter, python) {
+            continue;
+        }
+        for path in paths.iter().filter_map(|p| user_path(p).ok()) {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// The interpreter a Python language server started for `server_root` analyses with: that
+/// folder's own virtualenv unless an interpreter is configured, else the project interpreter.
+pub fn python_server_interpreter(root: &Path, server_root: &Path, s: &Settings) -> Option<PathBuf> {
+    project_venv_python(server_root)
+        .filter(|_| non_empty(&s.languages.python.interpreter).is_none())
+        .or_else(|| python_interpreter(root, s))
 }
 
 /// An explicit project interpreter wins; otherwise use the closest virtualenv to the file.
@@ -837,7 +905,7 @@ pub fn native_tsdk(root: &Path, s: &Settings) -> Option<PathBuf> {
 const PYTHON_SERVERS: [&str; 8] =
     ["basedpyright", "pyright", "ty", "pyrefly", "pylsp", "jedi-language-server", "ruff", "djlsp"];
 
-pub(crate) fn merge(base: &mut Value, layer: Value) {
+pub fn merge(base: &mut Value, layer: Value) {
     match (base, layer) {
         (Value::Object(base), Value::Object(layer)) => {
             for (k, v) in layer {
@@ -853,13 +921,16 @@ pub(crate) fn merge(base: &mut Value, layer: Value) {
     }
 }
 
-/// Excludes project-relative Maven POM paths from JDTLS import, preserving user exclusions.
+/// Excludes project-relative Maven POM paths and the project's excluded folders (everything
+/// below them, such as checkouts in `.worktrees`) from JDTLS import, preserving user exclusions.
 /// `build_files` (`file:` URIs), when given, are the only build files jdtls imports: the
-/// exclusions cannot leave out a module of a reactor jdtls imports.
+/// exclusions cannot leave out a module of a reactor jdtls imports, and its folder scan
+/// doesn't reach a POM linked below another Maven project's folder.
 pub fn configure_maven_import(
     cfg: &mut LanguageServerConfig,
     root: &Path,
     excluded_poms: &[PathBuf],
+    excluded_folders: &[String],
     build_files: Option<&[String]>,
 ) {
     if cfg.name != "jdtls" {
@@ -883,19 +954,26 @@ pub fn configure_maven_import(
                 json!("**/META-INF/maven/**"),
             ]
         });
-    for pom in excluded_poms {
-        let directory = root.join(pom).parent().unwrap_or(root).to_path_buf();
+    // Java NIO glob syntax treats these characters specially even in literal paths.
+    let glob = |directory: &Path| -> String {
         let directory = directory.to_string_lossy().replace('\\', "/");
-        // Java NIO glob syntax treats these characters specially even in literal paths.
-        let escaped: String =
-            directory.chars().flat_map(|c| if "*?[]{}\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
-        exclusions.push(json!(escaped));
+        directory.chars().flat_map(|c| if "*?[]{}\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
+    };
+    for pom in excluded_poms {
+        exclusions.push(json!(glob(root.join(pom).parent().unwrap_or(root))));
     }
-    if !excluded_poms.is_empty() {
+    // Builds below an excluded folder repeat the coordinates of the project's own builds (a
+    // checkout of the same repository) and would take their place: one project per name.
+    for folder in excluded_folders.iter().map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) {
+        let folder = glob(&root.join(folder));
+        exclusions.push(json!(format!("{folder}/**")));
+        exclusions.push(json!(folder));
+    }
+    if let Some(files) = build_files {
+        merge_init_options(cfg, json!({"projectConfigurations": files}));
+    }
+    if !excluded_poms.is_empty() || !excluded_folders.is_empty() {
         merge_init_options(cfg, json!({"settings": {"java": {"import": {"exclusions": exclusions}}}}));
-        if let Some(files) = build_files {
-            merge_init_options(cfg, json!({"projectConfigurations": files}));
-        }
         if let Some(settings) = &mut cfg.settings {
             merge(
                 settings,
@@ -907,8 +985,13 @@ pub fn configure_maven_import(
             && let Some(workspace) = cfg.args.get_mut(index + 1)
         {
             let mut hash = 0xcbf29ce484222325u64;
-            for pom in excluded_poms {
-                for byte in pom.to_string_lossy().bytes().chain([0]) {
+            let excluded = excluded_poms.iter().map(|pom| pom.to_string_lossy()).chain(
+                // Folders hash apart from POMs of the same name; projects without excluded
+                // folders keep the workspace their unlinked POMs already had.
+                excluded_folders.iter().map(|f| format!("folder:{f}").into()),
+            );
+            for path in excluded {
+                for byte in path.bytes().chain([0]) {
                     hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
                 }
             }
@@ -1116,13 +1199,31 @@ pub fn tool_command(root: &Path, s: &Settings, command: &str) -> Option<PathBuf>
     if command == godot::COMMAND {
         return godot::find(custom);
     }
-    custom
+    custom.or_else(|| flutter_sdk_tool(root, s, command))
+}
+
+/// `flutter` / `dart` of the Flutter SDK in Settings › Languages & Frameworks › Flutter, else
+/// `None` (the search path). Dart is the SDK's own (`bin/cache/dart-sdk`), else its `bin/dart`
+/// wrapper, which downloads it on first use.
+pub fn flutter_sdk_tool(root: &Path, s: &Settings, command: &str) -> Option<PathBuf> {
+    let bin = setting_path(root, &s.languages.flutter.sdk)?.join("bin");
+    let script = |name: &str| bin.join(if cfg!(windows) { format!("{name}.bat") } else { name.to_owned() });
+    match command {
+        "flutter" => Some(script("flutter")),
+        "dart" => Some(
+            Some(bin.join("cache/dart-sdk/bin").join(exe("dart")))
+                .filter(|d| d.is_file())
+                .unwrap_or_else(|| script("dart")),
+        ),
+        _ => None,
+    }
 }
 
 /// Points a run configuration launching a bare tool name at the executable from
-/// [`tool_command`] (Godot apps live outside the search path).
+/// [`tool_command`] (Godot apps live outside the search path; `flutter` / `dart` follow the
+/// Flutter SDK setting).
 pub fn resolve_run_command(config: &mut RunConfig, root: &Path, s: &Settings) {
-    if config.command == godot::COMMAND
+    if matches!(config.command.as_str(), godot::COMMAND | "flutter" | "dart")
         && let Some(path) = tool_command(root, s, &config.command)
     {
         config.command = path.to_string_lossy().into_owned();
@@ -1160,9 +1261,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     let name = name.as_str();
 
     if PYTHON_SERVERS.contains(&name) {
-        let python = project_venv_python(server_root)
-            .filter(|_| non_empty(&s.languages.python.interpreter).is_none())
-            .or_else(|| python_interpreter(root, s));
+        let python = python_server_interpreter(root, server_root, s);
         if let Some(python) = python {
             let p = python.to_string_lossy().into_owned();
             match name {
@@ -1365,8 +1464,15 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
             _ => {}
         }
     }
-    // TypeScript 7 serves LSP itself: it replaces the tsserver-based server.
+    let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
+    let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
+    let vue_pkg = vue::server_package(&vue_command, &search_path());
+    // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
+    // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
+    // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
+    // support; elsewhere the native server still wins.
     if matches!(name, "vtsls" | "typescript-language-server")
+        && !(name == "vtsls" && vue_pkg.is_some() && (vue::vue_project(server_root) || vue::vue_project(root)))
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1380,10 +1486,8 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         cfg.tsserver_project = false;
         return;
     }
-    let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
-    let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
     if name == "vtsls"
-        && let Some(vue) = vue::server_package(&vue_command, &search_path())
+        && let Some(vue) = vue_pkg
     {
         let plugin = vue::tsserver_plugin(&vue);
         merge_init_options(cfg, json!({ "vtsls": { "tsserver": { "globalPlugins": [plugin] } } }));
@@ -1405,12 +1509,23 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if name == "vtsls" && memory > 0 {
         merge_init_options(cfg, json!({ "typescript": { "tsserver": { "maxTsServerMemory": memory } } }));
     }
+    if name == "vtsls" {
+        // Move to File asks the IDE for the target file (vtsls hides the action by default).
+        merge_init_options(cfg, json!({ "vtsls": { "enableMoveToFileCodeAction": true } }));
+        let log = s.languages.typescript.tsserver_log;
+        if log != TsServerLog::Off {
+            merge_init_options(cfg, json!({ "typescript": { "tsserver": { "log": log } } }));
+        }
+    }
     if name == "vtsls"
         && cfg.tsserver_project
         && !server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
     {
         let node = node_dir(root, s).map(|d| d.join(exe("node"))).filter(|p| p.is_file()).or_else(|| which("node"));
-        cfg.tsserver_project_extras.paths = vue::cli_paths(server_root, node.as_deref());
+        let mut paths = vue::cli_paths(server_root, node.as_deref());
+        // The project's own Vite / Rollup / esbuild aliases replace the Vue template's `@`.
+        paths.extend(crate::path_aliases::paths(server_root));
+        cfg.tsserver_project_extras.paths = paths;
     }
     if name == vue::SERVER {
         configure_vue_typescript(cfg, root, server_root, s);
@@ -1430,6 +1545,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         if !include_paths.is_empty() {
             merge_init_options(cfg, json!({ "environment": { "includePaths": include_paths } }));
         }
+    }
+
+    if name == "phoxite" {
+        crate::php::configure_phoxite(cfg, root, s);
+    }
+    if name == "phpantom" {
+        crate::php::configure_phpantom(cfg, s);
     }
 
     // Node-based servers (`#!/usr/bin/env node`) run on the selected Node.js.
@@ -1468,6 +1590,9 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     {
         cfg.command = bin.to_string_lossy().into_owned();
     }
+    if name == crate::mdx::SERVER {
+        crate::mdx::configure(cfg, root, server_root, s);
+    }
     if name == crate::arduino::SERVER {
         crate::arduino::configure(cfg, root, server_root, s);
     }
@@ -1504,6 +1629,121 @@ pub fn configure_vue_module_resolution(cfg: &mut LanguageServerConfig, data_dir:
         Ok(v) => cfg.initialization_options = Some(v),
         Err(e) => tracing::warn!("{}: cannot apply settings to initialization options: {e}", cfg.name),
     }
+    true
+}
+
+/// Registers the tsserver plugin that adds the Vite / Rollup / esbuild path aliases of each
+/// package under `server_root` to that package's tsserver projects' `paths`, below
+/// tsconfig.json / jsconfig.json's own (#6020). Only vtsls hosts tsserver plugins (not
+/// TypeScript 7's native server). No-op without aliases.
+pub fn configure_path_aliases(cfg: &mut LanguageServerConfig, server_root: &Path, data_dir: &Path) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let packages = crate::path_aliases::packages(server_root);
+    if packages.is_empty() {
+        return false;
+    }
+    let Some(plugin) = crate::path_aliases::tsserver_plugin(data_dir, server_root, &packages) else {
+        return false;
+    };
+    push_global_plugin(cfg, plugin);
+    true
+}
+
+/// Registers CSS Modules Kit (`@css-modules-kit/ts-plugin`, installed under `location`) as a
+/// vtsls global plugin when a tsconfig.json at, above or below `server_root` sets
+/// `cmkOptions.enabled` (#6071). No-op elsewhere, and without the plugin (`None`).
+pub fn configure_css_modules(cfg: &mut LanguageServerConfig, server_root: &Path, location: Option<&Path>) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let Some(location) = location.filter(|_| crate::css_modules::enabled(server_root)) else {
+        return false;
+    };
+    // Both are Volar plugins sharing the tools' one `@volar/typescript`, which decorates a
+    // tsserver project once: only the first of them to load works. Outside a Vue project
+    // CSS Modules Kit goes first; a Vue project keeps Vue's (`<style module>` is Vue's own).
+    // ponytail: a monorepo whose root isn't the Vue package gives CSS Modules Kit the project.
+    let before = (!vue::vue_project(server_root)).then_some(vue::PLUGIN);
+    insert_global_plugin(cfg, crate::css_modules::tsserver_plugin(location), before);
+    true
+}
+
+/// Registers `@styled/typescript-styled-plugin` (installed under `location`) as a vtsls global
+/// plugin when a package.json at, above or below `server_root` depends on styled-components or
+/// emotion (#6900). No-op elsewhere, and without the plugin (`None`).
+pub fn configure_styled(cfg: &mut LanguageServerConfig, server_root: &Path, location: Option<&Path>) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let Some(location) = location.filter(|_| crate::styled::used(server_root)) else {
+        return false;
+    };
+    push_global_plugin(cfg, crate::styled::tsserver_plugin(location));
+    true
+}
+
+/// Adds `plugin` to vtsls' `globalPlugins`, replacing an entry of the same name.
+fn push_global_plugin(cfg: &mut LanguageServerConfig, plugin: Value) {
+    insert_global_plugin(cfg, plugin, None);
+}
+
+/// Adds `plugin` to vtsls' `globalPlugins` (replacing an entry of the same name), in front of
+/// the plugin named `before` when that one is there, else last.
+fn insert_global_plugin(cfg: &mut LanguageServerConfig, plugin: Value, before: Option<&str>) {
+    let mut current =
+        cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
+    let mut node = &mut current;
+    for key in ["vtsls", "tsserver"] {
+        node = object_entry(node, key);
+    }
+    let plugins =
+        node.as_object_mut().expect("made an object above").entry("globalPlugins").or_insert_with(|| json!([]));
+    if !plugins.is_array() {
+        *plugins = json!([]);
+    }
+    let plugins = plugins.as_array_mut().expect("made an array above");
+    plugins.retain(|p| p.get("name") != plugin.get("name"));
+    let at = before
+        .and_then(|name| plugins.iter().position(|p| p.get("name").and_then(Value::as_str) == Some(name)))
+        .unwrap_or(plugins.len());
+    plugins.insert(at, plugin);
+    match toml::Value::try_from(current) {
+        Ok(v) => cfg.initialization_options = Some(v),
+        Err(e) => tracing::warn!("{}: cannot apply settings to initialization options: {e}", cfg.name),
+    }
+}
+
+/// Leaves out CSS's vtsls route (`languages/css.toml`) while the CSS Modules Kit plugin is not
+/// installed: without it vtsls has nothing for CSS files.
+pub fn drop_css_modules_route(servers: &mut Vec<LanguageServerConfig>) {
+    servers.retain(|c| c.name != "vtsls" || !c.root_markers.iter().any(|m| m == crate::css_modules::MARKER));
+}
+
+/// Lets vtsls load the tsserver plugins that the project's tsconfig.json / jsconfig.json
+/// declare (Next.js) with any TypeScript version, from a plugin probe location under
+/// `data_dir` that loads the project's packages (#6336). A plugin the IDE registers globally
+/// keeps the IDE's copy, also when a tsconfig names it, so call this after those are
+/// registered. No-op without declared plugins, and for TypeScript 7's native server.
+pub fn configure_tsconfig_plugins(cfg: &mut LanguageServerConfig, server_root: &Path, data_dir: &Path) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let options = cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok());
+    let global: Vec<String> = options
+        .as_ref()
+        .and_then(|v| v.pointer("/vtsls/tsserver/globalPlugins")?.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.get("name")?.as_str().map(str::to_owned))
+        .collect();
+    let mut declared = crate::tsconfig_plugins::declared(server_root);
+    declared.packages.retain(|name, _| !global.contains(name));
+    let Some(location) = crate::tsconfig_plugins::probe_location(data_dir, server_root, &declared) else {
+        return false;
+    };
+    merge_init_options(cfg, json!({ "typescript": { "tsserver": { "pluginPaths": [location] } } }));
     true
 }
 
@@ -1572,6 +1812,10 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -1579,6 +1823,7 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -1683,7 +1928,8 @@ fn configure_angular(cfg: &mut LanguageServerConfig, root: &Path, server_root: &
     }
 }
 
-fn is_python_command(cmd: &str) -> bool {
+/// Whether `cmd` is a Python executable by its name (`python`, `python3.12`, `python.exe`).
+pub fn is_python_command(cmd: &str) -> bool {
     let name = Path::new(cmd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     name == "python"
@@ -1782,7 +2028,7 @@ pub fn run_target<'a>(config: &RunConfig, settings: &'a Settings) -> Option<&'a 
 }
 
 fn is_python_config(config: &RunConfig, program: &str) -> bool {
-    matches!(config.kind.as_str(), "python" | "pytest" | "django-test") || is_python_command(program)
+    ide_run::is_python_kind(&config.kind) || is_python_command(program)
 }
 
 /// Whether the configuration's `JAVA_HOME` is the one Settings choose (the Maven runner JRE,
@@ -1824,12 +2070,42 @@ pub fn apply_maven_env(c: &mut RunConfig, root: &Path, s: &Settings) {
     }
 }
 
+/// The JDK environment of the Maven or Gradle build a command line runs (`mvn`, `mvnw`,
+/// `mvnd`, `gradle`, `gradlew`): the Maven runner JRE or the Gradle JVM, as the IDE's own runs
+/// of that build use. Other commands are left alone.
+pub fn apply_build_tool_env(c: &mut RunConfig, root: &Path, s: &Settings) {
+    // Either separator: a Windows path in a configuration is matched on every host.
+    let name = ide_run::wrap::program_name(&c.command).to_ascii_lowercase();
+    match name.as_str() {
+        n if n.starts_with("mvn") => apply_maven_env(c, root, s),
+        n if n.starts_with("gradle") => {
+            let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
+            let env = gradle_build_env(root, &build_dir, &c.command, s, None);
+            apply_java_home(c, &env, java_home_is_derived(c));
+            for (key, value) in env {
+                c.env.entry(key).or_insert(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Points run configurations at the selected toolchains: Python configs use the
 /// project interpreter, npm scripts the chosen package manager and Node.js,
 /// cargo / go configs the selected toolchain, Maven / Gradle their runner JDK
 /// (and Maven the configured home and options).
 pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings) {
     apply_to_run_configs_in(configs, root, None, s)
+}
+
+/// Replaces the leading package manager token in a detected npm config's display name
+/// (`"bun run dev"` or `"packages/web: bun run dev"`).
+fn rewrite_package_manager_name(name: &mut String, old: &str, new: &str) {
+    if let Some(rest) = name.strip_prefix(old).and_then(|s| s.strip_prefix(' ')) {
+        *name = format!("{new} {rest}");
+    } else if let Some((prefix, rest)) = name.rsplit_once(&format!(": {old} ")) {
+        *name = format!("{prefix}: {new} {rest}");
+    }
 }
 
 /// [`apply_to_run_configs`] with an inherited fallback project: a workspace member
@@ -1882,7 +2158,9 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             && c.kind == "npm"
             && c.detected
             && matches!(c.command.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && c.command != pm
         {
+            rewrite_package_manager_name(&mut c.name, &c.command, pm);
             c.command = pm.to_owned();
         }
         if c.extras.target.is_none() {
@@ -1895,13 +2173,25 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
         resolve_run_command(c, root, s);
         let mut path_dirs: Vec<PathBuf> = Vec::new();
         match c.kind.as_str() {
-            "python" | "pytest" | "django-test" => {
-                let python = toolchain("python", &owner);
+            kind if ide_run::is_python_kind(kind) => {
+                let command = Path::new(&c.command);
+                let own = !c.detected && command.components().count() > 1 && is_python_command(&c.command);
+                let python = if own {
+                    let cwd = root.join(c.cwd.as_deref().unwrap_or(Path::new("")));
+                    Some(ide_core::project_roots::resolve(&cwd, command))
+                } else {
+                    toolchain("python", &owner)
+                };
                 // The member's explicit interpreter, else the inherited one, else the
                 // member's own venv / pin.
-                if let Some(py) = explicit_python.as_ref().or(inherited_python.as_ref()).or(python.as_ref()) {
+                if !own && let Some(py) = explicit_python.as_ref().or(inherited_python.as_ref()).or(python.as_ref()) {
                     let runner = PY_RUNNERS.contains(&c.command.as_str());
-                    if (c.kind == "python" || c.kind == "django-test") && (runner || is_python_command(&c.command)) {
+                    // Options for the runner itself (`uv run --with rich …`, `--no-sync`,
+                    // `--project member`) only mean something to it: keep that command (#5874).
+                    let runner_options = runner
+                        && c.args.first().map(String::as_str) == Some("run")
+                        && c.args.get(1).is_some_and(|a| a.starts_with('-'));
+                    if c.kind != "pytest" && !runner_options && (runner || is_python_command(&c.command)) {
                         if runner && c.args.first().map(String::as_str) == Some("run") {
                             // `uv run python …` → `<interpreter> …`
                             let skip = if c.args.get(1).is_some_and(|a| is_python_command(a)) { 2 } else { 1 };
@@ -2018,22 +2308,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             }
             // A JUnit configuration runs the module's own Maven or Gradle command line: it needs
             // that build's environment (its JDK), not another launcher or extra options.
-            "junit" => {
-                let name = Path::new(&c.command).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-                match name.as_deref() {
-                    Some(n) if n.starts_with("mvn") => apply_maven_env(c, root, s),
-                    Some(n) if n.starts_with("gradle") => {
-                        let build_dir =
-                            c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
-                        let env = gradle_build_env(root, &build_dir, &c.command, s, None);
-                        apply_java_home(c, &env, java_home_is_derived(c));
-                        for (key, value) in env {
-                            c.env.entry(key).or_insert(value);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            "junit" => apply_build_tool_env(c, root, s),
             "maven" => {
                 apply_maven_env(c, root, s);
                 if let Some(mvn) = &mvn
@@ -2128,9 +2403,12 @@ pub fn without_derived_in(config: &RunConfig, root: &Path, fallback: Option<&Pat
         && let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned())
     {
         // Generated configurations name the bare program (`java`), also on Windows where the
-        // derived path ends in `java.exe`.
-        let bare =
-            name.len().checked_sub(4).filter(|&at| name[at..].eq_ignore_ascii_case(".exe")).map(|at| &name[..at]);
+        // derived path ends in `java.exe` (`flutter.bat`).
+        let bare = name
+            .len()
+            .checked_sub(4)
+            .filter(|&at| name[at..].eq_ignore_ascii_case(".exe") || name[at..].eq_ignore_ascii_case(".bat"))
+            .map(|at| &name[..at]);
         for candidate in bare.into_iter().chain([name.as_str()]) {
             let mut probe = out.clone();
             probe.command = candidate.to_owned();
@@ -2157,7 +2435,12 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
     let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
     let name = Path::new(name).file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let Some(venv) = venv_of(&python) else {
-        return conda_activation(&python, &name, std::env::var_os("CONDA_EXE").map(PathBuf::from), which("conda"));
+        return conda_activation(
+            &python,
+            &name,
+            std::env::var_os("CONDA_EXE").map(PathBuf::from),
+            crate::discover::conda_exe(),
+        );
     };
     if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
         return None;
@@ -2184,6 +2467,11 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
         _ => "activate",
     };
     script(target).is_file().then_some(line)
+}
+
+/// The prefix of the conda environment `python` belongs to (it holds `conda-meta/`).
+pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
+    crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())
 }
 
 /// `conda activate <prefix>` for a conda interpreter, as PyCharm does for a Conda project
@@ -2241,6 +2529,81 @@ fn conda_activation(python: &Path, name: &str, conda_exe: Option<PathBuf>, on_pa
             )
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod python_user_path_tests {
+    use super::*;
+
+    fn venv(dir: &Path) -> PathBuf {
+        let python = dir.join(".venv").join(crate::bin_dir()).join(crate::exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(dir.join(".venv/pyvenv.cfg"), "").unwrap();
+        python
+    }
+
+    fn text(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn user_paths_follow_the_interpreter_and_skip_what_cannot_be_imported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (lib, other) = (root.join("shared"), root.join("other"));
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let python = venv(&root);
+        let other_python = root.join("other-python");
+
+        let mut s = Settings::default();
+        s.languages.python.interpreter_paths = [
+            // Gone, duplicated, relative and a file: none of them reach the import path.
+            (text(&python), vec![text(&lib), text(&root.join("gone")), text(&lib), "relative".into(), text(&python)]),
+            (text(&other_python), vec![text(&other)]),
+        ]
+        .into();
+        assert_eq!(interpreter_user_paths(&python, &s), std::slice::from_ref(&lib));
+        assert_eq!(interpreter_user_paths(&other_python, &s), [other]);
+        assert!(interpreter_user_paths(&root.join("unknown-python"), &s).is_empty());
+    }
+
+    #[test]
+    fn a_folder_that_stays_off_the_import_path_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        assert_eq!(user_path(&text(&root)), Ok(root.clone()));
+        assert_eq!(user_path(&text(&root.join("gone"))), Err(UserPathProblem::Missing));
+        assert_eq!(user_path("relative/dir"), Err(UserPathProblem::Invalid));
+        assert_eq!(user_path(" "), Err(UserPathProblem::Invalid));
+        // One entry with the separator in it would make `PYTHONPATH` impossible to build.
+        #[cfg(unix)]
+        {
+            let odd = root.join("libs:v2");
+            std::fs::create_dir(&odd).unwrap();
+            assert_eq!(user_path(&text(&odd)), Err(UserPathProblem::Invalid));
+            let mut s = Settings::default();
+            s.languages.python.interpreter_paths = [("/bin/python".into(), vec![text(&odd), text(&root)])].into();
+            assert_eq!(interpreter_user_paths(Path::new("/bin/python"), &s), [root]);
+        }
+    }
+
+    #[test]
+    fn a_language_server_takes_the_interpreter_of_its_own_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let sub = root.join("services/api");
+        let (python, sub_python) = (venv(&root), venv(&sub));
+        let mut s = Settings::default();
+        assert_eq!(python_server_interpreter(&root, &root, &s), Some(python.clone()));
+        assert_eq!(python_server_interpreter(&root, &sub, &s), Some(sub_python));
+        // A configured interpreter is the one every server of the project uses.
+        s.languages.python.interpreter = text(&python);
+        assert_eq!(python_server_interpreter(&root, &sub, &s), Some(python));
+        s.languages.python.interpreter = "target:docker".into();
+        assert_eq!(python_server_interpreter(&root, &root, &s), None);
     }
 }
 
@@ -2454,6 +2817,113 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn vtsls_offers_move_to_file_and_logs_only_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        let options = |s: &Settings| {
+            let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+            configure_server(&mut cfg, tmp.path(), tmp.path(), s);
+            serde_json::to_value(cfg.initialization_options).unwrap()
+        };
+        let off = options(&s);
+        assert_eq!(off.pointer("/vtsls/enableMoveToFileCodeAction"), Some(&json!(true)));
+        assert!(off.pointer("/typescript/tsserver/log").is_none());
+        s.languages.typescript.tsserver_log = TsServerLog::Verbose;
+        assert_eq!(options(&s).pointer("/typescript/tsserver/log"), Some(&json!("verbose")));
+    }
+
+    #[test]
+    fn vtsls_probes_the_tsconfig_plugins_but_not_its_global_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, data) = (tmp.path().join("app"), tmp.path().join("data"));
+        std::fs::create_dir_all(root.join("node_modules/next")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/@vue/typescript-plugin")).unwrap();
+        let vtsls = || {
+            let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+            cfg.tsserver_project = true;
+            merge_init_options(
+                &mut cfg,
+                json!({ "vtsls": { "tsserver": { "globalPlugins": [{ "name": vue::PLUGIN }] } } }),
+            );
+            cfg
+        };
+        let probed = |cfg: &LanguageServerConfig| {
+            serde_json::to_value(&cfg.initialization_options)
+                .unwrap()
+                .pointer("/typescript/tsserver/pluginPaths")
+                .cloned()
+        };
+        std::fs::write(root.join("tsconfig.json"), r#"{"compilerOptions":{"strict":true}}"#).unwrap();
+        let mut cfg = vtsls();
+        assert!(!configure_tsconfig_plugins(&mut cfg, &root, &data));
+        assert_eq!(probed(&cfg), None);
+
+        let plugins = format!(r#"[{{"name":"next"}},{{"name":"{}"}}]"#, vue::PLUGIN);
+        std::fs::write(root.join("tsconfig.json"), format!(r#"{{"compilerOptions":{{"plugins":{plugins}}}}}"#))
+            .unwrap();
+        let mut cfg = vtsls();
+        assert!(configure_tsconfig_plugins(&mut cfg, &root, &data));
+        let location = PathBuf::from(probed(&cfg).unwrap()[0].as_str().unwrap());
+        assert!(location.starts_with(&data) && location.join("node_modules/next/index.js").is_file());
+        // The IDE's Vue plugin is not replaced by the project's.
+        assert!(!location.join("node_modules").join(vue::PLUGIN).exists());
+        // TypeScript 7's native server hosts no plugins.
+        let mut native = vtsls();
+        native.tsserver_project = false;
+        assert!(!configure_tsconfig_plugins(&mut native, &root, &data));
+    }
+
+    #[test]
+    fn typescript_7_keeps_vtsls_when_the_vue_server_is_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // The Vue server, as the hybrid block finds it through the tool's package dir.
+        let bin = root.join("tools/node_modules/.bin/vue-language-server");
+        let pkg = root.join("tools/node_modules/@vue/language-server/package.json");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::write(&pkg, "{}").unwrap();
+        let mut s = Settings::default();
+        s.tools
+            .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
+        // A Vue project whose TypeScript is 7: the native executable would take over.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.0.0"}}"#).unwrap();
+        let modules = root.join("node_modules");
+        let os = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "win32",
+            os => os,
+        };
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            arch => arch,
+        };
+        std::fs::create_dir_all(modules.join("typescript/lib")).unwrap();
+        std::fs::write(modules.join("typescript/package.json"), r#"{"name":"typescript","version":"7.0.2"}"#).unwrap();
+        let native = modules.join(format!("@typescript/typescript-{os}-{arch}/lib")).join(crate::exe("tsc"));
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, "").unwrap();
+        s.languages.typescript.version = "workspace".into();
+
+        // vtsls hosts the Vue plugin's tsserver; the native server cannot, so it loses.
+        let mut cfg = crate::tests::server("vtsls");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(cfg.command, "vtsls");
+        assert_eq!(
+            serde_json::to_value(cfg.initialization_options).unwrap().pointer("/vtsls/tsserver/globalPlugins/0/name"),
+            Some(&json!("@vue/typescript-plugin"))
+        );
+        assert_eq!(cfg.tsserver_project_extras.extensions, [vue::EXTENSION.to_string()]);
+
+        // typescript-language-server gets no plugin route: the native server still applies.
+        let mut cfg = crate::tests::server("typescript-language-server");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(Path::new(&cfg.command), native);
+    }
+
+    #[test]
     fn hybrid_without_a_config_keeps_type_acquisition_and_plain_vtsls_stays_default() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2593,6 +3063,16 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn gradle_classpath_script_applies_plugins_to_the_project() {
+        // Inside the script's closures a bare `apply` is the init script's own: on Gradle 7 the
+        // Eclipse plugin then fails to start and the whole import fails.
+        let script = include_str!("gradle-classpath.init.gradle");
+        let bare: Vec<&str> = script.lines().filter(|line| line.trim_start().starts_with("apply ")).collect();
+        assert!(bare.is_empty(), "{bare:?}");
+        assert!(script.contains("project.apply plugin: 'eclipse'"));
+    }
+
+    #[test]
     fn gradle_import_of_a_gradle_build_runs_on_the_project_jdk_like_the_ides_builds() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -2649,7 +3129,7 @@ mod maven_linkage_tests {
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         cfg.args = vec!["-data".into(), "/cache/jdtls".into()];
         merge_init_options(&mut cfg, json!({"settings":{"java":{"import":{"exclusions":["**/custom"]}}}}));
-        configure_maven_import(&mut cfg, tmp.path(), &["a/child/pom.xml".into(), "a/pom.xml".into()], None);
+        configure_maven_import(&mut cfg, tmp.path(), &["a/child/pom.xml".into(), "a/pom.xml".into()], &[], None);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         let exclusions = options.pointer("/settings/java/import/exclusions").unwrap().as_array().unwrap();
         assert!(exclusions.contains(&json!("**/custom")));
@@ -2660,16 +3140,43 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn import_excludes_the_projects_excluded_folders_and_changes_persistent_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |p: &str| tmp.path().join(p).to_string_lossy().replace('\\', "/");
+        let workspace = |excluded: &[String]| {
+            let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+            cfg.args = vec!["-data".into(), "/cache/jdtls".into()];
+            configure_maven_import(&mut cfg, tmp.path(), &[], excluded, None);
+            (serde_json::to_value(cfg.initialization_options).unwrap(), cfg.args[1].clone())
+        };
+        let (options, data) = workspace(&[".worktrees".into(), "out/[old]".into()]);
+        let exclusions = options.pointer("/settings/java/import/exclusions").unwrap().as_array().unwrap();
+        // The folder and everything below it; glob characters in the path stay literal.
+        assert!(exclusions.contains(&json!(dir(".worktrees"))));
+        assert!(exclusions.contains(&json!(format!("{}/**", dir(".worktrees")))));
+        assert!(exclusions.contains(&json!(format!("{}/\\[old\\]/**", dir("out")))));
+        assert!(exclusions.contains(&json!("**/node_modules/**")));
+        assert!(options.get("projectConfigurations").is_none());
+        // Projects imported before the folder was excluded stay in the old workspace.
+        assert!(data.starts_with("/cache/jdtls-maven-"));
+        assert_ne!(data, workspace(&[".other".into()]).1);
+        assert_eq!(workspace(&[]).1, "/cache/jdtls");
+    }
+
+    #[test]
     fn import_lists_the_build_files_when_given() {
         let tmp = tempfile::tempdir().unwrap();
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         let files = ["file:///p/r/x/pom.xml".to_owned(), "file:///p/build.gradle".to_owned()];
-        configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], Some(&files));
+        configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], &[], Some(&files));
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options["projectConfigurations"], json!(files));
-        // Nothing unlinked: jdtls finds the build files itself.
+        // Nothing unlinked, but a linked POM the folder scan can't reach: still listed.
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
-        configure_maven_import(&mut cfg, tmp.path(), &[], Some(&files));
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(&files));
+        assert_eq!(serde_json::to_value(cfg.initialization_options).unwrap()["projectConfigurations"], json!(files));
+        let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], None);
         assert!(serde_json::to_value(cfg.initialization_options).unwrap().get("projectConfigurations").is_none());
     }
 

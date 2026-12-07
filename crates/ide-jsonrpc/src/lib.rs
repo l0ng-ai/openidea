@@ -218,6 +218,11 @@ pub trait Handler: Send + Sync + 'static {
     /// Respond to a server→client request (e.g. `workspace/configuration`).
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)>;
 
+    /// Whether wire traces may include message bodies on this connection.
+    fn trace_payloads(&self) -> bool {
+        true
+    }
+
     /// [`on_request`](Self::on_request) for handlers whose errors carry `data`.
     fn on_request_with_data(&self, method: &str, params: Value) -> Result<Value, (i64, String, Option<Value>)> {
         self.on_request(method, params).map_err(|(code, message)| (code, message, None))
@@ -250,10 +255,16 @@ impl Handler for NoopHandler {
 
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>;
 
+enum Outgoing {
+    Message(Vec<u8>),
+    Flush(oneshot::Sender<()>),
+}
+
 struct Inner {
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::UnboundedSender<Outgoing>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
+    trace_payloads: bool,
     /// Set once the transport is gone; new requests fail fast.
     transport_closed: AtomicBool,
     /// `None` while open; `Some(exit code)` once fully closed.
@@ -269,13 +280,21 @@ struct Inner {
 }
 
 impl Inner {
+    fn trace_message(&self, direction: &str, body: &[u8]) {
+        if self.trace_payloads {
+            tracing::trace!(target: "ide_jsonrpc::wire", "{direction} {}", String::from_utf8_lossy(body));
+        } else {
+            tracing::trace!(target: "ide_jsonrpc::wire", "{direction} {} bytes", body.len());
+        }
+    }
+
     fn send_value(&self, value: &Value) -> Result<(), RpcError> {
         if self.transport_closed.load(Ordering::Acquire) {
             return Err(RpcError::Closed);
         }
         let body = serde_json::to_vec(value).map_err(|e| RpcError::Protocol(e.to_string()))?;
-        tracing::trace!(target: "ide_jsonrpc::wire", "--> {}", String::from_utf8_lossy(&body));
-        self.out.send(body).map_err(|_| RpcError::Closed)
+        self.trace_message("-->", &body);
+        self.out.send(Outgoing::Message(body)).map_err(|_| RpcError::Closed)
     }
 
     /// Fails every in-flight request and refuses new ones.
@@ -364,14 +383,20 @@ pub fn resolve_spawn_program(command: &str, env: &[(String, String)]) -> std::pa
     if path.components().count() > 1 || path.is_absolute() {
         return path.to_path_buf();
     }
-    let search = env
+    if let Some(found) = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| std::ffi::OsString::from(v))
-        .or_else(|| ide_core::process::shell_env().find(|(k, _)| k == "PATH").map(|(_, v)| v))
-        .or_else(|| ide_core::process::host_var_os("PATH"))
-        .unwrap_or_default();
-    ide_core::process::find_executable(command, &search).unwrap_or_else(|| path.to_path_buf())
+        .and_then(|(_, v)| ide_core::process::find_executable(command, std::ffi::OsStr::new(v)))
+    {
+        return found;
+    }
+    if let Some(shell_path) = ide_core::process::shell_env().find(|(k, _)| k == "PATH").map(|(_, v)| v)
+        && let Some(found) = ide_core::process::find_executable(command, &shell_path)
+    {
+        return found;
+    }
+    ide_core::process::find_executable(command, &ide_core::tool_path::search_path())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 impl Peer {
@@ -479,6 +504,20 @@ impl Peer {
         Self::start(reader, writer, handler, true, None, Framing::ContentLength, None)
     }
 
+    /// Like [`Peer::connect`], with diagnostics from a launcher sharing the stdout stream.
+    pub fn connect_with_output<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        on_output: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(reader, writer, handler, true, None, Framing::ContentLength, Some(Arc::new(on_output)))
+    }
+
     /// [`connect`](Self::connect) with the given wire framing.
     pub fn connect_framed<R, W>(reader: R, writer: W, handler: Arc<dyn Handler>, framing: Framing) -> Self
     where
@@ -520,12 +559,13 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
         let (closed, _) = watch::channel(None);
         let inner = Arc::new(Inner {
             out: out_tx,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
+            trace_payloads: handler.trace_payloads(),
             transport_closed: AtomicBool::new(false),
             closed,
             kill: CancellationToken::new(),
@@ -547,7 +587,14 @@ impl Peer {
                         body = out_rx.recv() => body,
                         _ = kill.cancelled() => None,
                     };
-                    let Some(body) = body else { break };
+                    let body = match body {
+                        Some(Outgoing::Message(body)) => body,
+                        Some(Outgoing::Flush(done)) => {
+                            let _ = done.send(());
+                            continue;
+                        }
+                        None => break,
+                    };
                     if let Err(e) = framing.write(&mut writer, &body).await {
                         tracing::debug!("jsonrpc write failed: {e}");
                         if let Some(inner) = weak.upgrade() {
@@ -706,6 +753,13 @@ impl Peer {
         self.inner.send_value(&msg)
     }
 
+    /// Waits until previously queued messages have been written.
+    pub async fn flush(&self) -> Result<(), RpcError> {
+        let (tx, rx) = oneshot::channel();
+        self.inner.out.send(Outgoing::Flush(tx)).map_err(|_| RpcError::Closed)?;
+        rx.await.map_err(|_| RpcError::Closed)
+    }
+
     /// Resolves when the connection closes (process exit or EOF), with the exit code if known.
     pub async fn closed(&self) -> Option<i32> {
         let mut rx = self.inner.closed.subscribe();
@@ -802,7 +856,7 @@ async fn handle_request(
 }
 
 fn dispatch(inner: &Arc<Inner>, handler: &dyn Handler, notif_tx: &std::sync::mpsc::Sender<Incoming>, body: &[u8]) {
-    tracing::trace!(target: "ide_jsonrpc::wire", "<-- {}", String::from_utf8_lossy(body));
+    inner.trace_message("<--", body);
     let mut msg: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => {
@@ -832,7 +886,11 @@ fn dispatch(inner: &Arc<Inner>, handler: &dyn Handler, notif_tx: &std::sync::mps
         None => {
             let Some(id) = id.as_ref().and_then(parse_id) else {
                 if let Some(err) = obj.get("error") {
-                    tracing::warn!("jsonrpc: error response without id: {err}");
+                    if inner.trace_payloads {
+                        tracing::warn!("jsonrpc: error response without id: {err}");
+                    } else {
+                        tracing::warn!("jsonrpc: error response without id");
+                    }
                 }
                 return;
             };

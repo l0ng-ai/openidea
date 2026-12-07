@@ -1,0 +1,23 @@
+@model BookingConfirmation
+@{
+    ViewData["Title"] = "Booked";
+    Func<string, object> step = @<li>@item</li>;
+}
+
+<h1>You're going to @Model.Show.Title!</h1>
+<p>
+    @Model.Quantity @(Model.Quantity == 1 ? "ticket" : "tickets") for
+    <component type="typeof(PriceTag)" render-mode="Static" param-Amount="Model.Total" />.
+</p>
+
+<ul>
+    @step("Check your inbox for the confirmation.")
+    @step("Bring the ticket on your phone.")
+</ul>
+
+@if (Model.Quantity > 4)
+{
+    @:Coming as a group? Ask the box office about group discounts.
+}
+
+<p><a asp-action="Index">Back to all shows</a></p>

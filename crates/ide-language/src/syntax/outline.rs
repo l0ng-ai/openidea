@@ -143,8 +143,14 @@ struct Raw {
     visibility: Option<Visibility>,
     /// Rust `impl Trait for Type`: members take the trait's visibility.
     trait_impl: bool,
+    /// Rust `impl Trait for Type`: the trait's own name in the header.
+    implements: Option<ide_core::Range>,
+    /// Rust `impl [Trait for] Type`: the implementing type's own name in the header.
+    self_type: Option<ide_core::Range>,
     /// Base names of a class definition (empty where the grammar has none).
     bases: Vec<String>,
+    /// Whether the declaration carries its implementation, not just its prototype.
+    definition: bool,
 }
 
 struct Built {
@@ -180,7 +186,11 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
         }
         names.sort_by_key(|n| n.start_byte());
         names.dedup_by_key(|n| n.id());
-        let base = names.iter().map(|n| name_text(n, text)).collect::<Vec<_>>().join(".");
+        let mut base = names.iter().map(|n| name_text(n, text)).collect::<Vec<_>>().join(".");
+        // Objective-C selectors: `- (id)initWithName:(id)n age:(int)a` is `initWithName:age:`.
+        if g.spec.name == "objc" && node.children(&mut node.walk()).any(|c| c.kind() == "method_parameter") {
+            base = names.iter().map(|n| format!("{}:", name_text(n, text))).collect();
+        }
         if base.is_empty() {
             continue;
         }
@@ -223,6 +233,13 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
             detail: detail.map(|d| clean(node_text(&d, text), 80)).filter(|d| !d.is_empty()),
             visibility: explicit_visibility(&node, text),
             trait_impl,
+            implements: trait_.map(|t| trait_name(t)).map(|n| idx.range(n.start_byte(), n.end_byte())),
+            self_type: (kind == ItemKind::Impl)
+                .then(|| node.child_by_field_name("type"))
+                .flatten()
+                .map(|t| trait_name(t))
+                .map(|n| idx.range(n.start_byte(), n.end_byte())),
+            definition: is_definition(g, node),
             // The index needs every class's bases; Python is the grammar that has them.
             bases: match kind {
                 ItemKind::Symbol(SymbolKind::Class) if g.spec.name == "python" => {
@@ -241,6 +258,16 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
     let mut raws: Vec<Raw> = by_node.into_values().collect();
     raws.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.pattern.cmp(&b.pattern)));
     build_tree(g, raws)
+}
+
+/// Whether a matched declaration carries its implementation. A C/C++ prototype is a
+/// `declaration` or `field_declaration`; every other grammar's outline tag names a
+/// definition, or a construct whose definition the index does not distinguish.
+fn is_definition(g: &Grammar, node: Node) -> bool {
+    if g.spec.name != "c" && g.spec.name != "cpp" {
+        return true;
+    }
+    !matches!(node.kind(), "declaration" | "field_declaration")
 }
 
 fn build_tree(g: &Grammar, raws: Vec<Raw>) -> Vec<Built> {
@@ -300,6 +327,8 @@ pub(crate) fn outline(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) ->
             selection_range: b.raw.sel,
             children: b.children.into_iter().map(convert).collect(),
             visibility: b.visibility,
+            implements: b.raw.implements,
+            self_type: b.raw.self_type,
         }
     }
     collect(g, q, tree, text).into_iter().map(convert).collect()
@@ -378,6 +407,7 @@ pub(crate) fn tags(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Ve
                     kind: b.kind,
                     container: own_container.map(str::to_owned),
                     range: b.raw.sel,
+                    definition: b.raw.definition,
                     bases: b.raw.bases.clone(),
                 });
             }
@@ -394,6 +424,21 @@ pub(crate) fn tags(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Ve
     out
 }
 
+/// The innermost name of a trait or type path: `fmt::Display<T>` -> `Display`, `&mut Foo<T>` -> `Foo`.
+fn trait_name(mut node: Node) -> Node {
+    loop {
+        let next = match node.kind() {
+            "generic_type" | "reference_type" => node.child_by_field_name("type"),
+            "scoped_type_identifier" | "scoped_identifier" => node.child_by_field_name("name"),
+            _ => None,
+        };
+        match next {
+            Some(n) => node = n,
+            None => return node,
+        }
+    }
+}
+
 /// Visibility spelled out by a modifier child (`visibility_modifier`, `modifiers`,
 /// `accessibility_modifier`, ...) of the declaration.
 fn explicit_visibility(node: &Node, text: &str) -> Option<Visibility> {
@@ -404,8 +449,13 @@ fn explicit_visibility(node: &Node, text: &str) -> Option<Visibility> {
             continue;
         }
         let t = node_text(&child, text);
-        if child.kind() == "visibility_modifier" && t.starts_with("pub") {
-            // Rust: `pub` / `pub(crate)` / `pub(super)` / `pub(in path)`.
+        // Rust `pub` / `pub(crate)` / `pub(super)` / `pub(in path)` — not PHP/Java
+        // `public`, which also starts with "pub" and would otherwise be Package.
+        let rust_pub = {
+            let t = t.trim();
+            t == "pub" || t.starts_with("pub(") || t.starts_with("pub ")
+        };
+        if child.kind() == "visibility_modifier" && rust_pub {
             let v = if t.trim() == "pub" { Visibility::Public } else { Visibility::Package };
             found = Some(found.map_or(v, |f| narrower(f, v)));
             continue;
@@ -495,6 +545,34 @@ pub fn merge_visibility(target: &mut [OutlineItem], source: &[OutlineItem]) {
     }
 }
 
+/// Copies the trait and self type ranges of syntax-tree `impl` items onto language-server
+/// items starting at the same identifier (rust-analyzer selects the self type).
+pub fn merge_impl_traits(target: &mut [OutlineItem], source: &[OutlineItem]) {
+    type Ranges = (Option<ide_core::Range>, Option<ide_core::Range>);
+    fn index(items: &[OutlineItem], out: &mut HashMap<ide_core::Pos, Ranges>) {
+        for i in items {
+            if i.implements.is_some() || i.self_type.is_some() {
+                out.insert(i.selection_range.start, (i.implements, i.self_type));
+            }
+            index(&i.children, out);
+        }
+    }
+    fn apply(items: &mut [OutlineItem], map: &HashMap<ide_core::Pos, Ranges>) {
+        for i in items {
+            if let Some((implements, self_type)) = map.get(&i.selection_range.start) {
+                i.implements = i.implements.or(*implements);
+                i.self_type = i.self_type.or(*self_type);
+            }
+            apply(&mut i.children, map);
+        }
+    }
+    let mut map = HashMap::new();
+    index(source, &mut map);
+    if !map.is_empty() {
+        apply(target, &map);
+    }
+}
+
 /// Takes the syntax tree's kind where a server reported a declared type as a value or a type
 /// parameter: LSP has no kind for type aliases, so servers fall back to one of those
 /// (typescript-language-server: Variable; rust-analyzer, sourcekit-lsp: TypeParameter).
@@ -539,6 +617,14 @@ fn name_text(n: &Node, text: &str) -> String {
     let t = node_text(n, text);
     // Ruby / Elixir symbols: `:total` -> `total`.
     let t = if matches!(n.kind(), "simple_symbol" | "atom") { t.trim_start_matches(':') } else { t };
+    // Objective-C `#pragma mark - Lifecycle` -> `Lifecycle` (a bare `mark -` is a separator, so empty).
+    let t = if n.kind() == "preproc_arg" {
+        t.trim().trim_start_matches("mark").trim_start().trim_start_matches('-')
+    } else {
+        t
+    };
+    // F# quoted identifiers: ``has spaces`` -> `has spaces`.
+    let t = t.strip_prefix("``").and_then(|t| t.strip_suffix("``")).unwrap_or(t);
     clean(t, 120)
 }
 

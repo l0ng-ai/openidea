@@ -6,23 +6,6 @@
   min-width: 0;
 }
 
-.scriptsRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.scriptsStrong {
-  font-weight: 500;
-}
-
-.scriptsMeta {
-  flex: none;
-  color: var(--fg-subtle);
-  font-size: var(--fs-small);
-}
-
 .tabs {
   min-width: 0;
   border: 0;
@@ -43,7 +26,6 @@
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  cursor: pointer;
 }
 .agentArchive:hover {
   background: var(--bg-hover);
@@ -157,6 +139,9 @@
   color: var(--link-hover);
   text-decoration: underline;
 }
+.noticeLink + .noticeLink {
+  margin-left: var(--space-3);
+}
 
 /* Console */
 
@@ -261,6 +246,10 @@
 .link:hover {
   color: var(--link-hover);
   text-decoration-color: currentColor;
+}
+/* The link Up / Down the Stack Trace stepped to (IDEA selects it). */
+.currentLink {
+  background: var(--bg-editor-selection);
 }
 
 /* Test runner */
@@ -390,7 +379,6 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 260px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
@@ -428,6 +416,7 @@
   /* Solid buttons need more room between them than the ghost ones. */
   margin-inline: 2px;
   color: var(--fg-on-accent, white);
+  --icon-color: currentColor;
 }
 .widgetFilledRun,
 .widgetFilledRun:hover:not(:disabled) {
@@ -462,6 +451,7 @@
   flex: none;
 }
 .widgetChevron {
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
   flex: none;
 }
@@ -469,7 +459,8 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-0-5);
+  /* Run, Debug and More keep the main toolbar's 40px button pitch (MainToolbar.Icon.insets 6,5,4,5). */
+  gap: var(--toolbar-item-gap);
 }
 .widgetRun:not(:disabled) {
   color: var(--success);
@@ -487,8 +478,16 @@
   padding: 6px 8px;
   border-bottom: 1px solid var(--border-popup);
 }
+/* The list fills what is left of the viewport once the popup is capped by the window, not its full height. */
 .chooserViewport {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
+}
+.chooserViewport > .chooserList {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 .chooserList {
   height: 100%;
@@ -738,6 +737,16 @@
 .formHeader > .field {
   grid-column: 1 / -1;
 }
+/* WebKitGTK shifts the tracks of a scrolling subgrid as the dialog resizes (#7469): on Linux the
+   header and the options share a fixed label column instead. */
+html[data-os="linux"] .configFields {
+  --run-config-columns: 150px minmax(0, 1fr);
+  grid-template-columns: var(--run-config-columns);
+}
+html[data-os="linux"] .formSettings {
+  grid-template-columns: var(--run-config-columns);
+  column-gap: var(--space-3);
+}
 .editFormTomcat {
   overflow: hidden;
 }
@@ -935,6 +944,14 @@
   inset-block-start: var(--space-1);
   inset-inline-end: var(--space-1);
 }
+.compactTextarea > textarea {
+  height: var(--h-field, 28px);
+  min-height: 0;
+  line-height: calc(var(--h-field, 28px) - 2px);
+  padding-block: 1px;
+  resize: none;
+  overflow: hidden;
+}
 .expandedEditor {
   width: 512px;
   height: 272px;
@@ -990,6 +1007,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+}
+.taskDialogFields {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
 }
 .taskTag {
   display: inline-flex;
@@ -1164,6 +1186,9 @@
 }
 
 @container run-config-content (max-width: 360px) {
+  html[data-os="linux"] .configFields {
+    --run-config-columns: minmax(0, 1fr);
+  }
   .configFields,
   .editForm > .field {
     grid-template-columns: minmax(0, 1fr);
@@ -1178,8 +1203,8 @@
   justify-content: flex-end;
 }
 .runMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1244,7 +1269,6 @@
   border-radius: 3px;
   padding: 0 6px;
   font: inherit;
-  cursor: pointer;
 }
 .fold:hover {
   color: var(--fg);
@@ -1263,7 +1287,6 @@
   background: var(--bg-app);
   color: var(--fg-faint);
   vertical-align: top;
-  cursor: pointer;
 }
 .foldToggle:hover {
   color: var(--fg);
@@ -1286,6 +1309,24 @@
 .console:focus .inputCaret {
   background: var(--fg);
   animation: caretBlink 1s steps(1) infinite;
+}
+/* The output's caret (IDEA's console is a read-only editor); one caret blinks at a time. */
+.caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 1px;
+  pointer-events: none;
+  background: transparent;
+}
+.console:focus .caret {
+  background: var(--caret);
+  animation: caretBlink 1s steps(1) infinite;
+}
+.caret:not([hidden]) ~ * .inputCaret {
+  background: transparent;
+  animation: none;
 }
 @keyframes caretBlink {
   50% {
@@ -1345,6 +1386,11 @@
   align-items: center;
   gap: 10px;
 }
+.tomcatFieldError {
+  margin-left: 136px;
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
 .tomcatRowLabel {
   color: var(--fg-secondary);
   font-size: var(--fs-ui);
@@ -1392,7 +1438,6 @@
   box-shadow: inset 0 0 0 1px var(--border-button);
   color: var(--fg);
   font-size: var(--fs-ui);
-  cursor: pointer;
   flex: none;
 }
 .tomcatDotsBtn:hover {
@@ -1610,9 +1655,6 @@
 .tomcatEnvPanel {
   min-height: 130px;
 }
-.tomcatBoxSmall {
-  min-height: 76px;
-}
 .tomcatBoxEmpty {
   flex: 1;
   display: flex;
@@ -1646,9 +1688,6 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
   border-bottom: 1px solid var(--border-popup);
-}
-.tomcatLogRow {
-  cursor: pointer;
 }
 .tomcatLogRow:hover {
   background: var(--bg-hover);
@@ -1748,7 +1787,6 @@
   color: var(--fg-secondary);
   font-size: var(--fs-ui);
   font-weight: 500;
-  cursor: pointer;
 }
 .addServerDialogBody {
   display: flex;
@@ -1772,4 +1810,44 @@
 .addServerErrorIcon {
   color: var(--danger);
   flex: none;
+}
+
+/* Completion popup of a plugin run configuration's Arguments field. */
+.argsPopup {
+  min-width: 260px;
+  max-width: min(640px, 70vw);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.argsListWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 0;
+  box-sizing: content-box;
+}
+.argsList {
+  flex: 1;
+}
+.argsRow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.argsLabel {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.argsDetail {
+  margin-left: auto;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

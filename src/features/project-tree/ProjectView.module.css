@@ -27,10 +27,7 @@
 
 .icon {
   flex: none;
-  color: var(--fg-muted);
-}
-.folderIcon {
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .faded {
   opacity: 0.55;
@@ -47,6 +44,9 @@
   gap: var(--space-1);
   min-width: 0;
   overflow: hidden;
+  /* Room for the error wavy underline below the line box without changing row layout height. */
+  padding-block: var(--space-1);
+  margin-block: calc(-1 * var(--space-1));
 }
 .labelGroup .label {
   flex: none;
@@ -67,7 +67,9 @@
   text-decoration-line: line-through;
 }
 .error {
-  padding-block: var(--space-0-5);
+  /* Room for the wave below the line box, which the ellipsis' overflow would clip. */
+  padding-block: var(--space-1);
+  margin-block: calc(-1 * var(--space-1));
   text-decoration-line: underline;
   text-decoration-style: wavy;
   text-decoration-color: var(--danger);
@@ -179,4 +181,22 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+
+/* Corner mark on the 16px stack. Inline width/height beat --oi-tree-icon-size. */
+.typeBadge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+/* OS folders over the blank area: they attach to the workspace, so the whole view is the target. */
+.viewDropTarget::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  z-index: 1;
 }

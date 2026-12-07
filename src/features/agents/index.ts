@@ -1,11 +1,12 @@
 /**
  * Coding agents (Claude Code, Codex, Gemini CLI over ACP, run by `ide-agent`): the
  * Agents tool window lists tasks by what they need from the user, a task opens as an
- * editor tab (conversation + changed files), and New Task is an editor page.
+ * editor tab (its changed files in a Changes tab beside it), and New Task is an editor page.
  */
 import { createElement } from "react";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { executeAction } from "@/platform/actions";
@@ -14,34 +15,61 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
   maybeEditorService,
+  provideAgentsService,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
   registerMenuGroup,
   registerMenuSlotItem,
   registerOverlay,
+  registerRunningAgentTasksProvider,
   registerStatusItem,
+  registerTitleItem,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
-import { HOME_KIND, MCP_PAGE, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG, TOOL_WINDOW, providerIcon } from "./model";
+import {
+  AUTOMATIONS_KIND,
+  CHANGES_KIND,
+  HOME_KIND,
+  MCP_PAGE,
+  REGISTRY_PAGE,
+  SESSION_KIND,
+  TASK_DRAG,
+  TOOL_WINDOW,
+  isInterrupted,
+} from "./model";
+import {
+  openAutomationDialog,
+  openAutomations,
+  refreshAutomations,
+  setAutomatedRunFilter,
+  useAutomations,
+} from "./automationsModel";
 import { sendPaths, sendSelection, trackEditorCopies } from "./references";
+import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
 import { focusedSession, inputSession } from "./sessionFocus";
 import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
 import {
+  activeAgentTasks,
+  agentIcon,
   closeActiveTask,
   closeAndNewTask,
   connect,
   disconnect,
   openHome,
+  openTaskWithPrompt,
   refreshModels,
   refreshProviders,
   refreshTaskModels,
   releaseClosedTaskCache,
+  setAutoResumeOnce,
+  trackNetworkOnline,
   trackPromptHistory,
   useAgents,
   sessionLocation,
@@ -49,6 +77,7 @@ import {
 import { TaskStatusMark } from "./TaskStatusMark";
 import { taskActions, useAgentsHeaderMenu } from "./taskActions";
 import { replyActions } from "./replyActions";
+import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
@@ -73,13 +102,21 @@ export function activate(): () => void {
   const sync = (root: string | null | undefined) => {
     disconnect();
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
+    void refreshAutomations();
   };
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
     trackPromptHistory(),
+    trackNetworkOnline(),
+    registerRunningAgentTasksProvider({
+      running: activeAgentTasks,
+      setAutoResumeOnce,
+    }),
     activateSettingsPages(),
     trackEditorCopies(),
+    registerActions(copyAgentReferenceActions),
+    registerCopyAgentReference(),
     registerAgentContextSource({
       id: "changes",
       title: "Changes",
@@ -118,13 +155,15 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       anchor: "right",
       order: 0.5,
-      component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView)),
+      component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView), { prefetch: true }),
       headerMenu: useAgentsHeaderMenu,
       plainTitle: true,
       headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
       useBadge: () => {
         const n = useAgents(
-          (s) => [...s.tasks.values()].filter((t) => t.status === "needsInput" || s.unread.has(t.id)).length,
+          (s) =>
+            [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
+              .length,
         );
         return n || null;
       },
@@ -136,21 +175,43 @@ export function activate(): () => void {
         () => import("./ImportSessionsDialog").then((m) => m.ImportSessionsOverlay),
       ),
     }),
+    registerOverlay({
+      id: "agents.automationDialog",
+      component: lazyWhen(
+        () => useAutomations((s) => s.dialog.open),
+        () => import("./AutomationDialog").then((m) => m.AutomationDialog),
+      ),
+    }),
+    registerEditorKind({
+      kind: AUTOMATIONS_KIND,
+      component: lazyComponent(() => import("./AutomationsEditor").then((m) => m.AutomationsEditor)),
+      title: () => "Agent Automations",
+      icon: () => "clock",
+      restorable: true,
+      keepAlive: true,
+    }),
     registerEditorKind({
       kind: SESSION_KIND,
-      component: lazyComponent(() => import("./SessionEditor").then((m) => m.SessionEditor)),
+      component: lazyComponent(() => import("./SessionEditor").then((m) => m.SessionEditor), { prefetch: true }),
       title: (input) => {
         const data = input.data as { task: string; title?: string };
         return useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       // Busy / done marker in the tab's trailing slot (#2233).
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
       // Tabs of tasks deleted meanwhile are closed when the tasks load (`connect`).
       restorable: true,
+      canNavigate: (input, open) => {
+        if (open) return true;
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (!task) return false;
+        const s = useAgents.getState();
+        return !s.loaded || s.tasks.has(task);
+      },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       prepareWindowInput: prepareTaskWindowInput,
       onClose: (input) => {
@@ -166,12 +227,30 @@ export function activate(): () => void {
       keepAlive: true,
     }),
     registerEditorKind({
+      kind: CHANGES_KIND,
+      component: lazyComponent(() => import("./session/ChangesTab").then((m) => m.ChangesTab)),
+      title: (input) => {
+        const title = useAgents.getState().tasks.get((input.data as { task: string }).task)?.title;
+        return title ? tx("Changes: {task}").replace("{task}", title) : tx("Changes");
+      },
+      icon: () => "diff",
+      restorable: true,
+      canNavigate: (input, open) => {
+        if (open) return true;
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (!task) return false;
+        const s = useAgents.getState();
+        return !s.loaded || s.tasks.has(task);
+      },
+      onClose: (input) => releaseClosedTaskCache((input.data as { task: string }).task),
+    }),
+    registerEditorKind({
       kind: HOME_KIND,
-      component: lazyComponent(() => import("./HomeEditor").then((m) => m.HomeEditor)),
+      component: lazyComponent(() => import("./HomeEditor").then((m) => m.HomeEditor), { prefetch: true }),
       title: () => "New Agent Task",
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       restorable: true,
@@ -191,10 +270,17 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
     }),
+    registerTitleItem({
+      id: "agents.newTask",
+      title: "New Agent Task",
+      align: "right",
+      priority: 10,
+      component: NewTaskTitleItem,
+    }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerMenuGroup({
       id: "agents.send",
-      menus: ["editor", "projectView"],
+      menus: ["editor", "editorTab", "projectView"],
       order: 80,
       items: (menu, { paths, dirs }) =>
         paths.length && !paths.some(isVirtualUri) && agentsHere()
@@ -202,7 +288,8 @@ export function activate(): () => void {
               {
                 kind: "action",
                 action: "agents.sendToAgent",
-                arg: menu === "projectView" ? paths.map((p, i) => (dirs?.[i] ? `${p}/` : p)) : undefined,
+                // The editor sends its selection; a tab or the Project view sends the files.
+                arg: menu === "editor" ? undefined : paths.map((p, i) => (dirs?.[i] ? `${p}/` : p)),
               },
             ]
           : [],
@@ -231,6 +318,7 @@ export function activate(): () => void {
       },
       ...taskActions,
       ...replyActions,
+      copyImageAction,
       {
         id: "agents.findInConversation",
         title: "Find in Conversation",
@@ -318,7 +406,7 @@ export function activate(): () => void {
       {
         id: "agents.addAgent",
         title: "More Agents…",
-        description: "Opens Settings › Tools › Agents: installs, updates or removes agents from the ACP Registry.",
+        description: "Install, update, or remove agents from the ACP Registry.",
         category: "Agents",
         icon: "plugin",
         keywords: ["agent", "acp", "registry", "install", "update"],
@@ -326,13 +414,51 @@ export function activate(): () => void {
       },
       {
         id: "agents.mcpServers",
-        title: "External MCP Servers…",
-        description:
-          "Opens Settings › Agents › External MCP Servers: configures the User and Workspace MCP servers coding agents use.",
+        title: "MCP Connections…",
+        description: "Configure the MCP servers that agents can use.",
         category: "Agents",
         icon: "settings",
-        keywords: ["mcp", "model context protocol", "servers", "tools", "agent"],
+        keywords: ["mcp", "model context protocol", "servers", "tools", "agent", "External MCP Servers"],
         run: () => void executeAction("file.settings", MCP_PAGE),
+      },
+      {
+        id: "agents.automations",
+        title: "Agent Automations",
+        description: "Open the Agent Automations dashboard to manage recurring local and remote schedules.",
+        category: "Agents",
+        icon: "clock",
+        keywords: ["automations", "cron", "schedule", "loop", "send later", "background"],
+        run: () => openAutomations(),
+      },
+      {
+        id: "agents.newAutomation",
+        title: "New Agent Automation…",
+        description: "Create a new scheduled or manual agent automation.",
+        category: "Agents",
+        icon: "plus",
+        keywords: ["automation", "cron", "schedule", "agent"],
+        run: () => openAutomationDialog(),
+      },
+      {
+        id: "agents.automatedRunsAttention",
+        title: "Show Latest & Active Automated Runs",
+        category: "Agents",
+        hidden: true,
+        run: () => setAutomatedRunFilter("attention"),
+      },
+      {
+        id: "agents.automatedRunsAll",
+        title: "Show All Automated Runs",
+        category: "Agents",
+        hidden: true,
+        run: () => setAutomatedRunFilter("all"),
+      },
+      {
+        id: "agents.automatedRunsHidden",
+        title: "Hide Automated Runs",
+        category: "Agents",
+        hidden: true,
+        run: () => setAutomatedRunFilter("hidden"),
       },
       {
         id: "agents.sendToAgent",
@@ -391,7 +517,9 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideAgentsService({ openTaskWithPrompt });
   return () => {
+    provideAgentsService(undefined);
     disposers.reverse().forEach((d) => d());
     disconnect();
   };

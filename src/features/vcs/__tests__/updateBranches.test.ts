@@ -6,8 +6,10 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   updateCurrent: vi.fn(),
   head: vi.fn(),
+  checkout: vi.fn(),
   notify: vi.fn(),
   openWorktree: vi.fn(),
+  ghAccountStatus: vi.fn(),
 }));
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
@@ -22,7 +24,15 @@ vi.mock("../ops", async (original) => ({
 vi.mock("../openWorktree", () => ({ openWorktree: mocks.openWorktree }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, vcsBranchInfo: mocks.head } };
+  return {
+    ...real,
+    commands: {
+      ...real.commands,
+      vcsBranchInfo: mocks.head,
+      vcsCheckout: mocks.checkout,
+      ghProjectAccountStatus: mocks.ghAccountStatus,
+    },
+  };
 });
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
@@ -30,7 +40,7 @@ vi.mock("@/workbench/contributions", async (original) => ({
 }));
 
 import { branchMenu, commonBranchMenu } from "../branchMenu";
-import { branchUpdateSummary, updateBranches } from "../branchOps";
+import { branchUpdateSummary, checkoutAndUpdate, updateBranches } from "../branchOps";
 import { getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/bindings";
@@ -119,7 +129,29 @@ describe("Update Selected", () => {
     const [action] = mocks.notify.mock.lastCall![0].actions;
     expect(action.label).toBe("Open Worktree topic");
     action.run();
-    expect(mocks.openWorktree).toHaveBeenCalledWith("/worktrees/topic", true);
+    expect(mocks.openWorktree).toHaveBeenCalledWith("/worktrees/topic");
+  });
+
+  it("offers GitHub account settings for an unchecked branch's HTTPS failure", async () => {
+    mocks.update.mockResolvedValue([
+      result("topic", "failed", "/p", "fatal: repository 'https://github.com/acme/private.git/' not found"),
+    ]);
+    mocks.ghAccountStatus.mockResolvedValue({
+      status: "ok",
+      data: {
+        ghInstalled: true,
+        accounts: [
+          { login: "personal", active: true },
+          { login: "work", active: false },
+        ],
+        effectiveAccount: "personal",
+      },
+    });
+    await updateBranches([target("topic", "/p")]);
+    const [action] = mocks.notify.mock.lastCall![0].actions;
+    expect(action.label).toBe("GitHub Settings");
+    action.run();
+    expect(mocks.execute).toHaveBeenCalledWith("file.settings", "vcs.github");
   });
 
   it("offers Update Selected in the context menu of a multi-selection", () => {
@@ -207,5 +239,51 @@ describe("branch common to several repositories", () => {
       { repo: "/p", ref: "feature", branch: common },
       { repo: "/p/lib", ref: "feature", branch: common },
     ]);
+  });
+});
+
+describe("Checkout and Update", () => {
+  const item = (items: ReturnType<typeof branchMenu>) =>
+    items.find((i) => "label" in i && i.label === "Checkout and Update") as { disabled?: boolean } | undefined;
+
+  it("is offered for a local branch that is not checked out, and needs a tracked branch", () => {
+    expect(item(branchMenu(branch("topic"), "main"))?.disabled).toBe(false);
+    expect(item(branchMenu(branch("topic", { upstream: null }), "main"))?.disabled).toBe(true);
+    expect(item(branchMenu(branch("origin/topic", { remote: true, upstream: null }), "main"))).toBeUndefined();
+    expect(item(branchMenu(branch("main", { current: true }), "main"))).toBeUndefined();
+    const common = { name: "feature", remote: false, current: false, favorite: false, upstream: true };
+    expect(item(commonBranchMenu(common, ["/p", "/p/lib"], null))?.disabled).toBe(false);
+  });
+
+  it("checks the branch out, then pulls it with the configured method", async () => {
+    let head = "main";
+    mocks.checkout.mockImplementation(async () => {
+      head = "topic";
+      return { status: "ok", data: { kind: "done" } };
+    });
+    mocks.head.mockImplementation(async () => ({ status: "ok", data: { head, upstream: `origin/${head}` } }));
+    await checkoutAndUpdate(branch("topic"));
+    expect(mocks.checkout).toHaveBeenCalledTimes(1);
+    expect(mocks.updateCurrent).toHaveBeenCalledWith([
+      { repo: "/p", op: { op: "pull", expectedBranch: "topic", rebase: false } },
+    ]);
+  });
+
+  it("reports a failed HEAD read before the update", async () => {
+    mocks.checkout.mockResolvedValue({ status: "ok", data: { kind: "done" } });
+    mocks.head.mockResolvedValue({ status: "error", error: { kind: "io", message: "Cannot read HEAD" } });
+    await checkoutAndUpdate(branch("topic"));
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", userInitiated: true, body: "Cannot read HEAD" }),
+    );
+    expect(mocks.updateCurrent).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("updates nothing when the checkout did not happen", async () => {
+    mocks.checkout.mockResolvedValue({ status: "error", error: { kind: "failed", message: "nope" } });
+    await checkoutAndUpdate(branch("topic"));
+    expect(mocks.updateCurrent).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 });

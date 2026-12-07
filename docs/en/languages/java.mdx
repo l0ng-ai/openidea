@@ -3,22 +3,22 @@ title: "Java and Kotlin"
 description: "How OpenIDEA provides code insight, builds, runs, tests and debugs Java and Kotlin projects with JDT LS, Kotlin LSP, Maven and Gradle."
 ---
 
-Java code insight comes from the Eclipse JDT Language Server (jdtls), extended with bundles that ship with OpenIDEA. Kotlin uses JetBrains Kotlin LSP. Maven and Gradle projects are imported automatically, and run, test and debug work through the same run configurations for both languages. See the [support matrix](/en/languages/index) for how this compares with other languages.
+OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetBrains Kotlin LSP. Maven and Gradle projects are imported automatically, and run, test and debug work through the same run configurations for both languages. See the [support matrix](/en/languages/index) for how this compares with other languages.
 
 ## Language servers
 
-| Language               | Server                                    | Fallback                                                           | Debugger                                                                        |
-| ---------------------- | ----------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| Java                   | Eclipse JDT Language Server (`jdtls`)     | `java-analyzer`, `kmp-lsp`                                         | Microsoft java-debug, loaded into jdtls; `java-analyzer dap` with java-analyzer |
-| Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)      | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                                     |
-| Groovy, Gradle scripts | `groovy-language-server` (you provide it) |                                                                    |                                                                                 |
-| JSP                    | none (highlighting only)                  |                                                                    |                                                                                 |
+| Language               | Server                                    | Fallback                                                           | Debugger                                                                |
+| ---------------------- | ----------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Java                   | `java-analyzer`                           | Eclipse JDT Language Server (`jdtls`), `kmp-lsp`                   | `java-analyzer dap` with java-analyzer, Microsoft java-debug with jdtls |
+| Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)      | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                             |
+| Groovy, Gradle scripts | `groovy-language-server` (you provide it) |                                                                    |                                                                         |
+| JSP                    | none (highlighting only)                  |                                                                    |                                                                         |
 
 A fallback starts only while the server listed before it is not installed. To pick one explicitly, open **Settings › Languages & Frameworks › Language Servers**, select either server and use **Language server for Java** (or Kotlin): **Automatic** uses the first one available, **None** turns code insight off. The choice can be global or for the current project.
 
 `java-analyzer` is a native Java language server that needs no JVM to run. It imports Maven and Gradle projects itself (or a `java-analyzer.toml`), and also serves Run and Debug: Application configurations take their classpath from it, and debugging uses its own adapter (`java-analyzer dap`). OpenIDEA passes it the project JDK and the Maven local repository when they are set; otherwise it finds them itself.
 
-`kmp-lsp` gives syntax-based Java code insight without running a JVM. It has no JDT compiler analysis, no Lombok support and none of the JDT refactorings. Building and running Java Application configurations, classpath discovery and the Java debugger need jdtls.
+`kmp-lsp` gives syntax-based Java code insight without running a JVM. It has no JDT compiler analysis, no Lombok support and none of the JDT refactorings. For Application run configurations, classpath discovery and debugging, use `java-analyzer` or jdtls.
 
 ### What ships with the IDE
 
@@ -94,21 +94,27 @@ jdtls imports Maven and Gradle projects (including the Gradle wrapper) automatic
 
 The IDE passes its proxy settings to jdtls, so dependency resolution works behind a proxy. See [Build tools](/en/guide/build-tools) for the tool windows.
 
+The IDE's own Java build (without Maven delegation) is incremental even in modules with annotation processors: when javac names the originating source of a generated source (JDK 18+), the generated files are recompiled together with that source. A processor that writes output without naming an originating source (an aggregating processor) makes that module rebuild from scratch, as others do after a compiler option or classpath change. Spring Boot's configuration processor is the exception: it merges its metadata with the previous build's, so its modules stay incremental.
+
 ### Kotlin in Maven projects
 
 In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the background after you save. It uses the project's own Maven configuration and writes to a private output folder. The compiled Kotlin classes are then added to jdtls as libraries, so Java code can call Kotlin code from the same or another module. Errors from this build appear in **Problems** under `kotlin-bridge`. The last good build stays in use until the next build succeeds. The bridge covers compiled Kotlin APIs only. Navigating from Java into Kotlin sources, analysis of unsaved Kotlin edits and cross-language refactoring are not part of it.
 
 ## Run and test
 
-| What                              | How it runs                                                                                                              |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `main` method                     | **Application** configuration on the module's runtime or test classpath. Java 25 instance `main` methods are recognized. |
-| `@SpringBootApplication` class    | **Spring Boot** configuration, with active profiles and update actions                                                   |
-| Executable jar                    | **JAR Application** configuration                                                                                        |
-| WAR                               | **Tomcat Server** configuration on a local Tomcat installation (the IDE never writes into it)                            |
-| JUnit 4, JUnit 5 and TestNG tests | Maven (Surefire `-Dtest=…`) or Gradle (`--tests …`) test configurations                                                  |
+| What                              | How it runs                                                                                                                      |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `main` method                     | **Application** configuration on the module's runtime or test classpath. Java 25 instance `main` methods are recognized.         |
+| `@SpringBootApplication` class    | **Spring Boot** configuration, with active profiles and update actions                                                           |
+| Executable jar                    | **JAR Application** configuration                                                                                                |
+| WAR                               | **Tomcat Server** configuration on a local Tomcat installation (the IDE never writes into it)                                    |
+| JUnit 4, JUnit 5 and TestNG tests | Maven (Surefire `-Dtest=…`) or Gradle (`--tests …`) test configurations; JUnit 5 in a Maven module runs on jdtls' test classpath |
 
 Gutter icons on main methods, test classes and test methods create these configurations, and Maven and Gradle run configurations are detected from the build files. For Gradle, **Build and run using** decides whether an Application runs as a Gradle `JavaExec` task (the default) or is launched by OpenIDEA on the classpath reported by jdtls.
+
+An Application configuration can also use a Maven module with `packaging=pom`, such as a distribution or assembly module without sources. Its dependencies supply the launch classpath, including reactor modules and external libraries; the POM does not need to be imported as a Java project by jdtls.
+
+A JUnit 5 test class or method run from the gutter of a Maven module starts on jdtls' test classpath with OpenIDEA's JUnit Platform runner, without Maven, like IDEA (**Settings › Build, Execution, Deployment › Maven › Run tests using**). The runner adds `junit-platform-launcher` of the engine's version when the project has none (from the local repository, else downloaded once from Maven Central). As in IDEA, the test JVM gets the module's Surefire configuration: `argLine` (with `@{…}` late replacement), `systemPropertyVariables`, `environmentVariables`, `workingDirectory`, `additionalClasspathElements` and `classpathDependencyExcludes`, read from the effective POM of the last Maven sync (before a sync, from the module's own `pom.xml`). Resource filtering and Surefire's other settings (forking, includes, groups) don't apply; choose **Maven** to run through Surefire.
 
 Test results are read from the JUnit XML reports Maven and Gradle write, so passed tests are listed as well. The test tree supports rerunning failed tests. VM options of a Gradle run configuration are applied to the JVMs Gradle forks (`run`, `bootRun`, `test`). When a classpath is too long for the command line (common on Windows), it is moved into an argument file or a manifest-only jar.
 
@@ -122,7 +128,7 @@ Java debugging uses Microsoft java-debug inside jdtls, and Kotlin debugging uses
 - Maven and Gradle configurations that start a JVM (tests, `spring-boot:run`, `bootRun`, `run`): the IDE adds a JDWP agent and attaches when the JVM is ready, while output and the test tree stay in the Run tool window.
 - Any process started elsewhere, with a **Remote JVM Debug** configuration.
 
-**Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
+**Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. It works with the java-analyzer debugger too: saving a Java file offers the reload, and the module is built with the IDE's Java build only when you accept; the class files that build reports it wrote are reloaded. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
 
 See [Debugging](/en/guide/debugging).
 
@@ -132,7 +138,7 @@ See [Debugging](/en/guide/debugging).
 
 - **Spring Boot run configurations** are created from `@SpringBootApplication` classes, and they are listed in the **Services** tool window by default.
 - **Configuration navigation**: Go to Definition on a key in `application.yml` or `.properties` opens the Java members bound to it (`@ConfigurationProperties`, `@Value`, `Environment.getProperty`). It also works the other way, from `${…}` placeholders in Java, YAML, properties or Spring XML. Keys described by `spring-configuration-metadata.json` in dependencies resolve to their source classes. **Find Usages** on a key lists configuration declarations and Java usages together.
-- **Thymeleaf templates**: `.html` files in a project with `src/main/resources/templates` highlight `th:*` and `data-th-*` values as Thymeleaf expressions and complete the attribute names after `th:`. Go to Declaration on a fragment expression (`~{fragments/nav :: menu}`, or the bare form in `th:replace` / `th:insert`) opens the template or its `th:fragment`; on a message key (`#{home.title}`) it lists the key in each `messages*.properties` of the bundles set by `spring.messages.basename`.
+- **Thymeleaf templates**: `.html` files in a project with `src/main/resources/templates` highlight `th:*` and `data-th-*` values as Thymeleaf expressions and complete the attribute names after `th:`. Go to Declaration on a fragment expression (`~{fragments/nav :: menu}`, or the bare form in `th:replace` / `th:insert`) opens the template or its `th:fragment`; on a message key (`#{home.title}`) it lists the key in each `messages*.properties` of the bundles set by `spring.messages.basename`. A fragment expression that names a fragment the template does not define (no `th:fragment`, `th:ref` or element of that name; an `id` of that name is tolerated too) is underlined as a warning, and so is a missing template in a single-module project; not when `application.properties` / `.yml` sets `spring.thymeleaf.prefix` or `suffix`, or for a `~{…} ?: …` fallback.
 - **Spring Web endpoints**: request mappings in Java and Kotlin controllers get a gutter icon, plus **Generate Request in HTTP Client** and **Generate Requests for Controller** actions that write requests to a scratch `.http` file. Search Everywhere matches request paths in its **All** tab. See [HTTP Client](/en/guide/http-client).
 - **Facets** in **Project Structure** (`⌘;` / `Ctrl+Alt+Shift+S`) record the frameworks a module uses (Web, Spring, JPA). A Web facet also adds its `WEB-INF/lib/*.jar` to the jdtls classpath.
 

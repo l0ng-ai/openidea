@@ -16,6 +16,7 @@ import { tx, useI18n } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { isUncommitted } from "./blame";
+import { committedPath } from "./changes";
 import { repoOf, statusOf, useVcs } from "./store";
 
 export function relativeBlameDate(timeMs: number | null, now = Date.now()): string {
@@ -290,6 +291,9 @@ const inlineBlameField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+/** Created once: every `EditorView.baseTheme` call mounts new CSS rules into the document. */
+const INLINE_BLAME_THEME = EditorView.baseTheme(inlineBlameTheme);
+
 export function inlineBlame(ctx: EditorDocContext): Extension {
   if (ctx.virtual || ctx.readOnly) return [];
   const plugin = ViewPlugin.fromClass(
@@ -401,7 +405,8 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
         try {
           const lines = await this.cache.get(doc, async () => {
             // Blame also returns synthetic entries for paths absent from HEAD (ignored / new files).
-            if ((await call(commands.vcsFileAt(ctx.path, "HEAD"))) === null) return [];
+            const head = committedPath(statusOf(ctx.path), ctx.path);
+            if ((await call(commands.vcsFileAt(head, "HEAD"))) === null) return [];
             return call(commands.vcsBlame(ctx.path, doc.toString(), null));
           });
           if (this.destroyed || generation !== this.generation || doc !== this.view.state.doc || !this.enabled())
@@ -488,6 +493,6 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
         hideOn: (tr) => tr.effects.some((effect) => effect.is(setInlineBlame)),
       },
     ),
-    EditorView.baseTheme(inlineBlameTheme),
+    INLINE_BLAME_THEME,
   ];
 }

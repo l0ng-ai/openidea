@@ -92,11 +92,16 @@
               },
               {
                 "group": "AI",
-                "pages": ["en/guide/agents", "en/guide/mcp"]
+                "pages": ["en/guide/agents", "en/guide/mcp", "en/guide/agent-resources"]
               },
               {
                 "group": "Remote development",
-                "pages": ["en/guide/remote/ssh", "en/guide/remote/server", "en/guide/remote/containers"]
+                "pages": [
+                  "en/guide/remote/ssh",
+                  "en/guide/remote/server",
+                  "en/guide/remote/containers",
+                  "en/guide/web-server"
+                ]
               },
               {
                 "group": "Customize",
@@ -133,6 +138,7 @@
                   "en/languages/cpp",
                   "en/languages/csharp",
                   "en/languages/rust",
+                  "en/languages/swift",
                   "en/languages/sql"
                 ]
               },
@@ -316,11 +322,16 @@
               },
               {
                 "group": "AI",
-                "pages": ["zh/guide/agents", "zh/guide/mcp"]
+                "pages": ["zh/guide/agents", "zh/guide/mcp", "zh/guide/agent-resources"]
               },
               {
                 "group": "远程开发",
-                "pages": ["zh/guide/remote/ssh", "zh/guide/remote/server", "zh/guide/remote/containers"]
+                "pages": [
+                  "zh/guide/remote/ssh",
+                  "zh/guide/remote/server",
+                  "zh/guide/remote/containers",
+                  "zh/guide/web-server"
+                ]
               },
               {
                 "group": "定制",
@@ -357,6 +368,7 @@
                   "zh/languages/cpp",
                   "zh/languages/csharp",
                   "zh/languages/rust",
+                  "zh/languages/swift",
                   "zh/languages/sql"
                 ]
               },
@@ -476,7 +488,7 @@
   "footer": {
     "socials": {
       "github": "https://github.com/l0ng-ai/openidea",
-      "discord": "https://discord.gg/2Zy4yn7gP"
+      "discord": "https://discord.gg/AsZqMgxZm"
     }
   }
 }

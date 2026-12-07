@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Field } from "@/platform/ipc";
-import { effectiveValues, fieldError, isVisible, render } from "../newProjectTemplate";
+import { effectiveValues, fieldError, isVisible, projectFolder, render } from "../newProjectTemplate";
 
 const text = (id: string, defaultValue: string, pattern: string | null = null): Field => ({
   id,
   label: id,
-  kind: { type: "text", pattern, placeholder: "" },
+  kind: { type: "text", pattern, placeholder: "", readonly: false },
   default: defaultValue,
   visible: {},
   hint: "",
+  remember: false,
 });
 
 describe("new project field templates", () => {
@@ -21,6 +22,8 @@ describe("new project field templates", () => {
     expect(render("{{name|ident}}", { name: "1app" })).toBe("_1app");
     expect(render("{{name|kebab}}", { name: "myApp2" })).toBe("my-app2");
     expect(render("{{ns|json}}", { ns: "Acme\\Shop" })).toBe("Acme\\\\Shop");
+    expect(render("{{name|c99}} {{name|bundle}}", { name: "My App+2" })).toBe("My_App_2 My-App-2");
+    expect(render("{{name|c99}}", { name: "1st" })).toBe("_1st");
   });
 
   it("fills defaults in field order and keeps edited values", () => {
@@ -45,5 +48,17 @@ describe("new project field templates", () => {
     const g = text("group", "", "^[a-z]+(\\.[a-z]+)*$");
     expect(fieldError(g, "com.example")).toBeNull();
     expect(fieldError(g, "com..example")).not.toBeNull();
+  });
+
+  it("names the project folder after a .NET solution only while one is created", () => {
+    const solution: Field = { ...text("solution", "true"), kind: { type: "checkbox" } };
+    const fields = [solution, { ...text("solution-name", "{{name}}"), visible: { solution: ["true"] } }];
+    const folder = (edited: Record<string, string>) => projectFolder("{{solution-name}}", fields, "Shop", edited);
+    expect(folder({})).toBe("Shop");
+    expect(folder({ "solution-name": "Store" })).toBe("Store");
+    // Unchecked, the hidden name isn't sent and the folder is the project's.
+    expect(folder({ "solution-name": "Store", solution: "false" })).toBe("Shop");
+    expect(folder({ "solution-name": "  " })).toBe("Shop");
+    expect(projectFolder(null, fields, " Shop ", { "solution-name": "Store" })).toBe("Shop");
   });
 });

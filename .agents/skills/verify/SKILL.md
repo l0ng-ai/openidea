@@ -41,7 +41,9 @@ description: Build, launch and drive the OpenIDEA desktop app through the Tauri 
 
 - For UI or interaction changes, capture `before.png` (on `main` or with the fix reverted) and
   `after.png` at the same state and window size, into your task's scratch subdirectory. Multi-step
-  flows: a numbered series (`after-1.png`, `after-2.png`, ...).
+  flows: a numbered series (`after-1.png`, `after-2.png`, ...). When colours, borders or icons
+  change, take each in Islands Light and Islands Dark. The `pr` skill lists what evidence each
+  kind of change needs.
 - Report the absolute paths; they go into the PR's **How it was verified** section and the triage
   acceptance entry. Never commit screenshots to the feature branch.
 

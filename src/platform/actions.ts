@@ -36,8 +36,19 @@ export interface Action {
   icon?: string;
   /** Enablement; evaluated against context keys. */
   when?: string;
+  /**
+   * Menus and popups leave the action out while this is false (a Git-only action in a
+   * Subversion working copy); a false `when` only disables it.
+   */
+  visibleWhen?: string;
   /** Additional enablement for a parameterised action or the current selection. */
   enabled?: (c: ActionContext) => boolean;
+  /**
+   * Stays enabled while a project opens (`projectOpening`), when every other action is off:
+   * answers to a prompt the open itself waits for (Trust and Open Project?), or grouped
+   * project-tab navigation and management while a tab opens in the background.
+   */
+  whileProjectOpens?: boolean;
   /**
    * Extra condition for keyboard shortcuts only (menus and Find Action ignore
    * it), e.g. to yield a shared shortcut to an editor action while typing.
@@ -189,6 +200,28 @@ export function registerActions(actions: Action[]): () => void {
   };
 }
 
+/**
+ * Registers `actions` over the ones currently registered under the same ids; the disposer
+ * removes them and puts the earlier registrations back, so their owners' own disposers
+ * still remove them later.
+ */
+export function overrideActions(actions: Action[]): () => void {
+  const shadowed = actions.map((a) => sources.get(a.id)).filter((a): a is Action => !!a);
+  const dispose = registerActions(actions);
+  return () => {
+    const mine = new Set(actions);
+    const restore = shadowed.filter((a) => mine.has(sources.get(a.id)!));
+    dispose();
+    if (!restore.length) return;
+    for (const action of restore) sources.set(action.id, action);
+    useActions.setState((s) => {
+      const next = new Map(s.actions);
+      for (const action of restore) next.set(action.id, localize(action));
+      return { actions: next };
+    });
+  };
+}
+
 export function getAction(id: string): Action | undefined {
   return useActions.getState().actions.get(id);
 }
@@ -197,13 +230,48 @@ export function allActions(): Action[] {
   return [...useActions.getState().actions.values()];
 }
 
+/** Context keys an action's argument implies (the paths or commits it acts on). */
+export type ArgContext = (arg: unknown) => Partial<ContextKeys> | null;
+const argContexts: ArgContext[] = [];
+
+/**
+ * Lets the context keys follow what an action acts on: a menu row's paths or commits may
+ * belong to another repository than the selected one (a Git file while a Subversion root is
+ * selected). The keys it returns override the window's for that action call.
+ */
+export function registerArgContext(fn: ArgContext): () => void {
+  argContexts.push(fn);
+  return () => {
+    const i = argContexts.indexOf(fn);
+    if (i >= 0) argContexts.splice(i, 1);
+  };
+}
+
+/** The keys `arg` implies, to lay over the window's. */
+export function argKeys(arg: unknown): Partial<ContextKeys> {
+  if (arg === undefined) return {};
+  return Object.assign({}, ...argContexts.map((fn) => fn(arg)));
+}
+
+/** `ctx` with the keys `arg` implies. */
+export function contextFor(arg: unknown, ctx: ContextKeys = getContext()): ContextKeys {
+  return arg === undefined || !argContexts.length ? ctx : { ...ctx, ...argKeys(arg) };
+}
+
 export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
+  ctx = contextFor(arg, ctx);
   if (
     ctx.projectOpening &&
+    !action.whileProjectOpens &&
     !["app.quit", "window.next", "window.previous", "window.toggleFullScreen"].includes(action.id)
   )
     return false;
   return evaluateWhen(action.when, ctx) && (action.enabled?.({ ctx, arg }) ?? true);
+}
+
+/** Whether menus and popups list `action` (`visibleWhen`). */
+export function isActionVisible(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
+  return evaluateWhen(action.visibleWhen, contextFor(arg, ctx));
 }
 
 /** Whether a keyboard shortcut may run `action` (`when` and `keyWhen`). */
@@ -256,7 +324,7 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
     console.warn(`unknown action: ${id}`);
     return false;
   }
-  const ctx = getContext();
+  const ctx = contextFor(arg);
   if (!isActionEnabled(action, ctx, arg)) return false;
   if (nesting === 0)
     for (const l of listeners)

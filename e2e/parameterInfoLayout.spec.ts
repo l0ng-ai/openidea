@@ -83,7 +83,5 @@ test("parameter info keeps the active overload visible and scrolls to the others
   await popup.hover();
   await page.mouse.wheel(0, -1200);
   await expect.poll(() => popup.evaluate((el) => el.scrollTop)).toBe(0);
-  await expect(
-    popup.getByText("formatInvoice(order: Cart0, currency: string): Invoice", { exact: true }),
-  ).toBeInViewport();
+  await expect(popup.getByText("order: Cart0, currency: string", { exact: true })).toBeInViewport();
 });

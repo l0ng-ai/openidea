@@ -284,6 +284,84 @@ async function expectNoSubmission(page: Page) {
   expect(await ipcCalls(page, "agent_create")).toEqual([]);
 }
 
+test("effort descriptions share a column regardless of label and description length", async ({
+  workbench: page,
+}, testInfo) => {
+  const values = [
+    ["Low", "Fast responses with lighter reasoning"],
+    ["Medium", "Balances speed and reasoning depth for everyday tasks"],
+    ["High", "Greater reasoning depth for complex problems"],
+    ["Extra high", "Extra high reasoning depth for complex problems"],
+    ["Max", "Maximum reasoning depth for the hardest problems"],
+    ["Ultra", "Maximum reasoning with automatic task delegation"],
+  ];
+  const effort = {
+    ...atlas,
+    current: "high",
+    values: values.map(([name, description]) => ({
+      value: name!.toLowerCase(),
+      name: name!,
+      description: description!,
+    })),
+  };
+  const fast = option(
+    "fast",
+    "model_config",
+    [
+      ["false", "Off"],
+      ["true", "On"],
+    ],
+    "false",
+  );
+  fast.name = "Fast";
+  await seed(page, "editor", "task", "atlas", "ready", false, {
+    ...provider,
+    thoughtLevels: { ...provider.thoughtLevels, atlas: [effort, fast] },
+  });
+  await effortLabel(page).click();
+  const dialog = page.getByRole("dialog", { name: "Model settings" });
+  const list = dialog.getByRole("listbox", { name: "Effort Level" });
+  await expect(list.getByRole("option")).toHaveCount(values.length);
+  await list.getByRole("option", { name: /^Low/ }).hover();
+  await dialog.screenshot({ path: testInfo.outputPath("effort-descriptions.png"), scale: "css" });
+  const columns = () =>
+    list.getByRole("option").evaluateAll((rows) =>
+      rows.map((row) => {
+        const label = row.querySelectorAll<HTMLElement>("[title]")[0]!.getBoundingClientRect();
+        const detail = row.querySelectorAll<HTMLElement>("[title]")[1]!.getBoundingClientRect();
+        return {
+          label: label.left,
+          labelWidth: label.width,
+          detail: detail.left,
+          detailRight: detail.right,
+          rowRight: row.getBoundingClientRect().right,
+        };
+      }),
+    );
+  const assertAligned = async () => {
+    const cells = await columns();
+    expect(cells).toHaveLength(values.length);
+    for (const cell of cells) {
+      expect(cell.label).toBeCloseTo(cells[0]!.label);
+      expect(cell.detail).toBeCloseTo(cells[0]!.detail);
+      expect(cell.detailRight).toBeLessThanOrEqual(cell.rowRight);
+    }
+    return cells[0]!.labelWidth;
+  };
+  const originalWidth = await assertAligned();
+  // The width is based on rendered text, not a hard-coded number of characters.
+  await dialog.evaluate((element) => {
+    element.style.fontSize = "18px";
+  });
+  await expect.poll(async () => (await columns())[0]!.labelWidth).toBeGreaterThan(originalWidth);
+  await assertAligned();
+  await dialog.evaluate((element) => {
+    element.style.width = "240px";
+  });
+  await expect.poll(async () => (await dialog.boundingBox())!.width).toBeCloseTo(240, 0);
+  await assertAligned();
+});
+
 for (const surface of ["new", "task"] as const) {
   test(`${surface}: switch models from the list, then set effort and context from the settings chip`, async ({
     workbench: page,
@@ -313,8 +391,8 @@ for (const surface of ["new", "task"] as const) {
     const settings = page.getByRole("button", { name: /^Model settings:/ });
     await settings.click();
     await expect(page.getByRole("button", { name: "Back to models" })).toHaveCount(0);
-    await page.getByRole("radio", { name: "Thorough" }).click();
-    await page.getByRole("radio", { name: "1M" }).click();
+    await page.getByRole("option", { name: "Thorough" }).click();
+    await page.getByRole("option", { name: "1M" }).click();
     await expect(settings).toHaveText("Thorough · 1M");
     await page.keyboard.press("Escape");
     await expect(box(page)).toHaveText("Review the project structure");
@@ -418,7 +496,7 @@ test("Settings and effort popup exclude the agent shortcut", async ({ workbench:
   await expect(search).toHaveValue("keymap");
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();
   await effortLabel(page).click();
-  const popup = page.getByRole("radiogroup", { name: "Effort Level", exact: true });
+  const popup = page.getByRole("listbox", { name: "Effort Level", exact: true });
   await expect(popup).toBeVisible();
   await page.keyboard.press("Alt+t");
   expect(await ipcCalls(page, "agent_set_config")).toEqual([]);
@@ -642,10 +720,10 @@ test("New Task discovers uncached model effort before the first prompt", async (
     await page.evaluate(() => document.dispatchEvent(new Event("test:model-settings-ready")));
     await expectEffort(page, "Quick");
     await effortLabel(page).click();
-    const efforts = page.getByRole("radiogroup", { name: "Effort Level", exact: true });
-    await expect(efforts.getByRole("radio", { name: "Quick", exact: true })).toBeVisible();
-    await expect(efforts.getByRole("radio", { name: "Thorough", exact: true })).toBeVisible();
-    await expect(efforts.getByRole("radio", { name: "Gentle", exact: true })).toHaveCount(0);
+    const efforts = page.getByRole("listbox", { name: "Effort Level", exact: true });
+    await expect(efforts.getByRole("option", { name: "Quick", exact: true })).toBeVisible();
+    await expect(efforts.getByRole("option", { name: "Thorough", exact: true })).toBeVisible();
+    await expect(efforts.getByRole("option", { name: "Gentle", exact: true })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(box(page)).toHaveText("Keep this first task unsent");
     await expectNoSubmission(page);
@@ -675,9 +753,9 @@ test("an existing chat can choose effort for a refreshed model before sending", 
   await expect(modelButton(page)).toHaveAttribute("title", /^Model: Swift\b/);
   await expectEffort(page, "Quick");
   await effortLabel(page).click();
-  const efforts = page.getByRole("radiogroup", { name: "Effort Level", exact: true });
-  await expect(efforts.getByRole("radio", { name: "Gentle", exact: true })).toHaveCount(0);
-  await efforts.getByRole("radio", { name: "Thorough", exact: true }).click();
+  const efforts = page.getByRole("listbox", { name: "Effort Level", exact: true });
+  await expect(efforts.getByRole("option", { name: "Gentle", exact: true })).toHaveCount(0);
+  await efforts.getByRole("option", { name: "Thorough", exact: true }).click();
   await page.keyboard.press("Escape");
   await expectEffort(page, "Thorough");
   await expect(send).toBeEnabled();

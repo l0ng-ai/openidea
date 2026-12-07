@@ -1,6 +1,6 @@
 /**
  * PyCharm's top-level "Python" group (Interpreter) and
- * Languages & Frameworks › Go / Java / Markdown / Node.js / PHP / Rust / TypeScript / Zig. Pages live in
+ * Languages & Frameworks › Flutter / Go / Java / Markdown / Node.js / PHP / Rust / Swift / TypeScript / Zig. Pages live in
  * `../languages/`; settings are `languages.*` / `projectStructure.*`.
  */
 import { GO_BUILD_TAG_SECTIONS, GoBuildTagsPage } from "../languages/GoBuildTags";
@@ -25,17 +25,33 @@ const PrettierPage = lazyPage("languages.prettier", () =>
 );
 const OxfmtPage = lazyPage("languages.oxfmt", () => import("../languages/FormatterPage").then((m) => m.OxfmtPage));
 const BiomePage = lazyPage("languages.biome", () => import("../languages/FormatterPage").then((m) => m.BiomePage));
+const DprintPage = lazyPage("languages.dprint", () => import("../languages/FormatterPage").then((m) => m.DprintPage));
+const PythonTestingPage = lazyPage("python.testing", () =>
+  import("../languages/PythonTestingPage").then((m) => m.PythonTestingPage),
+);
+const PythonProfilerPage = lazyPage("python.profiler", () =>
+  import("../languages/PythonProfilerPage").then((m) => m.PythonProfilerPage),
+);
 const DocstringsPage = lazyPage("python.docstrings", () =>
   import("../languages/DocstringsPage").then((m) => m.DocstringsPage),
 );
 const RuffPage = lazyPage("python.ruff", () => import("../languages/FormatterPage").then((m) => m.RuffPage));
+const BlackPage = lazyPage("python.black", () => import("../languages/FormatterPage").then((m) => m.BlackPage));
 const PhpPage = lazyPage("languages.php", () => import("../languages/LanguagePages").then((m) => m.PhpPage));
 const RubyPage = lazyPage("languages.ruby", () => import("../languages/LanguagePages").then((m) => m.RubyPage));
 const RustPage = lazyPage("languages.rust", () => import("../languages/LanguagePages").then((m) => m.RustPage));
 const TypeScriptPage = lazyPage("languages.typescript", () =>
   import("../languages/LanguagePages").then((m) => m.TypeScriptPage),
 );
+const FlutterPage = lazyPage("languages.flutter", () =>
+  import("../languages/LanguagePages").then((m) => m.FlutterPage),
+);
+const JsonSchemasEditor = lazyPage("languages.jsonSchemas", () =>
+  import("./JsonSchemasBody").then((m) => m.JsonSchemasEditor),
+);
+const DotnetPage = lazyPage("languages.dotnet", () => import("../languages/DotnetPage").then((m) => m.DotnetPage));
 const ZigPage = lazyPage("languages.zig", () => import("../languages/LanguagePages").then((m) => m.ZigPage));
+const SwiftPage = lazyPage("languages.swift", () => import("../languages/LanguagePages").then((m) => m.SwiftPage));
 
 export const LANGUAGES_GROUP = "Languages & Frameworks";
 
@@ -64,6 +80,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "venv",
       "conda",
       "pyenv",
+      "plots",
+      "matplotlib",
+      "sciview",
       "dependencies",
       "packages",
       "pip",
@@ -96,6 +115,24 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "uv",
     ],
     component: PythonInterpretersPage,
+  },
+  {
+    id: "languages.dotnet",
+    title: ".NET",
+    group: LANGUAGES_GROUP,
+    order: 388,
+    keywords: ["dotnet", "c#", "csharp", ".net sdk", "global.json", "rollForward"],
+    component: DotnetPage,
+  },
+  {
+    id: "languages.flutter",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Flutter",
+    group: LANGUAGES_GROUP,
+    order: 389,
+    keywords: ["flutter sdk path", "dart sdk", "flutter", "dart", "pub", "flutter daemon"],
+    component: FlutterPage,
   },
   {
     id: "languages.go",
@@ -174,6 +211,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "markdown",
       "preview layout",
       "stacked",
+      "soft line breaks",
+      "line breaks",
+      "newline",
       "font size",
       "jupyter",
       "notebook",
@@ -181,6 +221,28 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "code block",
     ],
     component: MarkdownPage,
+  },
+  {
+    // IDEA's Schemas and DTDs › JSON Schema Mappings; project settings, so they can be shared.
+    id: "languages.jsonSchemas",
+    projectScope: true,
+    defaultScope: "project",
+    title: "JSON Schema Mappings",
+    group: LANGUAGES_GROUP,
+    order: 400.5,
+    keywords: ["json", "yaml", "schema", "schemastore", "validation", "completion", "file match", "dtd"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "JSON Schema Mappings",
+            keywords: ["Name", "Schema file or URL", "Files"],
+            component: JsonSchemasEditor,
+          },
+        ],
+      },
+    ],
   },
   {
     id: "languages.prettier",
@@ -213,6 +275,16 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: BiomePage,
   },
   {
+    id: "languages.dprint",
+    projectScope: true,
+    defaultScope: "project",
+    title: "dprint",
+    group: LANGUAGES_GROUP,
+    order: 403.8,
+    keywords: ["formatter", "dprint", "dprint.json", "format on save", "node_modules"],
+    component: DprintPage,
+  },
+  {
     id: "python.docstrings",
     title: "Docstrings",
     group: LANGUAGES_GROUP,
@@ -230,6 +302,25 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: DocstringsPage,
   },
   {
+    id: "python.testing",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Testing",
+    group: LANGUAGES_GROUP,
+    order: 403.25,
+    keywords: ["default test runner", "test runner", "pytest", "unittest", "testing", "integrated tools"],
+    component: PythonTestingPage,
+  },
+  {
+    id: "python.profiler",
+    projectScope: true,
+    title: "Profiler",
+    group: LANGUAGES_GROUP,
+    order: 403.27,
+    keywords: ["profiler", "profile", "cprofile", "py-spy", "yappi", "performance"],
+    component: PythonProfilerPage,
+  },
+  {
     id: "python.ruff",
     projectScope: true,
     defaultScope: "project",
@@ -244,8 +335,20 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "pyproject.toml",
       "ruff.toml",
       "format on save",
+      "fix on save",
+      "safe lint fixes",
     ],
     component: RuffPage,
+  },
+  {
+    id: "python.black",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Black formatter",
+    group: LANGUAGES_GROUP,
+    order: 403.4,
+    keywords: ["formatter", "black", "python", "pyproject.toml", "tool.black", "format on save"],
+    component: BlackPage,
   },
   {
     id: "languages.php",
@@ -308,8 +411,18 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "TypeScript",
     group: LANGUAGES_GROUP,
     order: 405,
-    keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls"],
+    keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls", "tsserver log"],
     component: TypeScriptPage,
+  },
+  {
+    id: "languages.swift",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Swift",
+    group: LANGUAGES_GROUP,
+    order: 404.5,
+    keywords: ["xcode", "xcode version", "developer_dir", "xcode-select", "sourcekit-lsp", "xcodebuild", "ios"],
+    component: SwiftPage,
   },
   {
     id: "languages.zig",

@@ -9,10 +9,12 @@ import {
   type AttachableProcess,
   type DebugSessionId,
   type LaunchConfig,
+  type McpBreakpoint,
   type RunConfig,
   type RunId,
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
+import { followLaunchBuild } from "@/features/build/store";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -21,15 +23,29 @@ import type { EditorView } from "@codemirror/view";
 import { maybeEditorService, notifications, showStatusInfo, toolWindowService } from "@/workbench/contributions";
 import { classFileBreakpointReason } from "@/platform/classFiles";
 import { lineHasCode } from "./breakpoints/codeLines";
-import { canPlaceBreakpoint } from "./breakpoints/languages";
+import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages";
 import {
+  breakpointsOf,
+  flushBreakpoints,
   removeAllBreakpoints,
+  removeBreakpoint,
+  removeFileBreakpoints,
+  setFileBreakpoints,
   setMuted,
   toggleBreakpoint,
   toggleTemporaryBreakpoint,
+  updateBreakpoint,
   useBreakpoints,
 } from "./breakpoints/store";
-import { removeAllSpecial, specialAt, toggleFieldAt, toggleMethodAt } from "./breakpoints/special";
+import { makeBreakpoint, sortByLine } from "./breakpoints/model";
+import {
+  removeAllSpecial,
+  removeSpecialIn,
+  specialAt,
+  toggleFieldAt,
+  toggleMethodAt,
+  updateSpecial,
+} from "./breakpoints/special";
 import { removeAllExceptionClasses } from "./breakpoints/exceptionClasses";
 import { fieldAt, methodAt } from "./breakpoints/symbols";
 import { toggleBreakpointSmart } from "./breakpoints/toggle";
@@ -44,6 +60,8 @@ import { cancelHotSwapBuild, reloadChangedClasses } from "./hotswap";
 import { refreshMemory, useMemory } from "./memory/memoryState";
 import { closeInstances, instancesOutdated, showInstances, showReferrers, useInstances } from "./memory/instancesState";
 import { jumpToClass } from "./memory/jumpToClass";
+import { revealMemoryView, showMemoryAt } from "./memoryView/memoryViewState";
+import { revealDisassembly } from "./disassembly/disassemblyState";
 import { captureHeap } from "./heap/heapState";
 import { stopRecording, traceStreamChain } from "./streams/streamState";
 import { isTracing, useStreamTrace } from "./streams/streamStore";
@@ -51,13 +69,15 @@ import { startPageProfile, stopPageProfile } from "./js/profile";
 import { activeCapturedSnapshot, openHeapDump, saveHeapDump } from "./heap/heapDumpFiles";
 import { browserLaunch, browserLaunchConfig, browserUrl, installedDebugBrowser, isBrowserConfig } from "./browser";
 import { warnPinnedFlutterDevice } from "@/workbench/flutterDevices";
-import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools } from "./flutter/devTools";
+import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW } from "./flutter/devTools";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
 import { attachConfig } from "./attach";
 import {
-  isPythonAttachTarget,
+  isTargetAttach,
+  isXdebugListen,
+  xdebugListenConfig,
   isRemoteConfig,
-  pythonAttachConfig,
+  targetAttachConfig,
   REMOTE_JVM,
   remoteAttachConfig,
   remoteJvmTarget,
@@ -68,11 +88,13 @@ import {
   evaluate,
   isLive,
   justDetached,
+  markInstructionStep,
   pausedThread,
   rerunSession,
   revealFrame,
   rootOf,
   selectedFrame,
+  selectFrame,
   sessionSupports,
   showExecutionPoint,
   startBrowserSession,
@@ -80,6 +102,7 @@ import {
   startPreparedSession,
   stopSession,
   stopAssociatedProcess,
+  linkProcess,
   stopTarget,
   useDebug,
   type DebugSession,
@@ -105,11 +128,37 @@ function isRunConfig(arg: unknown): arg is RunConfig {
 }
 
 /** `debug.attach`'s argument for a process listed by Attach to Process (a plugin run's child). */
-function isAttachableTarget(
-  arg: unknown,
-): arg is { attachable: AttachableProcess; process?: RunId | null; runConfig?: RunConfig; show?: boolean } {
+function isAttachableTarget(arg: unknown): arg is {
+  attachable: AttachableProcess;
+  process?: RunId | null;
+  runConfig?: RunConfig;
+  show?: boolean;
+  /** Merged into the attach request's arguments (Xcode's `sourceMap`). */
+  extra?: Record<string, unknown>;
+  /** Re-runs the full launch + attach flow after installing a missing adapter. */
+  retry?: () => void;
+} {
   const a = (arg && typeof arg === "object" ? arg : {}) as { attachable?: Partial<AttachableProcess> };
   return typeof a.attachable?.pid === "number" && typeof a.attachable.kind === "string";
+}
+
+/**
+ * Names the run the attach debugs (`RUN_LINK` in ide-dap, kept from the adapter): the run's Dump
+ * Threads then goes through the session, which knows whether the JVM is stopped.
+ */
+function linkedToRun(launch: LaunchConfig, run: RunId): LaunchConfig {
+  return withExtra(launch, { __openideaRun: run });
+}
+
+/** `launch` with `more` added to its request arguments. */
+function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefined): LaunchConfig {
+  if (!more) return launch;
+  const extra = launch.extraJson ? (JSON.parse(launch.extraJson) as Record<string, unknown>) : {};
+  return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
+}
+
+function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string): LaunchConfig {
+  return withExtra(launch, { __openideaPluginRun: { config, program } });
 }
 
 function errorText(e: unknown) {
@@ -166,6 +215,34 @@ function notSupported(what: string, s: DebugSession) {
 }
 
 /**
+ * View Memory: the Memory View, at `reference` (a variable's or watch's memory reference) when given.
+ * Adapters without `readMemory` (most besides the native ones) say so instead.
+ */
+function viewMemory(reference: unknown) {
+  const s = activeSession();
+  if (!s || !isLive(s)) return;
+  if (!sessionSupports("readMemory", s)) return notSupported("View Memory", s);
+  // The address field shows the address itself: entered again, it reads the same memory.
+  if (typeof reference === "string") void showMemoryAt(s.id, reference, reference);
+  revealMemoryView();
+  toolWindowService().show("debug", true);
+}
+
+/**
+ * Show Disassembly: the Disassembly view, at the frame `frameId` (from the Frames list) when given,
+ * otherwise at the selected frame. Adapters without `disassemble` say so instead.
+ */
+function showDisassembly(frameId: unknown) {
+  const s = activeSession();
+  if (!s || !isLive(s)) return;
+  if (!sessionSupports("disassemble", s)) return notSupported("Disassembly", s);
+  if (typeof frameId === "number" && s.status === "paused" && s.frames.some((f) => f.id === frameId))
+    selectFrame(s.id, frameId, false);
+  revealDisassembly();
+  toolWindowService().show("debug", true);
+}
+
+/**
  * Smart Step Into: the calls on the current line, picked in the editor (the
  * dialog when they cannot be placed); one call (or none) steps straight in, like IDEA.
  */
@@ -200,6 +277,24 @@ function cursor(): { path: string; line: number; selection: string } | null {
     path: ed.ctx.path,
     line: state.doc.lineAt(main.head).number - 1,
     selection: state.sliceDoc(main.from, main.to),
+  };
+}
+
+/** Toggle Breakpoint Enabled's subject, as in IDEA: the breakpoints on the lines each caret or selection spans. */
+function breakpointsOnCaretLines() {
+  const ed = activeEditor();
+  if (!ed) return null;
+  const { state } = ed.view;
+  const path = ed.ctx.path;
+  const spans = state.selection.ranges.map((r) => ({
+    from: state.doc.lineAt(r.from).number - 1,
+    to: state.doc.lineAt(r.to).number - 1,
+  }));
+  const on = (line: number) => spans.some((s) => line >= s.from && line <= s.to);
+  return {
+    path,
+    lines: breakpointsOf(path).filter((b) => on(b.line)),
+    special: specialAt(path).filter((b) => on(b.line!)),
   };
 }
 
@@ -346,6 +441,7 @@ async function startJavaConfig(config: RunConfig, root: string, origin: RunConfi
           request,
           signal,
           report,
+          build: followLaunchBuild(request, tx`Build before launch: ${config.name}`, report),
           saveAll: async () => {
             await maybeEditorService()?.saveAll();
           },
@@ -391,25 +487,33 @@ async function startConfig(arg: unknown) {
       return;
     }
   }
-  if (isRemoteConfig(config)) {
+  const pluginConfig =
+    config.kind === "plugin" || config.kind.startsWith("plugin:") || /^(?:workspace:[^:]+:)?plugin:/.test(config.id)
+      ? config
+      : null;
+  if (!pluginConfig && isRemoteConfig(config)) {
     await startRemote(config, root, show);
     return;
   }
-  if (isBrowserConfig(config)) {
+  if (!pluginConfig && isBrowserConfig(config)) {
     await startBrowser(config, root, show);
     return;
   }
-  if (isJavaDebuggable(config)) {
+  if (!pluginConfig && isJavaDebuggable(config)) {
     await startJavaConfig(config, root, origin ?? config, show);
     return;
   }
-  if (config.kind === "plugin") config = await call(commands.pluginPrepareDebugRun(config));
+  const sessionOrigin = origin ?? config;
+  if (pluginConfig) {
+    config = await call(commands.pluginPrepareDebugRun(pluginConfig));
+  }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
   // php-debug starts the PHP chosen in Settings unless the command names one.
   const php =
     config.debugAdapter === "php-debug" && isTauri() ? await call(commands.sdkPhpEffective()).catch(() => null) : null;
-  const launch = launchConfigFor(await withEnvFiles(prepared, root), root, php);
+  const templates = prepared.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;
+  const launch = launchConfigFor(await withEnvFiles(prepared, root), root, php, templates);
   if (!launch) {
     notifications().notify({
       group: "run",
@@ -424,7 +528,10 @@ async function startConfig(arg: unknown) {
   await maybeEditorService()
     ?.saveAll()
     .catch(() => undefined);
-  await startSession(launch, { runConfig: origin ?? config, show });
+  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
+    runConfig: sessionOrigin,
+    show,
+  });
   await xdebugCheck;
 }
 
@@ -450,6 +557,9 @@ async function warnWithoutXdebug(launch: LaunchConfig) {
   });
 }
 
+/** How long an agent-started debug configuration may take to attach after its Debug action. */
+const MCP_START_WAIT_MS = 120_000;
+
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
   const paused = "debugSessionPaused && !debugStreamTracing";
@@ -469,6 +579,30 @@ export function registerDebugActions(): () => void {
     },
   });
 
+  // Its stop selects the frame that holds the program counter, also one without source.
+  const stepInstruction = (id: string, title: string, kind: "over" | "into", icon: string): Action => ({
+    id,
+    title,
+    category: "Debug",
+    icon,
+    keywords: ["instruction", "assembly", "disassembly", "machine code"],
+    when: paused,
+    run: () => {
+      const t = pausedTarget();
+      if (!t) return;
+      if (!sessionSupports("instructionStepping", t.s)) return notSupported(title, t.s);
+      markInstructionStep(t.s.id, true);
+      const sent = resumeExecution(t.s.id, () => call(commands.debugStepInstruction(t.s.id, t.thread, kind)));
+      void report(
+        title,
+        sent.catch((e: unknown) => {
+          markInstructionStep(t.s.id, false);
+          throw e;
+        }),
+      );
+    },
+  });
+
   return registerActions([
     {
       id: "debug.pluginStart",
@@ -481,7 +615,8 @@ export function registerDebugActions(): () => void {
         const config = await call(commands.pluginPrepareDebugRun(a.config));
         const root = useProject.getState().project?.root;
         if (!root) throw new Error("No project");
-        const launch = launchConfigFor(await withEnvFiles(config, root), root);
+        const templates = config.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;
+        const launch = launchConfigFor(await withEnvFiles(config, root), root, null, templates);
         if (!launch) throw new Error("This configuration has no debugger");
         let id: number | null = null;
         let stopped = false;
@@ -497,7 +632,7 @@ export function registerDebugActions(): () => void {
         const off = useDebug.subscribe(observe);
         try {
           await maybeEditorService()?.saveAll();
-          id = await startSession(launch, { runConfig: config });
+          id = await startSession(withPluginRun(launch, a.config, config.command), { runConfig: a.config });
           if (id === null) {
             off();
             throw new Error("Debug session did not start");
@@ -518,12 +653,109 @@ export function registerDebugActions(): () => void {
       run: ({ arg }) => report(tx("Cannot start debugging"), startConfig(arg)),
     },
     {
+      id: "debug.mcpStart",
+      title: "Debug Configuration for an Agent",
+      description:
+        "Starts the configuration chosen by the MCP server's xdebug_start_debugger_session with the IDE's Debug action and reports the session it started.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const { config, onStarted } = arg as { config: unknown; onStarted?: (id: number) => void };
+        const before = new Set(Object.keys(useDebug.getState().sessions));
+        const name = config && typeof config === "object" && "name" in config ? String(config.name) : undefined;
+        const fresh = () =>
+          Object.values(useDebug.getState().sessions).find(
+            (s) => !before.has(String(s.id)) && (name == null || s.name === name),
+          );
+        // The Run feature's Debug action runs before-launch tasks and prepares the launch;
+        // fall back to the debugger's own start when Run is not loaded.
+        if (getAction("run.debugConfig")) await executeAction("run.debugConfig", config);
+        else await startConfig(config);
+        // A build tool's JVM attaches once it is up, after the action returns.
+        const started =
+          fresh() ??
+          (await new Promise<ReturnType<typeof fresh>>((resolve) => {
+            const timer = setTimeout(() => {
+              off();
+              resolve(undefined);
+            }, MCP_START_WAIT_MS);
+            const off = useDebug.subscribe(() => {
+              const s = fresh();
+              if (!s) return;
+              clearTimeout(timer);
+              off();
+              resolve(s);
+            });
+          }));
+        if (!started) throw new Error("The debug session did not start");
+        onStarted?.(started.id);
+      },
+    },
+    {
+      id: "debug.mcpSetBreakpoint",
+      title: "Set a Breakpoint for an Agent",
+      description: "Applies one breakpoint edit to the editor's current list and mirrors it to the backend.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const { path, breakpoint } = arg as { path: string; breakpoint: McpBreakpoint };
+        await flushBreakpoints();
+        const line = Math.max(0, breakpoint.line - 1);
+        const list = breakpointsOf(path).filter((b) => b.line !== line);
+        setFileBreakpoints(
+          path,
+          sortByLine([
+            ...list,
+            makeBreakpoint(line, {
+              enabled: breakpoint.enabled !== false,
+              condition: breakpoint.condition ?? null,
+              hitCondition: breakpoint.hitCondition ?? null,
+              logMessage: breakpoint.logMessage ?? null,
+              // A log message makes a logpoint (DAP never suspends for it).
+              suspend: breakpoint.logMessage ? false : undefined,
+            }),
+          ]),
+        );
+        await flushBreakpoints();
+      },
+    },
+    {
+      id: "debug.mcpRemoveBreakpoints",
+      title: "Remove Breakpoints for an Agent",
+      description: "Removes one line, a file's breakpoints or all of them from the editor's current list.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const { path, line } = arg as { path: string | null; line: number | null };
+        await flushBreakpoints();
+        if (path == null) removeAllBreakpoints();
+        else if (line == null) removeFileBreakpoints(path);
+        else {
+          const found = breakpointsOf(path).find((b) => b.line === line - 1);
+          if (found) removeBreakpoint(path, found.id);
+        }
+        await flushBreakpoints();
+      },
+    },
+    {
+      id: "debug.mcpFlushBreakpoints",
+      title: "Flush Agent Breakpoints",
+      description: "Mirrors the editor's pending breakpoint edits to the backend before an agent reads them.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: () => flushBreakpoints(),
+    },
+    {
       id: "debug.attach",
       title: "Attach Debugger",
       category: "Debug",
       hidden: true,
-      // Also debugpy to a Python program in a run target's container
-      // (arg: { name, adapter: "debugpy", hostName, port, remoteRoot, process }).
+      // Also debugpy or js-debug to a Python or Node.js program on a run target
+      // (arg: { name, adapter: "debugpy" | "js-debug", hostName, port, remoteRoot, process }).
       // Also a process from Attach to Process (arg: { attachable, process, runConfig }).
       description:
         "Attach the Java debugger to a JVM listening for JDWP (arg: { name, module, hostName, port, process })",
@@ -533,22 +765,41 @@ export function registerDebugActions(): () => void {
           (async () => {
             const root = useProject.getState().project?.root;
             if (!root) return;
+            if (isXdebugListen(arg)) {
+              // The debugger listens before the program starts: Xdebug connects once, at PHP's start.
+              const listen = async (): Promise<void> => {
+                const listening = await startSession(xdebugListenConfig(arg, root), {
+                  runConfig: arg.runConfig,
+                  rerunnable: false,
+                  // Installing php-debug first: then listen and start the program, not listen alone.
+                  retry: () => void listen(),
+                });
+                if (listening == null) return;
+                const started = await arg.startProcess().catch(() => null);
+                if (started == null) await stopSession(listening, { stopProcess: false });
+                else linkProcess(listening, started);
+              };
+              await listen();
+              return;
+            }
             let launch: LaunchConfig;
-            if (isAttachableTarget(arg)) launch = await attachConfig(arg.attachable, root);
-            else if (isPythonAttachTarget(arg)) launch = pythonAttachConfig(arg, root);
+            if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
+            else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
             else return;
             const process = (arg.process ?? null) as RunId | null;
+            if (process != null) launch = linkedToRun(launch, process);
             // Another JVM of the same run (a Gradle test worker, the one just detached) keeps it.
             const shared =
               process != null &&
-              (justDetached(process) ||
+              (justDetached(process, launch.adapter) ||
                 Object.values(useDebug.getState().sessions).some((s) => s.process === process && isLive(s)));
             const session = await startSession(launch, {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
               show: (arg as { show?: boolean }).show,
+              ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
             // The process was started for this debugger and waits for it (`suspend=y`): without
             // the attach it would never go on, and Stop on the finished session can't reach it.
@@ -595,6 +846,11 @@ export function registerDebugActions(): () => void {
           typeof arg === "object" && arg !== null && "configId" in arg && typeof arg.configId === "string"
             ? arg.configId
             : undefined,
+          typeof arg === "object" && arg !== null && "allowBuildErrors" in arg && arg.allowBuildErrors === true,
+          typeof arg === "object" && arg !== null && "built" in arg && arg.built === true,
+          typeof arg === "object" && arg !== null && "classFiles" in arg && Array.isArray(arg.classFiles)
+            ? arg.classFiles.filter((file): file is string => typeof file === "string")
+            : undefined,
         ),
     },
     {
@@ -619,6 +875,27 @@ export function registerDebugActions(): () => void {
       run: () => {
         const s = activeSession();
         if (s && sessionSupports("jvmHeap", s)) void captureHeap(s.id);
+      },
+    },
+    {
+      id: "debug.dumpThreads",
+      title: "Dump Threads",
+      category: "Debug",
+      icon: "thread-dump",
+      keywords: ["thread dump", "jstack", "deadlock", "threads"],
+      when: "debugHasJvmMemory",
+      indicatesRunning: true,
+      run: async () => {
+        const s = activeSession();
+        if (!s || !sessionSupports("jvmMemory", s)) return;
+        const session = s.id;
+        const name = s.name;
+        // The Run tool window shows the dump; its tab takes the next one through `take` on Refresh.
+        await executeAction("run.openThreadDump", {
+          title: tx`Threads: ${name}`,
+          source: { session },
+          take: () => call(commands.debugJvmThreadDump(session)),
+        });
       },
     },
     {
@@ -829,9 +1106,29 @@ export function registerDebugActions(): () => void {
         for (const w of DEVTOOLS_WINDOWS) if (!id || id === w.id) refreshDevTools(w.id);
       },
     },
+    {
+      id: "debug.refreshWidgetPreview",
+      title: "Refresh Flutter Widget Preview",
+      category: "Debug",
+      icon: "refresh",
+      description: "Flutter: load the Widget Preview page again",
+      when: "flutterDevTools",
+      run: () => refreshDevTools(WIDGET_PREVIEW_WINDOW),
+    },
     step("debug.stepOver", "Step Over", "over", "step-over"),
     step("debug.stepInto", "Step Into", "into", "step-into"),
     step("debug.stepOut", "Step Out", "out", "step-out"),
+    stepInstruction("debug.stepOverInstruction", "Step Over Instruction", "over", "step-over"),
+    stepInstruction("debug.stepIntoInstruction", "Step Into Instruction", "into", "step-into"),
+    {
+      // The Frames list passes the frame; without one, the selected frame.
+      id: "debug.showDisassembly",
+      title: "Show Disassembly",
+      category: "Debug",
+      keywords: ["assembly", "instructions", "machine code", "asm", "program counter"],
+      when: "debugSessionActive",
+      run: ({ arg }) => showDisassembly(arg),
+    },
     {
       id: "debug.forceStepOver",
       title: "Force Step Over",
@@ -1002,7 +1299,7 @@ export function registerDebugActions(): () => void {
         if (!c || !breakpointPathAllowed(c.path)) return;
         const exists = useBreakpoints.getState().byFile[c.path]?.some((b) => b.line === c.line);
         const language = activeEditor()?.ctx.language ?? "";
-        if (!exists && !canPlaceBreakpoint(language)) {
+        if (!exists && !canPlaceBreakpoint(language, c.path)) {
           notifications().notify({
             level: "info",
             key: "debug.breakpointNotAllowed",
@@ -1081,6 +1378,23 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      id: "debug.toggleBreakpointEnabled",
+      title: "Toggle Breakpoint Enabled",
+      category: "Debug",
+      icon: "breakpoint",
+      keywords: ["enable", "disable"],
+      enabled: () => {
+        const at = breakpointsOnCaretLines();
+        return !!at && at.lines.length + at.special.length > 0;
+      },
+      run: () => {
+        const at = breakpointsOnCaretLines();
+        if (!at) return;
+        for (const b of at.lines) updateBreakpoint(at.path, b.id, { enabled: !b.enabled });
+        for (const b of at.special) updateSpecial(b.id, { enabled: !b.enabled });
+      },
+    },
+    {
       id: "debug.viewBreakpoints",
       title: "View Breakpoints…",
       category: "Debug",
@@ -1108,6 +1422,26 @@ export function registerDebugActions(): () => void {
         removeAllSpecial();
         removeAllExceptionClasses();
       },
+    },
+    {
+      id: "debug.removeAllBreakpointsInFile",
+      title: "Remove All Breakpoints In The Current File",
+      category: "Debug",
+      run: () => {
+        const path = activeEditor()?.ctx.path;
+        if (!path) return;
+        removeFileBreakpoints(path);
+        removeSpecialIn(path);
+      },
+    },
+    {
+      // Variables and watches pass their memory reference; without one the Memory View opens on its address field.
+      id: "debug.viewMemory",
+      title: "View Memory",
+      category: "Debug",
+      keywords: ["memory", "hex", "bytes", "address", "pointer", "dump"],
+      when: "debugSessionActive",
+      run: ({ arg }) => viewMemory(arg),
     },
     {
       id: "debug.evaluate",

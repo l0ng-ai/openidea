@@ -3,6 +3,7 @@
  * intentions popup (quick fixes first, preferred in bold), Optimize Imports and
  * Generate. Refactor This and the Refactor menu live in `@/editor/refactor`.
  */
+import { beginHistoryGroup, endHistoryGroup } from "./historyGroup";
 import { StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
@@ -10,12 +11,17 @@ import { indentUnit } from "@codemirror/language";
 import { diff } from "@codemirror/merge";
 import { commands, isCancelled, type CodeAction, type Diagnostic } from "@/platform/ipc";
 import {
+  asyncIntentionProviders,
   contributedIntentions,
   contributedIntentionsAsync,
   contributedQuickFixes,
+  inspectionControlProviders,
   intentionProviders,
+  quickFixProviders,
   intentionsChanged,
   whenSynced,
+  type ContributedIntention,
+  type DocumentAttachment,
 } from "@/editor/api";
 import { shortcutLabel } from "@/platform/keymap";
 import { debounce, docOf, isUnavailable, lspRequest, reportLspError } from "./lsp";
@@ -35,11 +41,12 @@ import {
 } from "./popupStore";
 import { editPreviewLines } from "./workspaceEdit";
 import { featureBackoff } from "./availability";
+import { foreground } from "./foreground";
 import { iconNode } from "@/ui/iconNode";
 import { editorPrefs } from "@/platform/editorSettings";
 import { spellingIntentions } from "./spelling";
 import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
-import { SPELLING_INSPECTION } from "@/platform/inspections";
+import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
 import { tx, txPart } from "@/platform/i18n";
@@ -152,6 +159,7 @@ async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
 
   const lineFixes = async (): Promise<CodeAction[]> => {
     for (const p of errors) {
+      // oxlint-disable-next-line no-await-in-loop -- returns the first line's fixes; a stale document stops the search entirely
       const more = await lspRequest(() =>
         commands.lspCodeActions(doc!.doc, offsetsToRange(state.doc, p.from, p.to), ["quickfix"]),
       ).catch(() => null);
@@ -213,7 +221,8 @@ export async function applyQuickFix(view: EditorView) {
   problems.sort((a, b) => a.rank - b.rank);
   try {
     for (const p of problems) {
-      const fix = (await quickFixesAt(view, p.from, p.to, p.problem))[0];
+      // oxlint-disable-next-line no-await-in-loop -- applies the first available fix, then stops; later fixes are not requested
+      const fix = (await foreground(() => quickFixesAt(view, p.from, p.to, p.problem)))[0];
       if (view.state.doc !== state.doc) return;
       if (fix) return applyCodeAction(view, fix);
     }
@@ -228,7 +237,7 @@ export async function applyQuickFix(view: EditorView) {
  * Commands a server leaves to the client (jdtls' `java.action.applyRefactoringCommand`, which
  * opens a dialog or asks for a destination). A handler returns false for arguments it doesn't take.
  */
-type ClientCommand = (view: EditorView, args: readonly unknown[]) => Promise<boolean>;
+type ClientCommand = (view: EditorView, args: readonly unknown[], action: CodeAction) => Promise<boolean>;
 const clientCommands = new Map<string, ClientCommand>();
 
 export function registerClientCommand(name: string, run: ClientCommand): () => void {
@@ -255,16 +264,22 @@ export async function applyCodeAction(view: EditorView, action: EditorQuickFix) 
     return;
   }
   const client = !action.edit && action.command ? clientCommands.get(action.command.command) : undefined;
-  if (client && (await client(view, action.command!.arguments.map(parseArgument)))) return;
+  if (client && (await client(view, action.command!.arguments.map(parseArgument), action))) return;
   const before = view.state.doc;
+  // The server's edit and its reformatting undo as one step (with the refactoring's own Undo).
+  const grouped = beginHistoryGroup(view);
   try {
-    if (!(await runInteractiveCodeAction(doc.doc, action))) return;
-  } catch (e) {
-    reportLspError(view, e, true);
-    return;
+    try {
+      if (!(await runInteractiveCodeAction(doc.doc, action))) return;
+    } catch (e) {
+      reportLspError(view, e, true);
+      return;
+    }
+    if (!action.kind?.startsWith("source.organizeImports") && !action.kind?.startsWith("source.fixAll"))
+      await reformatGenerated(view, before);
+  } finally {
+    if (grouped) endHistoryGroup(view, "quickfix");
   }
-  if (!action.kind?.startsWith("source.organizeImports") && !action.kind?.startsWith("source.fixAll"))
-    await reformatGenerated(view, before);
 }
 
 /**
@@ -273,7 +288,10 @@ export async function applyCodeAction(view: EditorView, action: EditorQuickFix) 
  * to the file's style.
  */
 async function reformatGenerated(view: EditorView, before: Text) {
-  for (let i = 0; i < 100 && view.state.doc === before; i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 100 && view.state.doc === before; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- polls for the generated edit to land before formatting it
+    await new Promise((r) => setTimeout(r, 20));
+  }
   // Bottom up, so the line numbers of the hunks above stay valid.
   for (const lines of changedLines(before, view.state.doc).reverse()) {
     if (lines.to - lines.from < 1) continue;
@@ -282,8 +300,11 @@ async function reformatGenerated(view: EditorView, before: Text) {
     // A server that generated code without its context formats ranges the same
     // way (back to column 0): its range formatting is skipped then.
     if (shift.length) view.dispatch({ changes: shift, userEvent: "format", scrollIntoView: false });
-    else if (!(await formatLines(view, doc.line(lines.from).from, doc.line(lines.to).to)) && view.state.doc !== doc)
-      return;
+    else {
+      // oxlint-disable-next-line no-await-in-loop -- hunks are formatted bottom up so earlier line numbers stay valid
+      const formatted = await formatLines(view, doc.line(lines.from).from, doc.line(lines.to).to);
+      if (!formatted && view.state.doc !== doc) return;
+    }
   }
 }
 
@@ -342,18 +363,23 @@ export function changedLines(before: Text, after: Text): Array<{ from: number; t
 }
 
 /**
- * Applies the first enabled whole-file action of `kind` without UI (Actions on
- * Save). Waits until the backend edit reached this editor; false when none.
- */
-/**
  * Applies the server's `kind` action to the whole document without UI (Actions on Save,
  * Code Cleanup). Fix-all runs once per server that offers it, one after another, each
  * asked again for the document as the previous one left it (VS Code's codeActionsOnSave):
  * vtsls and ESLint both answer `source.fixAll` for a TypeScript file.
  */
-export async function applyKindSilently(view: EditorView, kind: string): Promise<boolean> {
-  const doc = docOf(view);
+export async function applyKindSilently(target: EditorView | DocumentAttachment, kind: string): Promise<boolean> {
+  const doc = "context" in target ? target.context() : docOf(target);
   if (!doc || doc.readOnly) return false;
+  const text = () => ("context" in target ? target.contents() : target.state.doc);
+  const fetch = async () => {
+    if (!("context" in target)) return fetchActions(target, [kind], true);
+    if (target.readOnly) return [];
+    await target.synced();
+    const content = target.contents();
+    const range = offsetsToRange(content, 0, content.length);
+    return lspRequest(() => commands.lspCodeActions(doc.doc, range, [kind]));
+  };
   const matching = (actions: CodeAction[], server?: CodeAction["server"]) =>
     actions.filter(
       (a) =>
@@ -365,7 +391,7 @@ export async function applyKindSilently(view: EditorView, kind: string): Promise
   const pick = (actions: CodeAction[]) => actions.find((a) => a.isPreferred) ?? actions[0];
   let actions: CodeAction[];
   try {
-    actions = matching(await fetchActions(view, [kind], true));
+    actions = matching(await fetch());
   } catch (e) {
     console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
     return false;
@@ -381,23 +407,31 @@ export async function applyKindSilently(view: EditorView, kind: string): Promise
     if (i > 0) {
       // The previous server's edit changed the document: this one's answer must be fresh.
       try {
-        action = pick(matching(await fetchActions(view, [kind], true), server));
+        // oxlint-disable-next-line no-await-in-loop -- the previous server's edit changed the document; this answer must be fresh
+        action = pick(matching(await fetch(), server));
       } catch (e) {
         console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
         continue;
       }
       if (!action) continue;
     }
-    const before = view.state.doc;
-    const chosen = action;
+    const before = text();
+    // A resolved plugin action (server 0) can carry a file to show in its data.
+    // Apply its edit in the background while leaving navigation where it is.
+    const chosen =
+      "context" in target && action.server === 0 && action.edit && !action.command ? { ...action, data: null } : action;
     try {
+      // oxlint-disable-next-line no-await-in-loop -- each server's edit is applied before the next server is queried
       await lspRequest(() => commands.lspApplyCodeAction(doc.doc, chosen));
     } catch (e) {
       console.warn(`[lsp] applying ${chosen.kind} on ${doc.path} failed`, e);
       continue;
     }
     applied = true;
-    for (let i = 0; i < 25 && view.state.doc === before; i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 25 && text() === before; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- polls for this server's edit before moving to the next server
+      await new Promise((r) => setTimeout(r, 20));
+    }
   }
   return applied;
 }
@@ -496,8 +530,12 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
   );
   if (!inspections.length) return items;
   const fixes = items.filter((i) => isFixItem(i) && !i.submenu);
+  const controls = (inspection: InspectionRef) => [
+    ...intentionControls(inspection),
+    ...view.state.facet(inspectionControlProviders).flatMap((provide) => provide(view, inspection.id)),
+  ];
   if (inspections.length === 1 && fixes.length) {
-    const submenu = intentionControls(inspections[0]!);
+    const submenu = controls(inspections[0]!);
     return items.map((i) => (fixes.includes(i) ? { ...i, submenu } : i));
   }
   return [
@@ -508,9 +546,17 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
       section: { id: "inspection-options" },
       icon: "settings",
       run: () => editInspectionSettings(inspection.id),
-      submenu: intentionControls(inspection),
+      submenu: controls(inspection),
     })),
   ];
+}
+
+/** `intentions` without the fallbacks the server's `actions` make redundant. */
+export function withoutSuperseded(
+  intentions: readonly ContributedIntention[],
+  actions: readonly CodeAction[],
+): ContributedIntention[] {
+  return intentions.filter((i) => !i.supersededBy || !actions.some((a) => !a.disabledReason && i.supersededBy!(a)));
 }
 
 /**
@@ -579,14 +625,15 @@ export async function showIntentions(view: EditorView) {
   try {
     let failure: unknown = null;
     // Like IDEA, only applicable intentions are listed (servers also report disabled refactorings).
+    // The user waits for this answer: background requests to the same server give way.
     const [actions, found] = await Promise.all([
-      fetchIntentions(view).catch((e: unknown) => {
+      foreground(() => fetchIntentions(view)).catch((e: unknown) => {
         failure = e;
         return null;
       }),
       contributedIntentionsAsync(view, asked.signal),
     ]);
-    local.push(...found);
+    local.push(...withoutSuperseded(found, actions ?? []));
     clearTimeout(timer);
     const items = actions ? itemsFor(actions) : withInspectionControls(view, listedIntentions(view, local));
     if (!items.length) {
@@ -628,12 +675,14 @@ export async function runKindAction(
      * (`empty`) or cannot answer; true when it handled the request.
      */
     fallback?: (reason: "notReady" | "error" | "empty") => Promise<boolean>;
+    /** Rows listed before the server's actions (a language's own generators). */
+    extraItems?: () => ListPopupItem[];
   },
 ) {
   let actions: CodeAction[];
   try {
     // An empty kind asks for every action (filtered by title only).
-    actions = await fetchActions(view, kind ? [kind] : [], opts.whole);
+    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole));
   } catch (e) {
     if (!isCancelled(e) && opts.fallback && (await opts.fallback(isUnavailable(e) ? "notReady" : "error"))) return;
     reportLspError(view, e, true);
@@ -644,12 +693,13 @@ export async function runKindAction(
     if (opts.title) actions = actions.filter((a) => opts.title!.test(a.title));
     if (opts.predicate) actions = actions.filter(opts.predicate);
     const enabled = actions.filter((a) => !a.disabledReason);
-    if (!enabled.length) {
+    const extra = opts.extraItems?.() ?? [];
+    if (!enabled.length && !extra.length) {
       if (opts.fallback && (await opts.fallback("empty"))) return;
       showHint(view, actions[0]?.disabledReason ?? noActionReason(view, opts.none));
       return;
     }
-    if (enabled.length === 1) {
+    if (enabled.length === 1 && !extra.length) {
       await applyCodeAction(view, enabled[0]!);
       return;
     }
@@ -658,7 +708,7 @@ export async function runKindAction(
       anchor: caretAnchor(view, view.state.selection.main.head),
       title: opts.label,
       compact: opts.compact,
-      items: actionItems(view, enabled, undefined, opts.actionIcon),
+      items: [...extra, ...actionItems(view, enabled, undefined, opts.actionIcon)],
     });
   } catch (e) {
     reportLspError(view, e, true);
@@ -881,5 +931,11 @@ export function intentionsExtension(): Extension {
     bulbPlugin,
     floatingBulb,
     intentionProviders.of((view) => languageSemantics(docOf(view)?.language)?.intentions?.(view) ?? []),
+    quickFixProviders.of(
+      (view, from, to) => languageSemantics(docOf(view)?.language)?.quickFixes?.(view, from, to) ?? [],
+    ),
+    asyncIntentionProviders.of(
+      async (view, signal) => (await languageSemantics(docOf(view)?.language)?.asyncIntentions?.(view, signal)) ?? [],
+    ),
   ];
 }

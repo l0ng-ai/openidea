@@ -12,7 +12,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{
-    Column, ColumnIndex, Connection, Decode, Executor, Row, SqlSafeStr, Sqlite, TypeInfo, ValueRef,
+    Column, ColumnIndex, ConnectOptions, Connection, Decode, Executor, Row, SqlSafeStr, Sqlite, TypeInfo, ValueRef,
     mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode},
     pool::PoolConnection,
     postgres::{PgConnectOptions, PgConnection, PgSslMode},
@@ -48,6 +48,65 @@ pub struct QueryResult {
     pub elapsed_ms: f64,
     /// Until the server's first answer; the rest of `elapsed_ms` is fetching.
     pub execution_ms: f64,
+    /// Cells of `rows` cut short by [`QueryResult::cap_cells`], in row order.
+    pub truncated: Vec<TruncatedCell>,
+}
+
+/// A cell of a [`QueryResult`] whose text was cut to a prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbTruncatedCell")]
+pub struct TruncatedCell {
+    pub row: u32,
+    pub column: u32,
+    /// Length of the whole value in UTF-16 code units (what a JavaScript string counts).
+    pub length: u32,
+    /// FNV-1a (32 bits) of the whole value's UTF-16 code units, each taken as one 16-bit step,
+    /// so a client that reads the value again can tell whether it is the one that was cut.
+    pub hash: u32,
+}
+
+/// FNV-1a over UTF-16 code units, one step per unit (the same on the client: see `cutCells.ts`).
+fn fnv1a_utf16(text: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    let mut pair = [0u16; 2];
+    for ch in text.chars() {
+        for unit in ch.encode_utf16(&mut pair) {
+            hash = (hash ^ u32::from(*unit)).wrapping_mul(0x0100_0193);
+        }
+    }
+    hash
+}
+
+impl QueryResult {
+    /// Cuts every cell longer than `limit` UTF-16 code units to its first `limit` (never inside a
+    /// surrogate pair) and lists it in `truncated`, so a page's size no longer depends on how
+    /// wide its values are. The full value is read again, one row at a time, when it is needed.
+    pub fn cap_cells(&mut self, limit: usize) {
+        for (r, row) in self.rows.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                let Some(text) = cell else { continue };
+                // A UTF-16 length never exceeds the UTF-8 one.
+                if text.len() <= limit {
+                    continue;
+                }
+                let mut units = 0;
+                let mut cut = text.len();
+                for (at, ch) in text.char_indices() {
+                    if units + ch.len_utf16() > limit && cut == text.len() {
+                        cut = at;
+                    }
+                    units += ch.len_utf16();
+                }
+                if units <= limit {
+                    continue;
+                }
+                let hash = fnv1a_utf16(text);
+                text.truncate(cut);
+                self.truncated.push(TruncatedCell { row: r as u32, column: c as u32, length: units as u32, hash });
+            }
+        }
+    }
 }
 
 /// Session context belongs to the physical connection, including across pool checkouts.
@@ -76,7 +135,7 @@ impl Context {
 }
 
 macro_rules! sqlx_pool {
-    ($manager:ident, $handle:ident, $options:ty, $connection:ty, $driver:expr, $query:expr) => {
+    ($manager:ident, $handle:ident, $options:ty, $connection:ty, $initialize:ident, $unfinished:expr) => {
         pub struct $manager {
             options: $options,
             init: Arc<Vec<String>>,
@@ -105,38 +164,28 @@ macro_rules! sqlx_pool {
             }
         }
 
+        impl $manager {
+            async fn initialize(&self, mut conn: $connection) -> Result<$handle, sqlx::Error> {
+                let context = Context::new($initialize(&self.options, &mut conn, &self.init).await?);
+                Ok($handle {
+                    conn: Some(conn),
+                    context,
+                    options: self.options.clone(),
+                    init: self.init.clone(),
+                    timeout: self.timeout,
+                    in_transaction: false,
+                })
+            }
+        }
+
         impl ManageConnection for $manager {
             type Connection = $handle;
             type Error = sqlx::Error;
 
             async fn connect(&self) -> Result<Self::Connection, Self::Error> {
-                tokio::time::timeout(self.timeout, async {
-                    let mut conn = <$connection>::connect_with(&self.options).await?;
-                    let context_sql = |value: Option<String>| {
-                        value.map(|v| {
-                            if $driver == DbDriver::Postgres {
-                                format!("SET search_path TO {v}")
-                            } else {
-                                crate::sql::use_schema($driver, &v).expect("switchable driver")
-                            }
-                        })
-                    };
-                    for sql in self.init.iter() {
-                        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut conn).await?;
-                    }
-                    let row = sqlx::raw_sql(sqlx::AssertSqlSafe($query.to_owned())).fetch_one(&mut conn).await?;
-                    let context = Context::new(context_sql(row.try_get(0)?));
-                    Ok($handle {
-                        conn: Some(conn),
-                        context,
-                        options: self.options.clone(),
-                        init: self.init.clone(),
-                        timeout: self.timeout,
-                        in_transaction: false,
-                    })
-                })
-                .await
-                .map_err(|_| sqlx::Error::PoolTimedOut)?
+                tokio::time::timeout(self.timeout, async { self.initialize(self.options.connect().await?).await })
+                    .await
+                    .map_err(|_| sqlx::Error::PoolTimedOut)?
             }
 
             async fn is_valid(&self, conn: &mut Self::Connection) -> Result<(), Self::Error> {
@@ -144,17 +193,140 @@ macro_rules! sqlx_pool {
             }
 
             fn has_broken(&self, conn: &mut Self::Connection) -> bool {
-                conn.conn.is_none()
+                conn.conn.is_none() || ($unfinished)(conn)
             }
         }
     };
 }
 
-sqlx_pool!(PgManager, PgHandle, PgConnectOptions, PgConnection, DbDriver::Postgres, "SHOW search_path");
-sqlx_pool!(MysqlManager, MysqlHandle, MySqlConnectOptions, MySqlConnection, DbDriver::Mysql, "SELECT DATABASE()");
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PgReadOnly {
+    Off,
+    Session,
+    Transaction,
+}
+
+#[derive(Clone)]
+struct PostgresOptions {
+    connection: PgConnectOptions,
+    read_only: PgReadOnly,
+    local_settings: Arc<[String]>,
+}
+
+const PG_READ_ONLY_HINT: &str = "Read-only requires the pooler to track default_transaction_read_only for each client. \
+    For PgBouncer, check track_extra_parameters.";
+
+impl PostgresOptions {
+    async fn connect(&self) -> Result<PgConnection, sqlx::Error> {
+        let mut conn = self.connection.connect().await?;
+        // A pooler can silently discard startup options. Check before giving the startup script a connection.
+        self.verify_read_only(&mut conn).await?;
+        Ok(conn)
+    }
+
+    async fn verify_read_only(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if self.read_only == PgReadOnly::Session && !pg_setting_on(conn, "SHOW default_transaction_read_only").await? {
+            return Err(sqlx::Error::Configuration(
+                format!(
+                    "PostgreSQL did not enable the requested default_transaction_read_only setting. \
+                    Check the Advanced properties and startup script. {PG_READ_ONLY_HINT}"
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn verify_startup_script(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        self.verify_read_only(conn).await?;
+        if self.read_only == PgReadOnly::Session && !pg_setting_on(conn, "SHOW transaction_read_only").await? {
+            return Err(sqlx::Error::Configuration(
+                "The startup script left a writable transaction open on a read-only PostgreSQL source.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+async fn pg_setting_on(conn: &mut PgConnection, show: &'static str) -> Result<bool, sqlx::Error> {
+    let row = sqlx::raw_sql(show).fetch_one(conn).await?;
+    Ok(row.try_get::<&str, _>(0)? == "on")
+}
+
+fn postgres_read_only_hint(read_only: bool, code: Option<&str>, message: &str) -> Option<&'static str> {
+    match (read_only, code, message) {
+        (
+            true,
+            Some("08P01"),
+            "unsupported startup parameter in options: default_transaction_read_only"
+            | "unsupported startup parameter: default_transaction_read_only",
+        ) => Some(PG_READ_ONLY_HINT),
+        (true, Some("08P01"), "unsupported startup parameter: options") => Some(
+            "This endpoint rejects PostgreSQL startup options. Use an endpoint that supports and tracks \
+             default_transaction_read_only for each client.",
+        ),
+        _ => None,
+    }
+}
+
+fn postgres_connect_error(error: sqlx::Error, read_only: bool) -> IdeError {
+    let hint =
+        error.as_database_error().and_then(|db| postgres_read_only_hint(read_only, db.code().as_deref(), db.message()));
+    let mut error = db_err(error);
+    if let Some(hint) = hint {
+        error.message.push_str(". ");
+        error.message.push_str(hint);
+    }
+    error
+}
+
+async fn initialize_postgres(
+    options: &PostgresOptions,
+    conn: &mut PgConnection,
+    init: &[String],
+) -> Result<Option<String>, sqlx::Error> {
+    let guarded = options.read_only == PgReadOnly::Transaction;
+    if guarded {
+        sqlx::raw_sql(pg_read_only::BEGIN).execute(&mut *conn).await?;
+    }
+    for sql in init {
+        if guarded {
+            pg_read_only::check_single(conn, sql).await?;
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut *conn).await?;
+    }
+    if !guarded && !init.is_empty() {
+        options.verify_startup_script(conn).await?;
+    }
+    let row = sqlx::raw_sql("SHOW search_path").fetch_one(&mut *conn).await?;
+    let path: Option<String> = row.try_get(0)?;
+    if guarded {
+        sqlx::raw_sql("COMMIT").execute(conn).await?;
+        return Ok(path);
+    }
+    Ok(path.map(|v| format!("SET search_path TO {v}")))
+}
+
+async fn initialize_mysql(
+    _: &MySqlConnectOptions,
+    conn: &mut MySqlConnection,
+    init: &[String],
+) -> Result<Option<String>, sqlx::Error> {
+    for sql in init {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut *conn).await?;
+    }
+    let row = sqlx::raw_sql("SELECT DATABASE()").fetch_one(conn).await?;
+    Ok(row.try_get::<Option<String>, _>(0)?.and_then(|v| crate::sql::use_schema(DbDriver::Mysql, &v)))
+}
+
+sqlx_pool!(PgManager, PgHandle, PostgresOptions, PgConnection, initialize_postgres, |c: &PgHandle| c.options.read_only
+    == PgReadOnly::Transaction
+    && c.in_transaction);
+sqlx_pool!(MysqlManager, MysqlHandle, MySqlConnectOptions, MySqlConnection, initialize_mysql, |_: &MysqlHandle| false);
 
 pub struct ServerPool<M: ManageConnection> {
     inner: Bb8Pool<M>,
+    transaction_read_only: bool,
     closed: AtomicBool,
 }
 
@@ -486,6 +658,86 @@ fn result_columns<R: Row>(row: &R) -> Vec<ResultColumn> {
         .collect()
 }
 
+/// How far a statement's stream has been read: the columns seen so far, and the row that
+/// showed more were coming, which the next read starts with.
+pub(crate) struct Reader<R> {
+    columns: Vec<ResultColumn>,
+    carry: Option<R>,
+}
+
+impl<R> Default for Reader<R> {
+    fn default() -> Self {
+        Self { columns: Vec::new(), carry: None }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Rows pulled from statement streams on this thread (tests count what paging reads).
+    pub(crate) static ROWS_PULLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads on from `stream`: past the next `skip` rows without decoding them, then keeping at
+/// most `max` rows with their cells read as `mode`. `rows_affected` reads a command's count.
+async fn drain<S, D, R>(
+    stream: &mut S,
+    reader: &mut Reader<R>,
+    skip: usize,
+    max: usize,
+    mode: Cells,
+    rows_affected: impl Fn(&D) -> u64,
+) -> IdeResult<Fetched>
+where
+    S: futures::Stream<Item = Result<sqlx::Either<D, R>, sqlx::Error>> + Unpin,
+    R: Row,
+    usize: ColumnIndex<R>,
+    String: sqlx::Type<R::Database>,
+    for<'r> String: Decode<'r, R::Database>,
+    for<'r> Vec<u8>: Decode<'r, R::Database>,
+{
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let mut affected: Option<u64> = None;
+    let mut has_more = false;
+    let mut first: Option<Instant> = None;
+    let mut to_skip = skip;
+    loop {
+        let item = match reader.carry.take() {
+            Some(row) => Ok(sqlx::Either::Right(row)),
+            None => match stream.next().await {
+                Some(item) => {
+                    #[cfg(test)]
+                    if matches!(item, Ok(sqlx::Either::Right(_))) {
+                        ROWS_PULLED.with(|n| n.set(n.get() + 1));
+                    }
+                    item
+                }
+                None => break,
+            },
+        };
+        first.get_or_insert_with(Instant::now);
+        match item {
+            Ok(sqlx::Either::Left(done)) => affected = Some(affected.unwrap_or(0) + rows_affected(&done)),
+            Ok(sqlx::Either::Right(row)) => {
+                if reader.columns.is_empty() {
+                    reader.columns = result_columns(&row);
+                }
+                if to_skip > 0 {
+                    to_skip -= 1;
+                    continue;
+                }
+                if rows.len() >= max {
+                    reader.carry = Some(row);
+                    has_more = true;
+                    break;
+                }
+                rows.push((0..row.len()).map(|i| cell(&row, i, mode)).collect());
+            }
+            Err(e) => return Err(db_err(e)),
+        }
+    }
+    Ok((reader.columns.clone(), rows, affected, has_more, first))
+}
+
 /// Streams the results of `$sql` on executor `$exec`, reading past the first `$skip`
 /// rows without decoding them, then keeping at most `$max` rows with their cells read as `$mode`.
 macro_rules! fetch {
@@ -493,44 +745,8 @@ macro_rules! fetch {
         fetch!($exec, $sql, 0usize, $max, $mode)
     };
     ($exec:expr, $sql:expr, $skip:expr, $max:expr, $mode:expr) => {{
-        use futures::StreamExt;
         let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe($sql.to_owned())).fetch_many($exec);
-        let mut columns: Vec<ResultColumn> = Vec::new();
-        let mut rows: Vec<Vec<Option<String>>> = Vec::new();
-        let mut affected: Option<u64> = None;
-        let mut has_more = false;
-        let mut failure = None;
-        let mut first: Option<Instant> = None;
-        let mut to_skip: usize = $skip;
-        while let Some(item) = stream.next().await {
-            first.get_or_insert_with(Instant::now);
-            match item {
-                Ok(sqlx::Either::Left(done)) => affected = Some(affected.unwrap_or(0) + done.rows_affected()),
-                Ok(sqlx::Either::Right(row)) => {
-                    if columns.is_empty() {
-                        columns = result_columns(&row);
-                    }
-                    if to_skip > 0 {
-                        to_skip -= 1;
-                        continue;
-                    }
-                    if rows.len() >= $max {
-                        has_more = true;
-                        break;
-                    }
-                    rows.push((0..row.len()).map(|i| cell(&row, i, $mode)).collect());
-                }
-                Err(e) => {
-                    failure = Some(db_err(e));
-                    break;
-                }
-            }
-        }
-        drop(stream);
-        match failure {
-            Some(e) => Err(e),
-            None => Ok((columns, rows, affected, has_more, first)),
-        }
+        drain(&mut stream, &mut Reader::default(), $skip, $max, $mode, |done| done.rows_affected()).await
     }};
 }
 
@@ -584,6 +800,33 @@ macro_rules! backend_id {
             .and_then(|r| r.into_iter().next().flatten())
             .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
     }};
+}
+
+mod cursor;
+mod pg_read_only;
+pub(crate) use cursor::{Cursors, Key as CursorKey};
+pub(crate) use pg_read_only::{leading_word, validate as validate_pg_read_only};
+
+/// Whether the pages of `sql`'s result can be read by a cursor (see [`cursor`]): a query that
+/// leaves the session as it was.
+pub(crate) fn cursor_statement(sql: &str) -> bool {
+    looks_like_query(sql) && !context_may_change(sql)
+}
+
+/// A [`QueryResult`] of what `fetched` read of `sql`, run since `started`.
+pub(crate) fn query_result(sql: &str, fetched: Fetched, started: Instant) -> QueryResult {
+    let (columns, rows, affected, has_more, first) = fetched;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    QueryResult {
+        statement: sql.to_owned(),
+        affected: if columns.is_empty() { Some(affected.unwrap_or(0) as f64) } else { None },
+        columns,
+        rows,
+        has_more,
+        elapsed_ms,
+        execution_ms: first.map_or(elapsed_ms, |t| t.duration_since(started).as_secs_f64() * 1000.0),
+        truncated: Vec::new(),
+    }
 }
 
 // Session control, scripts and PostgreSQL set_config can invalidate the tracked context.
@@ -735,6 +978,10 @@ impl Setup {
 }
 
 impl Pool {
+    pub(crate) fn transaction_read_only(&self) -> bool {
+        matches!(self, Pool::Postgres(p) if p.transaction_read_only)
+    }
+
     pub fn driver(&self) -> DbDriver {
         match self {
             Pool::Sqlite(_) => DbDriver::Sqlite,
@@ -753,6 +1000,7 @@ impl Pool {
     pub async fn ping(&self) -> IdeResult<()> {
         match self {
             Pool::Jdbc(p) => p.ping().await,
+            Pool::Clickhouse(p) => p.ping().await,
             _ => self.rows(self.ping_sql(), 1).await.map(|_| ()),
         }
     }
@@ -810,7 +1058,8 @@ impl Pool {
                     opts = opts.statement_cache_capacity(n);
                 }
                 let pool = SqlitePoolOptions::new()
-                    .max_connections(MAX)
+                    // sqlx opens connections for a pool only, so console sessions count here.
+                    .max_connections(MAX + crate::console_session::MAX_SESSIONS)
                     .acquire_timeout(timeout)
                     .after_connect(after_connect!())
                     .connect_with(opts)
@@ -846,26 +1095,68 @@ impl Pool {
                 if let Some(p) = password {
                     opts = opts.password(p);
                 }
-                if !setup.params.is_empty() {
-                    opts = opts.options(setup.params);
-                }
                 if let Some(n) = setup.statement_cache {
                     opts = opts.statement_cache_capacity(n);
                 }
-                let mut manager = PgManager { options: opts, init: init.clone(), timeout };
-                // Open once directly so authentication failures retain their database error.
-                let first = match manager.connect().await {
-                    Err(e) if source.ssl == DbSslMode::Prefer && tls_failed(&e) => {
-                        tracing::info!("TLS handshake failed, connecting without TLS (SSL mode Prefer): {e}");
-                        manager.options = manager.options.clone().ssl_mode(PgSslMode::Disable);
-                        manager.connect().await
-                    }
-                    first => first,
+                // Remove only the option supplied by the Read-only checkbox on a retry.
+                let fallback = source.read_only.then(|| {
+                    let opts = opts.clone().statement_cache_capacity(0);
+                    if setup.params.len() == 1 { opts } else { opts.options(setup.params.iter().skip(1).cloned()) }
+                });
+                if !setup.params.is_empty() {
+                    opts = opts.options(setup.params);
                 }
-                .map_err(db_err)?;
+                let mode = if source.read_only { PgReadOnly::Session } else { PgReadOnly::Off };
+                let mut manager = PgManager {
+                    options: PostgresOptions { connection: opts, read_only: mode, local_settings: Arc::default() },
+                    init: init.clone(),
+                    timeout,
+                };
+                let mut fallback = fallback;
+                let mut try_plain = source.ssl == DbSslMode::Prefer;
+                let first = loop {
+                    let mut login_failed = false;
+                    let result = tokio::time::timeout(timeout, async {
+                        let mut conn =
+                            manager.options.connection.connect().await.inspect_err(|_| login_failed = true)?;
+                        manager.options.verify_read_only(&mut conn).await?;
+                        manager.initialize(conn).await
+                    })
+                    .await
+                    .unwrap_or(Err(sqlx::Error::PoolTimedOut));
+                    match result {
+                        Err(e) if login_failed && try_plain && tls_failed(&e) => {
+                            tracing::info!("TLS handshake failed, connecting without TLS (SSL mode Prefer): {e}");
+                            try_plain = false;
+                            manager.options.connection =
+                                manager.options.connection.clone().ssl_mode(PgSslMode::Disable);
+                            fallback = fallback.map(|opts| opts.ssl_mode(PgSslMode::Disable));
+                        }
+                        Err(e)
+                            if login_failed
+                                && fallback.is_some()
+                                && e.as_database_error().is_some_and(|db| {
+                                    postgres_read_only_hint(true, db.code().as_deref(), db.message()).is_some()
+                                }) =>
+                        {
+                            manager.options.connection =
+                                fallback.take().expect("read-only startup option was supplied");
+                            manager.options.read_only = PgReadOnly::Transaction;
+                            try_plain = false;
+                            let (startup, settings) = pg_read_only::startup(&init).map_err(IdeError::invalid)?;
+                            manager.init = Arc::new(startup);
+                            manager.options.local_settings = settings.into();
+                            tracing::info!(
+                                "PostgreSQL endpoint rejected read-only startup; using read-only transactions"
+                            );
+                        }
+                        result => break result.map_err(|e| postgres_connect_error(e, source.read_only))?,
+                    }
+                };
+                let transaction_read_only = manager.options.read_only == PgReadOnly::Transaction;
                 let pool = Bb8Pool::builder().max_size(MAX).connection_timeout(timeout).build_unchecked(manager);
                 let _ = pool.add(first);
-                Ok(Pool::Postgres(ServerPool { inner: pool, closed: AtomicBool::new(false) }))
+                Ok(Pool::Postgres(ServerPool { inner: pool, transaction_read_only, closed: AtomicBool::new(false) }))
             }
             DbDriver::Mysql => {
                 let mut opts = MySqlConnectOptions::new()
@@ -926,7 +1217,11 @@ impl Pool {
                 let first = first.map_err(db_err)?;
                 let pool = Bb8Pool::builder().max_size(MAX).connection_timeout(timeout).build_unchecked(manager);
                 let _ = pool.add(first);
-                Ok(Pool::Mysql(ServerPool { inner: pool, closed: AtomicBool::new(false) }))
+                Ok(Pool::Mysql(ServerPool {
+                    inner: pool,
+                    transaction_read_only: false,
+                    closed: AtomicBool::new(false),
+                }))
             }
             DbDriver::SqlServer => {
                 use tiberius::Config;
@@ -985,6 +1280,35 @@ impl Pool {
         }
     }
 
+    /// Whether a later page of a result can be read from a cursor instead of by running the statement
+    /// again: the drivers whose rows stream from one connection that can wait for the next page.
+    pub(crate) fn keeps_cursors(&self) -> bool {
+        matches!(self, Pool::Sqlite(_) | Pool::Postgres(_) | Pool::Mysql(_))
+    }
+
+    async fn cancel_query(&self, sql: String) {
+        if let Pool::Postgres(p) = self
+            && p.transaction_read_only
+        {
+            // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
+            let control = async {
+                let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                c.start_read_only().await?;
+                Ok::<_, IdeError>(c)
+            };
+            // Never queue a late cancel after giving up the backend whose PID it names.
+            if let Ok(Ok(mut conn)) = tokio::time::timeout(Duration::from_secs(2), control).await {
+                let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{sql}; ROLLBACK"))).execute(&mut *conn).await;
+            } else {
+                tracing::debug!(
+                    "No PostgreSQL backend available to signal cancellation; discarding the client connection"
+                );
+            }
+        } else {
+            let _ = self.rows(&sql, 1).await;
+        }
+    }
+
     /// Runs `sql` (no row limit beyond `max`), for introspection: cells are text (see [`Cells::Text`]).
     pub async fn rows(&self, sql: &str, max: usize) -> IdeResult<Vec<Vec<Option<String>>>> {
         if let Pool::Jdbc(p) = self {
@@ -998,8 +1322,78 @@ impl Pool {
         }
         let mut conn = Held::acquire(self).await?;
         conn.apply_context(None).await?;
-        let fetched = conn.fetch_rows(sql, max).await;
-        Ok(fetched?.1)
+        let owned = conn.begin_read_only().await?;
+        let result = async {
+            conn.check_protected_statement(sql).await?;
+            conn.fetch_rows(sql, max).await
+        }
+        .await;
+        Ok(conn.finish_read_only(owned, result).await?.1)
+    }
+
+    pub(crate) async fn read_workspace_postgres(
+        &self,
+        request: &crate::workspace_input::WorkspaceInputRequest,
+        selection: Option<&[&str]>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<crate::workspace_input::WorkspaceInput> {
+        let Pool::Postgres(pool) = self else {
+            return Err(IdeError::internal("Expected a PostgreSQL workspace connection"));
+        };
+        let mut conn = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+            result = pool.get() => result?,
+        };
+        let mut backend = None;
+        let read = async {
+            if conn.options.read_only == PgReadOnly::Transaction {
+                conn.start_read_only().await?;
+            } else {
+                sqlx::raw_sql("BEGIN READ ONLY").execute(&mut **conn).await.map_err(db_err)?;
+            }
+            let row = sqlx::raw_sql(
+                "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_setting('transaction_read_only') = 'on'",
+            )
+            .fetch_one(&mut **conn)
+            .await
+            .map_err(db_err)?;
+            backend = Some(row.try_get::<i32, _>(0).map_err(db_err)?);
+            if !row.try_get::<bool, _>(1).map_err(db_err)? {
+                return Err(IdeError::new(
+                    ErrorKind::PermissionDenied,
+                    "Workspace PostgreSQL transaction is not read-only",
+                ));
+            }
+            crate::workspace_input::read_postgres(&mut conn, request, selection).await
+        };
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(IdeError::cancelled()),
+            () = tokio::time::sleep(Duration::from_secs(30)) =>
+                Err(IdeError::new(ErrorKind::TimedOut, "Workspace PostgreSQL source read timed out")),
+            result = read => result,
+        };
+        if result.is_ok() {
+            // Do not send a PID-based cancel once a pooler may have released this backend.
+            let rollback =
+                tokio::time::timeout(Duration::from_secs(3), sqlx::raw_sql("ROLLBACK").execute(&mut **conn)).await;
+            if matches!(rollback, Ok(Ok(_))) {
+                conn.in_transaction = false;
+            } else {
+                conn.conn.take();
+            }
+        } else {
+            if let Some(pid) = backend {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.cancel_query(format!("SELECT pg_catalog.pg_cancel_backend({pid})")),
+                )
+                .await;
+            }
+            conn.conn.take();
+        }
+        result
     }
 
     /// Runs one statement and keeps at most `max_rows` rows. Cancelling stops
@@ -1035,12 +1429,93 @@ impl Pool {
             conn.discard().await;
             return Err(IdeError::cancelled());
         }
+        conn.release_after(sql, self.driver()).await;
         r
+    }
+
+    /// Runs exactly one statement in a driver-enforced read-only session: a write (including one
+    /// in a `WITH` clause) fails in the database, whatever the statement text looks like. Drivers
+    /// without such a session are refused rather than guarded by a keyword check. SQL that
+    /// [`split`](crate::split::split) reads as more than one statement is refused here as well, so
+    /// a direct caller cannot hand a MySQL/PostgreSQL multi-statement batch to the session.
+    pub async fn execute_read_only(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        let driver = self.driver();
+        let statements = crate::split::split(sql, driver);
+        if statements.len() != 1 {
+            return Err(IdeError::invalid(format!(
+                "read-only execution runs exactly one statement, but this SQL has {}",
+                statements.len()
+            )));
+        }
+        if self.transaction_read_only() {
+            // The pool runs every statement in a verified `BEGIN READ ONLY` transaction.
+            return self.execute_from(sql, 0, max_rows, cancel).await;
+        }
+        if !matches!(self, Pool::Sqlite(_) | Pool::Postgres(_) | Pool::Mysql(_) | Pool::Oracle(_)) {
+            return Err(read_only_unsupported(driver));
+        }
+        if driver == DbDriver::Mysql {
+            // The server runs executable comments and further statements that `split` reads as
+            // comments; the client cannot turn its multi-statement handling off.
+            crate::split::mysql_guard(sql)?;
+        }
+        if let Pool::Oracle(_) = self {
+            // Oracle commits a statement through `Held::command`, which would end the read-only
+            // transaction before the user's statement runs. It has its own non-committing path.
+            let started = Instant::now();
+            let mut conn = Held::acquire_own(self).await?;
+            let result = match &mut conn {
+                Held::Oracle(c) => crate::oracle::execute_read_only(c, sql, max_rows, cancel).await,
+                _ => unreachable!("acquired an Oracle connection"),
+            };
+            conn.discard().await;
+            return result.map(|fetched| query_result(sql, fetched, started));
+        }
+        // A dedicated connection keeps the transaction or PRAGMA off every pooled connection.
+        let mut conn = Held::acquire_own(self).await?;
+        if let Held::Sqlite(c) = &mut conn {
+            // A future dropped mid-session (a timeout, a shutdown) must close this connection
+            // instead of returning one with `PRAGMA query_only` still on to the pool.
+            c.close_on_drop();
+        }
+        if let Err(e) = open_read_only_session(&mut conn, driver, sql).await {
+            conn.discard().await;
+            return Err(e);
+        }
+        let result = match conn.execute_from(self, sql, 0, max_rows, cancel).await {
+            Ok(result) => result,
+            Err(e) => {
+                // A failed or cancelled statement must not return an open transaction or query_only.
+                conn.discard().await;
+                return Err(e);
+            }
+        };
+        match close_read_only_session(&mut conn, driver).await {
+            Ok(()) => {
+                if let Held::Sqlite(c) = &mut conn {
+                    // The PRAGMA is off again: this connection may go back to the pool.
+                    c.return_to_pool().await;
+                }
+                Ok(result)
+            }
+            Err(e) => {
+                conn.discard().await;
+                Err(e)
+            }
+        }
     }
 
     /// Runs `statements` in one transaction; each must change `expect_one`
     /// row when flagged (table editor submits).
     pub async fn transaction(&self, statements: &[(String, bool)]) -> IdeResult<u64> {
+        if self.transaction_read_only() {
+            return Err(IdeError::invalid("Cannot submit table changes on a read-only PostgreSQL source"));
+        }
         match self {
             Pool::Jdbc(_) => Err(IdeError::invalid("Custom JDBC table editing is unsupported")),
             Pool::Clickhouse(_) => Err(crate::clickhouse::transaction_error()),
@@ -1089,41 +1564,236 @@ impl Pool {
                     ($c:expr) => {{
                         let mut tx = (&mut **$c).begin().await.map_err(db_err)?;
                         let mut total = 0;
+                        let mut failed = None;
                         for (sql, expect_one) in statements {
-                            let done = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
-                                .execute(&mut *tx)
-                                .await
-                                .map_err(db_err)?;
-                            let n = done.rows_affected();
-                            if *expect_one && (n > 1 || (n == 0 && !matches!(self, Pool::Mysql(_)))) {
-                                return Err(IdeError::invalid(format!(
+                            let n = match sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut *tx).await {
+                                Ok(done) => done.rows_affected(),
+                                Err(e) => {
+                                    failed = Some(db_err(e));
+                                    break;
+                                }
+                            };
+                            // MySQL counts the rows a statement matched (sqlx asks for CLIENT_FOUND_ROWS),
+                            // so a row left as it was counts and a key that matches none is 0.
+                            if *expect_one && n != 1 {
+                                failed = Some(IdeError::invalid(format!(
                                     "{sql}: expected to change 1 row, changed {n}; nothing was saved"
                                 )));
+                                break;
                             }
                             total += n;
                         }
-                        tx.commit().await.map_err(db_err)?;
-                        Ok(total)
+                        match failed {
+                            None => (tx.commit().await.map(|()| total).map_err(db_err), true),
+                            // Rolled back here: a dropped transaction rolls back only when its connection
+                            // is next used, and keeps the table's locks in the pool until then.
+                            Some(error) => (Err(error), tx.rollback().await.is_ok()),
+                        }
                     }};
                 }
-                match &mut conn {
+                let (result, clean) = match &mut conn {
                     Held::Sqlite(c) => transaction!(c),
                     Held::Postgres(c) => transaction!(&mut ***c),
                     Held::Mysql(c) => transaction!(&mut ***c),
                     _ => unreachable!(),
+                };
+                if !clean {
+                    // A failed rollback must never return an open transaction to the pool.
+                    conn.discard().await;
                 }
+                result
             }
         }
     }
 }
 
-/// A connection taken out of a pool: for one statement, or held by a
-/// manual-commit console across statements with its transaction open.
+fn driver_name(driver: DbDriver) -> &'static str {
+    driver.display_name()
+}
+
+pub(crate) fn read_only_unsupported(driver: DbDriver) -> IdeError {
+    IdeError::invalid(format!(
+        "{} has no read-only session: OpenIDEA refuses to run statements on it without one",
+        driver_name(driver)
+    ))
+}
+
+/// Opens the driver's read-only session, then checks that the server took it.
+async fn open_read_only_session(conn: &mut Held, driver: DbDriver, sql: &str) -> IdeResult<()> {
+    match driver {
+        DbDriver::Sqlite => {
+            conn.command("PRAGMA query_only = ON").await?;
+            if read_only_setting(conn, "PRAGMA query_only").await?.as_deref() != Some("1") {
+                return Err(IdeError::invalid("SQLite did not enter a read-only session: PRAGMA query_only is not 1"));
+            }
+        }
+        DbDriver::Postgres => {
+            conn.command("BEGIN READ ONLY").await?;
+            if read_only_setting(conn, "SHOW transaction_read_only").await?.as_deref() != Some("on") {
+                return Err(IdeError::invalid(
+                    "PostgreSQL did not enter a read-only transaction: transaction_read_only is not on",
+                ));
+            }
+            if let Held::Postgres(c) = conn {
+                // sqlx sends the statement as the UTF-8 bytes of the Rust string and decodes text
+                // results as UTF-8, but the server converts those bytes from `client_encoding`
+                // before parsing them, and the source's startup script can change that (and
+                // `standard_conforming_strings`) on every connection. Pin and verify both, as the
+                // MySQL path pins utf8mb4.
+                pg_read_only::pin_encoding(c).await.map_err(db_err)?;
+                // No transaction guard checks this dedicated session's statement, so let the
+                // server parse it as one command before the simple query protocol runs it.
+                pg_read_only::check_single_always(c, sql).await.map_err(db_err)?;
+            }
+        }
+        DbDriver::Mysql => {
+            // sqlx sends a statement as the UTF-8 bytes of the Rust string and decodes text
+            // results as UTF-8, but the server's parser reads those bytes as
+            // `character_set_client`. Pin that connection to utf8mb4 (over the source's
+            // `charset` and any startup script) and verify it: in an East-Asian multibyte
+            // charset an ASCII backslash or quote can be swallowed as the second byte of a
+            // character, so the server would split a statement differently than `split` does.
+            conn.command("SET NAMES utf8mb4").await?;
+            let (client, connection) = mysql_connection_charsets(conn).await?;
+            for (name, value) in
+                [("character_set_client", client.as_str()), ("character_set_connection", connection.as_str())]
+            {
+                if !mysql_charset_is_safe(value) {
+                    return Err(IdeError::invalid(format!(
+                        "this MySQL/MariaDB connection reads SQL as {value} ({name}): the server could read \
+                         the statement's quotes or backslashes differently than the statement splitter, so \
+                         a hidden second statement could run"
+                    )));
+                }
+            }
+            // MySQL has no per-transaction flag to read back (`transaction_read_only` is the
+            // session default, which `START TRANSACTION READ ONLY` does not change). Set and
+            // verify the session default first, so a vendor that ignores the clause is refused;
+            // the statement boundary above is what keeps a second, overriding transaction out.
+            conn.command("SET SESSION TRANSACTION READ ONLY").await?;
+            if !mysql_session_read_only(conn).await? {
+                return Err(IdeError::invalid(
+                    "MySQL/MariaDB did not take the read-only session: its transaction_read_only setting is off",
+                ));
+            }
+            let mode = read_only_setting(conn, "SELECT @@SESSION.sql_mode").await?.unwrap_or_default();
+            if let Some(flag) = mysql_quote_mode_unsupported(&mode) {
+                return Err(IdeError::invalid(format!(
+                    "this MySQL/MariaDB session sets {flag}: its quotes no longer read like the statement splitter's, \
+                     so a hidden second statement could run"
+                )));
+            }
+            conn.command("START TRANSACTION READ ONLY").await?;
+            if !mysql_session_read_only(conn).await? {
+                return Err(IdeError::invalid(
+                    "MySQL/MariaDB did not keep the read-only session: its transaction_read_only setting is off",
+                ));
+            }
+        }
+        DbDriver::Oracle => unreachable!("Oracle read-only sessions run in oracle::execute_read_only"),
+        _ => return Err(read_only_unsupported(driver)),
+    }
+    Ok(())
+}
+
+/// The session's read-only default: `transaction_read_only` (MySQL 5.7+, MariaDB 11+), then
+/// MariaDB's older `tx_read_only`. A server with neither has no read-only session to verify.
+async fn mysql_session_read_only(conn: &mut Held) -> IdeResult<bool> {
+    for name in ["transaction_read_only", "tx_read_only"] {
+        let sql = format!("SELECT @@SESSION.{name}");
+        match read_only_setting(conn, &sql).await {
+            Ok(Some(value)) => {
+                return match value.trim().to_ascii_lowercase().as_str() {
+                    "1" | "on" => Ok(true),
+                    "0" | "off" => Ok(false),
+                    other => Err(IdeError::invalid(format!("MySQL/MariaDB reported {name} as {other}"))),
+                };
+            }
+            Ok(None) => {}
+            Err(error) if error.message.contains("Unknown system variable") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(IdeError::invalid(
+        "this MySQL-compatible server has no transaction_read_only (or tx_read_only) setting, \
+         so its read-only session cannot be verified",
+    ))
+}
+
+/// Whether a MySQL connection charset decodes every ASCII byte as itself, so the server reads a
+/// statement the way [`split`](crate::split::split) and `mysql_guard` do. UTF-8 charsets, ASCII,
+/// latin1 and binary qualify; East-Asian multibyte charsets (GBK, Big5, SJIS, CP932, GB18030,
+/// EUC-KR…) can consume an ASCII byte as part of a multibyte character.
+fn mysql_charset_is_safe(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "utf8mb4" | "utf8mb3" | "utf8" | "ascii" | "latin1" | "binary")
+}
+
+/// The session's `character_set_client` and `character_set_connection`; `SET NAMES` sets both.
+async fn mysql_connection_charsets(conn: &mut Held) -> IdeResult<(String, String)> {
+    let (_, rows, _, _, _) =
+        conn.fetch_rows("SELECT @@SESSION.character_set_client, @@SESSION.character_set_connection", 1).await?;
+    let row = rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| IdeError::invalid("MySQL/MariaDB did not report its connection character set"))?;
+    let mut columns = row.into_iter();
+    Ok((columns.next().flatten().unwrap_or_default(), columns.next().flatten().unwrap_or_default()))
+}
+
+/// The sql_mode values that change how the server reads quotes; the statement splitter assumes
+/// MySQL's defaults, so a session with either could split differently than the server parses.
+fn mysql_quote_mode_unsupported(mode: &str) -> Option<&'static str> {
+    ["NO_BACKSLASH_ESCAPES", "ANSI_QUOTES"]
+        .into_iter()
+        .find(|flag| mode.split(',').any(|value| value.trim().eq_ignore_ascii_case(flag)))
+}
+
+async fn read_only_setting(conn: &mut Held, sql: &str) -> IdeResult<Option<String>> {
+    let (_, rows, _, _, _) = conn.fetch_rows(sql, 1).await?;
+    Ok(rows.into_iter().next().and_then(|row| row.into_iter().next().flatten()))
+}
+
+/// Ends the read-only session a successful statement ran in.
+async fn close_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<()> {
+    match driver {
+        DbDriver::Sqlite => conn.command("PRAGMA query_only = OFF").await,
+        DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle => conn.command("ROLLBACK").await,
+        _ => Ok(()),
+    }
+}
+
+/// A connection of a pool, or one opened beside it that closes when dropped.
+pub enum Lease<M: ManageConnection> {
+    Pooled(bb8::PooledConnection<'static, M>),
+    Own(M::Connection),
+}
+
+impl<M: ManageConnection> std::ops::Deref for Lease<M> {
+    type Target = M::Connection;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Lease::Pooled(c) => c,
+            Lease::Own(c) => c,
+        }
+    }
+}
+
+impl<M: ManageConnection> std::ops::DerefMut for Lease<M> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Lease::Pooled(c) => c,
+            Lease::Own(c) => c,
+        }
+    }
+}
+
+/// A connection taken out of a pool: for one statement, or held by a console
+/// across statements (its manual transaction or its session).
 pub enum Held {
     Sqlite(PoolConnection<Sqlite>),
-    Postgres(Box<bb8::PooledConnection<'static, PgManager>>),
-    Mysql(Box<bb8::PooledConnection<'static, MysqlManager>>),
-    SqlServer(Box<bb8::PooledConnection<'static, MssqlConnectionManager>>),
+    Postgres(Box<Lease<PgManager>>),
+    Mysql(Box<Lease<MysqlManager>>),
+    SqlServer(Box<Lease<MssqlConnectionManager>>),
     Clickhouse(crate::clickhouse::ClickhousePool),
     Oracle(Box<crate::oracle::OracleConnection>),
     /// The shared session, and the schema this holder's statements run in.
@@ -1135,9 +1805,11 @@ impl Held {
         Ok(match pool {
             Pool::Jdbc(_) => return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported")),
             Pool::Sqlite(p) => Held::Sqlite(p.acquire().await.map_err(db_err)?),
-            Pool::Postgres(p) => Held::Postgres(Box::new(p.get().await?)),
-            Pool::Mysql(p) => Held::Mysql(Box::new(p.get().await?)),
-            Pool::SqlServer(p) => Held::SqlServer(Box::new(p.get_owned().await.map_err(mssql_pool_err)?)),
+            Pool::Postgres(p) => Held::Postgres(Box::new(Lease::Pooled(p.get().await?))),
+            Pool::Mysql(p) => Held::Mysql(Box::new(Lease::Pooled(p.get().await?))),
+            Pool::SqlServer(p) => {
+                Held::SqlServer(Box::new(Lease::Pooled(p.get_owned().await.map_err(mssql_pool_err)?)))
+            }
             Pool::Clickhouse(p) => {
                 if p.is_closed() {
                     return Err(IdeError::new(ErrorKind::Io, "ClickHouse connection is closed"));
@@ -1152,6 +1824,47 @@ impl Held {
                 Held::Snowflake(p.clone(), None)
             }
         })
+    }
+
+    /// A connection that takes none of the pool's; [`discard`](Self::discard) it when done.
+    pub(crate) async fn acquire_own(pool: &Pool) -> IdeResult<Self> {
+        Ok(match pool {
+            Pool::Postgres(p) => {
+                Held::Postgres(Box::new(Lease::Own(p.inner.dedicated_connection().await.map_err(db_err)?)))
+            }
+            Pool::Mysql(p) => Held::Mysql(Box::new(Lease::Own(p.inner.dedicated_connection().await.map_err(db_err)?))),
+            Pool::SqlServer(p) => {
+                Held::SqlServer(Box::new(Lease::Own(p.dedicated_connection().await.map_err(mssql_err)?)))
+            }
+            Pool::Oracle(p) => Held::Oracle(Box::new(p.open_own().await?)),
+            _ => Self::acquire(pool).await?,
+        })
+    }
+
+    /// Whether the server still answers, also inside a failed transaction.
+    pub(crate) async fn is_alive(&mut self) -> bool {
+        let ping = async {
+            match self {
+                Held::Sqlite(c) => c.ping().await.is_ok(),
+                Held::Postgres(c) => c.conn.is_some() && c.ping().await.is_ok(),
+                Held::Mysql(c) => c.conn.is_some() && c.ping().await.is_ok(),
+                Held::SqlServer(c) => c.0.is_some() && mssql_command(c, "SELECT 1").await.is_ok(),
+                Held::Oracle(c) => {
+                    crate::oracle::run(c, "SELECT 1 FROM DUAL", 0, 1, Cells::Text, &CancellationToken::new())
+                        .await
+                        .is_ok()
+                }
+                Held::Clickhouse(_) | Held::Snowflake(..) => true,
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ping).await.unwrap_or(false)
+    }
+
+    /// Returns the connection that ran `sql` to its pool, unless `sql` left a transaction open on it.
+    pub(crate) async fn release_after(self, sql: &str, driver: DbDriver) {
+        if crate::console_session::opens_transaction(sql, driver) {
+            self.discard().await;
+        }
     }
 
     fn context(&mut self) -> Option<&mut Context> {
@@ -1173,7 +1886,7 @@ impl Held {
     fn before_statement(&mut self, sql: &str) {
         let control = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
         if let Held::Mysql(c) = self {
-            if matches!(control.as_str(), "BEGIN" | "START TRANSACTION") {
+            if control == "BEGIN" || control == "START TRANSACTION" || control.starts_with("START TRANSACTION ") {
                 c.in_transaction = true;
                 return;
             }
@@ -1207,6 +1920,15 @@ impl Held {
             Held::Oracle(_) => DbDriver::Oracle,
             _ => return Ok(()),
         };
+        if let Held::Postgres(c) = self
+            && c.options.read_only == PgReadOnly::Transaction
+        {
+            let wanted = schema
+                .filter(|s| !s.is_empty())
+                .map(|s| crate::sql::quote_ident(driver, s))
+                .or_else(|| c.context.default.clone());
+            return c.select_path(wanted).await;
+        }
         let context = self.context().expect("switchable connection");
         let wanted = context.wanted(driver, schema);
         if context.known && context.current == wanted {
@@ -1248,6 +1970,7 @@ impl Held {
     }
 
     async fn fetch_rows(&mut self, sql: &str, max: usize) -> IdeResult<Fetched> {
+        self.require_read_only_transaction()?;
         self.before_statement(sql);
         let result = match self {
             Held::Sqlite(c) => fetch!(&mut **c, sql, max, Cells::Text),
@@ -1265,6 +1988,31 @@ impl Held {
 
     /// Runs a statement without results (`BEGIN`, `COMMIT`, `ROLLBACK`).
     pub async fn command(&mut self, sql: &str) -> IdeResult<()> {
+        let owned = self.begin_read_only().await?;
+        let result = async {
+            self.check_protected_statement(sql).await?;
+            self.run_command(sql).await
+        }
+        .await;
+        self.finish_read_only(owned, result).await
+    }
+
+    pub(crate) async fn begin_manual(&mut self, driver: DbDriver) -> IdeResult<()> {
+        if matches!(self, Self::Postgres(c) if c.options.read_only == PgReadOnly::Transaction) {
+            self.begin_read_only().await?;
+            return Ok(());
+        }
+        self.run_command(begin_statement(driver)).await
+    }
+
+    pub(crate) async fn finish_manual(&mut self, commit: bool) -> IdeResult<()> {
+        if matches!(self, Self::Postgres(c) if c.options.read_only == PgReadOnly::Transaction) {
+            return self.end_read_only(commit).await;
+        }
+        self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await
+    }
+
+    async fn run_command(&mut self, sql: &str) -> IdeResult<()> {
         self.before_statement(sql);
         let result = self.raw_command(sql).await;
         if result.is_ok() {
@@ -1274,6 +2022,7 @@ impl Held {
     }
 
     async fn raw_command(&mut self, sql: &str) -> IdeResult<()> {
+        self.require_read_only_transaction()?;
         match self {
             Held::SqlServer(c) => mssql_command(c, sql).await,
             Held::Clickhouse(_) => Err(crate::clickhouse::transaction_error()),
@@ -1356,6 +2105,31 @@ impl Held {
         if let Held::Snowflake(c, schema) = self {
             return c.execute_in(schema.as_deref(), sql, skip, max_rows, cancel).await;
         }
+        let owned = self.begin_read_only().await?;
+        let result = async {
+            self.check_protected_statement(sql).await?;
+            self.run_statement(pool, sql, skip, max_rows, cancel).await
+        }
+        .await;
+        if cancel.is_cancelled()
+            && let Held::Postgres(c) = self
+            && c.options.read_only == PgReadOnly::Transaction
+        {
+            c.conn.take();
+            return Err(IdeError::cancelled());
+        }
+        self.finish_read_only(owned, result).await
+    }
+
+    async fn run_statement(
+        &mut self,
+        pool: &Pool,
+        sql: &str,
+        skip: usize,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        self.require_read_only_transaction()?;
         self.before_statement(sql);
         let started = Instant::now();
         // `$id`: the query naming the server process, `$kill`: how another connection stops it.
@@ -1371,7 +2145,7 @@ impl Held {
                 };
                 if cancel.is_cancelled() {
                     if let Some(b) = backend {
-                        let _ = pool.rows(&$kill(b), 1).await;
+                        pool.cancel_query($kill(b)).await;
                     }
                     return Err(IdeError::cancelled());
                 }
@@ -1403,17 +2177,7 @@ impl Held {
             Held::Clickhouse(_) | Held::Snowflake(..) => unreachable!(),
         };
         self.after_statement(sql);
-        let (columns, rows, affected, has_more, first) = fetched;
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        Ok(QueryResult {
-            statement: sql.to_owned(),
-            affected: if columns.is_empty() { Some(affected.unwrap_or(0) as f64) } else { None },
-            columns,
-            rows,
-            has_more,
-            elapsed_ms,
-            execution_ms: first.map_or(elapsed_ms, |t| t.duration_since(started).as_secs_f64() * 1000.0),
-        })
+        Ok(query_result(sql, fetched, started))
     }
 }
 
@@ -1438,6 +2202,91 @@ fn statement_columns<S: sqlx::Statement>(s: &S) -> Vec<ResultColumn> {
 mod tests {
     use super::*;
     use crate::source::{DbOptions, DbProperty};
+
+    fn rows(cells: Vec<Vec<Option<String>>>) -> QueryResult {
+        query_result("select", (Vec::new(), cells, None, false, None), Instant::now())
+    }
+
+    #[test]
+    fn capping_cells_bounds_a_page_and_reports_the_whole_length() {
+        let wide = "x".repeat(1_000_000);
+        let mut r = rows(vec![vec![Some("short".into()), Some(wide.clone()), None], vec![Some(wide), None, None]]);
+        r.cap_cells(100);
+        let size: usize = r.rows.iter().flatten().flatten().map(String::len).sum();
+        assert_eq!(size, 5 + 100 + 100);
+        assert_eq!(
+            r.truncated,
+            [
+                TruncatedCell { row: 0, column: 1, length: 1_000_000, hash: fnv1a_utf16(&"x".repeat(1_000_000)) },
+                TruncatedCell { row: 1, column: 0, length: 1_000_000, hash: fnv1a_utf16(&"x".repeat(1_000_000)) }
+            ]
+        );
+        assert_eq!(r.rows[0][0].as_deref(), Some("short"));
+        assert_eq!(r.rows[0][2], None);
+    }
+
+    #[test]
+    fn a_cut_cell_is_hashed_by_its_utf16_units() {
+        // Fixed values: the client (`cutCells.ts`) computes the same hash to recognise a value it reads again.
+        assert_eq!(fnv1a_utf16(""), 2_166_136_261);
+        assert_eq!(fnv1a_utf16("a"), 3_826_002_220);
+        assert_eq!(fnv1a_utf16("a😀b"), 2_412_414_209);
+        assert_eq!(fnv1a_utf16("日本語日本語"), 2_778_669_755);
+        assert_ne!(fnv1a_utf16(&"x".repeat(100)), fnv1a_utf16(&format!("{}y", "x".repeat(99))));
+        let mut r = rows(vec![vec![Some("a😀b".into())]]);
+        r.cap_cells(2);
+        assert_eq!(r.truncated[0].hash, 2_412_414_209);
+    }
+
+    #[test]
+    fn capping_cells_keeps_values_at_or_under_the_limit_whole() {
+        let mut r = rows(vec![vec![Some("abcd".into()), Some("😀😀".into()), Some("ééé".into())]]);
+        // 4 units, 4 units (two pairs), 3 units in 6 bytes.
+        r.cap_cells(4);
+        assert!(r.truncated.is_empty());
+        assert_eq!(r.rows[0][1].as_deref(), Some("😀😀"));
+        r.cap_cells(3);
+        assert_eq!(
+            r.truncated,
+            [
+                TruncatedCell { row: 0, column: 0, length: 4, hash: fnv1a_utf16("abcd") },
+                TruncatedCell { row: 0, column: 1, length: 4, hash: fnv1a_utf16("😀😀") }
+            ]
+        );
+        assert_eq!(r.rows[0][2].as_deref(), Some("ééé"));
+    }
+
+    #[test]
+    fn capping_cells_never_splits_a_character_or_a_surrogate_pair() {
+        // "a😀b": units a=1, 😀=2, b=1. A cut inside the pair falls back to before it.
+        let mut r = rows(vec![vec![Some("a😀b".into()), Some("日本語日本語".into())]]);
+        r.cap_cells(2);
+        assert_eq!(r.rows[0][0].as_deref(), Some("a"));
+        assert_eq!(r.rows[0][1].as_deref(), Some("日本"));
+        assert_eq!(r.truncated[0].length, 4);
+        assert_eq!(r.truncated[1].length, 6);
+        // What is kept is a prefix of the whole value, measured in UTF-16 units.
+        for (cut, whole) in [(&r.rows[0][0], "a😀b"), (&r.rows[0][1], "日本語日本語")] {
+            assert!(whole.starts_with(cut.as_deref().unwrap()));
+            assert!(cut.as_deref().unwrap().encode_utf16().count() <= 2);
+        }
+    }
+
+    #[test]
+    fn postgres_read_only_guidance_identifies_what_the_pooler_rejected() {
+        let rejected = "unsupported startup parameter in options: default_transaction_read_only";
+        assert_eq!(postgres_read_only_hint(true, Some("08P01"), rejected), Some(PG_READ_ONLY_HINT));
+        let direct = "unsupported startup parameter: default_transaction_read_only";
+        assert_eq!(postgres_read_only_hint(true, Some("08P01"), direct), Some(PG_READ_ONLY_HINT));
+        let options = postgres_read_only_hint(true, Some("08P01"), "unsupported startup parameter: options").unwrap();
+        assert!(options.contains("rejects PostgreSQL startup options"));
+        assert_eq!(postgres_read_only_hint(false, Some("08P01"), rejected), None);
+        assert_eq!(postgres_read_only_hint(true, Some("28P01"), rejected), None);
+        assert_eq!(
+            postgres_read_only_hint(true, Some("08P01"), "unsupported startup parameter: extra_float_digits"),
+            None
+        );
+    }
 
     #[test]
     fn prefer_retries_without_tls_only_after_a_failed_handshake() {
@@ -1666,5 +2515,76 @@ mod tests {
         assert_eq!(bytes_text(name, Cells::Display), "oi_数据");
         assert_eq!(bytes_text(vec![0xCA, 0xFE], Cells::Display), "0xCAFE");
         assert_eq!(bytes_text(vec![b'a', 0xFF], Cells::Text), "a\u{FFFD}");
+    }
+
+    #[tokio::test]
+    async fn read_only_execution_refuses_writes_and_leaves_the_pool_usable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("read-only.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        pool.execute("CREATE TABLE t (x INTEGER)", 1, &cancel).await.unwrap();
+
+        let result = pool.execute_read_only("SELECT 1", 1, &cancel).await.unwrap();
+        assert_eq!(result.rows, vec![vec![Some("1".into())]]);
+
+        let refused = pool.execute_read_only("INSERT INTO t VALUES (1)", 10, &cancel).await.unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::InvalidInput);
+        assert!(refused.message.to_lowercase().contains("readonly"), "{}", refused.message);
+
+        // The guarded statement changed nothing, and the PRAGMA did not stay on the pool.
+        pool.execute("INSERT INTO t VALUES (2)", 1, &cancel).await.unwrap();
+        let rows = pool.execute("SELECT x FROM t", 10, &cancel).await.unwrap().rows;
+        assert_eq!(rows, vec![vec![Some("2".into())]]);
+    }
+
+    #[test]
+    fn mysql_quote_modes_that_change_lexing_are_named() {
+        assert_eq!(mysql_quote_mode_unsupported("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"), None);
+        assert_eq!(mysql_quote_mode_unsupported("ANSI_QUOTES,STRICT_TRANS_TABLES"), Some("ANSI_QUOTES"));
+        assert_eq!(mysql_quote_mode_unsupported("no_backslash_escapes"), Some("NO_BACKSLASH_ESCAPES"));
+        assert_eq!(mysql_quote_mode_unsupported(""), None);
+    }
+
+    #[test]
+    fn mysql_connection_charsets_that_can_swallow_ascii_are_refused() {
+        for safe in ["utf8mb4", "utf8mb3", "utf8", "ascii", "latin1", "binary", "UTF8MB4", " utf8mb4 "] {
+            assert!(mysql_charset_is_safe(safe), "{safe}");
+        }
+        for unsafe_charset in ["gbk", "big5", "sjis", "cp932", "gb18030", "euckr", "ujis", ""] {
+            assert!(!mysql_charset_is_safe(unsafe_charset), "{unsafe_charset}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_execution_refuses_a_second_statement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("read-only-statements.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        for sql in
+            ["SELECT 1; SELECT 2", "SELECT 1; START TRANSACTION READ WRITE; DELETE FROM t", "SELECT 1; DELETE FROM t"]
+        {
+            let refused = pool.execute_read_only(sql, 1, &cancel).await.unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::InvalidInput, "{sql}");
+            assert!(refused.message.contains("exactly one statement"), "{sql}: {}", refused.message);
+        }
+        // One statement with a trailing `;` (and comments) is still one statement.
+        let result = pool.execute_read_only("SELECT 1; -- done", 1, &cancel).await.unwrap();
+        assert_eq!(result.rows, vec![vec![Some("1".into())]]);
+    }
+
+    #[test]
+    fn drivers_without_a_read_only_session_are_refused() {
+        for driver in [DbDriver::SqlServer, DbDriver::Clickhouse, DbDriver::Snowflake, DbDriver::Jdbc] {
+            let error = read_only_unsupported(driver);
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+            assert!(error.message.contains(driver_name(driver)), "{}", error.message);
+            assert!(error.message.contains("no read-only session"), "{}", error.message);
+        }
     }
 }

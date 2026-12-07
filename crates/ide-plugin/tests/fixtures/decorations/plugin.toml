@@ -1,0 +1,36 @@
+id = "decorations"
+name = "Decoration example"
+version = "0.1.0"
+description = "Minimal plugin API 1.21 example: line-end labels with Markdown hover cards, their own colors and hover-card actions."
+authors = ["OpenIDEA contributors"]
+license = "Apache-2.0"
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+required = ["project.read"]
+
+[[contributes.commands]]
+id = "publish"
+title = "Decorations: Publish"
+
+[[contributes.commands]]
+id = "styled"
+title = "Decorations: Publish Styled"
+
+[[contributes.commands]]
+id = "actionable"
+title = "Decorations: Publish Actionable"
+
+[[contributes.commands]]
+id = "actionable-bad"
+title = "Decorations: Publish Invalid Actionable"
+
+[[contributes.commands]]
+id = "continue"
+title = "Decorations: Continue"
+
+[[contributes.commands]]
+id = "clear"
+title = "Decorations: Clear"

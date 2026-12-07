@@ -143,12 +143,43 @@ describe("mermaid in the markdown preview", () => {
     expect(ids.size).toBe(2);
   });
 
+  it("keeps the old SVG without rendering an edited diagram until it is released", async () => {
+    const original = preview(SEQ);
+    const previous: Node[] = [];
+    await renderMermaidIn(original, previous).done;
+    const editedSource = SEQ.replace("test", "edited");
+    const edited = preview(editedSource);
+
+    const held = renderMermaidIn(edited, previous, () => true);
+    await held.done;
+    expect(held.async).toBe(false);
+    expect(m.render).toHaveBeenCalledTimes(1);
+    expect(edited.querySelector(".mermaid-output svg text")?.textContent).toBe("sequenceDiagram");
+
+    const released = renderMermaidIn(edited, previous, () => false);
+    await released.done;
+    expect(m.render.mock.calls.map(([, source]) => source)).toEqual([
+      original.querySelector("pre code")!.textContent!.trimEnd(),
+      edited.querySelector("pre code")!.textContent!.trimEnd(),
+    ]);
+  });
+
   it("leaves a diagram it already drew in place on the next pass", async () => {
     const root = preview(SEQ);
     await renderMermaidIn(root, []).done;
     const svg = root.querySelector("svg");
     expect(renderMermaidIn(root, []).async).toBe(false);
     expect(root.querySelector("svg")).toBe(svg);
+  });
+
+  it("renders repeated diagrams with math labels once in the same pass", async () => {
+    const diagram = '```mermaid\nflowchart LR\n A["$$x^2$$"] --> B\n```\n';
+    const root = preview([diagram, diagram, diagram.replace("x^2", "x^3")].join("\n"));
+    await renderMermaidIn(root).done;
+    const drawings = [...root.querySelectorAll(".mermaid-output svg")];
+    expect(m.render).toHaveBeenCalledTimes(2);
+    expect(drawings).toHaveLength(3);
+    expect(new Set(drawings.map((drawing) => drawing.id)).size).toBe(3);
   });
 
   it("applies a cached diagram with fresh SVG ids so copies don't share markers", async () => {

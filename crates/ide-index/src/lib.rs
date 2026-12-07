@@ -19,12 +19,19 @@ use std::time::Duration;
 mod data;
 mod filter;
 mod matching;
+pub mod python_library;
 mod store;
 mod worker;
 
 pub use filter::walk_skips;
 pub use worker::MAX_SYMBOL_FILE;
 use worker::{Job, MAX_RECENT, Shared};
+
+/// Stack of the indexing threads. Parsing and outlining a deeply nested file (generated
+/// code, a big JSON or minified script) recurse as deep as the file nests; the 2 MiB a Rust
+/// thread gets by default overflowed on Windows and took the whole IDE down (#5739). Only
+/// what a thread touches is committed, so the reservation costs address space, not memory.
+const INDEX_STACK: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +53,8 @@ pub struct SymbolMatch {
     pub path: ide_core::IpcPath,
     pub rel_path: String,
     pub range: Range,
+    /// Whether the declaration carries its implementation (not a C/C++ prototype).
+    pub definition: bool,
     pub score: u32,
     /// Matched char indices within `name`.
     pub indices: MatchIndices,
@@ -150,6 +159,7 @@ impl ProjectIndex {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("openidea-index".into())
+                .stack_size(INDEX_STACK)
                 .spawn(move || shared.run(scan))
                 .map_err(|e| ide_core::IdeError::internal(format!("cannot start indexer: {e}")))?
         };
@@ -221,6 +231,7 @@ impl ProjectIndex {
                     kind: s.kind,
                     container: s.container.map(ToString::to_string),
                     range: s.range,
+                    definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 })
                 .collect(),
@@ -232,17 +243,23 @@ impl ProjectIndex {
     /// graph from it, so it needs no language server's type hierarchy.
     pub fn inheritance(&self) -> Vec<ClassDecl> {
         let data = self.shared.data.read();
-        let mut out = Vec::new();
+        let classes: usize = data
+            .files
+            .iter()
+            .flatten()
+            .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+            .sum();
+        let mut out = Vec::with_capacity(classes);
         for entry in data.files.iter().flatten() {
-            for s in data.symbols_of(entry) {
-                if s.kind != SymbolKind::Class {
+            for i in entry.sym_start..entry.sym_start + entry.sym_len {
+                if data.syms.kind(i) != SymbolKind::Class {
                     continue;
                 }
                 out.push(ClassDecl {
                     path: entry.path.clone(),
-                    name: s.name.to_owned(),
-                    range: s.range,
-                    bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    name: data.syms.name(i).to_owned(),
+                    range: data.syms.range(i),
+                    bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 });
             }
         }
@@ -250,7 +267,8 @@ impl ProjectIndex {
     }
 
     /// Bounded file inventory for background plugin indexers; honors the same
-    /// project/exclude scope as search and never walks the filesystem.
+    /// project/exclude scope as search, leaves VCS-ignored files out and never
+    /// walks the filesystem.
     pub fn files_with_extensions(&self, extensions: &[String], limit: usize) -> Vec<PathBuf> {
         self.shared
             .data
@@ -258,6 +276,7 @@ impl ProjectIndex {
             .files
             .iter()
             .flatten()
+            .filter(|f| !f.ignored)
             .filter(|f| f.path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.iter().any(|x| x == e)))
             .take(limit)
             .map(|f| f.path.clone())
@@ -382,6 +401,11 @@ impl ProjectIndex {
         limit: usize,
     ) -> Vec<SymbolMatch> {
         matching::symbols_named_within(&self.shared.data.read(), name, kind, roots, limit)
+    }
+
+    /// Symbols of `kind` whose name starts with `prefix`, by path then position.
+    pub fn symbols_prefixed(&self, prefix: &str, kind: SymbolKind, limit: usize) -> Vec<SymbolMatch> {
+        matching::symbols_prefixed(&self.shared.data.read(), prefix, kind, limit)
     }
 
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
@@ -536,7 +560,7 @@ impl Drop for ProjectIndex {
 mod tests;
 
 /// Synthetic in-memory index for benchmarks (`benches/index.rs`); not a stable API.
-#[doc(hidden)]
+#[cfg(any(test, feature = "bench-support"))]
 pub mod bench_support {
     use super::*;
     use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
@@ -580,6 +604,7 @@ pub mod bench_support {
                         kind: if k % 3 == 0 { SymbolKind::Class } else { SymbolKind::Method },
                         container: (k % 3 != 0).then(|| format!("{w}{s}")),
                         range: Range::default(),
+                        definition: true,
                         bases: Vec::new(),
                     })
                     .collect();

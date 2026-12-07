@@ -1,34 +1,31 @@
 .widget {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 280px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
 }
+/* The status bar's Git Branch widget: the bar's own button, sized like its other widgets. Like
+   IDEA's, it shows the whole branch name (up to about 100 characters) in the bar's free space. */
+.statusWidget {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100ch;
+}
 .icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
-.chevron {
+.widgetChevron {
   flex: none;
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
 }
 .name {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.repo {
-  flex: none;
-  --toolbar-label-max: 120px;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--fg-muted);
-}
-.repo::after {
-  content: " /";
-  color: var(--fg-subtle);
 }
 .operation {
   color: var(--warning);
@@ -102,9 +99,13 @@
   align-items: center;
   gap: var(--space-2);
 }
+.disabledAction {
+  color: var(--fg-faint);
+  cursor: default;
+}
 .rowIcon {
   flex: none;
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .currentIcon {
   color: var(--accent);
@@ -173,7 +174,6 @@
   border: none;
   background: transparent;
   color: var(--fg-subtle);
-  cursor: pointer;
 }
 .star > * {
   grid-area: 1 / 1;

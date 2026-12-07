@@ -1,18 +1,22 @@
-/** An agent task as an editor tab: the conversation, a composer and the task's changed files. */
+/** An agent task as an editor tab: the conversation and a composer. */
 import type { AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
-import { onIdeEvent } from "@/platform/ipc";
-import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { EmptyState, Icon, IconButton, T } from "@/ui";
+import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
 import { useEditorShown, useToolWindowShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useChangesWidthStyle } from "./ChangesResizer";
 import styles from "./Session.module.css";
+import autoStyles from "./Automations.module.css";
 import { useAgentSettings } from "./agentSettings";
-import { useChangesOptions } from "./changesOptions";
+import {
+  defaultAutomationsBackend,
+  formatShortTimestamp,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import {
   entriesKey,
@@ -23,45 +27,53 @@ import {
   subagentWorking,
   type SubagentEntry,
 } from "./model";
-import { ChangesPane, useChangesOpen, useLocalHead } from "./session/ChangesPane";
+import { openTaskChanges, useChangesRefresh, useLocalHead, useTaskChanges } from "./session/ChangesTab";
 import { FoldedContent } from "./session/Folds";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
+import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
 import { focusedSession, registerReachableSession, setFocusedSession, type FocusedSession } from "./sessionFocus";
-import { cancelTask, loadEntries, markVisible, refreshChanges, scheduleChanges, useAgents } from "./store";
+import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
 
 export function SessionEditor({ input, docked = false }: { input: EditorInput; docked?: boolean }) {
   const id = (input.data as { task: string }).task;
   return <TaskSession key={id} id={id} docked={docked} />;
 }
 
+/**
+ * What `select` reads from the store while this tab is `shown`. Hidden behind another tab, it keeps
+ * what it had when it was hidden: a conversation streaming in the background renders nothing here,
+ * and the tab catches up in one render when it is shown again.
+ */
+function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof useAgents.getState>) => T): T {
+  const held = useRef<{ value: T } | null>(null);
+  return useAgents((s) => {
+    if (shown || !held.current) held.current = { value: select(s) };
+    return held.current.value;
+  });
+}
+
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
+  // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
+  const shown = useEditorShown();
   const task = useAgents((s) => s.tasks.get(id));
-  const entries = useAgents((s) => s.entries.get(id));
-  // Grouping needs commits of the task's own: local checkouts keep the flat list.
-  const isolation = useAgents((s) => s.tasks.get(id)?.isolation);
-  const grouped = useChangesOptions((s) => s.groupByCommit) && isolation === "worktree";
-  const sinceStart = useAgents((s) => s.changes.get(id));
-  const review = useAgents((s) => s.groupedChanges.get(id));
-  const changes = grouped ? (review?.uncommitted ?? null) : (sinceStart ?? null);
-  const commits = grouped ? (review?.commits ?? []) : [];
-  const scope = useChangesOptions((s) => s.scope);
-  const lastTurn = useAgents((s) => s.turnChanges.get(id));
+  const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
+  const { changes, commits } = useTaskChanges(id);
+  useChangesRefresh(id);
   const project = useProject((s) => s.project);
   const head = useLocalHead(
     task?.isolation === "local" ? task.status : null,
     project?.workspace ? (task?.projectRoot ?? project.root) : null,
   );
-  const [changesOpen, setChangesOpen] = useChangesOpen(id, changes ?? null, docked);
-  const changesWidth = useChangesWidthStyle();
   // The subagent conversation shown, with the subagents that lead to it (empty: the task's own).
   const [path, setPath] = useState<string[]>([]);
   const view = path.at(-1) ?? null;
-  const viewEntries = useAgents((s) => s.entries.get(entriesKey(id, view)));
+  const viewEntries = useAgentsWhileShown(shown, (s) => s.entries.get(entriesKey(id, view)));
   const loadError = useAgents((s) => s.entryLoads.get(entriesKey(id, view))?.error);
   // Each subagent's card, from its parent's conversation.
-  const cards = useAgents(
+  const cards = useAgentsWhileShown(
+    shown,
     useShallow((s) => path.map((sub, i) => findSubagent(s.entries.get(entriesKey(id, path[i - 1] ?? null)), sub))),
   );
   // Connecting to the project's agents clears what was loaded before: a tab restored with the
@@ -71,27 +83,10 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     if (!connected) return;
     // Loaded entries are kept current by the task's events: reopening the tab needn't fetch them again.
     if (!useAgents.getState().entries.has(id)) void loadEntries(id).catch(() => undefined);
-    void refreshChanges(id);
   }, [id, connected]);
-  // A commit in the task's checkout moves its HEAD: pick it up without waiting for the agent.
-  // The watcher reports every repository under the project, so the main checkout and other
-  // tasks' worktrees would otherwise re-read this task's changes for nothing. A worktree's
-  // gitdir is `<project>/.git/worktrees/<slug>`, outside the worktree itself: the watcher only
-  // reports the project there, so that is the root its events match.
-  const refreshRoot =
-    task?.isolation === "worktree" ? (task.projectRoot ?? project?.root ?? null) : (task?.cwd ?? null);
   useEffect(() => {
-    if (!connected) return;
-    return onIdeEvent("vcsChanged", (e) => {
-      if (!refreshRoot || !isSameOrInside(refreshRoot, e.root)) return;
-      scheduleChanges(id);
-    });
-  }, [id, connected, refreshRoot]);
-  // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
-  const shown = useEditorShown();
-  useEffect(() => {
-    if (shown && (!docked || !changesOpen)) return markVisible(id);
-  }, [id, docked, changesOpen, shown]);
+    if (shown) return markVisible(id);
+  }, [id, shown]);
   useEffect(() => {
     if (connected && view && !useAgents.getState().entries.has(entriesKey(id, view))) {
       void loadEntries(id, view).catch(() => undefined);
@@ -116,14 +111,9 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
-      focusInput: canFocusInput
-        ? () => {
-            if (docked) setChangesOpen(false);
-            setInputFocus((n) => n + 1);
-          }
-        : undefined,
+      focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
-    [canFocusInput, docked, setChangesOpen],
+    [canFocusInput],
   );
   useLayoutEffect(() => {
     if (shown && sessionRoot.current?.contains(document.activeElement)) setFocusedSession(session);
@@ -138,13 +128,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   return (
     <div
       ref={sessionRoot}
-      className={clsx(
-        styles.session,
-        docked && styles.docked,
-        changesOpen && !docked && styles.withChanges,
-        fitWindowWidth && styles.fitWidth,
-      )}
-      style={{ ...changesWidth, ...zoomStyle }}
+      className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      style={zoomStyle}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null) && focusedSession() === session) {
@@ -152,7 +137,16 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         }
       }}
     >
-      <div className={styles.conversation} hidden={docked && changesOpen}>
+      <div className={styles.conversation}>
+        {!view && (
+          <SessionHeader
+            task={task}
+            entries={entries ?? null}
+            head={head}
+            onFocusComposer={() => setInputFocus((n) => n + 1)}
+          />
+        )}
+        {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
         <FoldedContent.Provider value={finding && shown}>
           <Stream
@@ -181,28 +175,14 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
               focusRequest={inputFocus}
               focusRoot={sessionRoot}
               entries={entries ?? null}
-              head={head}
               changes={changes ?? null}
               commits={commits}
-              changesOpen={changesOpen}
-              onToggleChanges={() => setChangesOpen(!changesOpen)}
+              onOpenChanges={() => openTaskChanges(id)}
               onOpenSubagent={openSubagent}
             />
           </>
         )}
       </div>
-      {changesOpen && (
-        <ChangesPane
-          task={task}
-          changes={scope === "turn" ? (lastTurn ?? null) : (changes ?? null)}
-          commits={scope === "turn" ? [] : commits}
-          grouped={grouped && scope === "task"}
-          scope={scope}
-          head={head}
-          docked={docked}
-          onHide={() => setChangesOpen(false)}
-        />
-      )}
     </div>
   );
 }
@@ -254,6 +234,51 @@ function SubagentBar({
       {card && subagentWorking(card.status) && card.cancellable && (
         <IconButton icon="stop" title="Stop Subagent" onClick={() => void cancelTask(task.id, card.id)} />
       )}
+    </div>
+  );
+}
+
+function AutomationProvenanceBanner({ task }: { task: AgentTask }) {
+  const meta = task.automation!;
+  const parent = useAutomations((s) => s.snapshot.automations.find((a) => a.id === meta.automationId));
+  return (
+    <div className={autoStyles.provenanceBanner} data-testid="automation-provenance-banner">
+      <div className={autoStyles.provenanceLeft}>
+        <Icon name="clock" size={13} />
+        <span>
+          <T>Automated by</T> <strong>{meta.automationName}</strong>
+        </span>
+        <span className={autoStyles.mono}>#{meta.runNumber}</span>
+        {parent?.enabled && parent.nextRunMs ? (
+          <span className={autoStyles.provenanceNext} data-testid="automation-provenance-next">
+            <span>·</span>
+            <span>
+              {parent.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
+              {formatShortTimestamp(parent.nextRunMs)}
+            </span>
+          </span>
+        ) : null}
+        {task.status === "needsInput" && (
+          <span className={clsx(autoStyles.tag, autoStyles.tagWarn)}>
+            <Icon name="warning" size={11} />
+            <T>Waiting for approval</T>
+          </span>
+        )}
+      </div>
+      <div className={autoStyles.provenanceActions}>
+        {parent?.enabled && (
+          <Button
+            size="small"
+            icon="pause"
+            onClick={() => void defaultAutomationsBackend.setEnabled(parent.id, false).then(() => refreshAutomations())}
+          >
+            <T>Pause Schedule</T>
+          </Button>
+        )}
+        <Button size="small" onClick={() => openAutomations({ tab: "schedules", automationId: meta.automationId })}>
+          <T>Open Automation</T>
+        </Button>
+      </div>
     </div>
   );
 }

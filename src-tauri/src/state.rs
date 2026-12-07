@@ -25,6 +25,8 @@ pub struct AppState {
     pub remote_dev: crate::remote_dev::Connections,
     /// Phones paired with this desktop, and their connections.
     pub mobile: Arc<crate::mobile::Mobile>,
+    /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
+    pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -78,6 +80,10 @@ impl AppState {
         // Caches: the previous tree moves first, so a pending invalidation still
         // wipes what was just moved.
         let identifier = app.config().identifier.clone();
+        // Windows: the WebView2 profile follows the local data directory too, and must be in
+        // place before the first window opens (the scheduled move below runs before them too).
+        #[cfg(windows)]
+        ide_host::data_dirs::adopt_webview_profile(&identifier, &local_data_dir);
         ide_host::data_dirs::apply_custom_migration(&identifier, &local_data_dir);
         // File › Invalidate Caches… requested at the last run.
         let removed = ide_workspace::caches::apply_pending(&data_dir, &local_data_dir);
@@ -95,29 +101,34 @@ impl AppState {
         let sink_runtime = runtime.clone();
         let mobile = Arc::new(crate::mobile::Mobile::new(&config_dir, &data_dir));
         let sink_mobile = mobile.clone();
-        let host = Arc::new(Host::new(ide_host::HostConfig {
-            config_dir: config_dir.clone(),
-            data_dir: data_dir.clone(),
-            local_data_dir,
-            languages: languages.clone(),
-            syntax,
-            sink_for: Box::new(move |window| {
-                // A paired phone's window: its events go to the phone.
-                if let Some(sink) = sink_mobile.sink(window) {
-                    return sink;
-                }
-                coalescing_sink(
-                    Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
-                    sink_runtime.clone(),
-                )
-            }),
-            owner: Self::owner_window,
-            runtime,
-            project_environment: false,
-        }));
+        let host = Arc::new(
+            Host::new(ide_host::HostConfig {
+                config_dir: config_dir.clone(),
+                data_dir: data_dir.clone(),
+                local_data_dir,
+                languages: languages.clone(),
+                syntax,
+                sink_for: Box::new(move |window| {
+                    if let Some(sink) = sink_mobile.sink(window) {
+                        return sink;
+                    }
+                    coalescing_sink(
+                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
+                        sink_runtime.clone(),
+                    )
+                }),
+                owner: Self::owner_window,
+                runtime,
+                project_environment: false,
+            })
+            .with_local_desktop()
+            .with_local_database_tunnels()
+            .with_subversion(true),
+        );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
+        host.automations.start(&host);
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
@@ -126,6 +137,7 @@ impl AppState {
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
             mobile,
+            built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {
                 process_to_main,
@@ -169,15 +181,7 @@ impl AppState {
     }
 
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
-        let info = ide_host::ops::project::info(project);
-        let attached = info.workspace.as_ref().is_some_and(|w| !w.is_container(&project.root));
-        let branch = if attached {
-            None
-        } else {
-            project.repos.read().primary().and_then(|r| r.branch_info().ok()).and_then(|b| b.head)
-        };
-        self.recent.touch(&project.root, branch)?;
-        self.recent.rename(&project.root, Some(&info.display_name))?;
+        ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())
     }
@@ -199,9 +203,13 @@ impl AppState {
     /// Called on the event-loop thread (window destruction, the `close_project`
     /// command), so it must not wait for the project's workers to shut down.
     pub fn close_project(&self, window: &str) {
+        self.close_project_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    pub fn close_project_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
         crate::system_notifications::clear_window(window);
         self.remote_dev.disconnect(window);
-        self.host.close_project_detached(window);
+        self.host.close_project_detached_with(window, reason);
     }
 }
 

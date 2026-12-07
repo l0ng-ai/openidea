@@ -9,9 +9,16 @@ import { EditorView } from "@codemirror/view";
 import { BRACKET_COLORS } from "./rainbowBrackets";
 import { LINE_INSET } from "./lineInset";
 import { GUIDE_COLORS } from "./indentGuides";
+import { inlineBackground, inlineFramedFallback, inlineFramedModern } from "./inlineBg";
 
 /** How much of its palette colour a rainbow indent guide takes. */
 const RAINBOW_GUIDE_STRENGTH = "55%";
+
+/** How much of its colour a filled indent step (Fill indent levels) takes: faint, under the text. */
+const RAINBOW_FILL_STRENGTH = "15%";
+
+/** How much of its colour the filled caret / matched-brace step takes: still a highlight. */
+const RAINBOW_FILL_HIGHLIGHT_STRENGTH = "35%";
 
 /** The `--editor-*` locals of `findStyles`, for the `&` rule. */
 export const findLocals = {
@@ -19,10 +26,12 @@ export const findLocals = {
   "--editor-search-current": "var(--bg-search-match-current, color-mix(in srgb, var(--warning) 48%, transparent))",
 };
 
+const FIND_CURRENT_FRAME = "color-mix(in srgb, var(--editor-search-current) 60%, var(--fg-strong))";
+
 /** Find in file highlights (cm/find.ts), also for viewers with their own theme (diff). */
 export const findStyles = {
   ".cm-openidea-findMatch": {
-    backgroundColor: "var(--editor-search)",
+    ...inlineBackground("var(--editor-search)"),
     color: "var(--fg-search-match, inherit)",
     // Its own colour, over the text fill of an identifier highlight around the match.
     WebkitTextFillColor: "currentcolor",
@@ -32,13 +41,13 @@ export const findStyles = {
     textDecoration: "line-through",
     textDecorationColor: "var(--fg-muted)",
   },
-  ".cm-openidea-findScope": {
-    backgroundColor: "var(--editor-selection-inactive, var(--bg-editor-selection-inactive))",
-  },
+  ".cm-openidea-findScope": inlineBackground("var(--editor-selection-inactive, var(--bg-editor-selection-inactive))"),
   ".cm-openidea-findMatch-current": {
-    backgroundColor: "var(--editor-search-current)",
+    ...inlineFramedFallback("var(--editor-search-current)", FIND_CURRENT_FRAME),
     color: "var(--fg-search-match, inherit)",
-    outline: "1px solid color-mix(in srgb, var(--editor-search-current) 60%, var(--fg-strong))",
+  },
+  "@supports (height: 1lh)": {
+    ".cm-openidea-findMatch-current": inlineFramedModern("var(--editor-search-current)", FIND_CURRENT_FRAME),
   },
 };
 
@@ -80,12 +89,13 @@ export const caretStyles = {
 
 /** The error stripe and scrollbar lane (cm/lanes.ts), also for the VCS viewers. */
 export const overviewStyles = {
+  "&.cm-openidea-withOverview": { "--cm-overview-width": "12px" },
   ".cm-openidea-overview": {
     position: "absolute",
     top: "0",
     right: "0",
     bottom: "0",
-    width: "12px",
+    width: "var(--cm-overview-width)",
     cursor: "default",
     zIndex: "3",
   },
@@ -107,12 +117,14 @@ export const overviewStyles = {
   "&.cm-openidea-withOverview .cm-scroller::-webkit-scrollbar:vertical": { width: "0" },
   ".cm-openidea-overviewThumb": {
     position: "absolute",
+    top: "0",
     right: "2px",
     width: "6px",
     borderRadius: "3px",
     background: "var(--scrollbar-thumb)",
     pointerEvents: "auto",
     cursor: "default",
+    willChange: "transform",
   },
   ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": { background: "var(--scrollbar-thumb-hover)" },
   ".cm-openidea-overviewCaret": {
@@ -162,6 +174,23 @@ export const openideaTheme = EditorView.theme({
         return [`--openidea-guide-bracket-${i + 1}`, `linear-gradient(${color}, ${color})`];
       }),
     ),
+    // Fill indent levels: the same tokens as wide, fainter stripes (indentGuides.ts sets the
+    // stripe width via --openidea-guide-sizes), so selection, search matches and the caret
+    // row stay readable on top.
+    ...Object.fromEntries(
+      Array.from({ length: GUIDE_COLORS }, (_, i) => {
+        const color = `color-mix(in srgb, var(--syn-rainbow-${i + 1}, var(--editor-indent-guide)) ${RAINBOW_FILL_STRENGTH}, transparent)`;
+        return [`--openidea-guide-fill-${i + 1}`, `linear-gradient(${color}, ${color})`];
+      }),
+    ),
+    ...Object.fromEntries(
+      Array.from({ length: BRACKET_COLORS }, (_, i) => {
+        const color = `color-mix(in srgb, var(--syn-bracket-${i + 1}, var(--editor-indent-guide)) ${RAINBOW_FILL_STRENGTH}, transparent)`;
+        return [`--openidea-guide-fill-bracket-${i + 1}`, `linear-gradient(${color}, ${color})`];
+      }),
+    ),
+    "--openidea-guide-fill-active": `linear-gradient(color-mix(in srgb, var(--editor-indent-guide-active) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent), color-mix(in srgb, var(--editor-indent-guide-active) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent))`,
+    "--openidea-guide-fill-brace": `linear-gradient(color-mix(in srgb, var(--editor-indent-guide-brace) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent), color-mix(in srgb, var(--editor-indent-guide-brace) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent))`,
     ...findLocals,
     "--editor-brace": "var(--bg-matched-brace, color-mix(in srgb, var(--accent) 22%, transparent))",
     "--editor-fold-chip": "var(--bg-fold-placeholder, color-mix(in srgb, var(--fg-muted) 14%, transparent))",
@@ -172,9 +201,9 @@ export const openideaTheme = EditorView.theme({
     fontWeight: "var(--fw-code, 400)",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-    fontVariantLigatures: "none",
   },
-  ".cm-scroller": { overscrollBehavior: "contain" },
+  // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
+  ".cm-scroller": { overscrollBehavior: "contain", backgroundColor: "inherit" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",
@@ -184,9 +213,6 @@ export const openideaTheme = EditorView.theme({
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
   ".cm-line": { padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 ${LINE_INSET}px` },
   ...caretStyles,
-  "&.cm-openidea-ligatures :is(.cm-scroller, .cm-openidea-sticky, .cm-openidea-scopeContext)": {
-    fontVariantLigatures: "normal",
-  },
   "&.cm-openidea-methodSeparators .cm-openidea-methodSeparator": {
     boxShadow: "inset 0 1px 0 var(--border-method-separator, var(--border))",
   },
@@ -222,25 +248,25 @@ export const openideaTheme = EditorView.theme({
     background: "var(--openidea-line-bg)",
     pointerEvents: "none",
   },
-  ".cm-selectionMatch": {
-    backgroundColor: "var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent))",
-  },
+  ".cm-selectionMatch": inlineBackground(
+    "var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent))",
+  ),
   // IDEA paints these with IDENTIFIER_UNDER_CARET_ATTRIBUTES, except the selection itself.
   ".cm-selectionMatch:not(.cm-selectionMatch-main)": { WebkitTextFillColor: "var(--fg-identifier-under-caret)" },
   // IDEA's MATCHED_BRACE_ATTRIBUTES (bold in dark schemes only) and MATCHED_TAG_NAME (never bold).
   ".cm-matchingBracket, &.cm-focused .cm-matchingBracket": {
-    backgroundColor: "var(--editor-brace)",
+    ...inlineBackground("var(--editor-brace)"),
     color: "inherit",
     fontWeight: "var(--matched-brace-weight, var(--fw-code-bold, 700))",
     borderRadius: "1px",
   },
   ".cm-matchingTag, &.cm-focused .cm-matchingTag": {
-    backgroundColor: "var(--bg-matched-tag, var(--editor-brace))",
+    ...inlineBackground("var(--bg-matched-tag, var(--editor-brace))"),
     fontWeight: "inherit",
   },
   ".cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket": {
     color: "var(--danger)",
-    backgroundColor: "color-mix(in srgb, var(--danger) 14%, transparent)",
+    ...inlineBackground("color-mix(in srgb, var(--danger) 14%, transparent)"),
   },
   ".cm-specialChar": { color: "var(--danger)" },
 
@@ -316,6 +342,7 @@ export const openideaTheme = EditorView.theme({
     margin: "0 2px",
     cursor: "pointer",
   },
+  ".cm-foldPlaceholder.cm-foldCompact": { color: "var(--fg-editor)", padding: "0", margin: "0" },
   ".cm-foldPlaceholder:hover": { backgroundColor: "color-mix(in srgb, var(--fg-muted) 24%, transparent)" },
 
   // Indent guides (cm/indentGuides.ts): one 1px strip per guide, positioned per guide.
@@ -328,8 +355,14 @@ export const openideaTheme = EditorView.theme({
     pointerEvents: "none",
     backgroundImage: "var(--openidea-guide-images, none)",
     backgroundPosition: "var(--openidea-guide-positions, 0 0)",
-    backgroundSize: "1px 100%",
+    // 1px strips per guide; Fill indent levels widens them via --openidea-guide-sizes.
+    backgroundSize: "var(--openidea-guide-sizes, 1px 100%)",
     backgroundRepeat: "no-repeat",
+  },
+  // Filled steps are wide, so they go with the row backgrounds, under the selection layer:
+  // a selection, a search match and the caret row keep their own colours across the indentation.
+  ".cm-openidea-guidesFill .cm-openidea-guides::after, .cm-openidea-guidesFill .cm-openidea-lens::after": {
+    zIndex: "-1000",
   },
 
   // Rainbow brackets (cm/rainbowBrackets.ts); `*` too: the syntax highlighter's span sits inside and would win.
@@ -363,7 +396,7 @@ export const openideaTheme = EditorView.theme({
   ...findStyles,
   ...markWidgetStyles,
   // Find in Files preview matches (search/find/parts.tsx)
-  ".cm-openidea-searchResult": { backgroundColor: "var(--bg-search-result)" },
+  ".cm-openidea-searchResult": inlineBackground("var(--bg-search-result)"),
 
   // Overlays
   ".cm-tooltip": {

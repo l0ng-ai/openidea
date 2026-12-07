@@ -129,3 +129,19 @@ fn deprecated_primary_types() {
         assert!(!presentation(language, source).deprecated, "{language}: {source}");
     }
 }
+
+#[test]
+fn a_compact_source_file_is_a_runnable_class() {
+    for source in [
+        "// Run: java Foo.java\nenum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n",
+        "sealed interface Shape permits Circle {}\nrecord Circle(double r) implements Shape {}\n\
+         double area(Shape s) { return 0; }\nvoid main() {}\n",
+        "import java.util.List;\n\nstatic void main(String[] args) {}\n",
+    ] {
+        let p = presentation("java", source);
+        assert_eq!((p.kind, p.runnable, p.spring_boot), (Some(Class), true, false), "{source}");
+    }
+    assert_eq!(presentation("java", "interface Other {}\nvoid helper() {}\n").kind, Some(Class));
+    assert!(!presentation("java", "interface Other {}\nvoid helper() {}\n").runnable);
+    assert!(!presentation("java", "int main() { return 0; }\n").runnable);
+}

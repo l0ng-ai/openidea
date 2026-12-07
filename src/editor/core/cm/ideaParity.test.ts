@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { deleteCharBackward, indentLess, insertNewlineAndIndent } from "@codemirror/commands";
 import { codeFolding, foldEffect, foldService, foldedRanges, indentService, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import {
   deleteLine,
   deleteWordBackward,
+  duplicateEntireLines,
   duplicateLineOrSelection,
+  inDifferentHumpsMode,
   moveStatementDown,
   moveStatementUp,
   nextOccurrence,
   occurrenceSearch,
   selectAllOccurrences,
+  selectLineAtCaret,
   unselectOccurrence,
 } from "./editing";
 import { caretExtension, pasteReindentFilter } from "./prefs";
@@ -28,6 +32,7 @@ import { lineRangeSelection } from "./gutterDrag";
 import { matchBraceTarget } from "./caretCommands";
 import { overwriteField, toggleOverwrite } from "./overwrite";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { commentTokens } from "./languages";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -66,7 +71,12 @@ function show(view: EditorView): string {
 }
 
 const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
+const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
+const java = await languages.find((l) => l.name === "Java")!.load();
+const rust = await languages.find((l) => l.name === "Rust")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
+const goLang = await languages.find((l) => l.name === "Go")!.load();
+const json = await languages.find((l) => l.name === "JSON")!.load();
 
 describe("Move Statement", () => {
   it("moves a multi-line statement as a whole, never one of its lines", () => {
@@ -94,10 +104,198 @@ describe("Move Statement", () => {
     expect(v.state.doc.toString()).toBe("function f() {\n  a();\n}\nb();");
   });
 
+  it("moves a Go switch case with its whole body past the neighbouring case", () => {
+    const go = make(
+      "func f(n int) int {\n\tswitch n {\n\tcase 0:\n\t\treturn 0\n\tca|se 1:\n\t\tv := 1\n\t\treturn v\n\tdefault:\n\t\treturn -1\n\t}\n}",
+      goLang,
+    );
+    moveStatementUp(go);
+    expect(show(go)).toBe(
+      "func f(n int) int {\n\tswitch n {\n\tca|se 1:\n\t\tv := 1\n\t\treturn v\n\tcase 0:\n\t\treturn 0\n\tdefault:\n\t\treturn -1\n\t}\n}",
+    );
+    moveStatementUp(go);
+    expect(go.state.doc.toString()).toContain("switch n {\n\tcase 1:\n\t\tv := 1");
+    moveStatementDown(go);
+    moveStatementDown(go);
+    expect(show(go)).toBe(
+      "func f(n int) int {\n\tswitch n {\n\tcase 0:\n\t\treturn 0\n\tdefault:\n\t\treturn -1\n\tca|se 1:\n\t\tv := 1\n\t\treturn v\n\t}\n}",
+    );
+    moveStatementDown(go);
+    expect(go.state.doc.toString()).toContain("\t\treturn v\n\t}\n}");
+  });
+
+  it("moves a JavaScript case with its stacked labels and blank line kept between branches", () => {
+    const v = make("switch (x) {\n  case 1:\n    a();\n    break;\n\n  case 2:\n  |case 3:\n    b();\n}", javascript);
+    moveStatementUp(v);
+    expect(v.state.doc.toString()).toBe(
+      "switch (x) {\n  case 2:\n  case 3:\n    b();\n\n  case 1:\n    a();\n    break;\n}",
+    );
+  });
+
   it("passes a neighbouring function as a whole", () => {
     const v = make("|a();\nfunction f() {\n  b();\n}", javascript);
     moveStatementDown(v);
     expect(v.state.doc.toString()).toBe("function f() {\n  b();\n}\na();");
+    moveStatementUp(v);
+    expect(show(v)).toBe("|a();\nfunction f() {\n  b();\n}");
+  });
+
+  it("moves a method up past the previous one, over a blank line first", () => {
+    const v = make(
+      "class E {\n  // a\n  a() {\n    x();\n  }\n\n  // b\n  public |b() {\n    y();\n  }\n}",
+      typescript,
+    );
+    moveStatementUp(v);
+    expect(show(v)).toBe("class E {\n  // a\n  a() {\n    x();\n  }\n  // b\n  public |b() {\n    y();\n  }\n\n}");
+    moveStatementUp(v);
+    const first = "class E {\n  // b\n  public |b() {\n    y();\n  }\n  // a\n  a() {\n    x();\n  }\n\n}";
+    expect(show(v)).toBe(first);
+    moveStatementUp(v);
+    expect(show(v)).toBe(first);
+  });
+
+  it("moves a method down past the next one together with its Javadoc", () => {
+    const v = make(
+      "class A {\n  void |a() {\n    x();\n  }\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n}",
+      java,
+    );
+    moveStatementDown(v);
+    moveStatementDown(v);
+    expect(show(v)).toBe(
+      "class A {\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n  void |a() {\n    x();\n  }\n}",
+    );
+  });
+
+  it("brings a method back up past one with a multi-line Javadoc", () => {
+    const text = "class A {\n  void |a() {}\n  /**\n   * Doc B.\n   */\n  void b() {}\n}";
+    const v = make(text, java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void b() {}\n  void |a() {}\n}");
+    moveStatementUp(v);
+    expect(show(v)).toBe(text);
+  });
+
+  it("moves a method with a multi-line Javadoc up as a whole", () => {
+    const v = make("class A {\n  void a() {}\n  /**\n   * Doc B.\n   */\n  void |b() {}\n}", java);
+    moveStatementUp(v);
+    expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void |b() {}\n  void a() {}\n}");
+  });
+
+  it("moves up past a method whose Javadoc shares its line with another comment", () => {
+    const v = make("class A {\n  /** Doc B. */ // note\n  void b() {}\n  void |a() {}\n}", java);
+    moveStatementUp(v);
+    expect(show(v)).toBe("class A {\n  void |a() {}\n  /** Doc B. */ // note\n  void b() {}\n}");
+  });
+
+  it("moves down past a Javadoc split from its method by a blank line as a step of its own", () => {
+    const v = make("class A {\n  void |a() {}\n  /** Doc B. */\n\n  void b() {}\n}", java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /** Doc B. */\n  void |a() {}\n\n  void b() {}\n}");
+  });
+
+  it("moves a method down past one with a Java `/***` Javadoc", () => {
+    const v = make("class A {\n  void |a() {}\n  /*** Doc B. */\n  void b() {}\n}", java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /*** Doc B. */\n  void b() {}\n  void |a() {}\n}");
+  });
+
+  it("leaves a Rust `/*! */` crate doc at the top when moving the first function down", () => {
+    const v = make("/*!\n * Crate docs.\n */\nfn |a() {}\nfn b() {}", rust);
+    moveStatementDown(v);
+    expect(show(v)).toBe("/*!\n * Crate docs.\n */\nfn b() {}\nfn |a() {}");
+  });
+
+  it("moves a method down past one whose multi-line Javadoc ends with a `//` comment", () => {
+    const v = make(
+      "class A {\n  void |a() {}\n  /**\n   * Doc B.\n\n   * More.\n   */ // note\n  void b() {}\n}",
+      java,
+    );
+    moveStatementDown(v);
+    expect(show(v)).toBe(
+      "class A {\n  /**\n   * Doc B.\n\n   * More.\n   */ // note\n  void b() {}\n  void |a() {}\n}",
+    );
+  });
+
+  it("moves down past a Rust `/***` comment as a step of its own", () => {
+    const v = make("fn |a() {}\n/*** Section ***/\nfn b() {}", rust);
+    moveStatementDown(v);
+    expect(show(v)).toBe("/*** Section ***/\nfn |a() {}\nfn b() {}");
+  });
+
+  it("moves down past a `//` comment above the next method as a step of its own", () => {
+    const v = make("class E {\n  |a() {\n    x();\n  }\n  // b\n  /** Doc. */\n  b() {\n    y();\n  }\n}", typescript);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class E {\n  // b\n  |a() {\n    x();\n  }\n  /** Doc. */\n  b() {\n    y();\n  }\n}");
+  });
+
+  it("still moves up into an `if` whose condition holds a function", () => {
+    const v = make("if (xs.some((x) => x)) {\n  a();\n}\n|b();", javascript);
+    moveStatementUp(v);
+    expect(show(v)).toBe("if (xs.some((x) => x)) {\n  a();\n  |b();\n}");
+  });
+});
+
+describe("Move Statement in JSON", () => {
+  /** `|` marks the caret; brackets are the document's own here. */
+  const at = (text: string, ext: Extension = json) => {
+    const v = make("", ext);
+    v.dispatch({ changes: { from: 0, insert: text.replace("|", "") }, selection: { anchor: text.indexOf("|") } });
+    return v;
+  };
+
+  it("keeps a comma after every member but the last", () => {
+    const v = at('{\n  "a": 1,\n  |"b": 2\n}');
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  |"b": 2,\n  "a": 1\n}');
+    moveStatementDown(v);
+    expect(show(v)).toBe('{\n  "a": 1,\n  |"b": 2\n}');
+  });
+
+  it("keeps the commas of array elements and of a member spanning several lines", () => {
+    const v = at("[\n  1,\n  |2\n]");
+    moveStatementUp(v);
+    expect(show(v)).toBe("[\n  |2,\n  1\n]");
+    const w = at('{\n  "a": 1,\n  |"b": {\n    "x": [1, 2]\n  }\n}');
+    moveStatementUp(w);
+    expect(show(w)).toBe('{\n  |"b": {\n    "x": [1, 2]\n  },\n  "a": 1\n}');
+  });
+
+  it("moves into a nested object and out of it again, with the commas of both", () => {
+    const v = at('{\n  "a": {\n    "x": 1\n  },\n  |"b": 2\n}');
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  "a": {\n    "x": 1,\n    |"b": 2\n  }\n}');
+    moveStatementDown(v);
+    expect(show(v)).toBe('{\n  "a": {\n    "x": 1\n  },\n  |"b": 2\n}');
+  });
+
+  it("never moves anything out of the top-level value", () => {
+    for (const [text, up] of [
+      ['{\n  |"a": 1,\n  "b": 2\n}', true],
+      ['{\n  "a": 1,\n  |"b": 2\n}', false],
+      ['|{\n  "a": 1\n}', false],
+    ] as const) {
+      const v = at(text);
+      (up ? moveStatementUp : moveStatementDown)(v);
+      expect(show(v)).toBe(text);
+    }
+  });
+
+  it("puts the comma before a trailing comment", () => {
+    const jsonc = [
+      json,
+      commentTokens({
+        id: "jsonc",
+        name: "JSON with Comments",
+        extensions: ["jsonc"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      }),
+    ];
+    const v = at('{\n  "a": 1, // one\n  |"b": 2 // two\n}', jsonc);
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  |"b": 2, // two\n  "a": 1 // one\n}');
   });
 });
 
@@ -160,6 +358,25 @@ describe("folded lines", () => {
     expect(v.state.selection.main.head).toBe(16);
   });
 
+  it("Duplicate Entire Lines on a folded region's line copies the whole folded block", () => {
+    const v = folded();
+    v.dispatch({ selection: { anchor: 2, head: 4 } });
+    duplicateEntireLines(v);
+    expect(v.state.doc.toString()).toBe("x\nf() {\n  a;\n}\nf() {\n  a;\n}\ny");
+    expect(v.state.selection.main).toMatchObject({ anchor: 15, head: 17 });
+
+    const back = folded();
+    back.dispatch({ selection: { anchor: 4, head: 2 } });
+    duplicateEntireLines(back);
+    expect(back.state.selection.main).toMatchObject({ anchor: 17, head: 15 });
+  });
+
+  it("Select Line at Caret on a folded region's line selects the whole folded block", () => {
+    const v = folded();
+    selectLineAtCaret(v);
+    expect(v.state.selection.main).toMatchObject({ anchor: 2, head: 15 });
+  });
+
   it("⌘⌫ on a folded region's line deletes the whole folded block", () => {
     const v = folded();
     deleteLine(v);
@@ -175,6 +392,57 @@ describe("Delete to Word Start", () => {
     const w = make("a.b(|");
     deleteWordBackward(w);
     expect(show(w)).toBe("a.b|");
+  });
+});
+
+describe('in Different "CamelHumps" Mode', () => {
+  function run(text: string, op: Parameters<typeof inDifferentHumpsMode>[0], camelHumps: boolean, times = 1) {
+    const v = make(text);
+    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, camelHumps)(v);
+    return show(v);
+  }
+
+  it("moves by humps while the setting is off", () => {
+    expect(run("|parseHTMLDocument x", "right", false)).toBe("parse|HTMLDocument x");
+    expect(run("|parseHTMLDocument x", "right", false, 2)).toBe("parseHTML|Document x");
+    expect(run("x parseHTMLDocument|", "left", false)).toBe("x parseHTML|Document");
+    expect(run("|snake_case_name", "right", false)).toBe("snake_|case_name");
+  });
+
+  it("moves by whole words while the setting is on", () => {
+    expect(run("|parseHTMLDocument x", "right", true)).toBe("parseHTMLDocument| x");
+    expect(run("x parseHTMLDocument|", "left", true)).toBe("x |parseHTMLDocument");
+  });
+
+  it("extends the selection from its anchor in the with Selection variants", () => {
+    expect(run("|fooBarBaz", "selectRight", false, 2)).toBe("[fooBar]Baz");
+    expect(run("fooBarBaz|", "selectLeft", false)).toBe("fooBar[Baz]");
+    expect(run("|fooBar baz", "selectRight", true)).toBe("[fooBar] baz");
+  });
+
+  it("moves every caret, and leaves a selection at its edge without extending", () => {
+    expect(run("|fooBar\n|bazQux", "right", false)).toBe("foo|Bar\nbaz|Qux");
+    expect(run("[fooBar]Baz", "right", false)).toBe("fooBar|Baz");
+    expect(run("foo[BarBaz]", "left", false)).toBe("foo|BarBaz");
+  });
+
+  it("deletes to the word start or end of the other mode", () => {
+    expect(run("a.fooBar|", "deleteToStart", false)).toBe("a.foo|");
+    expect(run("a.fooBar|", "deleteToStart", true)).toBe("a.|");
+    expect(run("|fooBar.b", "deleteToEnd", false)).toBe("|Bar.b");
+    expect(run("|fooBar.b", "deleteToEnd", true)).toBe("|.b");
+    expect(run("foo [BarBaz] qux", "deleteToEnd", false)).toBe("foo | qux");
+    expect(run("foo [BarBaz] qux", "deleteToEnd", true)).toBe("foo | qux");
+    expect(run("aBc|\nxYz|", "deleteToStart", false)).toBe("a|\nx|");
+  });
+
+  it("does not delete in a read-only editor", () => {
+    for (const camelHumps of [false, true]) {
+      const v = make("foo|Bar", EditorState.readOnly.of(true));
+      expect(inDifferentHumpsMode("deleteToStart", camelHumps)(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToEnd", camelHumps)(v)).toBe(false);
+      expect(show(v)).toBe("foo|Bar");
+    }
   });
 });
 
@@ -216,6 +484,61 @@ describe("paste reformatting", () => {
     const v = make("outer:\n  key: 1\n\n|\ntrailing: 2", [yaml, pasteReindentFilter("indentBlock")]);
     paste(v, "a: 1\n      b: 2");
     expect(v.state.doc.toString()).toBe("outer:\n  key: 1\n\n  a: 1\n  b: 2\ntrailing: 2");
+  });
+
+  it.each(["indentEachLine", "indentBlock"] as const)(
+    "keeps column 0 in YAML (%s) when the user deletes auto-inserted indentation before pasting",
+    (mode) => {
+      const block = "test:\n  test2:\n    test3: xxx";
+      const v = make(block + "|", [yaml, pasteReindentFilter(mode)]);
+      insertNewlineAndIndent(v);
+      while (v.state.doc.lineAt(v.state.selection.main.head).text.length > 0) deleteCharBackward(v);
+      paste(v, block);
+      expect(v.state.doc.toString()).toBe(`${block}\n${block}`);
+    },
+  );
+
+  it("keeps column 0 in YAML across an extra Enter after clearing indentation", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const v = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(v);
+    indentLess(v);
+    indentLess(v);
+    insertNewlineAndIndent(v);
+    paste(v, block);
+    expect(v.state.doc.toString()).toBe(`${block}\n\n${block}`);
+  });
+
+  it("clears the explicit column-0 override once the caret moves away and returns", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const v = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(v);
+    while (v.state.doc.lineAt(v.state.selection.main.head).text.length > 0) deleteCharBackward(v);
+    const blankPos = v.state.selection.main.head;
+    v.dispatch({ selection: { anchor: 0 } });
+    v.dispatch({ selection: { anchor: blankPos } });
+    paste(v, "sibling: yyy");
+    expect(v.state.doc.toString()).toBe(`${block}\n    sibling: yyy`);
+  });
+
+  it("keeps an explicit YAML indent when a root key follows below", () => {
+    const doc = "test:\n  test2:\n    test3: xxx\n  |\ntrailing: 1";
+    const v = make(doc, [yaml, pasteReindentFilter("indentEachLine")]);
+    paste(v, "sibling:\n  leaf: 2");
+    expect(v.state.doc.toString()).toBe("test:\n  test2:\n    test3: xxx\n  sibling:\n    leaf: 2\ntrailing: 1");
+  });
+
+  it("still indents onto the kept auto-indent in YAML for multi-line and single-line pastes", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const multi = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(multi);
+    paste(multi, block);
+    expect(multi.state.doc.toString()).toBe(`${block}\n    test:\n      test2:\n        test3: xxx`);
+
+    const single = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(single);
+    paste(single, "test4: yyy");
+    expect(single.state.doc.toString()).toBe(`${block}\n    test4: yyy`);
   });
 });
 
@@ -355,10 +678,52 @@ describe("overwrite mode", () => {
     type("XYZ");
     expect(show(v)).toBe("abXYZ|\nx");
   });
+
+  it("overwrites a whole surrogate pair after the caret", () => {
+    for (const [text, typed, after] of [
+      ["|😀b", "A", "A|b"],
+      ["|ab😀c", "XYZ", "XYZ|c"],
+      ["|是\u200D全角", "非", "非|\u200D全角"],
+      // A DOM change from 😀 to 🨀 arrives as the new high surrogate alone.
+      ["|😀b", "\ud83e", "\ud83e|\ude00b"],
+    ]) {
+      const v = make(text!, overwriteField);
+      toggleOverwrite(v);
+      v.state.facet(EditorView.inputHandler).some((h) => h(v, 0, 0, typed!, () => v.state.update({})));
+      expect(show(v)).toBe(after);
+    }
+    // A caret between the halves of a pair (Go to Line:Column can put it there) replaces nothing on its own.
+    const v = make("|😀b", overwriteField);
+    toggleOverwrite(v);
+    v.dispatch({ selection: { anchor: 1 } });
+    v.state.facet(EditorView.inputHandler).some((h) => h(v, 1, 1, "", () => v.state.update({})));
+    expect(v.state.doc.toString()).toBe("😀b");
+  });
 });
 
 describe("smooth caret", () => {
   const caret = (appearance: object) => caretExtension(validateEditorExtras({ appearance }));
+
+  /** A view with smooth movement on a 100px screen: jsdom has no layout, so every caret is on screen. */
+  const smoothCaret = (text = "ab|c") => {
+    const v = make(text, caret({ smoothCaretMovement: true }));
+    v.coordsAtPos = () => ({ left: 0, right: 0, top: 0, bottom: 10 });
+    v.scrollDOM.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    return v;
+  };
+  const measure = (v: EditorView) => (v as unknown as { measure(): void }).measure();
+  const glides = (v: EditorView) =>
+    v.scrollDOM.querySelector(".cm-cursorLayer")!.classList.contains("cm-openidea-caretGlide");
+  const pointer = (v: EditorView) => {
+    const win = v.dom.ownerDocument.defaultView!;
+    return {
+      press: (x = 0, y = 0) =>
+        v.dom.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: x, clientY: y })),
+      move: (x: number, y = 0) =>
+        win.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y })),
+      release: () => win.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })),
+    };
+  };
 
   it("marks the editor for smooth blinking and the chosen movement curve", () => {
     const v = make(
@@ -372,16 +737,112 @@ describe("smooth caret", () => {
   });
 
   it("glides selection-only moves and puts the caret in place at once when typing", () => {
-    const v = make("ab|c", caret({ smoothCaretMovement: true }));
-    const layer = v.scrollDOM.querySelector(".cm-cursorLayer")!;
-    const flush = () => (v as unknown as { measure(): void }).measure();
-    // jsdom has no layout: every caret is on screen.
+    const v = smoothCaret();
+    v.dispatch({ selection: { anchor: 1 } });
+    measure(v);
+    expect(glides(v)).toBe(true);
+    v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    expect(glides(v)).toBe(false);
+  });
+
+  it("glides a pointer selection that picks a range but not a drag", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+
+    p.press();
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    measure(v);
+    expect(glides(v)).toBe(true);
+    p.release();
+
+    p.press();
+    p.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    measure(v);
+    expect(glides(v)).toBe(false);
+    p.release();
+
+    p.press();
+    p.release();
+    v.dispatch({ selection: { anchor: 1 }, userEvent: "select.pointer" });
+    measure(v);
+    expect(glides(v)).toBe(true);
+  });
+
+  it("cancels only the caret's movement transitions when a drag starts", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+    p.press();
+    v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+    measure(v);
+    expect(glides(v)).toBe(true);
+
+    const caret = v.scrollDOM.querySelector(".cm-cursor") as HTMLElement;
+    const cancelled: string[] = [];
+    (caret as unknown as { getAnimations: () => Animation[] }).getAnimations = () => [
+      { transitionProperty: "left", cancel: () => cancelled.push("left") } as unknown as Animation,
+      { transitionProperty: "opacity", cancel: () => cancelled.push("opacity") } as unknown as Animation,
+      { animationName: "cm-blink2", cancel: () => cancelled.push("blink") } as unknown as Animation,
+    ];
+    p.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    expect(cancelled).toEqual(["left"]);
+    expect(glides(v)).toBe(false);
+    p.release();
+  });
+
+  it("clears the glide when the caret extension is reconfigured away", () => {
+    const slot = new Compartment();
+    const v = make("ab|c", slot.of(caret({ smoothCaretMovement: true })));
     v.coordsAtPos = () => ({ left: 0, right: 0, top: 0, bottom: 10 });
     v.scrollDOM.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    const layer = v.scrollDOM.querySelector(".cm-cursorLayer")!;
     v.dispatch({ selection: { anchor: 1 } });
-    flush();
-    expect(layer.classList.contains("cm-openidea-caretGlide")).toBe(true);
-    v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    measure(v);
+    expect(glides(v)).toBe(true);
+    v.dispatch({ effects: slot.reconfigure([]) });
     expect(layer.classList.contains("cm-openidea-caretGlide")).toBe(false);
+  });
+
+  it("keeps the caret in place when a drag starts before the click's measure runs", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+    p.press();
+    v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+    p.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    measure(v);
+    expect(glides(v)).toBe(false);
+    p.release();
+  });
+
+  it("keeps the caret with the pointer when a drag empties the selection or selects zero-width lines", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+    p.press();
+    p.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    v.dispatch({ selection: { anchor: 1 }, userEvent: "select.pointer" });
+    measure(v);
+    expect(v.state.selection.main.empty).toBe(true);
+    expect(glides(v)).toBe(false);
+    p.release();
+
+    // Two empty ranges: the range count stays the same, so only the drag can stop the glide.
+    const block = smoothCaret("|a|bc");
+    const q = pointer(block);
+    block.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(2)], 0) });
+    measure(block);
+    expect(glides(block)).toBe(true);
+    q.press();
+    q.move(40);
+    block.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(3)], 0),
+      userEvent: "select.pointer",
+    });
+    measure(block);
+    expect(block.state.selection.ranges.every((r) => r.empty)).toBe(true);
+    expect(glides(block)).toBe(false);
+    q.release();
   });
 });

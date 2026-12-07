@@ -1,7 +1,8 @@
 import { writeClipboardText } from "@/platform/clipboard";
+import { gateByVcsKind } from "./vcsKind";
 import { useBookmarkPopups } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
-import { commitKey, commitRepo } from "./multiRoot";
+import { canApplyCommits, commitKey, commitRepo } from "./multiRoot";
 /**
  * Actions for operations in progress, Git Log commits, change lists, the shelf
  * and patches (ids are bound in keymaps/intellij-macos.ts where IDEA binds them).
@@ -33,11 +34,13 @@ import {
   goToChild,
   goToParent,
   goToRef,
+  goToRefRepositories,
   openLogTab,
   selectedCommits,
   toggleCommitBookmark,
   useGitLog,
 } from "./logStore";
+import { openCommitMessages } from "./log/CommitMessage";
 import { chooseRevision } from "./RevisionChooser";
 import {
   cherryPick,
@@ -82,6 +85,7 @@ import {
   unshelveSilently,
 } from "./shelf";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
+import { refreshLogView } from "./logRefresh";
 import type { PatchDiffRequest } from "./patchDiff";
 
 const VCS = "vcsAvailable";
@@ -89,6 +93,15 @@ const IN_GIT_LOG = "(vcsAvailable || projectOpen) && (activeToolWindow == git ||
 const IN_COMMIT = "vcsAvailable && activeToolWindow == commit";
 /** Shortcuts that act on the selected commit: only while the commit list has focus. */
 const IN_COMMITS = "vcsLogCommitsFocus";
+
+function focusLogTextFilter() {
+  const filters = document.querySelector<HTMLElement>("[data-vcs-log-filters][data-active]");
+  const commits = document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]");
+  const target = filters?.contains(document.activeElement)
+    ? commits
+    : filters?.querySelector<HTMLElement>("[aria-label='Filter by message']");
+  target?.focus({ preventScroll: true });
+}
 
 /** The commit an action refers to: its argument (commit or id), else the Git Log selection. */
 export function commitArg(arg: unknown): Commit | null {
@@ -388,11 +401,28 @@ export function registerHistoryActions(): () => void {
         const rev = await chooseRevision("Go to Hash/Branch/Tag", {
           tags: true,
           placeholder: "Enter hash or branch/tag name",
-          repositories: tab?.repo ? [tab.repo] : log.filters.repositories,
+          repositories: goToRefRepositories(log),
         });
         if (rev && !(await goToRef(rev)))
           notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
       },
+    },
+
+    {
+      id: "vcs.log.refresh",
+      title: "Refresh",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: () => refreshLogView(),
+    },
+    {
+      id: "vcs.log.focusTextFilter",
+      title: "Focus Text Filter",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: `${IN_GIT_LOG} && !popupOpen`,
+      run: focusLogTextFilter,
     },
 
     // --- Git Log commit context menu ---
@@ -406,6 +436,24 @@ export function registerHistoryActions(): () => void {
       run: withCommits((cs) => writeClipboardText(cs.map((c) => c.id).join(" ")), { allowReadOnly: true }),
     },
     {
+      id: "vcs.log.maximizeCommitMessage",
+      title: "Maximize Commit Message",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      enabled: ({ arg }) => commitsArg(arg).length > 0,
+      run: withCommits((cs) => openCommitMessages(cs), { allowReadOnly: true, multipleRepositories: true }),
+    },
+    {
+      id: "vcs.log.copyCommitSubject",
+      title: "Copy Commit Subject",
+      category: "Git Log",
+      icon: "copy",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: withCommits((cs) => writeClipboardText(cs.map((c) => c.summary).join("\n")), { allowReadOnly: true }),
+    },
+    {
       id: "vcs.log.createPatch",
       title: "Create Patch…",
       category: "Git Log",
@@ -416,7 +464,9 @@ export function registerHistoryActions(): () => void {
       id: "vcs.log.cherryPick",
       title: "Cherry-Pick",
       category: "Git Log",
+      icon: "cherry-pick",
       when: VCS,
+      enabled: ({ arg }) => canApplyCommits(commitsArg(arg)),
       run: withCommits(cherryPick, { multipleRepositories: true }),
     },
     {
@@ -639,7 +689,7 @@ export function registerHistoryActions(): () => void {
       title: "Edit Changelist…",
       category: "Git",
       when: VCS,
-      keyWhen: IN_COMMIT,
+      keyWhen: `${IN_COMMIT} && !shelfFocus`,
       run: ({ arg }) => {
         const id = listArg(arg) ?? useChangelists.getState().state.active;
         editChangelist(id);
@@ -750,7 +800,9 @@ export function registerHistoryActions(): () => void {
       title: "Rename Shelved Changes…",
       category: "Git",
       when: VCS,
+      keyWhen: "vcsAvailable && shelfFocus && shelfListSelected",
       hidden: true,
+      keymap: true,
       run: ({ arg }) => {
         const target = shelfTarget(arg);
         if (target && !target.path) void renameShelf(target.entry);
@@ -859,5 +911,5 @@ export function registerHistoryActions(): () => void {
       },
     },
   ];
-  return registerActions(actions);
+  return registerActions(gateByVcsKind(actions));
 }

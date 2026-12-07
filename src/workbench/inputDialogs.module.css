@@ -22,6 +22,10 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-control, 4px);
 }
+/* The filter field of a `pick` that opted into one; it sits above the list, inside `.form`. */
+.filterInput {
+  flex: none;
+}
 .row,
 .activeRow {
   padding: 0 8px;

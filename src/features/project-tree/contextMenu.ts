@@ -1,13 +1,24 @@
 /** Context menu and "New" popup of the project view. */
+import { openCopyPathChooser } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
+import type { PathKind } from "@/platform/copyPath";
 import { getContext } from "@/platform/context";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
-import { menuGroupItems, toolWindowService, type MenuGroupContext } from "@/workbench/contributions";
+import {
+  menuGroupItems,
+  gitMenuItems,
+  toolWindowService,
+  vcsMenuLabel,
+  type MenuGroupContext,
+} from "@/workbench/contributions";
 import type { FolderRole } from "@/platform/languageSettings";
+import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
 import { directoryRole, markDirectory } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
@@ -18,6 +29,9 @@ import {
   canPaste,
   copyPaths,
   copySelection,
+  copyReferences,
+  pathsFor,
+  referencesFor,
   delegate,
   deleteSelection,
   findFileUsages,
@@ -32,12 +46,12 @@ import {
   reformatNodes,
   reloadFromDisk,
   revealInFinder,
-  vcsArg,
 } from "./operations";
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
-import { useProjectTree } from "./store";
+import { isUnavailablePath, useProjectTree } from "./store";
 import { tx, txPart } from "@/platform/i18n";
+import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
 export const LOCAL_KEYS: Record<string, string> = {
@@ -152,6 +166,8 @@ function delegated(
 }
 
 type Entry = MenuItem | null | false | undefined;
+/** Where a menu opens; popups its items open appear there. */
+type MenuPoint = { x: number; y: number } | "center";
 
 /** A submenu of the present entries, or nothing when none is left (never an empty submenu). */
 function submenu(id: string, label: string, entries: Entry[], icon?: string): MenuItem | null {
@@ -161,8 +177,70 @@ function submenu(id: string, label: string, entries: Entry[], icon?: string): Me
 }
 
 /** Project view actions available for the selected files and directories. */
-export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
-  if (nodes.some((n) => n.readOnly)) return libraryMenuItems(nodes.filter((n) => !n.group));
+/** The project folder or a Maven / Gradle / Project Structure module folder below it. */
+export function isModuleNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  if (node.root) return true;
+  const root = useProject.getState().project?.root;
+  if (!root || !isSameOrInside(node.path, root) || node.path === root) return false;
+  const rel = relativePath(root, node.path);
+  const custom = useProject.getState().settings?.projectStructure?.modules ?? {};
+  return useBuildPresentation.getState().modules.has(rel) || Object.hasOwn(custom, rel);
+}
+
+/** A sources, tests or resources root (not an excluded folder). */
+function isSourceRootNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  const role = directoryRole(node.path);
+  return !!role && role !== "excluded";
+}
+
+/** Remove from Workspace (Detach Project for an attached one) of a workspace member's root, then a separator. */
+function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
+  const project = useProject.getState().project;
+  const workspace = project?.workspace;
+  if (!node || !workspace || node.path === project.root || !workspace.projects.includes(node.path)) return [];
+  return [
+    {
+      kind: "action",
+      action: workspace.projects[0] === project.root ? "project.detach" : "workspace.removeProject",
+      arg: node.path,
+    },
+    { kind: "separator" },
+  ];
+}
+
+/** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
+export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
+  const contributionContext = projectViewMenuGroupContext(nodes);
+  if (nodes.some((n) => n.virtualFolder)) {
+    nodes = nodes.filter((n) => !n.virtualFolder);
+    if (!nodes.length) return menuGroupItems("projectView", contributionContext);
+  }
+  if (nodes.some((n) => n.readOnly))
+    return libraryMenuItems(
+      nodes.filter((n) => !n.group),
+      at,
+    );
+  if (nodes.some((n) => isUnavailablePath(n.path))) {
+    const real = nodes.filter((n) => !n.group && !n.placeholder);
+    if (!real.length) return [];
+    const items: Entry[] = [
+      // A member whose folder is gone can still leave the workspace (IDEA offers to remove a
+      // module it cannot load); nothing else it offers works without the folder.
+      ...workspaceMemberItems(real.length === 1 ? real[0]! : null),
+      copyPathItem(real, at, false),
+      { kind: "separator" },
+      {
+        id: "reload",
+        label: "Reload from Disk",
+        icon: "refresh",
+        shortcut: keyLabel("project.reloadFromDisk"),
+        run: () => void reloadFromDisk(real),
+      },
+    ];
+    return items.filter((i): i is MenuItem => !!i);
+  }
   const lead = nodes[0] ?? null;
   const single = nodes.length === 1 ? lead : null;
   const nonRoot = nodes.filter((n) => !n.root);
@@ -178,24 +256,11 @@ export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
   const items: MenuItem[] = [];
   const push = (...list: Entry[]) => list.forEach((i) => i && items.push(i));
 
-  if (
-    single &&
-    project?.workspace &&
-    single.path !== project.root &&
-    project.workspace.projects.includes(single.path)
-  ) {
-    push(
-      {
-        kind: "action",
-        action: project.workspace.projects[0] === project.root ? "project.detach" : "workspace.removeProject",
-        arg: single.path,
-      },
-      { kind: "separator" },
-    );
-  }
+  push(...workspaceMemberItems(single));
 
   push(
     { id: "new", label: "New", submenu: newMenuItems(folder) },
+    single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
   );
@@ -218,22 +283,7 @@ export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
       disabled: !nonRoot.length,
       run: () => copySelection(false),
     },
-    {
-      id: "copyPath",
-      label: "Copy Path/Reference…",
-      submenu: [
-        {
-          id: "abs",
-          label: "Absolute Path",
-          shortcut: keyLabel("project.copyAbsolutePath"),
-          run: () => void copyPaths("absolute", nodes),
-        },
-        { id: "name", label: "File Name", run: () => void copyPaths("name", nodes) },
-        { id: "rel", label: "Path From Content Root", run: () => void copyPaths("relative", nodes) },
-        { kind: "separator" },
-        ...menuGroupItems("copyPath", menuGroupContext(nodes)),
-      ],
-    },
+    copyPathItem(nodes, at, false),
     {
       id: "paste",
       label: "Paste",
@@ -325,7 +375,7 @@ export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", menuGroupContext(nodes)));
+  push(...menuGroupItems("projectView", contributionContext));
 
   // Open in Right Split / Open In ›
   push(
@@ -370,50 +420,20 @@ export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
   );
 
   // Git › (`vcsAvailable` also covers repositories nested below a non-Git project root)
-  if (inWorkspace && (project?.isGit || getContext().vcsAvailable === true)) {
-    const arg = vcsArg(nodes);
-    const dirs = nodes.some((n) => n.dir);
+  if (inWorkspace && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
+    const dirs = nodes.map((n) => n.dir);
     push(
       submenu(
         "git",
-        "Git",
+        vcsMenuLabel(nodes.map((n) => n.path)),
         [
-          act("vcs.commit", undefined, dirs || nodes.length > 1 ? "Commit…" : "Commit File…"),
-          act("vcs.addToVcs", arg, "Add"),
-          nonRoot.length === nodes.length &&
-            nodes.length > 0 &&
-            nodes.every((n) => !n.placeholder) &&
-            submenu("gitIgnore", "Add to .gitignore", [
-              act("vcs.ignoreShared", arg, ".gitignore"),
-              act("vcs.ignoreLocal", arg, ".git/info/exclude"),
-            ]),
-          { kind: "separator" },
-          singleFile && act("vcs.annotate", singleFile.path, "Annotate with Git Blame"),
-          act("vcs.showDiff", arg, "Show Diff"),
-          nodes.length > 0 &&
-            nodes.every((n) => !n.placeholder) &&
-            act("vcs.compareWithBranch", arg, "Compare with Branch…"),
-          singleFile && act("vcs.compareWithRevision", singleFile.path, "Compare with Revision…"),
-          nodes.length > 0 && nodes.every((n) => !n.placeholder) && act("vcs.showHistory", arg, "Show History"),
-          singleFile && act("vcs.showCurrentRevision", singleFile.path, "Show Current Revision"),
-          act("vcs.rollback", arg, "Rollback…"),
-          { kind: "separator" },
-          act("vcs.push", undefined, "Push…"),
-          act("vcs.pull", arg, "Pull…"),
-          act("vcs.fetch", undefined, "Fetch"),
-          act("vcs.merge", arg, "Merge…"),
-          act("vcs.rebase", arg, "Rebase…"),
-          { kind: "separator" },
-          act("vcs.branches", undefined, "Branches…"),
-          act("vcs.newBranch", undefined, "New Branch…"),
-          act("vcs.newTag", undefined, "New Tag…"),
-          act("vcs.resetHead", undefined, "Reset HEAD…"),
-          { kind: "separator" },
-          act("vcs.stash", undefined, "Stash Changes…"),
-          act("vcs.unstash", undefined, "Unstash Changes…"),
-          { kind: "separator" },
-          act("vcs.manageRemotes", undefined, "Manage Remotes…"),
-          act("vcs.clone", undefined, "Clone…"),
+          // Shared with the editor and editor tab menus (IDEA keeps the per-menu groups in sync).
+          ...gitMenuItems({
+            paths: nodes.map((n) => n.path),
+            dirs,
+            file: !!singleFile,
+            ignore: nonRoot.length === nodes.length && nodes.length > 0 && nodes.every((n) => !n.placeholder),
+          }),
         ],
         "branch",
       ),
@@ -439,6 +459,29 @@ export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
         shortcut: keyLabel("project.compareWith"),
       }),
     );
+  const editorPath = getContext().editorPath;
+  if (
+    single &&
+    !single.dir &&
+    !single.placeholder &&
+    typeof editorPath === "string" &&
+    editorPath &&
+    !isVirtualUri(editorPath) &&
+    editorPath !== single.path
+  )
+    push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
+
+  // Open Module Settings under Compare With, above Mark Directory as: on a module folder or a
+  // sources / resources root, where F4 / ⌘↓ (Jump to Source) opens it on a module folder.
+  if (inProject && single && (isModuleNode(single) || isSourceRootNode(single)))
+    push(
+      delegated("project.openModuleSettings", single.path, "Open Module Settings", {
+        icon: "project-structure",
+        shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
+      }),
+    );
+  if (inProject && single && isLibraryNode(single))
+    push(delegated("file.projectStructure", "libraries", "Open Library Settings", { icon: "project-structure" }));
 
   push({ kind: "separator" });
 
@@ -477,6 +520,13 @@ export function contextMenuItems(nodes: ProjectNode[]): MenuItem[] {
       ],
     });
   }
+  if (inProject && canAddAsLibrary(nodes))
+    push({
+      id: "addAsLibrary",
+      label: "Add as Library…",
+      icon: "library",
+      run: () => openAddAsLibraryDialog(nodes),
+    });
   if (inProject && single && !single.root && !single.placeholder && !single.group) {
     const color = fileColorMenu(single.path, single.dir);
     if (color) push(color);
@@ -495,25 +545,13 @@ function openInRightSplitItem(files: ProjectNode[]): MenuItem {
 }
 
 /** Library sources (External Libraries) are read-only: copy, find and reveal only. */
-function libraryMenuItems(nodes: ProjectNode[]): MenuItem[] {
+function libraryMenuItems(nodes: ProjectNode[], at: MenuPoint): MenuItem[] {
   if (!nodes.length) return [];
   const single = nodes.length === 1 ? nodes[0]! : null;
   const folder = single?.dir ? single.path : null;
   const items: Entry[] = [
     { id: "copy", label: "Copy", icon: "copy", shortcut: keyLabel("project.copy"), run: () => copySelection(false) },
-    {
-      id: "copyPath",
-      label: "Copy Path/Reference…",
-      submenu: [
-        {
-          id: "abs",
-          label: "Absolute Path",
-          shortcut: keyLabel("project.copyAbsolutePath"),
-          run: () => void copyPaths("absolute", nodes),
-        },
-        { id: "name", label: "File Name", run: () => void copyPaths("name", nodes) },
-      ],
-    },
+    copyPathItem(nodes, at, true),
     { kind: "separator" },
     !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…", { icon: "search" }),
     !!folder && { kind: "separator" },
@@ -547,8 +585,64 @@ export function revealLabel() {
   return fileManagerName();
 }
 
-/** What contributed menu groups see: the selected (non-placeholder) paths. */
+/**
+ * Copy Path/Reference…: a chooser previewing what each way copies for the selection (several
+ * paths one per line), contributed links and references included. Library files have no
+ * content or source root.
+ */
+function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): Entry {
+  const show = (id: string, label: string, values: string[], run: () => void) => ({
+    id,
+    label,
+    // A selection only partly under a source root has no source-root path.
+    preview: values.length && values.length === nodes.length ? values.join("\n") : null,
+    run,
+  });
+  const row = (kind: PathKind, id: string, label: string) =>
+    show(id, label, pathsFor(kind, nodes), () => void copyPaths(kind, nodes));
+  return {
+    id: "copyPath",
+    label: "Copy Path/Reference…",
+    run: () =>
+      openCopyPathChooser(
+        at,
+        [
+          row("absolute", "project.copyAbsolutePath", "Absolute Path"),
+          row("name", "project.copyFileName", "File Name"),
+          ...(library
+            ? []
+            : [
+                row("relative", "project.copyRelativePath", "Path From Content Root"),
+                row("source", "project.copySourceRootPath", "Path From Source Root"),
+                show("project.copyReference", "Reference", referencesFor(nodes), () => void copyReferences(nodes)),
+              ]),
+        ],
+        menuGroupContext(nodes),
+      ),
+  };
+}
+
+/** The filesystem targets shared by project menu groups. */
 export function menuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
-  const real = nodes.filter((n) => !n.placeholder);
-  return { paths: real.map((n) => n.path), dirs: real.map((n) => n.dir) };
+  const real = nodes.filter((n) => !n.placeholder && !n.virtualFolder);
+  return {
+    paths: real.map((n) => n.menuPath ?? n.path),
+    dirs: real.map((n) => (n.menuPath ? false : n.dir)),
+  };
+}
+
+export function projectViewMenuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
+  return {
+    ...menuGroupContext(nodes),
+    projectView: {
+      viewId: useProjectTree.getState().mode,
+      nodes: nodes
+        .filter((n) => !n.placeholder && (!n.group || n.virtualFolder))
+        .map((n) =>
+          n.virtualFolder
+            ? { id: n.virtualFolderId ?? n.key, kind: "virtualFolder" }
+            : { id: n.key, kind: n.dir ? "directory" : "file", path: n.path },
+        ),
+    },
+  };
 }

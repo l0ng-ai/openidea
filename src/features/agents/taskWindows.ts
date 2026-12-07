@@ -132,8 +132,11 @@ function restore(task: string, entry: Detached) {
   if (detached.get(task) !== entry) return;
   detached.delete(task);
   void entry.stop?.();
-  if (!useAgents.getState().tasks.has(task)) return;
+  const current = useAgents.getState().tasks.get(task);
+  if (!current) return;
   updateComposer(task, entry.draft);
+  // An archived task closed its window on purpose: keep the draft without reopening it here.
+  if (current.status === "archived") return;
   openTask(task);
   void focusWindow(getCurrentWindow().label);
 }
@@ -251,6 +254,7 @@ function activateProjectWindow(): () => void {
         const aux = auxiliaryWindow(label);
         if (aux?.kind === "editor" && aux.parent === self.label) {
           recovering.add(label);
+          // oxlint-disable-next-line no-await-in-loop -- recovery syncs go out in window order and stop on the first IPC failure
           await emitTo(label, TASK_WINDOW, { type: "sync" } satisfies TaskWindowMessage);
         }
       }

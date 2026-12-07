@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -16,37 +16,111 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  blake3Hex16,
+  finishDogfoodRemoteRestart,
+  parseDogfoodRemoteArgs,
+  readWorkspaceMetadata,
+  resolveAppDirs,
+  resolveDogfoodRemoteTarget,
+  stageLocalDogfoodServer,
+  type DogfoodRemoteArgs,
+} from "./dogfood-remote.ts";
 
 export const DEFAULT_DOGFOOD_APP_NAME = "openidea_dogfood";
+
+export type DogfoodServerArch = "x86_64" | "aarch64";
+export type DogfoodServerSelection = DogfoodServerArch | "all";
 
 const LSREGISTER_PATH =
   "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
-export interface DogfoodCommand {
-  action: "build" | "install";
-  skipBuild: boolean;
-}
+export type DogfoodCommand =
+  | {
+      action: "local";
+      buildOnly: boolean;
+    }
+  | {
+      action: "servers";
+      architectures: DogfoodServerArch[];
+    }
+  | {
+      action: "all";
+      buildOnly: boolean;
+      architectures: DogfoodServerArch[];
+    }
+  | {
+      /** `all <remote_name>`: the server is built natively on that SSH host, as `dogfood:remote` does. */
+      action: "all";
+      buildOnly: boolean;
+      remoteArgs: string[];
+      remote: DogfoodRemoteArgs;
+    };
 
 export interface DogfoodPaths {
   bundlePath: string;
   installPath: string;
 }
 
+function isServerSelection(arg: string): arg is DogfoodServerSelection {
+  return arg === "x86_64" || arg === "aarch64" || arg === "all";
+}
+
+function parseRemoteArgs(rest: string[]): { remoteArgs: string[]; remote: DogfoodRemoteArgs } {
+  if (rest.includes("--clean")) {
+    throw new Error("Unexpected option '--clean' for 'all'; use 'dogfood:remote <remote_name> --clean' instead");
+  }
+  try {
+    return { remoteArgs: rest, remote: parseDogfoodRemoteArgs(rest) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      message.startsWith("Usage:")
+        ? "Usage: dogfood:all [all | x86_64 | aarch64 | <remote_name> [--install-rust] [--restart | --no-restart] [--ssh-opt key=value]] [--build-only]"
+        : message,
+      { cause: error },
+    );
+  }
+}
+
 export function parseDogfoodArgs(args: readonly string[]): DogfoodCommand {
   const filtered = args.filter((arg) => arg !== "--");
   const action = filtered[0];
-  if (action !== "build" && action !== "install") {
-    throw new Error(`Expected 'build' or 'install', got ${action ? `'${action}'` : "no command"}`);
+  if (action !== "local" && action !== "servers" && action !== "all") {
+    throw new Error(`Expected 'local', 'servers' or 'all', got ${action ? `'${action}'` : "no command"}`);
   }
-  let skipBuild = false;
-  for (const flag of filtered.slice(1)) {
-    if (action === "install" && flag === "--no-build") {
-      skipBuild = true;
+  let buildOnly = false;
+  let serverSelection: DogfoodServerSelection = "all";
+  let selectedServerArchitecture = false;
+  const rest = filtered.slice(1).filter((arg) => arg !== "--build-only");
+  if (rest.length < filtered.length - 1) {
+    if (action === "servers") throw new Error("Unexpected option '--build-only' for 'servers'");
+    buildOnly = true;
+  }
+  // `all <remote_name> …` keeps building the server on that SSH host.
+  const first = rest[0];
+  if (action === "all" && first !== undefined && !first.startsWith("-") && !isServerSelection(first)) {
+    return { action: "all", buildOnly, ...parseRemoteArgs(rest) };
+  }
+  for (const arg of rest) {
+    if (isServerSelection(arg)) {
+      if (action === "local") throw new Error(`Unexpected option '${arg}' for 'local'`);
+      if (selectedServerArchitecture) {
+        throw new Error(`Choose one server architecture: x86_64, aarch64, or all`);
+      }
+      serverSelection = arg;
+      selectedServerArchitecture = true;
     } else {
-      throw new Error(`Unexpected option '${flag}' for '${action}'`);
+      throw new Error(`Unexpected option '${arg}' for '${action}'`);
     }
   }
-  return { action, skipBuild };
+  if (action === "local") {
+    return { action: "local", buildOnly };
+  }
+  const architectures = serverSelection === "all" ? (["x86_64", "aarch64"] as const) : [serverSelection];
+  return action === "servers"
+    ? { action: "servers", architectures: [...architectures] }
+    : { action: "all", buildOnly, architectures: [...architectures] };
 }
 
 /**
@@ -205,6 +279,73 @@ function runChecked(command: string, args: string[], options?: { cwd?: string; e
   if (result.status !== 0) throw new Error(`${command} exited with status ${result.status}`);
 }
 
+export const DOGFOOD_SERVER_TARGETS: Record<DogfoodServerArch, string> = {
+  x86_64: "x86_64-unknown-linux-musl",
+  aarch64: "aarch64-unknown-linux-musl",
+};
+
+export function dogfoodServerTargetDir(root: string, arch: DogfoodServerArch): string {
+  return join(cargoTargetDir(root), "dogfood-servers", arch);
+}
+
+/**
+ * Cross-builds one Linux openidea-server and stages it where the desktop app looks for
+ * remote-development server overrides. `CARGO_TARGET_DIR` is kept separate from the
+ * desktop app and from the other architecture so Cargo can build them independently.
+ */
+export function buildDogfoodServer(root: string, arch: DogfoodServerArch): string {
+  const target = DOGFOOD_SERVER_TARGETS[arch];
+  const targetDir = dogfoodServerTargetDir(root, arch);
+  const { version } = readWorkspaceMetadata(root);
+  ensureCrossTarget(root, target);
+  console.log(`Building openidea-server v${version} for linux-${arch} (${target})...`);
+  runChecked(
+    "cargo",
+    ["zigbuild", "--release", "--locked", "-p", "ide-host", "--bin", "openidea-server", "--target", target],
+    {
+      cwd: root,
+      env: {
+        ...dogfoodBuildEnv(),
+        CARGO_TARGET_DIR: targetDir,
+      },
+    },
+  );
+
+  const output = join(targetDir, target, "release", "openidea-server");
+  if (!existsSync(output)) {
+    throw new Error(`Dogfood server build output not found at ${output}`);
+  }
+  const binary = readFileSync(output);
+  const buildId = blake3Hex16(binary);
+  const staged = stageLocalDogfoodServer(resolveAppDirs().localDataDir, version, "linux", arch, binary, buildId);
+  console.log(`Staged openidea-server v${version} for linux-${arch} (${buildId}) at ${staged}`);
+  return staged;
+}
+
+/** Adds the musl target on first use instead of in every contributor's setup. Needs cargo-zigbuild and Zig. */
+function ensureCrossTarget(root: string, target: string) {
+  const zigbuild = spawnSync("cargo", ["zigbuild", "--help"], { cwd: root, encoding: "utf8" });
+  if (zigbuild.status !== 0) {
+    throw new Error(
+      "cargo-zigbuild and Zig are needed to cross-build openidea-server: `mise run dogfood:servers` installs them, or install both yourself.",
+    );
+  }
+  const installed = spawnSync("rustup", ["target", "list", "--installed"], { cwd: root, encoding: "utf8" });
+  if (installed.status === 0 && installed.stdout.split("\n").some((line) => line.trim() === target)) return;
+  console.log(`Adding the Rust target ${target}...`);
+  runChecked("rustup", ["target", "add", target], { cwd: root });
+}
+
+export function buildDogfoodServers(root: string, architectures: readonly DogfoodServerArch[]): string[] {
+  if (architectures.length === 0) return [];
+  const staged: string[] = [];
+  for (const arch of architectures) {
+    staged.push(buildDogfoodServer(root, arch));
+  }
+  console.log("Reconnect active remote windows to upload and switch to the matching staged openidea-server.");
+  return staged;
+}
+
 export function buildDogfood(root: string, appName: string) {
   const iconsDir = join(root, "target", "dogfood-icons");
   const iconPaths = generateDogfoodIcons(root, iconsDir);
@@ -218,7 +359,7 @@ export function buildDogfood(root: string, appName: string) {
 const SHARED_DATA_NOTES = [
   "The dogfood app shares its single instance with OpenIDEA: quit one before opening the other.",
   "It writes OpenIDEA's settings and data; a setting only newer builds know can make an older OpenIDEA ignore your settings file.",
-  "It never updates itself: run 'pnpm dogfood:install' again to pick up new changes.",
+  "It never updates itself: run 'pnpm dogfood:local' again to pick up new changes.",
 ];
 
 export function installDogfood(
@@ -240,7 +381,7 @@ function installBundle(
   installPath: string,
 ) {
   if (!existsSync(bundlePath)) {
-    throw new Error(`Dogfood build output not found at ${bundlePath}; run 'mise run dogfood:build' first`);
+    throw new Error(`Dogfood build output not found at ${bundlePath}; run 'mise run dogfood:local --build-only' first`);
   }
 
   if (platform === "darwin") {
@@ -297,21 +438,179 @@ function installBundle(
   console.log(`Installed ${appName} to ${installPath}`);
 }
 
-function main() {
-  const root = realpathSync(fileURLToPath(new URL("..", import.meta.url)));
-  const { action, skipBuild } = parseDogfoodArgs(process.argv.slice(2));
-  const appName = process.env.DOGFOOD_APP_NAME?.trim() || DEFAULT_DOGFOOD_APP_NAME;
-  if (action === "build" || !skipBuild) {
-    buildDogfood(root, appName);
+export interface ParallelTaskSpec {
+  label: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+function stopProcessTree(child: ChildProcess, signal: NodeJS.Signals) {
+  if (!child.pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
   }
-  if (action === "install") {
+}
+
+function pipePrefixedLines(
+  stream: NodeJS.ReadableStream | null,
+  prefix: string,
+  writeLine: (line: string) => void,
+): Promise<void> {
+  if (!stream) return Promise.resolve();
+  return new Promise((resolve) => {
+    let remainder = "";
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => {
+      remainder += chunk;
+      let newline = remainder.indexOf("\n");
+      while (newline !== -1) {
+        const line = remainder.slice(0, newline).replace(/\r$/, "");
+        writeLine(`[${prefix}] ${line}\n`);
+        remainder = remainder.slice(newline + 1);
+        newline = remainder.indexOf("\n");
+      }
+    });
+    stream.on("end", () => {
+      if (remainder.length > 0) {
+        writeLine(`[${prefix}] ${remainder.replace(/\r$/, "")}\n`);
+      }
+      resolve();
+    });
+    stream.on("error", () => resolve());
+  });
+}
+
+export async function runParallelTasks(
+  specs: readonly ParallelTaskSpec[],
+  writers: {
+    stdout?: (text: string) => void;
+    stderr?: (text: string) => void;
+  } = {},
+): Promise<void> {
+  const writeOut = writers.stdout ?? ((text: string) => process.stdout.write(text));
+  const writeErr = writers.stderr ?? ((text: string) => process.stderr.write(text));
+  const children: ChildProcess[] = [];
+  let firstError: Error | null = null;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const stopAll = (signal: NodeJS.Signals) => {
+    for (const child of children) stopProcessTree(child, signal);
+    if (signal === "SIGTERM") {
+      killTimer ??= setTimeout(() => {
+        for (const child of children) stopProcessTree(child, "SIGKILL");
+      }, 5000);
+      killTimer.unref();
+    }
+  };
+
+  const onSigint = () => stopAll("SIGTERM");
+  const onSigterm = () => stopAll("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+
+  try {
+    await Promise.all(
+      specs.map(
+        (spec) =>
+          new Promise<void>((resolve) => {
+            const child = spawn(spec.command, spec.args, {
+              cwd: spec.cwd,
+              env: spec.env,
+              stdio: ["ignore", "pipe", "pipe"],
+              detached: process.platform !== "win32",
+            });
+            children.push(child);
+            const outDone = pipePrefixedLines(child.stdout, spec.label, writeOut);
+            const errDone = pipePrefixedLines(child.stderr, spec.label, writeErr);
+            child.once("error", (err) => {
+              if (!firstError) {
+                firstError = new Error(`[${spec.label}] ${err.message}`);
+                stopAll("SIGTERM");
+              }
+              void Promise.all([outDone, errDone]).then(() => resolve());
+            });
+            child.once("close", (code, signal) => {
+              if (code !== 0 && !firstError) {
+                firstError = new Error(
+                  `[${spec.label}] exited with ${code !== null ? `status ${code}` : `signal ${signal}`}`,
+                );
+                stopAll("SIGTERM");
+              }
+              void Promise.all([outDone, errDone]).then(() => resolve());
+            });
+          }),
+      ),
+    );
+  } finally {
+    if (killTimer) clearTimeout(killTimer);
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  }
+
+  if (firstError) throw firstError;
+}
+
+export function deferRestartArgs(remoteArgs: readonly string[]): string[] {
+  return [...remoteArgs.filter((arg) => arg !== "--restart" && arg !== "--no-restart"), "--no-restart"];
+}
+
+async function runDogfoodAll(root: string, command: Extract<DogfoodCommand, { action: "all" }>) {
+  const localArgs = [join(root, "scripts", "dogfood.ts"), "local"];
+  if (command.buildOnly) localArgs.push("--build-only");
+
+  if ("remote" in command) {
+    // Validate the SSH remote exists in settings.toml before starting the local Cargo build.
+    resolveDogfoodRemoteTarget(root, command.remote);
+    const remoteScriptArgs = [join(root, "scripts", "dogfood-remote.ts"), ...deferRestartArgs(command.remoteArgs)];
+    await runParallelTasks([
+      { label: "local", command: process.execPath, args: localArgs, cwd: root, env: process.env },
+      { label: "remote", command: process.execPath, args: remoteScriptArgs, cwd: root, env: process.env },
+    ]);
+    await finishDogfoodRemoteRestart(root, command.remote);
+    return;
+  }
+
+  const serverArgs = [join(root, "scripts", "dogfood.ts"), "servers"];
+  if (command.architectures.length === 1) {
+    const onlyArch = command.architectures[0];
+    if (onlyArch) serverArgs.push(onlyArch);
+  }
+
+  await runParallelTasks([
+    { label: "local", command: process.execPath, args: localArgs, cwd: root, env: process.env },
+    { label: "servers", command: process.execPath, args: serverArgs, cwd: root, env: process.env },
+  ]);
+}
+
+async function main() {
+  const root = realpathSync(fileURLToPath(new URL("..", import.meta.url)));
+  const parsed = parseDogfoodArgs(process.argv.slice(2));
+  if (parsed.action === "all") {
+    await runDogfoodAll(root, parsed);
+    return;
+  }
+  if (parsed.action === "servers") {
+    buildDogfoodServers(root, parsed.architectures);
+    return;
+  }
+  const appName = process.env.DOGFOOD_APP_NAME?.trim() || DEFAULT_DOGFOOD_APP_NAME;
+  buildDogfood(root, appName);
+  if (!parsed.buildOnly) {
     installDogfood(root, appName);
   }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

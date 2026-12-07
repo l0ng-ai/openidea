@@ -16,15 +16,42 @@ import { offsetsToRange, rangeToOffsets } from "./positions";
 import { featureBackoff } from "./availability";
 
 const IDLE_MS = 1500;
+/**
+ * C#'s add-import fix: Roslyn (csharp-ls) titles it with the directive itself,
+ * `using UnityEngine.SceneManagement;`, never with the word "import".
+ */
+export const CSHARP_USING_FIX = /^using (?:static )?[\w.]+;$/;
 const IMPORT_TITLE = /\bimport\b/i;
 const importBackoff = featureBackoff();
 
 /** The single import fix among `actions`, if exactly one exists. */
 export function unambiguousImport(actions: readonly CodeAction[]): CodeAction | null {
   const imports = actions.filter(
-    (a) => !a.disabledReason && IMPORT_TITLE.test(a.title) && (!a.kind || a.kind.startsWith("quickfix")),
+    (a) =>
+      !a.disabledReason &&
+      (IMPORT_TITLE.test(a.title) || CSHARP_USING_FIX.test(a.title)) &&
+      (!a.kind || a.kind.startsWith("quickfix")),
   );
   return imports.length === 1 ? imports[0]! : null;
+}
+
+/**
+ * An organize-imports action the on-the-fly path can inspect.
+ * java-analyzer (and other servers) often return a lazy action with `data` and
+ * no `edit`; the workspace edit is only available after `codeAction/resolve`.
+ * Command-palette and optimize-on-save already resolve through
+ * `runInteractiveCodeAction` / `lspApplyCodeAction`.
+ */
+export async function readyOrganizeImportsAction(
+  actions: readonly CodeAction[],
+  resolve: (action: CodeAction) => Promise<CodeAction>,
+): Promise<CodeAction | undefined> {
+  const action = actions.find((a) => a.kind?.startsWith("source.organizeImports") && !a.disabledReason);
+  if (!action) return undefined;
+  if (action.edit) return action;
+  if (action.data == null) return undefined;
+  const resolved = await resolve(action);
+  return resolved.edit && !resolved.disabledReason ? resolved : undefined;
 }
 
 /** Whether a workspace edit for `path` touches 0-based `line`. */
@@ -91,9 +118,11 @@ const autoImportPlugin = ViewPlugin.fromClass(
         const key = `${d.range.start.line}:${d.range.start.col}:${d.message}`;
         if (this.tried.has(key)) continue;
         this.tried.add(key);
+        // oxlint-disable-next-line no-await-in-loop -- stops at the first usable fix; later diagnostics are only tried if this one has none
         const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, d.range, ["quickfix"]));
         const fix = unambiguousImport(actionsForDiagnostic(actions, d));
         if (fix && !editTouchesLine(fix, doc.path, caretLine)) {
+          // oxlint-disable-next-line no-await-in-loop -- applying an edit invalidates the remaining diagnostics' ranges
           await applyCodeAction(this.view, fix);
           return;
         }
@@ -106,7 +135,9 @@ const autoImportPlugin = ViewPlugin.fromClass(
       const doc = docOf(view)!;
       const range = offsetsToRange(view.state.doc, 0, view.state.doc.length);
       const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, ["source.organizeImports"]));
-      const action = actions.find((a) => a.kind?.startsWith("source.organizeImports") && !a.disabledReason && a.edit);
+      const action = await readyOrganizeImportsAction(actions, (a) =>
+        lspRequest(() => commands.lspResolveCodeAction(doc.doc, a)),
+      );
       if (!action || editTouchesLine(action, doc.path, caretLine)) return;
       const edits = action.edit!.files.flatMap((f) => (f.kind === "edit" && f.path === doc.path ? f.edits : []));
       const noop = edits.every((e) => {

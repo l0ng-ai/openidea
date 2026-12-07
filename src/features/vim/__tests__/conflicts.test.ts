@@ -16,7 +16,8 @@ import { DEFAULT_VIM_SETTINGS, parseVimSettings, type VimSettings } from "../set
 
 describe("vim shortcut conflicts", () => {
   it("defaults like IdeaVim: typical Vim keys to Vim, Escape to the IDE first", () => {
-    for (const k of ["Ctrl+R", "Ctrl+V", "Ctrl+D", "Ctrl+W", "Ctrl+U", "Ctrl+["]) expect(handlerFor(k, {})).toBe("vim");
+    for (const k of ["Ctrl+R", "Ctrl+V", "Ctrl+D", "Ctrl+W", "Ctrl+U", "Ctrl+[", "Ctrl+K"])
+      expect(handlerFor(k, {})).toBe("vim");
     expect(handlerFor("Escape", {})).toBe("ide");
     expect(handlerFor("Ctrl+C", {})).toBe("ide");
     expect(handlerFor("Meta+R", {})).toBeNull();
@@ -164,5 +165,17 @@ describe("keyboard dispatcher with Vim mode", () => {
     await Promise.resolve();
     expect(esc).toHaveBeenCalledOnce();
     expect(e.defaultPrevented).toBe(false);
+  });
+
+  it("leaves Escape to a Vim field of a tool window until it is in Normal mode", async () => {
+    document.body.innerHTML = `<section data-toolwindow="commit"><div class="cm-editor" ${VIM_EDITOR_ATTR}="true" ${VIM_MODE_ATTR}="insert"><div class="cm-content" tabindex="0"></div></div></section>`;
+    const field = document.querySelector<HTMLElement>(".cm-content")!;
+    press(field, "Escape", { key: "Escape" });
+    await Promise.resolve();
+    expect(esc).not.toHaveBeenCalled();
+    field.parentElement!.setAttribute(VIM_MODE_ATTR, "normal");
+    press(field, "Escape", { key: "Escape" });
+    await Promise.resolve();
+    expect(esc).toHaveBeenCalledOnce();
   });
 });

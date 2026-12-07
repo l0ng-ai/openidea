@@ -11,15 +11,81 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The execution target recorded with an MCP agent run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum McpAgentRunTarget {
+    Host,
+    Container { id: String },
+}
+
 /// What a built-in MCP tool asks the project window for. `AgentRun` runs `command` (a shell
 /// line) in the Run tool window's agent tab `name`, on pipes, answered once the process
-/// started or failed to.
+/// started or failed to. `RunConfiguration` starts a run configuration (a serialized
+/// `RunConfig`, its before launch tasks already done) in the Run tool window as the user's
+/// Run would, answered the same way. `DebugConfiguration` does the same in Debug mode, so
+/// the window's own Debug action builds the launch. `Breakpoints` replaces the window's
+/// breakpoints, which the editor owns, persists and mirrors to the backend.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum McpUiRequest {
-    Confirm { client: String, tool: String, subject: String, project: String, detail: Option<String> },
-    OpenFile { path: crate::IpcPath, line: Option<u32>, column: Option<u32> },
-    AgentRun { name: String, command: String, cwd: crate::IpcPath, env: BTreeMap<String, String> },
+    Confirm {
+        client: String,
+        tool: String,
+        subject: String,
+        project: String,
+        detail: Option<String>,
+        /// The project is served without a window: the request shows in another project's window,
+        /// which names it and keeps the keyboard focus where it is.
+        #[serde(default)]
+        background: bool,
+    },
+    OpenFile {
+        path: crate::IpcPath,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    AgentRun {
+        name: String,
+        command: String,
+        cwd: crate::IpcPath,
+        env: BTreeMap<String, String>,
+        target: McpAgentRunTarget,
+    },
+    RunConfiguration {
+        #[specta(type = specta_typescript::Unknown)]
+        config: serde_json::Value,
+    },
+    /// Start a run configuration in Debug mode as the IDE's Debug action would.
+    DebugConfiguration {
+        #[specta(type = specta_typescript::Unknown)]
+        config: serde_json::Value,
+    },
+    /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
+    /// applies the edit to its current list, so a user's pending edit is not overwritten.
+    SetBreakpoint {
+        path: String,
+        breakpoint: McpBreakpoint,
+    },
+    /// Removes breakpoints from the window's own list. With no path, removes every line
+    /// breakpoint; with a path but no line, removes all of that file's breakpoints.
+    RemoveBreakpoints {
+        path: Option<String>,
+        line: Option<u32>,
+    },
+    /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
+    FlushBreakpoints,
+}
+
+/// A line breakpoint in an MCP request, with a 1-based line like every other MCP tool.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpBreakpoint {
+    pub line: u32,
+    pub enabled: bool,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+    pub log_message: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -27,6 +93,10 @@ pub enum McpUiRequest {
 pub enum IdeEvent {
     /// Project data source settings changed; reload the Database tree.
     DbSourcesChanged,
+    /// A Python run saved a matplotlib figure for the Plots tool window (a PNG file).
+    PlotAdded {
+        path: String,
+    },
     McpRequest {
         id: u32,
         request: McpUiRequest,
@@ -40,12 +110,23 @@ pub enum IdeEvent {
     McpBackgroundProjectsChanged,
     /// A phone paired with this desktop, connected, disconnected or was removed.
     MobileDevicesChanged,
+    /// Agent automations, run history, or session schedules changed on the host.
+    AutomationsChanged,
     /// A window entered or left full screen, itself or as a member of a full-screen window group.
     WindowFullscreenChanged,
-    /// This remote window's connection to its host ended on its own (network loss, the host or
-    /// its server went away); the window's project is unreachable until it reconnects.
+    /// This remote window's connection ended or another window took over the session.
     RemoteConnectionLost {
         host: String,
+        #[serde(default)]
+        taken_over: bool,
+        /// Plain-language explanation when a dev container exited from the OOM killer (`OOMKilled` / exit 137).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_message: Option<String>,
+        /// Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_config_path: Option<String>,
     },
     ProjectTrustChanged {
         root: crate::IpcPath,
@@ -99,6 +180,8 @@ pub enum IdeEvent {
     DocDiskConflict {
         doc: DocId,
         path: String,
+        /// The file no longer exists: saving recreates it, and there is nothing to load.
+        deleted: bool,
     },
     /// A complete workspace edit can be undone as one operation.
     WorkspaceEditApplied {
@@ -117,6 +200,21 @@ pub enum IdeEvent {
         language: crate::LanguageId,
         /// See `DocumentInfo::ui_mode`.
         ui_mode: Option<String>,
+    },
+    /// A reload from disk changed an open document's encoding, BOM or line ending (the file
+    /// was rewritten by another program), which the editor only learns when it opens.
+    DocEncoding {
+        doc: DocId,
+        encoding: String,
+        has_bom: bool,
+        /// A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`.
+        line_ending: String,
+    },
+    /// An open file was made read-only or writable outside the IDE (`chmod`, a VCS sync), which
+    /// the editor only reads when it opens the file.
+    DocReadOnly {
+        doc: DocId,
+        read_only: bool,
     },
     /// Full replacement of diagnostics for one file from one producer.
     Diagnostics {
@@ -180,6 +278,15 @@ pub enum IdeEvent {
         message: String,
         actions: Vec<String>,
     },
+    /// A language server asked to show a document (`window/showDocument`), e.g. the
+    /// expansion file of sourcekit-lsp's Expand Macro. `path` is set for a file to open in
+    /// an editor, at `selection` when given; without it `uri` is a web link for the browser.
+    LspShowDocument {
+        uri: String,
+        path: Option<crate::IpcPath>,
+        selection: Option<crate::Range>,
+        take_focus: bool,
+    },
     /// The request was answered or timed out; every window drops its dialog.
     LspMessageRequestDone {
         id: u32,
@@ -229,6 +336,18 @@ pub enum IdeEvent {
     AskpassDone {
         id: u64,
     },
+    /// An external `/api/file` request asks the target project window to confirm opening a file;
+    /// answered with `web_file_api_confirm`.
+    FileApiConfirm {
+        id: u64,
+        source: String,
+        path: crate::IpcPath,
+        line: Option<u32>,
+    },
+    /// File-open confirmation prompt `id` was answered or cancelled.
+    FileApiConfirmDone {
+        id: u64,
+    },
     /// The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
     /// `dead`); `message` says why it failed to start or died.
     NotebookKernel {
@@ -265,6 +384,20 @@ pub struct FlutterDevice {
     pub emulator: bool,
     /// The adb state keeping it from being used (`unauthorized`, `offline`, …).
     pub unavailable: Option<String>,
+    /// The [`FlutterEmulator`] it runs on: an AVD name, or `apple_ios_simulator`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub emulator_id: Option<String>,
+}
+
+/// An Android emulator (AVD) or the iOS Simulator that `flutter emulators --launch` can start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FlutterEmulator {
+    pub id: String,
+    pub name: String,
+    /// `android` or `ios`.
+    pub platform_type: Option<String>,
 }
 
 /// See [`FlutterDeviceList`].
@@ -290,6 +423,10 @@ pub enum FlutterDaemonStatus {
 pub struct FlutterDeviceList {
     pub status: FlutterDaemonStatus,
     pub devices: Vec<FlutterDevice>,
+    /// The emulators that no listed device runs on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub emulators: Vec<FlutterEmulator>,
 }
 
 /// See [`IdeEvent::Direnv`].
@@ -326,8 +463,14 @@ pub enum LspRefreshKind {
     InlayHints,
     SemanticTokens,
     CodeLens,
+    /// An import or classpath update may have changed inheritance search results.
+    Inheritance,
     /// The Dart server published a document's Flutter outline.
     FlutterOutline,
+    /// Spring bean markers of open documents may have changed.
+    SpringBeanMarkers,
+    /// Spring AOP markers of open documents may have changed.
+    SpringAopMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

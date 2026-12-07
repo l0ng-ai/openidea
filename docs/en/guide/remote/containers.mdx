@@ -21,30 +21,28 @@ tool window.
   is bind-mounted into the container, so a daemon on another machine doesn't work.
 - The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
   **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
-- A `.devcontainer/devcontainer.json` or `.devcontainer.json` in the project folder.
+- A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.
 - The project must be trusted: building the container runs the project's commands (`initializeCommand`, the
   Dockerfile build).
 - A Linux container on x86_64 or aarch64.
 
-### Reopen a project in its container
+### Open a project in its container
 
-<Steps>
-  <Step title="Open the project locally">Open the folder that contains the `devcontainer.json` and trust it.</Step>
-  <Step title="Reopen in the container">
-    Choose **File › Reopen in Container**, then **This Window** or **New Window** if asked.
-  </Step>
-  <Step title="Wait for the container">
-    OpenIDEA runs `devcontainer up` for the folder, which builds or starts the container. The first build can take a
-    while. Then it installs and starts [`openidea-server`](/en/guide/remote/server) in the container and opens the
-    project folder there.
-  </Step>
-</Steps>
+- From the Welcome screen, select **Remote Development › Dev Container** and choose the project folder. If the
+  folder has several configurations, select the one to use. Click **Open** and trust the folder if prompted.
+- From a local project, use the **Reopen in Container** action in the editor banner for the configuration you want
+  to use. You can also choose **File › Reopen in Container** to use the default configuration.
+- When you open a trusted local project with a dev container configuration, the IDE offers **Reopen in Container**.
+  Choose **Don't ask again** to hide the notification for that project.
+
+OpenIDEA runs `devcontainer up` to build or start the container, then installs and starts
+[`openidea-server`](/en/guide/remote/server) inside it. The first build can take a while.
 
 The project then opens at the container's `remoteWorkspaceFolder`, as its `remoteUser`. The status bar shows
 **Dev Container: `<folder name>`**, and the project appears in the recent projects list on the Welcome screen.
 
-If something fails (no `devcontainer.json`, Docker not installed, the build failed), a notification
-**Could not reopen the project in a container** shows the reason, including the end of the CLI's log.
+The Welcome dialog shows connection errors inline. In a local project, **Reopen in Container** reports failures in
+a notification. The message includes the end of the CLI's log when available.
 
 ### What applies from `devcontainer.json`
 
@@ -54,14 +52,38 @@ If something fails (no `devcontainer.json`, Docker not installed, the build fail
   **File › Reload Environment** to apply it to new processes.
 - `forwardPorts`: forwarded to your machine automatically. Forward more in the **Ports** tool window, as in an
   [SSH window](/en/guide/remote/ssh#forward-ports).
+- `hostRequirements` (`cpus`, `memory`, `storage`): checked against this machine and the Docker VM before building.
+  When they fall short, **Reopen in Container** (and MCP `devcontainer_up`) warns before running `devcontainer up`.
+- Resource limits in `runArgs` (`--cpus`, `--memory` / `-m`, `--cpu-quota`) and Compose `deploy.resources.limits`:
+  read-only — OpenIDEA displays them alongside live usage without rewriting `devcontainer.json` or Compose files.
 
 Language servers and debuggers that OpenIDEA installs go into the container, under the container user's
 `~/.openidea/data`.
 
+### Resource limits, usage and out-of-memory exits
+
+- **While the container runs:** **Services › Docker › Dev Containers** and the remote window's status bar resources
+  widget show the container's CPU and memory limits next to current usage (`docker stats`), together with where the
+  limit is set (`Local override`, `devcontainer.json`, Docker Compose, or the Docker VM). The MCP `devcontainer_status`
+  tool returns the same limits, local override, pending limit removals, usage, `hostRequirements` check and OOM state.
+- **Change limits from the IDE:** Choose **Change Limits…** on a running dev container in **Services › Docker › Dev
+  Containers** (dashboard or context menu) or in the remote window's status bar resources widget. OpenIDEA validates
+  the new CPUs and memory against the Docker VM and current memory usage, saves the override per project on this
+  machine, and applies positive changes immediately with `docker update` (preserving the container's swap allowance).
+  Saved overrides are re-applied automatically after every start or rebuild (**Reopen in Container**, `devcontainer_up`,
+  or **Start** / **Restart** in Services). `devcontainer.json` and Compose files stay the default and are never
+  rewritten. Clicking **Remove Limits** reverts immediately to what the configuration specifies; if no limit is
+  configured, Docker cannot clear an active limit on a running container, so the removal is saved and takes effect on
+  the next **Rebuild Container**.
+- **When the container hits its memory limit:** If Docker reports `OOMKilled`, OpenIDEA explains
+  it in plain words (for example, _"The dev container ran out of its 4 GB memory limit."_) in the disconnect
+  notification and in **Services › Docker › Dev Containers**, with an action to open the `devcontainer.json` or Compose
+  file that sets the limit.
+
 ### Limits
 
-- Only the default configuration is used (`.devcontainer/devcontainer.json`, then `.devcontainer.json`). There is no
-  picker for several configurations in subfolders of `.devcontainer/`.
+- **File › Reopen in Container** uses `.devcontainer/devcontainer.json`, then `.devcontainer.json`. To select a
+  configuration in a subfolder of `.devcontainer/`, use the Welcome screen or the editor banner.
 - **Reopen in Container** is available for local projects only, not from an SSH or WSL window.
 - There is no command to attach to an arbitrary running container; the container always comes from the project's
   `devcontainer.json`.

@@ -13,9 +13,16 @@ import {
   type MenuGroupContext,
 } from "@/workbench/contributions";
 import { activateSettingsPages } from "./settingsPages";
-import { insertLiveTemplate, surroundTarget, surroundWith, templateEditorExtension } from "./editor";
+import {
+  insertLiveTemplate,
+  saveAsLiveTemplate,
+  surroundTarget,
+  surroundWith,
+  templateEditorExtension,
+} from "./editor";
 import { ChooserHost } from "./popup/Chooser";
 import { NewFileDialogHost, openNewFileDialog } from "./files/NewFileDialog";
+import { SaveFileTemplateDialogHost, openSaveFileTemplateDialog } from "./files/SaveFileTemplateDialog";
 import { defaultDirectory } from "./files/create";
 import { fileTemplates, useFileTemplates, watchTemplateProject } from "./files/store";
 import type { FileTemplate } from "./files/model";
@@ -93,9 +100,10 @@ function newFileAction(t: FileTemplate): Action {
   };
 }
 
-// Generic templates and user or plugin templates have no project type restriction; nor do the web
-// ones (JavaScript, TypeScript), which IntelliJ IDEA Ultimate offers in every project.
+// Generic templates (including JavaScript and TypeScript) and user or plugin templates
+// have no project type restriction.
 const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
+  svelte: ["vite", "node"],
   rust: ["cargo"],
   python: ["python"],
   jupyter: ["python"],
@@ -168,6 +176,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "templates", order: 90, extensions: templateEditorExtension }),
     registerOverlay({ id: "templates.chooser", component: ChooserHost }),
     registerOverlay({ id: "templates.newFile", component: NewFileDialogHost }),
+    registerOverlay({ id: "templates.saveFileAsTemplate", component: SaveFileTemplateDialogHost }),
     registerOverlay({ id: "templates.emmetUpdateTag", component: UpdateTagDialogHost }),
     registerMenuGroup({
       id: "templates.emmet",
@@ -212,6 +221,33 @@ export function activate(): () => void {
           if (!editor) return;
           const target = await surroundTarget(editor.view, editor.ctx);
           if (activeEditor()?.view === editor.view) surroundWith(editor.view, target, true);
+        },
+      },
+      {
+        id: "code.saveAsLiveTemplate",
+        title: "Save as Live Template…",
+        category: "Tools",
+        when: "textEditorActive && editorHasSelection && (editorFocus || !toolWindowFocus)",
+        keywords: ["snippet", "template", "selection"],
+        run: () => {
+          const view = activeEditor()?.view;
+          if (view) saveAsLiveTemplate(view);
+        },
+      },
+      {
+        id: "templates.saveFileAsTemplate",
+        title: "Save File as Template…",
+        category: "File",
+        when: "textEditorActive && (editorFocus || !toolWindowFocus)",
+        keywords: ["file", "template", "save"],
+        enabled: () => {
+          const editor = activeEditor();
+          return !!editor?.ctx.path && !editor.ctx.virtual;
+        },
+        run: () => {
+          const editor = activeEditor();
+          if (!editor?.ctx.path || editor.ctx.virtual) return;
+          openSaveFileTemplateDialog({ path: editor.ctx.path, body: editor.view.state.doc.toString() });
         },
       },
       {

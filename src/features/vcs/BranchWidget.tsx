@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import clsx from "clsx";
 import { create } from "zustand";
 import type { Branch } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, useActions } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
@@ -24,10 +25,13 @@ import {
   T,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { isGitActionArgument, useGitBranchActions } from "@/workbench/gitActions";
 import type { PopupAnchor } from "@/ui/Popup";
+import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
 import { useActiveRepository, useWidgetBranch } from "./activeRepository";
 import {
   buildBranchRows,
+  popupActionLabel,
   preferredBranchRow,
   scopedExpansion,
   withExpanded,
@@ -36,13 +40,8 @@ import {
 } from "./branches";
 import { branchPresentation, extensionPopupActions, useBranchWidgetExtensions } from "./branchWidgetExtensions";
 import { branchMenu, commonBranchMenu, inRepo, tagMenu } from "./branchMenu";
-import {
-  loadFavoriteBranches,
-  recentBranches,
-  configuredRemoteNames,
-  toggleFavoriteBranch,
-  useFavoriteBranches,
-} from "./branchOps";
+import { recentBranches, configuredRemoteNames, toggleFavoriteBranch, useFavoriteBranchesOf } from "./branchOps";
+import { gitBranchPopupActions } from "./gitPluginActions";
 import { inProgress, operationTitle, type InProgress } from "./operations";
 import {
   branchRepositoryRoots,
@@ -53,7 +52,18 @@ import {
   type RepoEntry,
   type RepoRow,
 } from "./repoBranches";
-import { currentRepo, currentRepoRoot, focusRepo, loadBranches, repoName, unfetchedBranch, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  focusRepo,
+  loadBranches,
+  repoName,
+  unfetchedBranch,
+  useVcs,
+  useVcsKind,
+  vcsKindOf,
+} from "./store";
+import { vcsIcon } from "./vcsKind";
 import { useBranchWorktrees } from "./worktrees";
 import { BranchSync } from "./BranchSync";
 import { summarizeBranchSync, type BranchSyncSummary } from "./branchSyncState";
@@ -63,6 +73,9 @@ import { outgoingCount, outgoingDestination, type SyncDirection } from "./syncCo
 import styles from "./BranchWidget.module.css";
 import { tx } from "@/platform/i18n";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
+import { branchWidgetAnchor, useBranchesPopup, type BranchWidgetPlace } from "./branchesPopupState";
+
+export { showBranchesPopup, STATUS_BRANCH_WIDGET, useBranchesPopup } from "./branchesPopupState";
 
 /** `active` until the user moves: a new filter selects the row IDEA prefers for it. */
 const PREFERRED = -1;
@@ -80,9 +93,6 @@ function pickActive<R>(
   return firstSelectable(rows, isSection);
 }
 
-export const useBranchesPopup = create<{ open: boolean }>(() => ({ open: false }));
-export const showBranchesPopup = () => useBranchesPopup.setState({ open: true });
-
 export function headLabel(branch: { head: string | null; headCommit: string | null } | null): string {
   if (!branch) return "";
   if (branch.head) return branch.head;
@@ -95,21 +105,28 @@ function useBranchRepositories(current: string | null) {
   return useMemo(() => branchRepositoryRoots(roots, branchRoots, current), [roots, branchRoots, current]);
 }
 
-export function BranchWidget() {
+export function StatusBranchWidget() {
+  return <BranchWidget place="status" />;
+}
+
+export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace }) {
   const available = useVcs((s) => s.available);
   const current = useActiveRepository();
   const roots = useBranchRepositories(current);
   const count = roots.length;
   const branch = useWidgetBranch(current);
+  const kind = useVcsKind(current);
   const heads = useVcs((s) => s.heads);
   const branchRoot = useVcs((s) => (current ? (s.branchRoots[current] ?? current) : null));
   const selected = useVcs((s) => s.repo ?? s.roots[0] ?? null);
-  // Several repositories on different branches: the widget names the current one.
+  // Several repositories on different branches: the tooltip names the current one (the button,
+  // like IDEA's widget, shows only the branch).
   const diverged = widgetShowsRepo(roots.map((r) => ({ head: heads[r]?.head ?? null })));
   const pending = useVcs((s) => unfetchedBranch(s.unfetched, current, branch?.head, branch?.trackedTip));
-  const open = useBranchesPopup((s) => s.open);
+  const open = useBranchesPopup((s) => s.open && (s.from ?? "toolbar") === place);
   const extensions = useBranchWidgetExtensions((s) => s.extensions);
   if (!available || !branch) return null;
+  const toolbar = place === "toolbar";
   // Another feature presents the current branch (the GitHub pull request on it).
   const presented = current === selected ? branchPresentation(extensions) : null;
   const repo = diverged && branchRoot ? repoName(branchRoot) : null;
@@ -127,7 +144,7 @@ export function BranchWidget() {
   const tooltip = [
     presented?.tooltip ?? "",
     repo ? tx`Repository: ${repo}` : "",
-    tx`Git branch: ${head}`,
+    kind === "subversion" ? tx`Subversion: ${head}` : tx`Git branch: ${head}`,
     branch.upstream ? tx`Tracking ${branch.upstream}` : "",
     destination && destination !== branch.upstream ? tx`Push destination: ${destination}` : "",
     count > 1 && !repo ? tx`In all ${count} repositories` : "",
@@ -138,28 +155,27 @@ export function BranchWidget() {
     .join("\n");
   // A marker lists its commits; the rest of the widget keeps opening the branches popup.
   const openSync = (direction: SyncDirection) => {
-    useBranchesPopup.setState({ open: false });
+    useBranchesPopup.setState({ open: false, from: place });
     showBranchSync(current, branch, direction);
   };
   return (
     <>
       <BarButton
-        data-branches-widget
-        data-toolbar-icon-dropdown=""
-        variant="title"
-        className={styles.widget}
+        data-branches-widget={place}
+        data-toolbar-icon-dropdown={toolbar ? "" : undefined}
+        variant={toolbar ? "title" : undefined}
+        className={toolbar ? styles.widget : styles.statusWidget}
         tooltip={tooltip}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => useBranchesPopup.setState({ open: !open })}
+        onClick={() => useBranchesPopup.setState({ open: !open, from: place })}
       >
-        <Icon name={presented?.icon ?? (branch.head ? "branch" : "commit")} size={16} className={styles.icon} />
-        {diverged && repo && (
-          <span className={styles.repo} data-toolbar-label="">
-            {repo}
-          </span>
-        )}
-        <span className={styles.name} data-toolbar-label="">
+        <Icon
+          name={presented?.icon ?? vcsIcon(kind) ?? (branch.head ? "branch" : "commit")}
+          size={16}
+          className={styles.icon}
+        />
+        <span className={styles.name} data-toolbar-label={toolbar ? "" : undefined}>
           {inProgress(branch.operation)
             ? operationTitle(inProgress(branch.operation)!, branch.head)
             : (presented?.text ?? headLabel(branch))}
@@ -169,7 +185,7 @@ export function BranchWidget() {
         )}
         {/* Like IDEA's widget: icons only; counts are in the tooltip. */}
         <BranchSync behind={branch.behind} ahead={ahead} unfetched={!!pending} showCounts={false} onSelect={openSync} />
-        <Icon name="chevron-down" size={14} className={styles.chevron} />
+        {toolbar && <Icon name="chevron-down" size={16} className={styles.widgetChevron} />}
       </BarButton>
     </>
   );
@@ -177,8 +193,10 @@ export function BranchWidget() {
 
 export function BranchesPopupHost() {
   const open = useBranchesPopup((s) => s.open);
-  if (!open) return null;
-  const anchor = document.querySelector("[data-branches-widget]") ?? { x: window.innerWidth / 2 - 160, y: 60 };
+  const allUnavailable = useVcs((s) => s.roots.length === 0 && s.unavailableRoots.length > 0);
+  const from = useBranchesPopup((s) => s.from);
+  if (!open || allUnavailable) return null;
+  const anchor = branchWidgetAnchor(from) ?? { x: window.innerWidth / 2 - 160, y: 60 };
   return <BranchesPopup anchor={anchor} onClose={() => useBranchesPopup.setState({ open: false })} />;
 }
 
@@ -415,7 +433,23 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
   const multi = roots.length > 1;
   const worktreeFor = useBranchWorktrees();
   const extensions = useBranchWidgetExtensions((s) => s.extensions);
-  const actions = useMemo(() => [...POPUP_ACTIONS, ...extensionPopupActions(extensions)], [extensions]);
+  const kinds = useVcs((s) => s.kinds);
+  const menu = useGitBranchActions((s) => s["git.branches.popup"]);
+  const registered = useActions((s) => s.actions);
+  const context = useContextKeys();
+  const actions = useMemo(
+    () => [
+      ...POPUP_ACTIONS,
+      ...extensionPopupActions(extensions),
+      ...gitBranchPopupActions(
+        roots.filter((root) => (kinds[root] ?? "git") === "git"),
+        menu,
+        registered,
+        context,
+      ),
+    ],
+    [extensions, roots, kinds, menu, registered, context],
+  );
   // ⌥⌘N is also Inline (enabled while a popup is open over an editor): the search field handles it here.
   useEffect(() => registerKeyClaim((_e, stroke) => isNewBranchStroke(stroke)), []);
   const [initialSize] = useState(loadPopupSize);
@@ -493,15 +527,15 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
     live ? (s.branch?.head ?? null) : root ? (s.heads[root]?.head ?? null) : (s.branch?.head ?? null),
   );
   const [query, setQuery] = useState("");
-  const [recent] = useState(recentBranches);
+  const recent = useMemo(() => recentBranches(root ?? selected), [root, selected]);
   const [active, setActive] = useState(0);
   const { menuFor, setMenuFor, openTagMenu } = useBranchSubmenu();
   const listRef = useRef<HTMLDivElement>(null);
-  const favorites = useFavoriteBranches((s) => s.names);
+  const favoritesOf = useFavoriteBranchesOf();
+  const favorites = useMemo(() => favoritesOf(root), [favoritesOf, root]);
   const [tags, setTags] = useState<string[]>([]);
   useEffect(() => {
     if (live) void loadBranches().catch(() => undefined);
-    loadFavoriteBranches();
   }, [root, live]);
   useEffect(() => {
     if (!root || live || fallback) return;
@@ -555,6 +589,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
       items: scoped(
         branchMenu(row.branch, current, closeAll, {
           branches,
+          repo: root,
           headCommit: root ? (useVcs.getState().heads[root]?.headCommit ?? null) : undefined,
           existingWorktree: worktreeFor(root ?? currentRepo(), row.branch.name),
         }),
@@ -570,12 +605,13 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
       void executeAction(id, { repo: root });
       return;
     }
-    void (root ? focusRepo(root) : Promise.resolve()).then(() => executeAction(id, arg));
+    void (root && !isGitActionArgument(arg) ? focusRepo(root) : Promise.resolve()).then(() => executeAction(id, arg));
   };
   const activate = (i: number) => {
     const row = rows[i];
     if (!row) return;
     if (row.type === "action") {
+      if (row.action.disabled) return;
       run(row.action.id, row.action.arg);
     } else if (row.type === "group") {
       if (!query.trim()) setOpen(row.key, !row.expanded);
@@ -663,7 +699,9 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
           aria-label="Branches"
           className={styles.list}
           empty={<span className={styles.empty}>{loaded ? tx("No matching branches") : tx("Loading…")}</span>}
-          renderItem={(r) => (r.type === "group" ? <GroupRowView row={r} /> : <BranchRowView row={r} repo={root} />)}
+          renderItem={(r) =>
+            r.type === "group" ? <GroupRowView row={r} /> : <BranchRowView row={r} repo={root} branches={branches} />
+          }
         />
       </div>
       {menuFor && <SubMenu {...menuFor} onClose={() => setMenuFor(null)} />}
@@ -718,19 +756,31 @@ function MultiRepoPanel({
   const heads = useVcs((s) => s.heads);
   const operations = useVcs((s) => s.operations);
   const version = useVcs((s) => s.version);
-  const favorites = useFavoriteBranches((s) => s.names);
-  const [recent] = useState(recentBranches);
+  const favorites = useFavoriteBranchesOf();
+  // The branches listed below are the current repository's, and so are its recent ones.
+  const recent = useMemo(() => recentBranches(current), [current]);
   const [tags, setTags] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [expanded, setOpen] = useExpanded("multi");
   const options = usePopupOptions();
   const sync = useWorkflowSettings((s) => s.vcs.git.syncBranchOperations);
+  const kinds = useVcs((s) => s.kinds);
+  // Branch operations on all repositories are Git's (a working copy switches lines its own way).
+  const gitRoots = useMemo(() => roots.filter((root) => (kinds[root] ?? "git") === "git"), [roots, kinds]);
   const [all, setAll] = useState<Record<string, Branch[]>>({});
   const unfetched = useVcs((s) => s.unfetched);
   const { menuFor, setMenuFor, openTagMenu } = useBranchSubmenu();
   const [repoMenu, setRepoMenu] = useState<{ root: string; el: HTMLElement; focus: boolean } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const aim = useRef<{
+    previous: MenuPointer | null;
+    pointer: MenuPointer | null;
+    moved: boolean;
+    pending: number | null;
+    timer?: ReturnType<typeof setTimeout>;
+  }>({ previous: null, pointer: null, moved: false, pending: null });
+  const repoMenuLabel = repoMenu ? tx`Branches of ${repoName(repoMenu.root)}` : "";
   const searchRef = useRef<HTMLInputElement>(null);
   /** Back from a repository's submenu to the search field. */
   const closeRepoMenu = () => {
@@ -738,7 +788,6 @@ function MultiRepoPanel({
     searchRef.current?.focus();
   };
 
-  useEffect(() => loadFavoriteBranches(), []);
   // Every repository's branches (common ones, submenus, search); refreshed after operations.
   useEffect(() => {
     let live = true;
@@ -768,8 +817,11 @@ function MultiRepoPanel({
         name: repoName(branchRoots[root] ?? root),
         head: heads[root]?.head ?? null,
         headCommit: heads[root]?.headCommit ?? null,
+        git: vcsKindOf(root) === "git",
       })),
-    [roots, heads, branchRoots],
+    // `kinds`: a root's system is known once the roots are read.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- vcsKindOf reads the kinds from the store
+    [roots, heads, branchRoots, kinds],
   );
   const op = useVcs((s) => inProgress(s.branch?.operation));
   const conflicts = useVcs((s) => s.status.filter((f) => f.unstaged === "conflicted").length);
@@ -777,13 +829,13 @@ function MultiRepoPanel({
     () => [
       ...operationActions(op, conflicts),
       ...popupActions.map((a) => {
-        if (a.id === "vcs.newBranch" && sync) return { ...a, arg: { repos: roots } };
-        if (a.id === "vcs.checkoutRevision") return { ...a, arg: sync ? { repos: roots } : { repo: current } };
+        if (a.id === "vcs.newBranch" && sync) return { ...a, arg: { repos: gitRoots } };
+        if (a.id === "vcs.checkoutRevision") return { ...a, arg: sync ? { repos: gitRoots } : { repo: current } };
         if (a.id === "vcs.newWorktree") return { ...a, arg: { repo: current } };
         return a;
       }),
     ],
-    [op, conflicts, roots, popupActions, sync, current],
+    [op, conflicts, gitRoots, popupActions, sync, current],
   );
   const rows = useMemo(
     () =>
@@ -828,9 +880,10 @@ function MultiRepoPanel({
     setRepoMenu(null);
     if (row.type === "common") {
       const checkedOutInWorktree = !row.branch.remote && roots.some((root) => worktreeFor(root, row.branch.name));
-      const shared = widgetShowsRepo(repos) ? null : (repos[0]?.head ?? null);
+      const gitRepos = repos.filter((r) => r.git !== false);
+      const shared = widgetShowsRepo(gitRepos) ? null : (gitRepos[0]?.head ?? null);
       setMenuFor({
-        items: commonBranchMenu(row.branch, roots, shared, closeAll, checkedOutInWorktree),
+        items: commonBranchMenu(row.branch, gitRoots, shared, closeAll, checkedOutInWorktree),
         label: tx`Branch ${row.branch.name}`,
         el,
       });
@@ -839,6 +892,7 @@ function MultiRepoPanel({
         row.repo.root,
         branchMenu(row.branch, row.repo.head, closeAll, {
           branches: all[row.repo.root],
+          repo: row.repo.root,
           headCommit: row.repo.headCommit,
           existingWorktree: worktreeFor(row.repo.root, row.branch.name),
         }),
@@ -852,6 +906,7 @@ function MultiRepoPanel({
     const row = rows[i];
     if (!row) return;
     if (row.type === "action") {
+      if (row.action.disabled) return;
       onClose();
       void executeAction(row.action.id, row.action.id === "vcs.newWorktree" ? { repo: current } : row.action.arg);
     } else if (row.type === "group") {
@@ -861,11 +916,52 @@ function MultiRepoPanel({
     }
   };
   // The pointer on a repository opens its branches right away; elsewhere it closes them.
-  const hover = (i: number) => {
+  const applyHover = (i: number) => {
+    clearTimeout(aim.current.timer);
+    aim.current.pending = null;
     setActive(i);
     if (rows[i]?.type === "repo") openSub(i, false);
     else setRepoMenu(null);
   };
+  /** While the pointer heads for the open branch list, the rows it crosses wait (like submenus of a menu). */
+  const aiming = () => {
+    const { previous, pointer } = aim.current;
+    const popup = repoMenu && document.querySelector(`[data-popup][aria-label="${CSS.escape(repoMenuLabel)}"]`);
+    return !!popup && !!pointer && isSubmenuAim(previous, pointer, popup.getBoundingClientRect());
+  };
+  const deferHover = (i: number) => {
+    clearTimeout(aim.current.timer);
+    aim.current.pending = i;
+    aim.current.timer = setTimeout(() => applyHover(i), 300);
+  };
+  const hover = (i: number) => {
+    const fromPointer = aim.current.moved;
+    aim.current.moved = false;
+    const row = rows[i];
+    const openRepo = row?.type === "repo" && row.repo.root === repoMenu?.root;
+    if (fromPointer && repoMenu && !openRepo && aiming()) deferHover(i);
+    else applyHover(i);
+  };
+  // Pointer positions for the aim check, recorded before the rows see the move (capture phase).
+  useEffect(() => {
+    if (!repoMenu) return;
+    const onMove = (e: PointerEvent) => {
+      const a = aim.current;
+      if (a.pointer?.x === e.clientX && a.pointer.y === e.clientY) return;
+      a.previous = a.pointer;
+      a.pointer = { x: e.clientX, y: e.clientY };
+      a.moved = true;
+      if (a.pending === null) return;
+      const popup = document.querySelector(`[data-popup][aria-label="${CSS.escape(repoMenuLabel)}"]`);
+      if (popup?.contains(e.target as Node)) {
+        clearTimeout(a.timer);
+        a.pending = null;
+      } else if (!aiming()) applyHover(a.pending);
+    };
+    document.addEventListener("pointermove", onMove, true);
+    return () => document.removeEventListener("pointermove", onMove, true);
+  });
+  useEffect(() => () => clearTimeout(aim.current.timer), []);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (isNewBranchStroke(strokeOf(e))) {
@@ -935,7 +1031,8 @@ function MultiRepoPanel({
                 <span className={styles.noticeDetail}>{r.detail}</span>
               </span>
             ) : r.type === "section" && r.label ? (
-              <span className={styles.section}>{tx(r.label)}</span>
+              // Repository names: shown as written.
+              <span className={styles.section}>{r.label}</span>
             ) : (
               <span className={styles.separator} role="separator" />
             )
@@ -956,6 +1053,7 @@ function MultiRepoPanel({
           renderItem={(r) => (
             <RepoRowView
               row={r}
+              branches={r.type === "branch" ? all[r.repo.root] : undefined}
               operation={r.type === "repo" ? operations[r.repo.root] : undefined}
               sync={
                 r.type === "common" && !r.branch.remote
@@ -977,7 +1075,7 @@ function MultiRepoPanel({
           placement="right-start"
           offset={2}
           autoFocus={repoMenu.focus}
-          aria-label={tx`Branches of ${repoName(repoMenu.root)}`}
+          aria-label={repoMenuLabel}
           onClose={closeRepoMenu}
           className={styles.popup}
         >
@@ -1001,10 +1099,20 @@ function branchIndent(depth: number) {
   return depth ? { paddingInlineStart: `min(${depth * INDENT}px, ${(30 * depth) / (depth + 3)}%)` } : undefined;
 }
 
-function RepoRowView({ row, operation, sync }: { row: RepoRow; operation?: string; sync?: BranchSyncSummary }) {
+function RepoRowView({
+  row,
+  branches,
+  operation,
+  sync,
+}: {
+  row: RepoRow;
+  branches?: readonly Branch[];
+  operation?: string;
+  sync?: BranchSyncSummary;
+}) {
   switch (row.type) {
     case "branch":
-      return <BranchRowView row={row} repo={row.repo.root} />;
+      return <BranchRowView row={row} repo={row.repo.root} branches={branches} />;
     case "action":
     case "tag":
       return <BranchRowView row={row} />;
@@ -1016,6 +1124,9 @@ function RepoRowView({ row, operation, sync }: { row: RepoRow; operation?: strin
             style={{ background: `var(--project-color-${row.color})` }}
             aria-hidden="true"
           />
+          {vcsIcon(vcsKindOf(row.repo.root)) && (
+            <Icon name="subversion" size={14} className={styles.rowIcon} label={tx("Subversion")} />
+          )}
           <HighlightedText className={styles.label} text={row.repo.name} indices={row.matches} tone="accent" />
           {operation && <span className={styles.operation}>{operation}</span>}
           <span className={styles.repoHead}>{repoHeadLabel(row.repo)}</span>
@@ -1071,9 +1182,12 @@ function GroupRowView({ row }: { row: { key: string; label: string; expanded: bo
 function BranchRowView({
   row,
   repo,
+  branches,
 }: {
   row: BranchRow | Extract<RepoRow, { type: "action" | "branch" | "tag" }>;
   repo?: string;
+  /** The branches of `repo`, for the star. */
+  branches?: readonly Branch[];
 }) {
   const pending = useVcs((s) =>
     row.type === "branch"
@@ -1084,7 +1198,11 @@ function BranchRowView({
   if (row.type === "action") {
     const keys = shortcutLabel(row.action.id);
     return (
-      <span className={styles.row} data-row-key={row.key}>
+      <span
+        className={clsx(styles.row, row.action.disabled && styles.disabledAction)}
+        data-row-key={row.key}
+        aria-disabled={row.action.disabled || undefined}
+      >
         {row.action.checked === false ? (
           <span className={styles.rowIcon} style={{ width: 14 }} />
         ) : (
@@ -1094,7 +1212,12 @@ function BranchRowView({
             className={styles.rowIcon}
           />
         )}
-        <HighlightedText className={styles.label} text={tx(row.action.label)} indices={row.matches} tone="accent" />
+        <HighlightedText
+          className={styles.label}
+          text={popupActionLabel(row.action)}
+          indices={row.action.disabled ? null : row.matches}
+          tone="accent"
+        />
         {keys && <span className={styles.keys}>{keys}</span>}
       </span>
     );
@@ -1130,7 +1253,7 @@ function BranchRowView({
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.stopPropagation();
-            toggleFavoriteBranch(b);
+            void toggleFavoriteBranch(b, repo, branches);
           }}
         >
           <Icon name={row.favorite ? "star" : "star-outline"} size={14} className={styles.starIcon} />

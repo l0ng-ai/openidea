@@ -4,9 +4,11 @@ import {
   ATTRIBUTES,
   CLEAR_COLOR,
   SCHEMES,
+  inheritChain,
   _setSchemeSource,
   overrideDeclarations,
   resolvedAttribute,
+  resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
   schemeTokens,
@@ -61,6 +63,21 @@ describe("color schemes", () => {
     for (const scheme of ["dark", "light"]) {
       expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);
       expect(resolvedAttribute(scheme, "php.staticField").italic).toBe(true);
+    }
+  });
+
+  it("resolves Java's Class Fields through the static and instance field defaults (#7643)", () => {
+    const attr = (id: string) => ATTRIBUTES.find((a) => a.id === id)!;
+    expect(inheritChain(attr("java.staticFinalField"))).toEqual(["java-constant", "static-property", "property"]);
+    expect(inheritChain(attr("java.instanceFinalField"))).toEqual(["java-instance-final-field", "property"]);
+    for (const scheme of ["dark", "light"]) {
+      const field = resolvedAttribute(scheme, "field").foreground;
+      expect(field).toBeTruthy();
+      for (const id of ["java.staticFinalField", "java.staticField", "staticField"]) {
+        expect(resolvedAttribute(scheme, id)).toMatchObject({ foreground: field, italic: true });
+      }
+      expect(resolvedAttribute(scheme, "java.instanceFinalField")).toMatchObject({ foreground: field });
+      expect(resolvedAttribute(scheme, "java.instanceFinalField").italic).not.toBe(true);
     }
   });
 
@@ -131,6 +148,38 @@ describe("color schemes", () => {
     expect(split).toContain("--syn-builtin-function: #56a8f5 !important");
   });
 
+  it("offers TypeScript's interface, type alias and type parameter, in the class name's style until set (#5619)", () => {
+    const page = ATTRIBUTES.filter((a) => a.path[0] === "JavaScript and TypeScript").map((a) => a.id);
+    expect(page).toEqual(
+      expect.arrayContaining(["javascript.interface", "javascript.typeAlias", "javascript.typeParameter"]),
+    );
+    const customs = {
+      "custom-t": {
+        name: "T",
+        parent: "dark" as const,
+        attributes: { "javascript.className": { foreground: "#123456" } },
+      },
+    };
+    for (const id of ["javascript.interface", "javascript.typeAlias", "javascript.typeParameter"])
+      expect(resolvedAttribute("custom-t", id, customs)?.foreground).toBe("#123456");
+    const css = schemeCss("dark", { dark: { "javascript.interface": { foreground: "#4ec9b0" } } });
+    expect(css).toContain("--syn-javascript-interface: #4ec9b0 !important");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-javascript-interface/);
+  });
+
+  it("offers Java's interface, abstract class, enum and type parameter, in the class name's style until set (#6415)", () => {
+    const ids = ["java.interface", "java.abstractClass", "java.enum", "java.typeParameter"];
+    const page = ATTRIBUTES.filter((a) => a.path[0] === "Java").map((a) => a.id);
+    expect(page).toEqual(expect.arrayContaining(ids));
+    const customs = {
+      "custom-j": { name: "J", parent: "dark" as const, attributes: { "java.className": { foreground: "#123456" } } },
+    };
+    for (const id of ids) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    const css = schemeCss("dark", { dark: { "java.enum": { foreground: "#4ec9b0" } } });
+    expect(css).toContain("--syn-java-enum: #4ec9b0 !important");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-java-enum/);
+  });
+
   it("shows an unset Global function in the function declaration style, then its own (#4059)", () => {
     const fn = resolvedAttribute("dark", "functionDeclaration");
     expect(resolvedAttribute("dark", "javascript.globalFunction")).toEqual(fn);
@@ -152,6 +201,22 @@ describe("color schemes", () => {
     const css = schemeCss("dark", { dark: { "csharp.keyword": { foreground: "#224466" } } });
     expect(css).toContain('.cm-editor[data-language="C#"]');
     expect(css).toContain("--syn-keyword: #224466 !important");
+  });
+
+  it("offers a C/C++ scheme page and scopes its overrides to C and C++ editors only", () => {
+    expect(ATTRIBUTES.find((a) => a.id === "cpp.packageReference")?.path).toEqual(["C/C++"]);
+    expect(ATTRIBUTES.find((a) => a.id === "cpp.predefined")?.language).toBe("C/C++");
+    const css = schemeCss("dark", {
+      dark: { "cpp.packageReference": { foreground: "#224466" }, "cpp.predefined": { italic: true } },
+    });
+    const block = css.slice(css.indexOf('.cm-editor[data-language="C"]'));
+    expect(block).toContain('.cm-editor [data-language="C"]');
+    expect(block).toContain('.cm-editor[data-language="C++"]');
+    expect(block).toContain('.cm-editor [data-language="C++"]');
+    expect(block).toContain("--syn-namespace: #224466 !important");
+    expect(block).toContain("--syn-builtin-italic: italic !important");
+    expect(css).not.toContain('data-language="Java"]');
+    expect(css.indexOf('.cm-editor[data-language="C"]')).toBeGreaterThan(css.indexOf(":root"));
   });
 
   it("offers a Julia scheme page and scopes Julia overrides to Julia editors", () => {
@@ -344,6 +409,21 @@ describe("color schemes", () => {
       italic: false,
       effect: "wave",
     });
+  });
+
+  it("resolves a followed plugin theme's tokens under the user's overrides", () => {
+    // A plugin theme with italic comments: the attribute shows italic, so clearing it saves an override.
+    const theme = { "--syn-comment": "#5c6370", "--syn-comment-style": "italic", "--syn-doc-comment": "#98c379" };
+    expect(resolvedAttribute("dark", "lineComment", {}, false, theme)).toMatchObject({
+      foreground: "#5c6370",
+      italic: true,
+    });
+    expect(resolvedAttribute("dark", "go.lineComment", {}, false, theme)).toMatchObject({ italic: true });
+    expect(resolvedAttribute("dark", "docComment", {}, false, theme).foreground).toBe("#98c379");
+    const tokens = resolvedSchemeTokens("dark", {}, false, { lineComment: { italic: false } }, theme);
+    expect(tokens.get("--syn-comment")).toBe("#5c6370");
+    expect(tokens.get("--syn-comment-style")).toBe("normal");
+    expect(tokens.get("--syn-comment-italic")).toBe("normal");
   });
 
   it("resolves package references from the editor foreground and emits their overrides", () => {
@@ -612,6 +692,18 @@ describe("color schemes", () => {
     const none = new Map(overrideDeclarations({ warning: { effect: "none" }, deprecated: { effect: "underline" } }));
     expect(none.get("--editor-warning-decoration")).toBe("none");
     expect(none.get("--fg-deprecated-effect")).toBe("underline var(--fg-deprecated)");
+  });
+
+  it("turns off or restyles Java's reassigned local / parameter underline in Java editors only", () => {
+    const overrides = {
+      "java.reassignedLocal": { effect: "none" as const },
+      "java.reassignedParameter": { effect: "wave" as const, effectColor: "#aa1122", bold: true },
+    };
+    const java = new Map(overrideDeclarations(overrides, "Java"));
+    expect(java.get("--syn-java-reassigned-local-effect")).toBe("none");
+    expect(java.get("--syn-java-reassigned-parameter-effect")).toBe("underline wavy #aa1122");
+    expect(java.get("--syn-java-reassigned-parameter-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(overrideDeclarations(overrides)).toEqual([]);
   });
 
   it("keeps the font style of Errors and Warnings in custom schemes", () => {

@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { commands } from "@/platform/ipc";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { dotnetProjectFile, dotnetProjectType, dotnetTestType } from "./dotnetTypes";
+import { dotnetProjectFile, dotnetProjectProduction, dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { ConfigForm } from "./ConfigForm";
 import { validateConfig } from "./configs";
 import { formParams, newConfigOfType, registerBuiltinTypes, withParams } from "./types";
@@ -36,6 +36,36 @@ function config(): RunConfig {
 }
 
 describe(".NET configurations", () => {
+  it("runs under dotnet watch when the option is on, keeping the launch profile; tests never do", async () => {
+    const c = withParams(config(), { ...params, watch: "true" }, dotnetProjectType);
+    expect(c.args.slice(0, 4)).toEqual(["watch", "--non-interactive", "run", "--project"]);
+    expect(c.args).toContain("local web");
+    expect(formParams({ ...c, params: {} })).toMatchObject({ watch: "true", project: params.project });
+    expect(formParams({ ...c, params: {}, args: ["watch", "test"] })).toBeNull();
+    expect(dotnetTestType.commandLine({ project: "T.csproj", watch: "true" })?.args).toEqual(["test", "T.csproj"]);
+
+    resolveDotnet.mockResolvedValue({
+      status: "ok",
+      data: { ...c, params: { ...c.params, programArgs: "", profileArgs: "--p 1" } },
+    });
+    const launched = await dotnetProjectType.prepareLaunch!(c);
+    // Stop only ends dotnet watch with the app when it has a terminal.
+    expect(launched.emulateTerminal).toBe(true);
+    expect(launched.args).toEqual([
+      "watch",
+      "--non-interactive",
+      "run",
+      "--project",
+      params.project,
+      "--framework",
+      "net10.0",
+      "--no-launch-profile",
+      "--",
+      "--p",
+      "1",
+    ]);
+  });
+
   it("generates run/test commands with spaces, framework/profile and separated program arguments", () => {
     const c = config();
     expect(c.args).toEqual([
@@ -59,7 +89,7 @@ describe(".NET configurations", () => {
       dotnetTestType,
     );
     expect(t.isTest).toBe(true);
-    expect(t.debugAdapter).toBeNull();
+    expect(t.debugAdapter).toBe("netcoredbg");
     expect(t.args).toEqual(["test", params.project, "--framework", "net9.0", "--filter", "Category=Unit"]);
     expect(dotnetProjectType.commandLine({ project: "App.csproj" })?.args).toEqual([
       "run",
@@ -97,6 +127,28 @@ describe(".NET configurations", () => {
     // Options the form has no field for keep the command editor.
     expect(formParams({ ...typed, args: ["run", "--project", "A", "--no-build"] }, dotnetProjectType)).toBeNull();
     expect(formParams({ ...typed, args: ["build", "A"] }, dotnetProjectType)).toBeNull();
+  });
+
+  it("produces a context run configuration for a project file (#5635)", () => {
+    const p = dotnetProjectProduction("src/App/App.csproj");
+    expect(p).toMatchObject({
+      id: "context:dotnet:src/App/App.csproj",
+      name: "App",
+      kind: "dotnet",
+      command: "dotnet",
+      args: ["run", "--project", "src/App/App.csproj", "--no-launch-profile"],
+      debugAdapter: "netcoredbg",
+      detected: true,
+      isTest: false,
+      params: { project: "src/App/App.csproj" },
+    });
+    // Like a configuration from the form, it builds before launching so Debug works unbuilt.
+    expect(p.beforeLaunch).toEqual([{ kind: "dotnetBuild", target: "" }]);
+    // F#, Visual Basic and a project file at the root get the same shape.
+    expect(dotnetProjectProduction("lib/Worker.vbproj").name).toBe("Worker");
+    expect(dotnetProjectProduction("App.fsproj").name).toBe("App");
+    // The form can show it back ("Modify Run Configuration…").
+    expect(formParams(p, dotnetProjectType)).toEqual({ project: "src/App/App.csproj" });
   });
 
   it("builds the edited project from the open root instead of a profile cwd", () => {

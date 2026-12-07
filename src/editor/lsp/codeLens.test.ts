@@ -15,6 +15,8 @@ import {
 
 const ipc = vi.hoisted(() => ({
   docOutline: vi.fn(),
+  docOpen: vi.fn(),
+  docClose: vi.fn(async () => ({ status: "ok" as const, data: null })),
   lspReferences: vi.fn(),
   cancelRequest: vi.fn<(id: number) => Promise<void>>(async () => {}),
   vcsBlame: vi.fn(),
@@ -23,6 +25,11 @@ vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
 });
+const python = vi.hoisted(() => ({ hierarchy: null as unknown }));
+vi.mock("@/editor/navigation/pythonHierarchy", async (orig) => ({
+  ...(await orig<object>()),
+  projectPythonHierarchy: async () => python.hierarchy ?? Promise.reject(new Error("no graph")),
+}));
 const executeAction = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("@/platform/actions", () => ({ executeAction }));
 vi.mock("@tauri-apps/api/core", async (orig) => ({
@@ -32,11 +39,13 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
-const { lensTargets, usagesLensExtension } = await import("./codeLens");
+const { lensTargets, skipInheritedLifecycleUsages, usagesLensExtension } = await import("./codeLens");
+const { foregroundStarted } = await import("./foreground");
 const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { useProjectRoots } = await import("@/platform/projectRoots");
+const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
 
 const ctx = { doc: 7, path: "/p/a.rs", language: "rust", uiMode: "Rust", readOnly: false };
 const views: EditorView[] = [];
@@ -81,6 +90,7 @@ beforeEach(() => {
 
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
+  _resetLanguages();
   useProject.setState({ settings: null });
   vi.useRealTimers();
 });
@@ -111,6 +121,11 @@ describe("usages lens targets", () => {
     ];
     expect(lensTargets(items).map((t) => t.name)).toEqual(["Cart", "count"]);
   });
+
+  it("counts a CSS selector's usages from its name, past the `.`", () => {
+    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)]);
+    expect(targets.map((t) => t.col)).toEqual([1, 0]);
+  });
 });
 
 describe("author hint", () => {
@@ -126,6 +141,81 @@ describe("author hint", () => {
     author.run!(view, new MouseEvent("click"));
     author.run!(view, new MouseEvent("click"));
     expect(executeAction.mock.calls).toEqual([["vcs.annotate"], ["vcs.annotate"]]);
+  });
+});
+
+describe("Python usages through a base", () => {
+  const impl = { doc: 9, path: "/p/impl.py", language: "python", uiMode: "Python", readOnly: false };
+  const BASE_DOC = 10;
+  const span = (line: number, col: number, len: number) => ({
+    start: { line, col },
+    end: { line, col: col + len },
+  });
+  const py = (name: string, kind: OutlineItem["kind"], line: number, end: number, children: OutlineItem[] = []) => ({
+    name,
+    kind,
+    detail: null,
+    range: { start: { line, col: 0 }, end: { line: end, col: 1 } },
+    selection_range: span(line, kind === "class" ? 6 : 8, name.length),
+    children,
+  });
+
+  afterEach(() => {
+    python.hierarchy = null;
+  });
+
+  it("counts the calls bound to the method it overrides", async () => {
+    const { pythonHierarchy } = await import("@/editor/navigation/pythonHierarchy");
+    python.hierarchy = pythonHierarchy(
+      [
+        { path: "/p/base.py", line: 0, col: 6, name: "Repository", bases: [] },
+        { path: "/p/impl.py", line: 0, col: 6, name: "MysqlRepository", bases: ["Repository"] },
+      ],
+      { readFiles: async (paths) => new Map(paths.map((p) => [p, null])) },
+    );
+    const outlines: Record<number, OutlineItem[]> = {
+      [impl.doc]: [py("MysqlRepository", "class", 0, 2, [py("save", "method", 1, 2)])],
+      [BASE_DOC]: [py("Repository", "class", 0, 2, [py("save", "method", 1, 2)])],
+    };
+    ipc.docOutline.mockImplementation(async (doc: number) => ok(outlines[doc] ?? []));
+    ipc.docOpen.mockImplementation(async (path: string) => ok({ id: path === "/p/base.py" ? BASE_DOC : 0 }));
+    // `repo.save()` with `repo: Repository` binds to the base's declaration only.
+    const call = { path: "/p/service.py", range: span(4, 13, 4) };
+    ipc.lspReferences.mockImplementation(async (_request: number, doc: number) =>
+      ok({ locations: doc === BASE_DOC ? [call] : [], incomplete: null }),
+    );
+    const view = editor(3, undefined, impl);
+    await settle();
+    expect(titles(view)).toEqual(["no usages", "1 usage"]);
+    expect(ipc.lspReferences.mock.calls.map((c) => [c[1], c[2]])).toEqual([
+      [impl.doc, { line: 0, col: 6 }],
+      [impl.doc, { line: 1, col: 8 }],
+      [BASE_DOC, { line: 1, col: 8 }],
+    ]);
+  });
+});
+
+describe("Vue component usages", () => {
+  const vue = { doc: 8, path: "/p/Hello.vue", language: "vue", uiMode: "Vue", readOnly: false };
+
+  it("offers Show component usages above a .vue file, and nothing extra elsewhere", async () => {
+    ipc.docOutline.mockResolvedValue(ok([]));
+    const view = editor(1, undefined, vue);
+    await settle();
+    const lens = view.state.facet(codeLenses).find((l) => l.title === "Show component usages");
+    expect(lens).toMatchObject({ pos: 0, kind: "usages" });
+    const rust = editor();
+    await settle();
+    expect(titles(rust)).not.toContain("Show component usages");
+  });
+
+  it("is hidden with the usages hints", async () => {
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: false } } } as never,
+    });
+    const view = editor(1, undefined, vue);
+    await settle();
+    expect(titles(view)).toEqual([]);
   });
 });
 
@@ -272,7 +362,10 @@ describe("background usage counts", () => {
   it("stops asking again while the server keeps saying it is indexing, until it settles", async () => {
     ipc.lspReferences.mockResolvedValue(refs(0, "indexing"));
     const view = editor();
-    for (let i = 0; i < 10; i++) await settle();
+    for (let i = 0; i < 10; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- each settle advances fake timers one retry step at a time
+      await settle();
+    }
     expect(ipc.lspReferences).toHaveBeenCalledTimes(4);
     expect(titles(view)).toEqual([]);
     ipc.lspReferences.mockResolvedValue(refs(2));
@@ -377,6 +470,33 @@ describe("background usage counts", () => {
     pending.resolve(refs(1));
     await settle();
     expect(ipc.lspReferences).toHaveBeenCalledTimes(4);
+  });
+
+  it("gives way to a request the user waits for: cancels in-flight counts and asks again once it is done", async () => {
+    const pending = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(pending.promise);
+    const view = editor();
+    await settle();
+    const request = ipc.lspReferences.mock.calls[0]![0];
+    const done = foregroundStarted();
+    expect(ipc.cancelRequest).toHaveBeenCalledWith(request);
+    pending.resolve(refs(99));
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    done();
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["2 usages"]);
+  });
+
+  it("starts no counts while a request the user waits for runs", async () => {
+    const done = foregroundStarted();
+    const view = editor();
+    await settle();
+    expect(ipc.lspReferences).not.toHaveBeenCalled();
+    done();
+    await settle();
+    expect(titles(view)).toEqual(["2 usages"]);
   });
 
   it("cancels pending counts when the feature is disabled", async () => {
@@ -486,5 +606,237 @@ describe("recounting when the project's documents change", () => {
     _emitEditorEvent({ type: "docClosed", doc: 9, path: "/p/b.rs" });
     await settle();
     expect(titles(view)).toEqual(["4 usages"]);
+  });
+});
+
+describe("file changes on disk", () => {
+  const language = (id: string, extensions: string[], languageServers: string[], filenames: string[] = []) =>
+    ({ id, name: id, extensions, filenames, languageServers, uiMode: null }) as never;
+  const fsChanged = (modified: string[], ignoreRules: string[] = []) =>
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified, removed: [], ignoreRules });
+
+  async function settledEditors(views: number) {
+    await loadLanguageInfos({
+      languages: async () => [
+        language("rust", ["rs"], ["rust-analyzer"]),
+        language("log", ["log"], []),
+        language("dockerfile", [], ["docker-langserver"], ["Dockerfile.*"]),
+      ],
+    } as never);
+    ipc.docOutline.mockResolvedValue(ok(Array.from({ length: 60 }, (_, i) => item(`f${i}`, "function", i))));
+    for (let i = 0; i < views; i++) editor(60);
+    await settle();
+    const first = ipc.lspReferences.mock.calls.length;
+    expect(first).toBe(40 * views);
+    return first;
+  }
+
+  it.each([1, 4])("asks no new counts for events that no source file caused (%i views)", async (n) => {
+    const first = await settledEditors(n);
+    for (let i = 0; i < 10; i++) {
+      fsChanged(["/p/logo.png"]);
+      // oxlint-disable-next-line no-await-in-loop -- fake timers must advance one debounce window per file event
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    fsChanged([], ["/p"]);
+    fsChanged(["/p/debug.log", "/p/Cargo.lock"]);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [] });
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(first);
+  });
+
+  it("recounts once when a source file is among the changed paths", async () => {
+    const first = await settledEditors(1);
+    for (let i = 0; i < 5; i++) fsChanged(["/p/logo.png", "/p/b.rs", "/p/debug.log"]);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2 * first);
+  });
+
+  it.each([
+    ["a created source file", { created: ["/p/new.rs"], modified: [], removed: [] }],
+    ["a removed source file", { created: [], modified: [], removed: ["/p/old.RS"] }],
+    ["a file the registry matches by name", { created: [], modified: ["/p/Dockerfile.dev"], removed: [] }],
+    [
+      "a path without an extension (a folder, or a script found by its first line)",
+      { created: [], modified: [], removed: ["/p/src/gen"] },
+    ],
+  ])("recounts for %s", async (_, paths) => {
+    const first = await settledEditors(1);
+    emitLocalIdeEvent({ type: "fsChanged", ...paths });
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2 * first);
+  });
+
+  it("recounts for a file Settings › File Types assigns to a language with a server", async () => {
+    useProject.setState({
+      settings: {
+        editor: { inlay: { codeVisionUsages: true, codeVisionAuthor: false } },
+        files: { fileTypes: { rust: { patterns: ["*.tpl"] } }, fileTypeOverrides: { "/p/x.log": "rust" } },
+      } as never,
+    });
+    const first = await settledEditors(1);
+    fsChanged(["/p/page.tpl"]);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2 * first);
+    fsChanged(["/p/x.log"]);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(3 * first);
+  });
+
+  it("recounts for any path while the languages are not loaded", async () => {
+    ipc.docOutline.mockResolvedValue(ok(Array.from({ length: 60 }, (_, i) => item(`f${i}`, "function", i))));
+    editor(60);
+    await settle();
+    fsChanged(["/p/logo.png"]);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(80);
+  });
+});
+
+describe("inherited Dart lifecycle usages", () => {
+  const textOf = (src: string) => EditorState.create({ doc: src }).doc;
+  const src = [
+    "class _PageState extends State<Page> {",
+    "  @override",
+    "  void initState() { super.initState(); }",
+    "",
+    "  @override",
+    "  Widget build(BuildContext context) { return const SizedBox(); }",
+    "",
+    "  @override",
+    "  void dispose() { super.dispose(); }",
+    "",
+    "  @override",
+    "  void didUpdateWidget(Page oldWidget) { super.didUpdateWidget(oldWidget); }",
+    "",
+    "  @override",
+    "  void didChangeDependencies() { super.didChangeDependencies(); }",
+    "",
+    "  Future<void> loadData() async {}",
+    "",
+    "  Widget buildHelper() { return const SizedBox(); }",
+    "",
+    "  @override Widget createState() => this;",
+    "",
+    "  @override",
+    "  String toString() => 'page';",
+    "",
+    "  @override",
+    "  int get hashCode => 1;",
+    "",
+    "  @override",
+    "  bool operator ==(Object other) => other is _PageState;",
+    "}",
+  ].join("\n");
+  const doc = textOf(src);
+  const lineOf = (snippet: string) => src.split("\n").findIndex((l) => l.includes(snippet));
+
+  it("skips Flutter @override lifecycle methods, not other Dart names", () => {
+    expect(skipInheritedLifecycleUsages("dart", "initState", doc, lineOf("void initState"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "build", doc, lineOf("Widget build(BuildContext"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "dispose", doc, lineOf("void dispose"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "didUpdateWidget", doc, lineOf("void didUpdateWidget"))).toBe(true);
+    expect(
+      skipInheritedLifecycleUsages("dart", "didChangeDependencies", doc, lineOf("void didChangeDependencies")),
+    ).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "createState", doc, lineOf("@override Widget createState"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "toString", doc, lineOf("String toString"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "hashCode", doc, lineOf("int get hashCode"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "operator ==", doc, lineOf("bool operator"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "==", doc, lineOf("bool operator"))).toBe(true);
+    expect(skipInheritedLifecycleUsages("dart", "loadData", doc, lineOf("Future<void> loadData"))).toBe(false);
+    expect(skipInheritedLifecycleUsages("dart", "buildHelper", doc, lineOf("Widget buildHelper"))).toBe(false);
+    expect(skipInheritedLifecycleUsages("dart", "_PageState", doc, 0)).toBe(false);
+    expect(skipInheritedLifecycleUsages("rust", "build", doc, lineOf("Widget build(BuildContext"))).toBe(false);
+  });
+
+  it("does not skip a lifecycle name that is not an override", () => {
+    const plain = textOf("void dispose() {}\nWidget build() { return const SizedBox(); }");
+    expect(skipInheritedLifecycleUsages("dart", "dispose", plain, 0)).toBe(false);
+    expect(skipInheritedLifecycleUsages("dart", "build", plain, 1)).toBe(false);
+  });
+});
+
+describe("Dart Code Vision references", () => {
+  const dart = { doc: 11, path: "/p/page.dart", language: "dart", uiMode: "Dart", readOnly: false };
+  const src = [
+    "class _PageState extends State<Page> {",
+    "  @override",
+    "  void initState() {}",
+    "  @override",
+    "  Widget build(BuildContext context) { return const SizedBox(); }",
+    "  Future<void> loadData() async {}",
+    "  void refresh() {}",
+    "}",
+  ].join("\n");
+
+  it("does not query references for @override lifecycle methods", async () => {
+    ipc.docOutline.mockResolvedValue(
+      ok([
+        item("_PageState", "class", 0, [
+          item("initState", "method", 2),
+          item("build", "method", 4),
+          item("loadData", "method", 5),
+          item("refresh", "method", 6),
+        ]),
+      ]),
+    );
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: src,
+        extensions: [lspDoc.of(dart), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(ipc.lspReferences.mock.calls.map((c) => c[2])).toEqual([
+      { line: 0, col: 0 },
+      { line: 5, col: 0 },
+      { line: 6, col: 0 },
+    ]);
+    expect(titles(view)).toEqual(["2 usages", "2 usages", "2 usages"]);
+  });
+
+  it("asks Dart references one at a time", async () => {
+    const pending = deferred<ReturnType<typeof refs>>();
+    ipc.docOutline.mockResolvedValue(ok(Array.from({ length: 8 }, (_, i) => item(`f${i}`, "function", i))));
+    ipc.lspReferences.mockReturnValue(pending.promise);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: Array.from({ length: 8 }, (_, i) => `void f${i}() {}`).join("\n"),
+        extensions: [lspDoc.of(dart), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    pending.resolve(refs(1));
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(8);
+  });
+
+  it("does not start a new Dart references wave until a cancelled request has finished", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(2));
+    ipc.docOutline.mockResolvedValue(ok([item("loadData", "function", 0)]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "void loadData() {}",
+        extensions: [lspDoc.of(dart), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: "/p/b.dart", baseVersion: 1, version: 2, changes: [] });
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    first.resolve(refs(1));
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["2 usages"]);
   });
 });

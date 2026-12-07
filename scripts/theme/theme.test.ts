@@ -159,6 +159,12 @@ describe("IntelliJ theme import", () => {
     expect(s).toBeNull();
   });
 
+  it("takes the Git log's current branch background from the theme", () => {
+    const ui = { "VersionControl.Log.Commit.currentBranchBackground": "#2a3140" };
+    const { theme } = convertIntellijTheme(JSON.stringify({ name: "Log", dark: true, ui }));
+    expect(theme.tokens["--bg-log-current-branch"]).toBe("#2a3140");
+  });
+
   it("maps the selection foreground colour (#2446)", () => {
     const s = convertIcls(`<scheme name="Sel" version="142" parent_scheme="Default"><colors>
       <option name="SELECTION_BACKGROUND" value="214283" />
@@ -197,6 +203,25 @@ describe("IntelliJ theme import", () => {
     // An empty entry of its own replaces Darcula's colour.
     expect(s.tokens["--syn-string"]).toBeUndefined();
     expect(convertIcls(`<scheme name="I" parent_scheme="Islands Dark"></scheme>`).tokens).toEqual({});
+  });
+
+  it("reads .icls colours written with a leading # or 0x, as IntelliJ does (#5619)", () => {
+    // One Dark writes most of its values as `#rrggbb`: its class names became the base theme's.
+    const s = convertIcls(`<scheme name="One" parent_scheme="Darcula"><colors>
+      <option name="CARET_COLOR" value="#528bff"/>
+      <option name="LINE_NUMBERS_COLOR" value="0x495162"/>
+      </colors><attributes>
+      <option name="DEFAULT_CLASS_NAME"><value><option name="FOREGROUND" value="#E5C07B"/></value></option>
+      <option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="c678dd"/></value></option>
+      <option name="DEFAULT_STRING"><value><option name="FOREGROUND" value="#98c37980"/></value></option>
+      </attributes></scheme>`);
+    expect(s.tokens).toMatchObject({
+      "--caret": "#528bff",
+      "--fg-line-number": "#495162",
+      "--syn-type": "#e5c07b",
+      "--syn-keyword": "#c678dd",
+      "--syn-string": "#98c37980",
+    });
   });
 
   it("only targets tokens that exist in tokens.css", () => {

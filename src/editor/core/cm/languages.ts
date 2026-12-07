@@ -12,6 +12,8 @@ import {
   LanguageSupport,
   StreamLanguage,
   delimitedIndent,
+  foldInside,
+  foldNodeProp,
   type Language,
   indentNodeProp,
   indentService,
@@ -25,6 +27,7 @@ import { languages as languageData } from "@codemirror/language-data";
 import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
+import { wildcardMatch } from "@/platform/fileTypes";
 import { JS_TAGS } from "./jsTags";
 import { docCommentTags } from "./docCommentTags";
 import type { FencedCodeMode } from "./markdown";
@@ -97,10 +100,81 @@ export function uiModeForPath(path: string): string | null | undefined {
   return undefined;
 }
 
+let namesOf: {
+  infos: Map<string, LanguageInfo>;
+  byExtension: Map<string, LanguageInfo[]>;
+  byName: Map<string, LanguageInfo[]>;
+  patterns: Array<{ pattern: string; info: LanguageInfo }>;
+} | null = null;
+
+/**
+ * The backend languages whose definition claims `path`'s file name (an `extension`, longest first, or
+ * a `filenames` entry); empty when none does, `undefined` while the languages are not loaded. Settings
+ * › File Types and the file's first line are not consulted.
+ */
+export function languagesForPath(path: string): readonly LanguageInfo[] | undefined {
+  if (!infos) return undefined;
+  if (namesOf?.infos !== infos) {
+    namesOf = { infos, byExtension: new Map(), byName: new Map(), patterns: [] };
+    const add = (m: Map<string, LanguageInfo[]>, key: string, info: LanguageInfo) =>
+      m.set(key, [...(m.get(key) ?? []), info]);
+    for (const info of infos.values()) {
+      for (const ext of info.extensions) add(namesOf.byExtension, ext.toLowerCase(), info);
+      for (const name of info.filenames ?? []) {
+        if (/[*?]/.test(name)) namesOf.patterns.push({ pattern: name.toLowerCase(), info });
+        else add(namesOf.byName, name.toLowerCase(), info);
+      }
+    }
+  }
+  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  const found = new Set(namesOf.byName.get(name));
+  for (const { pattern, info } of namesOf.patterns) if (wildcardMatch(pattern, name)) found.add(info);
+  for (let rest = name, dot = rest.indexOf("."); dot >= 0; dot = rest.indexOf(".")) {
+    rest = rest.slice(dot + 1);
+    const claimed = namesOf.byExtension.get(rest);
+    if (!claimed) continue;
+    for (const info of claimed) found.add(info);
+    break;
+  }
+  return [...found];
+}
+
+/**
+ * Folds the SELECT part of a multi-line SQL statement: from the end of the line with the
+ * statement's own `SELECT` keyword (not one inside a subquery) to the statement's end, so the
+ * `SELECT …` line and an `INSERT … SELECT`'s INSERT line stay visible.
+ */
+function foldSelectPart(node: SyntaxNode, state: EditorState) {
+  let select: SyntaxNode | null = null;
+  for (let child = node.firstChild; child && !select; child = child.nextSibling)
+    if (child.name === "Keyword" && state.sliceDoc(child.from, child.to).toLowerCase() === "select") select = child;
+  if (!select) return null;
+  const line = state.doc.lineAt(select.from);
+  return line.to < node.to && line.number !== state.doc.lineAt(node.to).number ? { from: line.to, to: node.to } : null;
+}
+
 const supports = new Map<string, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
+  LanguageDescription.of({
+    name: "SQL",
+    extensions: ["sql"],
+    load: async () => {
+      const { sql, StandardSQL } = await import("@codemirror/lang-sql");
+      const support = sql({ dialect: StandardSQL });
+      // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
+      // Its `Parens` node wraps every parenthesised expression (subqueries, `IN (...)`, `VALUES (...)`),
+      // which has no backend tree-sitter grammar, so fold it like IDEA folds a bracket block.
+      const language = (support.language as LRLanguage).configure({
+        props: [
+          styleTags({ QuotedIdentifier: t.name }),
+          foldNodeProp.add({ Parens: foldInside, Statement: foldSelectPart }),
+        ],
+      });
+      return new LanguageSupport(language, support.support);
+    },
+  }),
   LanguageDescription.of({
     name: "Julia",
     extensions: ["jl"],
@@ -173,7 +247,7 @@ const OWN_MODES = [
   // CSS, GraphQL, SQL and HTML in tagged template literals (`styled.div`, `gql`, `sql`, `html`).
   ...(
     [
-      ["JavaScript", {}],
+      ["JavaScript", { jsx: true }],
       ["TypeScript", { typescript: true }],
       ["JSX", { jsx: true }],
       ["TSX", { jsx: true, typescript: true }],
@@ -184,6 +258,11 @@ const OWN_MODES = [
       load: () => import("./templateLanguages").then((m) => m.javascriptWithTemplates(config, templateLanguage)),
     }),
   ),
+  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings.
+  LanguageDescription.of({
+    name: "Java",
+    load: () => import("./javaInjections").then((m) => m.javaWithInjections()),
+  }),
   // Only for template literals: `.graphql` files keep the backend's tree-sitter highlighting.
   LanguageDescription.of({
     name: "GraphQL",
@@ -201,23 +280,68 @@ const OWN_MODES = [
     extensions: ["erb", "rhtml"],
     load: () => import("./erb").then((m) => m.erb()),
   }),
+  LanguageDescription.of({
+    name: "Blade",
+    alias: ["blade"],
+    extensions: ["blade.php"],
+    load: () => import("./blade").then((m) => m.blade()),
+  }),
+  LanguageDescription.of({
+    name: "Twig",
+    alias: ["twig"],
+    extensions: ["twig"],
+    load: () => import("./twig").then((m) => m.twig()),
+  }),
+  LanguageDescription.of({
+    name: "FreeMarker",
+    alias: ["freemarker", "ftl"],
+    extensions: ["ftl", "ftlh", "ftlx"],
+    load: () => import("./freemarker").then((m) => m.freemarker()),
+  }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({
+    name: "Razor",
+    alias: ["razor", "cshtml", "aspnetcorerazor"],
+    extensions: ["cshtml", "razor"],
+    load: () => import("./razor").then((m) => m.razor()),
+  }),
   LanguageDescription.of({
     name: "Django Template",
     alias: ["django-html", "djhtml"],
     extensions: ["djhtml"],
     load: () => import("./django").then((m) => m.django()),
   }),
+  // No extensions: a `.j2` file typed as another language (Override File Type) drops the mode.
+  LanguageDescription.of({ name: "Jinja", load: () => import("./jinja").then((m) => m.jinja()) }),
+  LanguageDescription.of({ name: "Jinja HTML", load: () => import("./jinja").then((m) => m.jinjaHtml()) }),
+  LanguageDescription.of({
+    name: "Go Template",
+    alias: ["gotmpl", "tmpl"],
+    extensions: ["gotmpl", "tmpl"],
+    load: () => import("./helm").then((m) => m.goTemplate()),
+  }),
   LanguageDescription.of({
     name: "Helm Template",
-    alias: ["helm-template", "gotmpl"],
-    extensions: ["gotmpl"],
+    alias: ["helm-template"],
     load: () => import("./helm").then((m) => m.helmTemplate()),
   }),
   LanguageDescription.of({
     name: "Astro",
     extensions: ["astro"],
     load: () => import("./astro").then((m) => m.astro()),
+  }),
+  // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
+  LanguageDescription.of({
+    name: "HTML",
+    alias: ["xhtml"],
+    extensions: ["html", "htm", "handlebars", "hbs"],
+    load: async () => {
+      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
+        import("@codemirror/lang-html"),
+        import("./htmlScripts"),
+      ]);
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
+    },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.
   LanguageDescription.of({
@@ -445,15 +569,23 @@ const CSS_TAGS: Parameters<typeof styleTags>[0] = {
   "ClassName IdName PseudoClassName ColorLiteral CallTag": t.tagName,
 };
 
-// @lezer/java tags annotations as plain identifiers, and `this` as `self` (Python's `self` colour);
-// IntelliJ colours `this` as a keyword.
+// @lezer/java tags annotations as plain identifiers, `this` as `self` (Python's `self` colour) and
+// primitive types as built-in types; IntelliJ colours `this` and `int`, `boolean`… as keywords.
 export const JAVA_TAGS: Parameters<typeof styleTags>[0] = {
   "MarkerAnnotation/Identifier Annotation/Identifier MarkerAnnotation Annotation": t.annotation,
-  this: t.keyword,
+  "this PrimitiveType": t.keyword,
+  // IntelliJ has no Java label colour: `outer:` stays plain text, like `break outer`.
+  Label: t.variableName,
 };
 
-// @lezer/go leaves `default` uncoloured, unlike `case` and `switch`.
-const GO_TAGS: Parameters<typeof styleTags>[0] = { default: t.controlKeyword };
+const GO_TAGS: Parameters<typeof styleTags>[0] = {
+  default: t.controlKeyword,
+  "PackageClause/DefName ImportSpec/DefName QualifiedType/VariableName": t.namespace,
+  "MethodDecl/FieldName MethodElem/FieldName": t.function(t.definition(t.variableName)),
+  "CallExpr/SelectorExpr/FieldName": t.function(t.propertyName),
+  "ConstSpec/DefName": t.constant(t.variableName),
+  "make new": t.standard(t.function(t.variableName)),
+};
 
 /** Highlighting the stock grammars lack or colour unlike IntelliJ. */
 const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
@@ -651,6 +783,7 @@ const KEYWORD_OPEN =
 const NO_INDENT_LANGS = new Set([
   "plaintext",
   "markdown",
+  "mdx",
   "asciidoc",
   "restructuredtext",
   "log",
@@ -659,18 +792,42 @@ const NO_INDENT_LANGS = new Set([
   "gitattributes",
 ]);
 
+/**
+ * Languages highlighted by a borrowed mode whose own indentation doesn't fit them: Slint's
+ * element blocks (`Text { … }` without a `;`) read as unfinished C statements, so Enter after
+ * one lands at the wrong column. These use the brace-based fallback indentation instead.
+ */
+const BRACE_INDENT_OVER_MODE = new Set(["slint"]);
+
+/** The definition's `[editing]` rules (plugin languages, data-only languages). */
+function editingRules(language: string | undefined) {
+  return language ? languageInfo(language)?.editing : undefined;
+}
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const dedentPatterns = new Map<string, RegExp>();
+function dedentPattern(words: readonly string[]): RegExp {
+  const key = words.join("\n");
+  let re = dedentPatterns.get(key);
+  if (!re) dedentPatterns.set(key, (re = new RegExp(`^\\s*(?:${words.map(escapeRegExp).join("|")})\\b`)));
+  return re;
+}
+
 function opensBlock(code: string, language: string | undefined): boolean {
   if (!code) return false;
   if (/[{([]$/.test(code)) return true;
   if (COLON_INDENT_LANGS.has(language ?? "") && code.endsWith(":")) return true;
+  if (editingRules(language)?.indentAfter?.some((end) => code.endsWith(end))) return true;
   if (language === "elixir") return /\bdo$|->$/.test(code);
   if (KEYWORD_OPEN_LANGS.has(language ?? "") && !/\bend$/.test(code) && KEYWORD_OPEN.test(code)) return true;
   return false;
 }
 
 function dedentsAfter(code: string, language: string | undefined): boolean {
-  if (!COLON_INDENT_LANGS.has(language ?? "")) return false;
-  return DEDENT_STATEMENT.test(code) && !/[,\\]$/.test(code);
+  if (/[,\\]$/.test(code)) return false;
+  if (COLON_INDENT_LANGS.has(language ?? "")) return DEDENT_STATEMENT.test(code);
+  const words = editingRules(language)?.dedentAfter;
+  return !!words?.length && dedentPattern(words).test(code);
 }
 
 /** Hide literal contents before interpreting punctuation as block syntax. */
@@ -698,7 +855,7 @@ function indentationCode(text: string, lineComment: string | undefined): string 
  */
 export function fallbackIndent(language?: string): Extension {
   return indentService.of((cx, pos) => {
-    if (cx.state.facet(languageFacet)) return undefined;
+    if (cx.state.facet(languageFacet) && !BRACE_INDENT_OVER_MODE.has(language ?? "")) return undefined;
     const lineComment = cx.state.languageDataAt<{ line?: string }>("commentTokens", pos)[0]?.line;
     const stripComment = (text: string) => indentationCode(text, lineComment);
 

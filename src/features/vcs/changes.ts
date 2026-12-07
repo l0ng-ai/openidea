@@ -2,6 +2,7 @@
 import type { ChangelistState, FileStatus, StagingPatchEntry } from "@/bindings";
 import { baseName, dirName, effectiveKind, relTo, repoLabel, rootOf, stripSlash, type EffectiveKind } from "./model";
 import { tx } from "@/platform/i18n";
+import type { ChangeModule } from "./changeModules";
 import type { DiffData } from "./diffInput";
 import type { RepoHead } from "./store";
 
@@ -48,8 +49,12 @@ export interface ChangeNode {
   path?: string;
   /** Repository root of a repository grouping node. */
   repository?: string;
+  /** Module root path of a module grouping node. */
+  module?: string;
   /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
   detail?: string;
+  /** A file's path relative to its root, shown when its row is cut off. */
+  relPath?: string;
   /** Icon before the detail: a repository's branch, or its HEAD commit when detached. */
   detailIcon?: "branch" | "commit";
   /** Change list id (change list groups and their descendants). */
@@ -142,6 +147,7 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     files: [fs],
     kind,
     path,
+    relPath: rel,
     detail: !fs.renamedFrom
       ? flat
         ? dir
@@ -230,6 +236,69 @@ function headHint(head: RepoHead | undefined): Pick<ChangeNode, "detail" | "deta
   return {};
 }
 
+/** Innermost module holding `path`, or null when outside every known module. */
+export function moduleOf(path: string, modules: readonly ChangeModule[]): ChangeModule | null {
+  const p = stripSlash(path);
+  let best: ChangeModule | null = null;
+  for (const mod of modules) {
+    if ((p === mod.path || p.startsWith(`${mod.path}/`)) && (!best || mod.path.length > best.path.length)) best = mod;
+  }
+  return best;
+}
+
+/** With `Group By › Module`, a node per module holding its changes above the directory/file level. */
+function moduleNodes(
+  files: readonly FileStatus[],
+  baseRoot: string,
+  projectRoot: string,
+  group: GroupId,
+  groupByDir: boolean,
+  scope: string,
+  modules: readonly ChangeModule[],
+): ChangeNode[] {
+  if (!modules.length) return childNodes(files, baseRoot, group, groupByDir, scope);
+  const byMod = new Map<ChangeModule, FileStatus[]>();
+  const loose: FileStatus[] = [];
+  for (const f of files) {
+    const mod = moduleOf(f.path, modules);
+    if (!mod) {
+      loose.push(f);
+      continue;
+    }
+    let list = byMod.get(mod);
+    if (!list) byMod.set(mod, (list = []));
+    list.push(f);
+  }
+  const cleanProject = stripSlash(projectRoot);
+  const grouped = [...byMod]
+    .sort(([a], [b]) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
+    .map(([mod, own]): ChangeNode => {
+      const isRootModule = !!cleanProject && mod.path === cleanProject;
+      const rel = isRootModule ? "" : cleanProject ? relTo(cleanProject, mod.path) : mod.path;
+      const detail = isRootModule
+        ? mod.name !== baseName(mod.path)
+          ? baseName(mod.path)
+          : undefined
+        : rel && rel !== mod.name
+          ? rel === mod.path
+            ? dirName(mod.path) || undefined
+            : rel
+          : undefined;
+      return {
+        key: `${scope}:mod:${mod.path}`,
+        type: "dir",
+        label: mod.name,
+        group,
+        children: childNodes(own, mod.path, group, groupByDir, `${scope}@mod:${mod.path}`),
+        files: own,
+        path: mod.path,
+        module: mod.path,
+        ...(detail ? { detail } : {}),
+      };
+    });
+  return [...grouped, ...(loose.length ? childNodes(loose, baseRoot, group, groupByDir, scope) : [])];
+}
+
 /** With several repositories, a node per repository (IDEA's "Group by Repository") above the files. */
 function repoNodes(
   files: readonly FileStatus[],
@@ -239,8 +308,9 @@ function repoNodes(
   scope: string,
   repos: readonly string[],
   heads: Readonly<Record<string, RepoHead>>,
+  modules: readonly ChangeModule[],
 ): ChangeNode[] {
-  if (repos.length < 2) return childNodes(files, root, group, groupByDir, scope);
+  if (repos.length < 2) return moduleNodes(files, root, root, group, groupByDir, scope, modules);
   const byRepo = new Map<string, FileStatus[]>();
   for (const f of files) {
     const repo = rootOf(f.path, repos) ?? root;
@@ -256,7 +326,7 @@ function repoNodes(
       type: "dir" as const,
       label: repoLabel(repo, root),
       group,
-      children: childNodes(own, repo, group, groupByDir, `${scope}@${repo}`),
+      children: moduleNodes(own, repo, root, group, groupByDir, `${scope}@${repo}`, modules),
       files: own,
       path: repo,
       repository: repo,
@@ -278,7 +348,8 @@ function tagList(nodes: ChangeNode[], id: string): ChangeNode[] {
  * (`ChangelistState.files` keys are project-relative paths). With several
  * repositories (`repos`), each group's files are grouped by repository first, with
  * each repository's branch (`heads`) beside its name, unless `byRepo` is off. With
- * `byStaging`, "Changes" becomes "Staged Changes" and "Unstaged Changes" instead.
+ * `byStaging`, "Changes" becomes "Staged Changes" and "Unstaged Changes" instead, for the files
+ * `indexed` says have an index (Git's); the others stay under "Changes", with their checkboxes.
  * Without `showUnversionedSeparately`, untracked files join Changes (the active list)
  * or Unstaged Changes; their Git status and default commit inclusion stay unchanged.
  */
@@ -293,8 +364,12 @@ export function buildChangeTree(
   byRepo = true,
   showUnversionedSeparately = true,
   ignored: FileStatus[] = [],
+  modules: readonly ChangeModule[] = [],
+  byModule = false,
+  indexed: (path: string) => boolean = () => true,
 ): ChangeNode[] {
   const repoRoots = byRepo ? repos : [];
+  const moduleList = byModule ? modules : [];
   const byGroup = new Map<GroupId, FileStatus[]>();
   for (const fs of status) {
     const kind = groupOf(fs) ?? (byStaging && addedThenDeleted(fs) ? "changes" : null);
@@ -309,13 +384,14 @@ export function buildChangeTree(
     const files = byGroup.get(g) ?? [];
     if (g === "changes" && byStaging) {
       // A partially staged file is listed under both, each opening its own side of the index.
+      const index = files.filter((f) => indexed(f.path));
       const sides: Array<["staged" | "unstaged", FileStatus[]]> = [
-        ["staged", files.filter((f) => !!f.staged)],
-        ["unstaged", files.filter((f) => !!f.unstaged)],
+        ["staged", index.filter((f) => !!f.staged)],
+        ["unstaged", index.filter((f) => !!f.unstaged)],
       ];
       for (const [side, own] of sides) {
         if (!own.length) continue;
-        const children = repoNodes(own, root, side, groupByDir, side, repoRoots, heads);
+        const children = repoNodes(own, root, side, groupByDir, side, repoRoots, heads, moduleList);
         roots.push({
           key: `group:${side}`,
           type: "group",
@@ -323,6 +399,17 @@ export function buildChangeTree(
           group: side,
           children,
           files: own,
+        });
+      }
+      const others = files.filter((f) => !indexed(f.path));
+      if (others.length) {
+        roots.push({
+          key: "group:changes",
+          type: "group",
+          label: GROUP_LABEL.changes,
+          group: g,
+          children: repoNodes(others, root, g, groupByDir, g, repoRoots, heads, moduleList),
+          files: others,
         });
       }
       continue;
@@ -333,7 +420,13 @@ export function buildChangeTree(
         const id = groupOf(f) === "unversioned" ? lists.active : lists.files?.[relTo(root, stripSlash(f.path))];
         byList.get(id && byList.has(id) ? id : lists.active)?.push(f);
       }
-      for (const l of lists.lists) {
+      // The active list first, the others by name, as IDEA sorts them (ChangesBrowserChangeListNode).
+      const ordered = [...lists.lists].sort(
+        (a, b) =>
+          Number(b.id === lists.active) - Number(a.id === lists.active) ||
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+      );
+      for (const l of ordered) {
         const own = byList.get(l.id) ?? [];
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;
@@ -343,7 +436,7 @@ export function buildChangeTree(
           type: "group",
           label: l.name,
           group: g,
-          children: tagList(repoNodes(own, root, g, groupByDir, scope, repoRoots, heads), l.id),
+          children: tagList(repoNodes(own, root, g, groupByDir, scope, repoRoots, heads, moduleList), l.id),
           files: own,
           changelist: l.id,
           active: l.id === lists.active,
@@ -353,7 +446,7 @@ export function buildChangeTree(
       continue;
     }
     if (!files.length) continue;
-    const children = repoNodes(files, root, g, groupByDir, g, repoRoots, heads);
+    const children = repoNodes(files, root, g, groupByDir, g, repoRoots, heads, moduleList);
     roots.push({ key: `group:${g}`, type: "group", label: GROUP_LABEL[g], group: g, children, files });
   }
   if (ignored.length) {
@@ -362,7 +455,7 @@ export function buildChangeTree(
       type: "group",
       label: GROUP_LABEL.ignored,
       group: "ignored",
-      children: repoNodes(ignored, root, "ignored", groupByDir, "ignored", repoRoots, heads),
+      children: repoNodes(ignored, root, "ignored", groupByDir, "ignored", repoRoots, heads, moduleList),
       files: ignored,
     });
   }
@@ -468,9 +561,16 @@ export function commitRepos(
 /** Absolute path of the source of a staged rename (`renamedFrom` is repository-relative). */
 export function renamedFromPath(fs: FileStatus): string | null {
   if (!fs.renamedFrom) return null;
-  const path = stripSlash(fs.path);
-  const root = path.endsWith(fs.relPath) ? path.slice(0, path.length - fs.relPath.length) : null;
-  return root === null ? null : `${root}${fs.renamedFrom}`;
+  // `path` spells names like the disk, which can differ from Git's `relPath` in letter case or
+  // Unicode composition, so the root is found by segment count.
+  const segments = stripSlash(fs.path).split("/");
+  const depth = stripSlash(fs.relPath).split("/").length;
+  return segments.length > depth ? `${segments.slice(0, -depth).join("/")}/${fs.renamedFrom}` : null;
+}
+
+/** The path HEAD has the file at `path` under: the source of its staged rename, else `path`. */
+export function committedPath(fs: FileStatus | undefined, path: string): string {
+  return (fs?.staged === "renamed" && renamedFromPath(fs)) || path;
 }
 
 /** What the commit takes beyond the index, and what staged changes it leaves out. */
@@ -566,8 +666,15 @@ export function ignoreTargets(nodes: readonly ChangeNode[], repos: readonly stri
   const add = (n: ChangeNode) => {
     const untracked = n.files.filter((f) => f.unstaged === "untracked");
     if (!untracked.length) return;
-    // A repository node's path is the root itself, which cannot be ignored.
-    if (n.type === "dir" && n.path && n.files.length === untracked.length && !roots.has(stripSlash(n.path))) {
+    // A repository or module node's path is the root itself, which cannot be ignored.
+    if (
+      n.type === "dir" &&
+      !n.repository &&
+      !n.module &&
+      n.path &&
+      n.files.length === untracked.length &&
+      !roots.has(stripSlash(n.path))
+    ) {
       out.add(stripSlash(n.path));
       return;
     }

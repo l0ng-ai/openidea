@@ -274,6 +274,7 @@ test("completion clips long parameters before the suggestion name and return typ
   });
   await expect(row.locator(".cm-lsp-type")).toHaveText(returnType);
   await page.setViewportSize({ width: 820, height: 760 });
+  await page.evaluate(() => document.fonts.ready);
   await expect
     .poll(() =>
       row.evaluate((el) => {
@@ -560,7 +561,7 @@ test("usage locations and preview stay readable as the available space changes",
   await page.keyboard.press("Meta+Alt+F7");
   const popup = page.getByRole("dialog", { name: "Usages" });
   const scope = popup.getByRole("button", { name: "Scope" });
-  const openWindow = popup.getByRole("button", { name: /^Open in Find Window/ });
+  const openWindow = popup.getByRole("button", { name: "Open in Find Tool Window" });
   await expect(popup.getByTestId("usage-row")).toHaveCount(3);
   await popup.getByRole("button", { name: "Show Preview" }).click();
   const code = popup.getByRole("region", { name: "Preview" });

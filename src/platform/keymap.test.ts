@@ -10,9 +10,12 @@ import {
   isAltGrTyping,
   isValidBinding,
   letterOf,
+  limitKeyActions,
   normalizeBinding,
   parseDoubleModifier,
+  PRESETS,
   presetBindings,
+  registerExtensionBindings,
   strokeOf,
   useKeymap,
   withBindings,
@@ -20,11 +23,25 @@ import {
 import { executeAction, registerAction } from "./actions";
 import { clearContext, setContext } from "./context";
 import { usePlatform } from "./platformInfo";
+import { TEXT_WHEN } from "@/editor/core/actions";
 
 describe("keymap", () => {
   it("normalizes modifier order and case", () => {
     expect(normalizeBinding("Shift+Meta+o")).toBe("Shift+Meta+O");
     expect(normalizeBinding("meta+K  meta+c")).toBe("Meta+K Meta+C");
+  });
+
+  it("reads a plugin's key names the way a keystroke is spelled", () => {
+    // A plugin names keys by event code because that is what survives a layout; the dispatcher
+    // compares the character typed. Without the translation `Ctrl+Backslash` never matched the
+    // press, so the binding looked like it was being dropped as already-taken.
+    const initial = useKeymap.getState();
+    const dispose = registerExtensionBindings("plugin.acme.go", ["Meta+Shift+Backslash"]);
+    expect(bindingsFor("plugin.acme.go")).toEqual(["Meta+Shift+\\"]);
+    expect(effectiveBindings()).toContainEqual(["Shift+Meta+\\", "plugin.acme.go"]);
+    dispose();
+    expect(bindingsFor("plugin.acme.go")).toEqual([]);
+    useKeymap.setState({ overrides: initial.overrides, extensions: initial.extensions });
   });
 
   it("serves the effective pairs from cache until the keymap changes", () => {
@@ -95,6 +112,53 @@ describe("keymap", () => {
     );
   });
 
+  it("names unshifted punctuation by the character typed, so AZERTY's Cmd+Comma is not Cmd+M", () => {
+    // French AZERTY: the comma is on physical KeyM and the colon on physical Comma.
+    expect(strokeOf({ code: "KeyM", key: ",", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(
+      "Meta+,",
+    );
+    expect(strokeOf({ code: "Comma", key: ":", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(
+      "Meta+:",
+    );
+    // QWERTY is unchanged: the physical code and the typed character agree.
+    expect(strokeOf({ code: "Comma", key: ",", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(
+      "Meta+,",
+    );
+    // Shift-held punctuation keeps the physical key, matching presets written `Meta+Shift+]`.
+    expect(
+      strokeOf({ code: "BracketRight", key: "}", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }),
+    ).toBe("Shift+Meta+]");
+    // Letters and digits keep their names: AZERTY's M sits on physical Semicolon, with or
+    // without Shift, and its unshifted digit row types symbols (`&` on Digit1).
+    expect(
+      strokeOf({ code: "Semicolon", key: "M", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }),
+    ).toBe("Shift+Meta+M");
+    expect(strokeOf({ code: "Digit1", key: "&", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(
+      "Meta+1",
+    );
+    // Non-Latin layouts keep the physical key: Russian Ctrl+С is still Ctrl+C.
+    expect(strokeOf({ code: "KeyC", key: "с", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false })).toBe(
+      "Ctrl+C",
+    );
+    expect(strokeOf({ code: "Comma", key: "б", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false })).toBe(
+      "Ctrl+,",
+    );
+    // Alt (⌥ on macOS, AltGr) keeps the physical key: it types symbols.
+    expect(strokeOf({ code: "KeyM", key: "µ", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false })).toBe(
+      "Alt+M",
+    );
+    // Space and the keypad keep their names.
+    expect(strokeOf({ code: "Space", key: " ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(
+      "Meta+Space",
+    );
+    expect(strokeOf({ code: "Numpad3", key: "3", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(
+      "Meta+3",
+    );
+    expect(
+      strokeOf({ code: "NumpadAdd", key: "+", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),
+    ).toBe("Meta+NumpadAdd");
+  });
+
   it("uses physical key codes", () => {
     expect(strokeOf({ code: "KeyF", key: "ƒ", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false })).toBe(
       "Alt+F",
@@ -123,6 +187,19 @@ describe("keymap", () => {
       await Promise.resolve();
       expect(single).toHaveBeenCalledOnce();
       expect(chord).toHaveBeenCalledOnce();
+    });
+
+    it("dispatches an unshifted punctuation shortcut by the layout character", async () => {
+      const run = vi.fn();
+      registerAction({ id: "t.punct", title: "punct", run });
+      useKeymap.setState({ overrides: { "t.punct": ["Meta+:"] } });
+      uninstall = installKeyboardDispatcher(window);
+      // AZERTY: the colon sits on physical Comma.
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Comma", key: ":", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+      expect(run).toHaveBeenCalledOnce();
     });
 
     it("runs only safe actions from keys a plugin frame without ide.commands passes on", async () => {
@@ -195,6 +272,46 @@ describe("keymap", () => {
       } finally {
         frame.remove();
         dispose();
+      }
+    });
+
+    it("lets a plugin frame without ide.commands toggle its enclosing or own plugin tool window, but not another plugin's", async () => {
+      const ownWindow = vi.fn();
+      const ownSibling = vi.fn();
+      const otherPluginWindow = vi.fn();
+      const ownCommand = vi.fn();
+      const disposers = [
+        registerAction({ id: "toolwindow.plugin.acme.k8s.explorer", title: "Kubernetes", run: ownWindow }),
+        registerAction({ id: "toolwindow.plugin.acme.k8s.cluster", title: "Cluster", run: ownSibling }),
+        registerAction({ id: "toolwindow.plugin.other.ext.panel", title: "Other", run: otherPluginWindow }),
+        registerAction({ id: "plugin.acme.k8s.sync", title: "Sync", run: ownCommand }),
+      ];
+      useKeymap.setState({
+        overrides: {
+          "toolwindow.plugin.acme.k8s.explorer": ["Meta+4"],
+          "toolwindow.plugin.acme.k8s.cluster": ["Meta+5"],
+          "toolwindow.plugin.other.ext.panel": ["Meta+6"],
+          "plugin.acme.k8s.sync": ["Meta+7"],
+        },
+      });
+      uninstall = installKeyboardDispatcher(window);
+      const pane = document.body.appendChild(document.createElement("section"));
+      pane.setAttribute("data-toolwindow", "plugin.acme.k8s.explorer");
+      const frame = pane.appendChild(document.createElement("iframe"));
+      frame.setAttribute("data-plugin-webview", "acme.k8s");
+      try {
+        dispatchForwardedKey(frame, { key: "4", code: "Digit4", metaKey: true });
+        dispatchForwardedKey(frame, { key: "5", code: "Digit5", metaKey: true });
+        dispatchForwardedKey(frame, { key: "6", code: "Digit6", metaKey: true });
+        dispatchForwardedKey(frame, { key: "7", code: "Digit7", metaKey: true });
+        await Promise.resolve();
+        expect(ownWindow).toHaveBeenCalledOnce();
+        expect(ownSibling).toHaveBeenCalledOnce();
+        expect(otherPluginWindow).not.toHaveBeenCalled();
+        expect(ownCommand).not.toHaveBeenCalled();
+      } finally {
+        pane.remove();
+        for (const dispose of disposers) dispose();
       }
     });
 
@@ -277,6 +394,113 @@ describe("keymap", () => {
       }
     });
 
+    it("moves lists and text fields with a rebound caret key when no text editor takes it (#7714)", async () => {
+      registerAction({ id: "editor.down", title: "down", when: "editorTextFocus", run: vi.fn() });
+      registerAction({ id: "editor.left", title: "left", when: "editorTextFocus", run: vi.fn() });
+      registerAction({ id: "editor.lineStartWithSelection", title: "home", when: "editorTextFocus", run: vi.fn() });
+      useKeymap.setState({
+        overrides: {
+          "editor.down": ["Meta+J"],
+          "editor.left": ["Ctrl+H"],
+          "editor.lineStartWithSelection": ["Meta+Shift+H"],
+        },
+      });
+      uninstall = installKeyboardDispatcher(window);
+      const list = document.createElement("div");
+      list.tabIndex = 0;
+      const keys: string[] = [];
+      list.addEventListener("keydown", (e) => {
+        keys.push(`${e.shiftKey ? "Shift+" : ""}${e.key}`);
+        if (e.key === "ArrowDown") e.preventDefault();
+      });
+      const field = document.createElement("input");
+      field.value = "hello";
+      document.body.append(list, field);
+      try {
+        const j = new KeyboardEvent("keydown", {
+          key: "j",
+          code: "KeyJ",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        list.dispatchEvent(j);
+        expect(keys).toEqual(["ArrowDown"]);
+        expect(j.defaultPrevented).toBe(true);
+
+        field.focus();
+        field.setSelectionRange(3, 3);
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "h", code: "KeyH", ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+        expect([field.selectionStart, field.selectionEnd]).toEqual([2, 2]);
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "H",
+            code: "KeyH",
+            metaKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([0, 2, "backward"]);
+      } finally {
+        list.remove();
+        field.remove();
+        useKeymap.setState({ overrides: {} });
+      }
+    });
+
+    it("runs only the actions a component limits a keystroke to (#7889)", async () => {
+      const terminalNew = vi.fn();
+      const reopen = vi.fn();
+      registerAction({ id: "t.terminalNewTab", title: "new tab", keyWhen: "terminalFocus", run: terminalNew });
+      registerAction({ id: "t.reopenClosedTab", title: "reopen", run: reopen });
+      PRESETS["__test-keymap-7889"] = { "t.terminalNewTab": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.reopenClosedTab": ["Ctrl+Shift+T"] } });
+      setContext("terminalFocus", true);
+      uninstall = installKeyboardDispatcher(window);
+      const press = (limited: boolean) => {
+        const e = new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true });
+        if (limited) limitKeyActions(e, (id) => id === "t.terminalNewTab");
+        window.dispatchEvent(e);
+      };
+      try {
+        press(true);
+        await Promise.resolve();
+        expect(terminalNew).toHaveBeenCalledOnce();
+        expect(reopen).not.toHaveBeenCalled();
+        // Without a limit the user's binding wins, as everywhere else.
+        press(false);
+        await Promise.resolve();
+        expect(reopen).toHaveBeenCalledOnce();
+      } finally {
+        clearContext("terminalFocus");
+        delete PRESETS["__test-keymap-7889"];
+        useKeymap.setState({ preset: useKeymap.getInitialState().preset, overrides: {} });
+      }
+    });
+
+    it("keeps a context-free user binding ahead of a preset guarded only by !popupOpen", async () => {
+      const guarded = vi.fn();
+      const user = vi.fn();
+      registerAction({ id: "t.presetBroadGuard", title: "broad", keyWhen: "!popupOpen", run: guarded });
+      registerAction({ id: "t.userOverBroad", title: "user", run: user });
+      PRESETS["__test-keymap-broad"] = { "t.presetBroadGuard": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-broad", overrides: { "t.userOverBroad": ["Ctrl+Shift+T"] } });
+      uninstall = installKeyboardDispatcher(window);
+      try {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true }));
+        await Promise.resolve();
+        expect(user).toHaveBeenCalledOnce();
+        expect(guarded).not.toHaveBeenCalled();
+      } finally {
+        delete PRESETS["__test-keymap-broad"];
+        useKeymap.setState({ preset: useKeymap.getInitialState().preset, overrides: {} });
+      }
+    });
+
     it.each([
       ["input", "Backspace", { metaKey: true }],
       ["textarea", "Backspace", { metaKey: true }],
@@ -342,6 +566,82 @@ describe("keymap", () => {
       } finally {
         wrapper.remove();
         dispose();
+      }
+    });
+
+    it("leaves Ctrl+Enter in a dialog or text field to that control, and still splits a line in the editor", async () => {
+      const split = vi.fn();
+      const save = vi.fn();
+      const hidden = vi.fn();
+      const dispose = registerAction({
+        id: "t.splitBehindDialog",
+        title: "Split Line",
+        when: `${TEXT_WHEN} || diffEditorFocus`,
+        run: split,
+      });
+      const disposeSave = registerAction({ id: "t.saveFromField", title: "Save", run: save });
+      const disposeHidden = registerAction({
+        id: "t.hiddenInPopup",
+        title: "Hidden",
+        keyWhen: "!popupOpen",
+        run: hidden,
+      });
+      useKeymap.setState({
+        overrides: {
+          "t.splitBehindDialog": ["Ctrl+Enter"],
+          "t.saveFromField": ["Ctrl+S"],
+          "t.hiddenInPopup": ["Ctrl+S"],
+        },
+      });
+      setContext("textEditorActive", true);
+      setContext("popupOpen", true);
+      setContext("editorTextFocus", true);
+      setContext("diffEditorFocus", true);
+      uninstall = installKeyboardDispatcher(window);
+      const message = document.body.appendChild(document.createElement("textarea"));
+      const list = document.body.appendChild(document.createElement("div"));
+      list.tabIndex = 0;
+      const seen = vi.fn();
+      message.addEventListener("keydown", seen);
+      try {
+        const press = (target: HTMLElement, init: KeyboardEventInit) => {
+          const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+          target.dispatchEvent(event);
+          return event;
+        };
+        message.focus();
+        const commit = press(message, { key: "Enter", code: "Enter", ctrlKey: true });
+        list.focus();
+        const push = press(list, { key: "Enter", code: "Enter", ctrlKey: true });
+        const saved = press(message, { key: "s", code: "KeyS", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(hidden).not.toHaveBeenCalled();
+        expect(commit.defaultPrevented).toBe(false);
+        expect(push.defaultPrevented).toBe(false);
+        expect(seen).toHaveBeenCalledOnce();
+        expect(saved.defaultPrevented).toBe(true);
+        expect(save).toHaveBeenCalledOnce();
+
+        const editor = document.body.appendChild(document.createElement("div"));
+        editor.className = "cm-editor";
+        const content = editor.appendChild(document.createElement("div"));
+        content.tabIndex = 0;
+        content.focus();
+        press(content, { key: "Enter", code: "Enter", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).toHaveBeenCalledOnce();
+        editor.remove();
+      } finally {
+        message.remove();
+        list.remove();
+        dispose();
+        disposeSave();
+        disposeHidden();
+        clearContext("textEditorActive");
+        clearContext("popupOpen");
+        clearContext("editorTextFocus");
+        clearContext("diffEditorFocus");
       }
     });
 
@@ -521,6 +821,23 @@ describe("keymap", () => {
       expect(up(3100).defaultPrevented).toBe(false);
     });
 
+    it("leaves a single press to a plain binding of the same key", async () => {
+      const { above, mod, up } = setup();
+      const scroll = vi.fn();
+      registerAction({ id: "t.scrollUp", title: "scroll up", run: scroll });
+      useKeymap.setState({ overrides: { ...useKeymap.getState().overrides, "t.scrollUp": ["Alt+Up"] } });
+      mod("keydown", "Alt", 1000);
+      mod("keyup", "Alt", 1100);
+      mod("keydown", "Alt", 1200);
+      up(1500);
+      mod("keyup", "Alt", 1800);
+      mod("keydown", "Alt", 3000);
+      expect(up(3100).defaultPrevented).toBe(true);
+      await Promise.resolve();
+      expect(above).toHaveBeenCalledOnce();
+      expect(scroll).toHaveBeenCalledOnce();
+    });
+
     it("fires a bare double tap of another modifier on its second release", async () => {
       const { anything, mod } = setup();
       mod("keydown", "Control", 1000);
@@ -547,6 +864,7 @@ describe("keymap", () => {
         ctrlKey: true,
         altKey: true,
         bubbles: true,
+        composed: true,
         cancelable: true,
       });
       Object.defineProperty(e, "getModifierState", { value: (k: string) => k === "AltGraph" });
@@ -562,6 +880,8 @@ describe("keymap", () => {
       uninstall = installKeyboardDispatcher(window);
       const input = document.body.appendChild(document.createElement("textarea"));
       expect(altGr("}", "Digit0", input).defaultPrevented).toBe(false);
+      const root = document.body.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+      expect(altGr("}", "Digit0", root.appendChild(document.createElement("textarea"))).defaultPrevented).toBe(false);
       await Promise.resolve();
       expect(run).not.toHaveBeenCalled();
       // No AltGr character on that key (or not typing): it is the shortcut.

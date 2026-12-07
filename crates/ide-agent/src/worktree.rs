@@ -9,10 +9,32 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 pub(crate) struct Created {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub path: PathBuf,
+    pub cwd: PathBuf,
     pub branch: String,
     pub base: String,
     pub base_commit: String,
+}
+
+const OWNERSHIP_MARKER: &str = "openidea-worktree.json";
+const OWNERSHIP_TAG: &str = "openidea-agent";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeOwnership {
+    owner: String,
+    task_id: String,
+    worktree_root: PathBuf,
+    repo_root: PathBuf,
+}
+
+/// Returns the canonical root of the Git repository containing `project_root`, if any.
+pub fn canonical_repo_root(project_root: &Path) -> IdeResult<Option<PathBuf>> {
+    match Repo::discover(project_root)? {
+        Some(repo) => Ok(Some(dunce::canonicalize(repo.root())?)),
+        None => Ok(None),
+    }
 }
 
 /// The repository of `path`, free to execute: the host runs every agent command that
@@ -65,7 +87,7 @@ impl TurnRepos {
 
     /// The innermost repository holding `path`.
     fn owner(&self, path: &Path) -> Option<&Repo> {
-        self.repos.iter().filter(|r| path.starts_with(r.root())).max_by_key(|r| r.root().as_os_str().len())
+        owning_repo(&self.repos, path)
     }
 
     /// `repo`'s `HEAD` as the turn `start` began.
@@ -76,6 +98,10 @@ impl TurnRepos {
 
 fn root_key(root: &Path) -> String {
     root.to_string_lossy().into_owned()
+}
+
+fn owning_repo<'a>(repos: &'a [Repo], path: &Path) -> Option<&'a Repo> {
+    repos.iter().filter(|r| path.starts_with(r.root())).max_by_key(|r| r.root().as_os_str().len())
 }
 
 /// `path` as a task in `base` names it, if it is not in a repository nested below `repo` (that
@@ -91,11 +117,25 @@ fn nested_rel(base: &Path, repo: &Repo, roots: &[PathBuf], path: &Path) -> Optio
 }
 
 /// The uncommitted changes in every repository of the project, against each one's `HEAD`.
-fn nested_changes(cwd: &Path) -> IdeResult<Vec<AgentChange>> {
-    let Some((base, repos)) = nested_repos(cwd)? else { return Ok(Vec::new()) };
+fn nested_changes(base: &Path, repos: &[Repo], touched: Option<&BTreeSet<String>>) -> IdeResult<Vec<AgentChange>> {
     let roots: Vec<PathBuf> = repos.iter().map(|r| r.root().to_path_buf()).collect();
+    // Match deletions too: find the owner by path components, not by opening the file.
+    // Display paths use slash separators and lossy Unicode (see nested_rel). If a checkout's
+    // name cannot round-trip from that representation, keep the full-read fallback.
+    let owners = touched
+        .filter(|_| {
+            roots.iter().all(|root| {
+                root.strip_prefix(base).is_ok_and(|rel| base.join(rel.to_string_lossy().replace('\\', "/")) == *root)
+            })
+        })
+        .map(|paths| {
+            paths.iter().filter_map(|rel| owning_repo(repos, &base.join(rel)).map(Repo::root)).collect::<BTreeSet<_>>()
+        });
     let mut out: Vec<AgentChange> = Vec::new();
-    for repo in &repos {
+    for repo in repos {
+        if owners.as_ref().is_some_and(|owners| !owners.contains(repo.root())) {
+            continue;
+        }
         let listed = match repo.head()?.1 {
             Some(head) => changes(repo.root(), &head)?,
             None => {
@@ -103,7 +143,7 @@ fn nested_changes(cwd: &Path) -> IdeResult<Vec<AgentChange>> {
             }
         };
         for mut c in listed {
-            let Some(rel) = nested_rel(&base, repo, &roots, &c.path.0) else { continue };
+            let Some(rel) = nested_rel(base, repo, &roots, &c.path.0) else { continue };
             if out.iter().any(|o| o.path == c.path) {
                 continue;
             }
@@ -139,9 +179,38 @@ pub(crate) fn head_commit(cwd: &Path) -> IdeResult<Option<String>> {
     }
 }
 
-/// `git worktree add -b agent/<slug> <dir>/<slug> <base>`.
+#[cfg(test)]
 pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, base: Option<&str>) -> IdeResult<Created> {
+    create_for_task(project_root, worktrees_dir, "", title, base)
+}
+
+/// `git worktree add -b agent/<slug> <dir>/<slug> <base>`.
+/// Records an ownership marker in the linked worktree's private `git_dir` and preserves any
+/// project-relative subdirectory inside `project_root` when `project_root` is below `repo.root()`.
+pub(crate) fn create_for_task(
+    project_root: &Path,
+    worktrees_dir: &Path,
+    task_id: &str,
+    title: &str,
+    base: Option<&str>,
+) -> IdeResult<Created> {
     let repo = repo_at(project_root)?;
+    let canon_repo = dunce::canonicalize(repo.root())?;
+    let canon_proj = dunce::canonicalize(project_root)?;
+    let rel_subdir = if canon_proj != canon_repo {
+        canon_proj
+            .strip_prefix(&canon_repo)
+            .map_err(|_| {
+                IdeError::invalid(format!(
+                    "{} is outside git repository {}",
+                    canon_proj.display(),
+                    canon_repo.display()
+                ))
+            })?
+            .to_path_buf()
+    } else {
+        PathBuf::new()
+    };
     let (base, base_commit) = match base.map(str::trim).filter(|b| !b.is_empty()) {
         Some(b) => {
             let commit =
@@ -159,7 +228,244 @@ pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, bas
     let path = worktrees_dir.join(&slug);
     let branch = format!("agent/{slug}");
     repo.add_worktree(&path, &base_commit, Some(&branch))?;
-    Ok(Created { path, branch, base, base_commit })
+
+    let canon_wt = match dunce::canonicalize(&path) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e.into());
+        }
+    };
+    let wt_repo = match repo_at(&canon_wt) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    let [git_dir, common_dir] = match wt_repo.metadata_dirs() {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    if dunce::canonicalize(&git_dir).ok() == dunce::canonicalize(&common_dir).ok() {
+        let _ = repo.remove_worktree(&path, false);
+        return Err(IdeError::internal("linked worktree did not receive a separate git metadata directory"));
+    }
+    let marker = WorktreeOwnership {
+        owner: OWNERSHIP_TAG.to_owned(),
+        task_id: task_id.to_owned(),
+        worktree_root: canon_wt.clone(),
+        repo_root: canon_repo,
+    };
+    if let Err(e) = serde_json::to_vec_pretty(&marker)
+        .map_err(|e| IdeError::internal(e.to_string()))
+        .and_then(|bytes| ide_vfs::write_atomic(&git_dir.join(OWNERSHIP_MARKER), &bytes))
+    {
+        let _ = repo.remove_worktree(&path, false);
+        return Err(e);
+    }
+
+    let raw_cwd = if rel_subdir.as_os_str().is_empty() { canon_wt.clone() } else { canon_wt.join(&rel_subdir) };
+    if !raw_cwd.is_dir() {
+        let _ = repo.remove_worktree(&path, false);
+        return Err(IdeError::invalid(format!(
+            "project folder {} does not exist in base revision {}",
+            rel_subdir.display(),
+            base
+        )));
+    }
+    let canon_cwd = match verify_confined_worktree_subdir(&canon_wt, &raw_cwd) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    Ok(Created { path, cwd: canon_cwd, branch, base, base_commit })
+}
+
+/// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
+/// reuse it. Rejects paths outside `worktrees_dir`, non-directories, non-linked repositories,
+/// or worktrees belonging to a different Git repository than `project_root`. Preserves any
+/// project-relative subdirectory inside `project_root` just like [`create_for_task`].
+pub(crate) fn reuse_for_task(project_root: &Path, worktrees_dir: &Path, worktree_path: &Path) -> IdeResult<Created> {
+    let canon_input = verify_confined_worktree_cwd(worktrees_dir, worktree_path)?;
+    if !canon_input.is_dir() {
+        return Err(IdeError::not_found(format!("worktree {} does not exist", worktree_path.display())));
+    }
+    let project_repo = repo_at(project_root)?;
+    let wt_repo = repo_at(&canon_input)?;
+    let [_, project_common] = project_repo.metadata_dirs()?;
+    let [wt_git_dir, wt_common] = wt_repo.metadata_dirs()?;
+    let canon_wt_git_dir = dunce::canonicalize(&wt_git_dir)?;
+    let canon_wt_common = dunce::canonicalize(&wt_common)?;
+    let canon_project_common = dunce::canonicalize(&project_common)?;
+    if canon_wt_git_dir == canon_wt_common || canon_wt_common != canon_project_common {
+        return Err(IdeError::invalid(format!(
+            "worktree {} is not a linked worktree of this repository",
+            worktree_path.display()
+        )));
+    }
+    let canon_wt_root = dunce::canonicalize(wt_repo.root())?;
+    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    if !canon_wt_root.starts_with(&canon_wt_dir)
+        || canon_wt_root == canon_wt_dir
+        || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
+    {
+        return Err(IdeError::invalid("worktree root does not match managed worktrees directory"));
+    }
+    let canon_repo = dunce::canonicalize(project_repo.root())?;
+    let canon_proj = dunce::canonicalize(project_root)?;
+    let rel_subdir = if canon_proj != canon_repo {
+        canon_proj
+            .strip_prefix(&canon_repo)
+            .map_err(|_| {
+                IdeError::invalid(format!(
+                    "{} is outside git repository {}",
+                    canon_proj.display(),
+                    canon_repo.display()
+                ))
+            })?
+            .to_path_buf()
+    } else {
+        PathBuf::new()
+    };
+    let raw_cwd =
+        if rel_subdir.as_os_str().is_empty() { canon_wt_root.clone() } else { canon_wt_root.join(&rel_subdir) };
+    if !raw_cwd.is_dir() {
+        return Err(IdeError::invalid(format!(
+            "project folder {} does not exist in worktree {}",
+            rel_subdir.display(),
+            canon_wt_root.display()
+        )));
+    }
+    let canon_cwd = verify_confined_worktree_subdir(&canon_wt_root, &raw_cwd)?;
+    let (branch, base_commit) = head_of(&canon_cwd)?;
+    Ok(Created { path: canon_wt_root, cwd: canon_cwd, branch: branch.clone(), base: branch, base_commit })
+}
+
+/// Checks out (or creates and checks out) `branch` in `cwd` using Smart checkout so uncommitted
+/// edits are stashed and restored across the switch. Returns the resulting branch name, HEAD
+/// commit (when available), and checkout outcome.
+pub(crate) fn checkout_branch(
+    cwd: &Path,
+    branch: &str,
+    create: bool,
+) -> IdeResult<(String, Option<String>, ide_vcs::CheckoutOutcome)> {
+    let name = branch.trim();
+    if name.is_empty() {
+        return Err(IdeError::invalid("branch name cannot be empty"));
+    }
+    let repo = repo_at(cwd)?;
+    let options = ide_vcs::CheckoutOptions { mode: ide_vcs::CheckoutMode::Smart, ..Default::default() };
+    let outcome = repo.checkout_with(name, create, &options)?;
+    let (current, head_commit) = match head_of(cwd) {
+        Ok((b, commit)) => (b, Some(commit)),
+        Err(_) => (name.to_owned(), None),
+    };
+    Ok((current, head_commit, outcome))
+}
+
+fn verify_confined_worktree_subdir(canon_wt_root: &Path, target_cwd: &Path) -> IdeResult<PathBuf> {
+    let canon_cwd = dunce::canonicalize(target_cwd)?;
+    let real_wt = ide_core::real_path::resolve_real(canon_wt_root);
+    let real_cwd = ide_core::real_path::resolve_real(target_cwd);
+    if !canon_cwd.starts_with(canon_wt_root)
+        || !real_cwd.starts_with(&real_wt)
+        || ide_core::real_path::reaches_git_dir(&real_wt, &real_cwd)
+    {
+        return Err(IdeError::invalid(format!(
+            "worktree working directory {} resolves outside worktree {}",
+            target_cwd.display(),
+            canon_wt_root.display()
+        )));
+    }
+    Ok(canon_cwd)
+}
+
+/// Canonicalizes `cwd` of an existing `Isolation::Worktree` task and verifies that it still
+/// resolves strictly inside its own worktree checkout root under `worktrees_dir` (preventing
+/// symlink escapes on reused sessions/turns).
+pub(crate) fn verify_confined_worktree_cwd(worktrees_dir: &Path, cwd: &Path) -> IdeResult<PathBuf> {
+    let (wt_root, wt_base) = worktree_checkout_root(worktrees_dir, cwd);
+    if !wt_root.starts_with(&wt_base) || wt_root == wt_base {
+        return Err(IdeError::invalid(format!(
+            "worktree working directory {} is outside managed worktrees directory {}",
+            cwd.display(),
+            worktrees_dir.display()
+        )));
+    }
+    let canon_wt_root = dunce::canonicalize(&wt_root)?;
+    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    if !canon_wt_root.starts_with(&canon_wt_dir)
+        || canon_wt_root == canon_wt_dir
+        || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
+    {
+        return Err(IdeError::invalid("worktree checkout root escaped managed worktrees directory"));
+    }
+    verify_confined_worktree_subdir(&canon_wt_root, cwd)
+}
+
+/// Returns a canonical comparison key for the managed worktree checkout root containing `path`,
+/// so two tasks pointing to different subdirs or path casings of the same worktree match.
+pub(crate) fn shared_worktree_root(worktrees_dir: &Path, path: &Path) -> PathBuf {
+    let (root, _) = worktree_checkout_root(worktrees_dir, path);
+    let resolved = dunce::canonicalize(&root).unwrap_or(root);
+    normalize_path_key(resolved)
+}
+
+pub(crate) fn normalize_path_key(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.to_string_lossy().replace('/', "\\").to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
+fn first_child_under(base: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(base)
+        && let Some(first) = rel.components().next()
+    {
+        return Some(base.join(first));
+    }
+    #[cfg(windows)]
+    {
+        let base_comps: Vec<String> =
+            base.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+        let path_comps: Vec<std::path::Component<'_>> = path.components().collect();
+        if path_comps.len() > base_comps.len()
+            && base_comps
+                .iter()
+                .zip(path_comps.iter())
+                .all(|(a, b)| a == &b.as_os_str().to_string_lossy().to_lowercase())
+        {
+            return Some(base.join(path_comps[base_comps.len()]));
+        }
+    }
+    None
+}
+
+fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
+    if let Some(child) = first_child_under(worktrees_dir, path) {
+        return (child, worktrees_dir.to_path_buf());
+    }
+    if let Ok(canon_wt_dir) = dunce::canonicalize(worktrees_dir) {
+        if let Some(child) = first_child_under(&canon_wt_dir, path) {
+            return (child, canon_wt_dir);
+        }
+        if let Ok(canon_path) = dunce::canonicalize(path)
+            && let Some(child) = first_child_under(&canon_wt_dir, &canon_path)
+        {
+            return (child, canon_wt_dir);
+        }
+    }
+    (path.to_path_buf(), worktrees_dir.to_path_buf())
 }
 
 /// `git worktree remove --force -- <path>`. When git no longer recognizes the
@@ -168,19 +474,94 @@ pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, bas
 /// ours, so it is removed directly to keep the task deletable (a stale
 /// registration prunes later); anything else keeps git's error.
 pub(crate) fn remove(project_root: &Path, worktrees_dir: &Path, path: &Path) -> IdeResult<()> {
+    let (target, wt_base) = worktree_checkout_root(worktrees_dir, path);
     let repo = repo_at(project_root)?;
-    let err = match repo.remove_worktree(path, true) {
+    let err = match repo.remove_worktree(&target, true) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
-    if !path.exists() {
+    if !target.exists() {
         return Ok(());
     }
-    if !path.starts_with(worktrees_dir) || path == worktrees_dir {
+    if !target.starts_with(&wt_base) || target == wt_base {
         return Err(err);
     }
-    retrying(REMOVE_ATTEMPTS, REMOVE_PAUSE, || std::fs::remove_dir_all(path))
-        .map_err(|e| IdeError::internal(format!("{}: {e}", path.display())))
+    retrying(REMOVE_ATTEMPTS, REMOVE_PAUSE, || std::fs::remove_dir_all(&target))
+        .map_err(|e| IdeError::internal(format!("{}: {e}", target.display())))
+}
+
+/// Safely removes an automation worktree ONLY after verifying its private `git_dir` ownership
+/// marker (`openidea-worktree.json`) matches `task_id` and `worktrees_dir`.
+///
+/// - When `require_clean` is `true` (zero-diff GC): verifies `HEAD == base_commit` and both the
+///   Git index (staged) and working tree (unstaged + untracked) are completely clean right before
+///   running **non-forced** `git worktree remove` (`force = false`). Returns `Ok(false)` without
+///   modifying disk if the worktree has any commits, staged changes, unstaged edits, or untracked
+///   files.
+/// - Never falls back to `remove_dir_all` on any ownership or Git error: any error keeps the
+///   checkout intact.
+pub(crate) fn remove_owned_automation_worktree(
+    project_root: &Path,
+    worktrees_dir: &Path,
+    cwd: &Path,
+    task_id: &str,
+    base_commit: Option<&str>,
+    require_clean: bool,
+) -> IdeResult<bool> {
+    if !cwd.exists() || !worktrees_dir.exists() {
+        return Ok(false);
+    }
+    let canon_worktrees = dunce::canonicalize(worktrees_dir)?;
+    let canon_cwd = dunce::canonicalize(cwd)?;
+    if !canon_cwd.starts_with(&canon_worktrees) || canon_cwd == canon_worktrees {
+        return Err(IdeError::invalid("refusing to clean worktree outside managed worktrees directory"));
+    }
+    let main_repo = repo_at(project_root)?;
+    let wt_repo = repo_at(&canon_cwd)?;
+    let canon_wt_root = dunce::canonicalize(wt_repo.root())?;
+    if !canon_wt_root.starts_with(&canon_worktrees)
+        || canon_wt_root == canon_worktrees
+        || canon_wt_root.parent() != Some(canon_worktrees.as_path())
+    {
+        return Err(IdeError::invalid("worktree root does not match managed worktrees directory"));
+    }
+    let [git_dir, wt_common] = wt_repo.metadata_dirs()?;
+    let [_, main_common] = main_repo.metadata_dirs()?;
+    let canon_git_dir = dunce::canonicalize(&git_dir)?;
+    let canon_wt_common = dunce::canonicalize(&wt_common)?;
+    let canon_main_common = dunce::canonicalize(&main_common)?;
+    if canon_git_dir == canon_wt_common || canon_wt_common != canon_main_common {
+        return Err(IdeError::invalid("target checkout is not a linked worktree of this repository"));
+    }
+    let marker_bytes = std::fs::read(canon_git_dir.join(OWNERSHIP_MARKER))
+        .map_err(|_| IdeError::invalid("refusing to remove worktree without OpenIDEA ownership marker"))?;
+    let marker: WorktreeOwnership = serde_json::from_slice(&marker_bytes)
+        .map_err(|_| IdeError::invalid("corrupt OpenIDEA worktree ownership marker"))?;
+    let marker_root = dunce::canonicalize(&marker.worktree_root).unwrap_or(marker.worktree_root);
+    if marker.owner != OWNERSHIP_TAG || marker.task_id != task_id || marker_root != canon_wt_root {
+        return Err(IdeError::invalid("worktree ownership marker does not match task"));
+    }
+
+    if require_clean {
+        let Some(base) = base_commit else {
+            return Ok(false);
+        };
+        if wt_repo.head()?.1.as_deref() != Some(base) {
+            return Ok(false);
+        }
+        // `status()` checks BOTH HEAD↔index (staged) and index↔worktree (unstaged + untracked).
+        if !wt_repo.status()?.is_empty() {
+            return Ok(false);
+        }
+        if !wt_repo.diff_with_worktree(base)?.is_empty() {
+            return Ok(false);
+        }
+        main_repo.remove_worktree(&canon_wt_root, false)?;
+        return Ok(true);
+    }
+
+    main_repo.remove_worktree(&canon_wt_root, true)?;
+    Ok(true)
 }
 
 /// On Windows a folder can't be deleted while a process still has a file in it open
@@ -364,13 +745,30 @@ impl TaskBase {
     }
 
     /// The files the task changed, less those changed before it started and untouched since.
-    pub(crate) fn changes(&self, before: &BTreeMap<String, Stamp>) -> IdeResult<Vec<AgentChange>> {
+    pub(crate) fn changes(
+        &self,
+        before: &BTreeMap<String, Stamp>,
+        touched: Option<&BTreeSet<String>>,
+    ) -> IdeResult<Vec<AgentChange>> {
+        if touched.is_some_and(BTreeSet::is_empty) {
+            return Ok(Vec::new());
+        }
+        Ok(made_by_task(self.read_changes(before, touched)?, touched))
+    }
+
+    fn read_changes(
+        &self,
+        before: &BTreeMap<String, Stamp>,
+        touched: Option<&BTreeSet<String>>,
+    ) -> IdeResult<Vec<AgentChange>> {
         let (cwd, start) = match self {
             Self::Worktree { cwd, base } => return Ok(without_untouched(changes(cwd, base)?, before)),
-            Self::Local { cwd, .. } if spans_repos(cwd) => {
-                return Ok(without_untouched(nested_changes(cwd)?, before));
+            Self::Local { cwd, start } => {
+                if let Some((base, repos)) = nested_repos(cwd)? {
+                    return Ok(without_untouched(nested_changes(&base, &repos, touched)?, before));
+                }
+                (cwd, start.as_deref())
             }
-            Self::Local { cwd, start } => (cwd, start.as_deref()),
         };
         let Some(repo) = discover(cwd)? else { return Ok(Vec::new()) };
         // What is uncommitted, as the Commit tool window lists it: commits made since the task
@@ -429,7 +827,7 @@ impl TaskBase {
     pub(crate) fn grouped_changes(&self, before: &BTreeMap<String, Stamp>) -> IdeResult<AgentChanges> {
         let cwd = self.cwd();
         if spans_repos(cwd) {
-            return Ok(AgentChanges { uncommitted: self.changes(before)?, commits: Vec::new() });
+            return Ok(AgentChanges { uncommitted: self.changes(before, None)?, commits: Vec::new() });
         }
         let Some(repo) = discover(cwd)? else { return Ok(AgentChanges::default()) };
         let head = repo.head()?.1;
@@ -662,12 +1060,24 @@ pub(crate) fn snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
                 if let Some(rel) = nested_rel(&base, repo, &roots, &s.path) {
                     out.insert(rel, stamp(&s.path));
                 }
+                if let Some(old) = &s.renamed_from
+                    && let Some(rel) = nested_rel(&base, repo, &roots, &repo.root().join(old))
+                {
+                    out.entry(rel).or_insert(None);
+                }
             }
         }
         return Ok(out);
     }
     let Some(repo) = Repo::discover(cwd)? else { return Ok(BTreeMap::new()) };
-    Ok(repo.status()?.into_iter().map(|s| (s.rel_path, stamp(&s.path))).collect())
+    let mut out = BTreeMap::new();
+    for s in repo.status()? {
+        out.insert(s.rel_path, stamp(&s.path));
+        if let Some(old) = s.renamed_from {
+            out.entry(old).or_insert(None);
+        }
+    }
+    Ok(out)
 }
 
 /// The files whose state changed between two snapshots of a checkout: edited, new, deleted,
@@ -728,6 +1138,36 @@ pub(crate) fn save_before(cwd: &Path, before: &BTreeMap<String, Stamp>, dir: &Pa
     Ok(saved)
 }
 
+fn restore_content(
+    cwd: &Path,
+    rev: Option<&str>,
+    change: &AgentChange,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Option<Vec<u8>>> {
+    match before.get(&change.rel_path) {
+        Some(None) => Ok(None),
+        Some(Some(_)) => {
+            let copy =
+                saved.map(|d| d.join(saved_name(&change.rel_path))).filter(|p| p.is_file()).ok_or_else(|| {
+                    IdeError::invalid(format!(
+                        "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
+                        change.rel_path
+                    ))
+                })?;
+            Ok(Some(std::fs::read(copy)?))
+        }
+        None => match rev {
+            Some(rev) => {
+                let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
+                let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
+                repo.file_bytes_at(&change.path.0, Some(rev))
+            }
+            None => Ok(None),
+        },
+    }
+}
+
 /// Rolls `change` back: to the copy saved when the task started when the file had changes
 /// then (`before`, `saved` holding the copies), otherwise to `rev` (removed when `rev` lacks
 /// it, or when there is no `rev`: the repository had no commits).
@@ -738,28 +1178,35 @@ pub(crate) fn restore(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<()> {
-    let content = match before.get(&change.rel_path) {
-        Some(None) => None,
-        Some(Some(_)) => {
-            let copy =
-                saved.map(|d| d.join(saved_name(&change.rel_path))).filter(|p| p.is_file()).ok_or_else(|| {
-                    IdeError::invalid(format!(
-                        "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
-                        change.rel_path
-                    ))
-                })?;
-            Some(std::fs::read(copy)?)
-        }
-        None => match rev {
-            Some(rev) => {
-                let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
-                let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
-                repo.file_bytes_at(&change.path.0, Some(rev))?
-            }
-            None => None,
-        },
+    put(&change.path.0, restore_content(cwd, rev, change, before, saved)?)
+}
+
+/// The files the task changed since it started, with what to put back. Fails, changing
+/// nothing, when one can't be put back.
+pub(crate) fn plan_restore(
+    at: &TaskBase,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+    touched: Option<&BTreeSet<String>>,
+) -> IdeResult<Vec<PutBack>> {
+    let changes = made_by_task(at.changes(before, None)?, touched);
+    let rev = at.rev()?;
+    let sources = match rev.as_deref() {
+        Some(rev) => rename_sources(at.cwd(), rev)?,
+        None => Default::default(),
     };
-    put(&change.path.0, content)
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for change in &changes {
+        for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
+            if !seen.insert(change.rel_path.clone()) {
+                continue;
+            }
+            let content = restore_content(at.cwd(), rev.as_deref(), change, before, saved)?;
+            out.push(PutBack { rel: change.rel_path.clone(), path: change.path.0.clone(), content });
+        }
+    }
+    Ok(out)
 }
 
 /// Writes `content` to `path`, or removes the file when there is none.
@@ -784,7 +1231,7 @@ pub(crate) fn saved_copy(dir: &Path, rel: &str) -> Option<Vec<u8>> {
     std::fs::read(dir.join(saved_name(rel))).ok()
 }
 
-/// The checkout as the task's last turn started: what that turn's changes are compared with
+/// The checkout as one of the task's turns started: what that turn's changes are compared with
 /// and rolled back to. Recorded like the task's own start: `HEAD`, the files already changed,
 /// and copies of those.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -805,13 +1252,45 @@ pub(crate) struct TurnStart {
     /// The files that changed while the turn ran, recorded as it ended (`None` while it runs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<BTreeSet<String>>,
+    /// The copies are named by file and stamp, so the turns share them; the turn recorded
+    /// before that named them by file alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stamped: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// The name of the copy of `rel` as stamped `stamp`: the same while the file is unchanged.
+fn turn_copy_name(rel: &str, stamp: &Stamp) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(rel.as_bytes());
+    hasher.update(&[0]);
+    if let Some((len, modified)) = stamp {
+        hasher.update(&[1]);
+        hasher.update(&len.to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
+    }
+    let hex = hasher.finalize().to_hex();
+    format!("t{}", &hex[..16])
+}
+
+impl TurnStart {
+    /// The name of the copy saved of `rel` as the turn began.
+    fn copy_name(&self, rel: &str) -> Option<String> {
+        if !self.stamped {
+            return Some(saved_name(rel));
+        }
+        Some(turn_copy_name(rel, self.before.get(rel)?))
+    }
 }
 
 /// Records the checkout at `cwd` as a turn starts, with copies of its changed files in `dir`.
-/// The copies `previous` saved of files unchanged since are kept rather than made again, so
+/// A copy an earlier turn saved of a file unchanged since is used rather than made again, so
 /// starting a turn copies little more than what the turn before it changed.
-pub(crate) fn start_turn(cwd: &Path, dir: &Path, previous: Option<&TurnStart>) -> IdeResult<TurnStart> {
-    let Some(at) = TurnRepos::of(cwd)? else { return Ok(TurnStart::default()) };
+pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
+    let Some(at) = TurnRepos::of(cwd)? else { return Ok(TurnStart { stamped: true, ..Default::default() }) };
     let mut heads = BTreeMap::new();
     let head = if at.nested {
         for repo in &at.repos {
@@ -824,37 +1303,95 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path, previous: Option<&TurnStart>) -
     // As the turn's end is read, so the two compare.
     let before = snapshot(cwd)?;
     let mut saved = BTreeSet::new();
-    match previous {
-        Some(previous) => {
-            for rel in &previous.saved {
-                let unchanged =
-                    before.get(rel).is_some_and(|now| now.is_some() && previous.before.get(rel) == Some(now));
-                if unchanged {
-                    saved.insert(rel.clone());
-                } else {
-                    let _ = std::fs::remove_file(dir.join(saved_name(rel)));
-                }
-            }
-        }
-        None => {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
     for (rel, stamp) in &before {
         let path = at.base.join(rel);
-        if stamp.is_none()
-            || saved.contains(rel)
-            || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX)
-        {
+        if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
+            continue;
+        }
+        let copy = dir.join(turn_copy_name(rel, stamp));
+        if copy.is_file() {
+            saved.insert(rel.clone());
             continue;
         }
         std::fs::create_dir_all(dir)?;
         // One that can't be copied is listed but can't be rolled back, as a large one.
-        if std::fs::copy(&path, dir.join(saved_name(rel))).is_ok() {
+        if std::fs::copy(&path, &copy).is_ok() {
             saved.insert(rel.clone());
         }
     }
-    Ok(TurnStart { head, heads, before, saved, changed: None })
+    Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
+}
+
+/// Removes the copies in `dir` that none of `turns` uses any more.
+pub(crate) fn prune_turn_copies<'a>(dir: &Path, turns: impl IntoIterator<Item = &'a TurnStart>) {
+    let used: BTreeSet<String> =
+        turns.into_iter().flat_map(|t| t.saved.iter().filter_map(move |rel| t.copy_name(rel))).collect();
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    for entry in read.flatten() {
+        if !used.contains(&*entry.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A file to put back as it was.
+pub(crate) struct PutBack {
+    /// Relative to the checkout, as the task names it.
+    pub rel: String,
+    pub path: PathBuf,
+    /// `None`: there was no file.
+    pub content: Option<Vec<u8>>,
+}
+
+/// The files among `rels` that differ from how they were as the turn `start` began, with what
+/// to put back. Fails, changing nothing, when one can't be put back.
+pub(crate) fn rewind(cwd: &Path, start: &TurnStart, dir: &Path, rels: &BTreeSet<String>) -> IdeResult<Vec<PutBack>> {
+    let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
+    let mut lower_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for rel in rels {
+        *lower_counts.entry(rel.to_lowercase()).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for rel in rels {
+        let path = at.base.join(rel);
+        // A folder (a submodule, say) has nothing to put back.
+        if path.is_dir() {
+            continue;
+        }
+        let then = at_turn_start(&at, rel, start, dir)?;
+        // On a case-insensitive disk, `existing(&path)` can read a case-only rename's new name;
+        // keep the write so `put_back` deletes the new name and recreates the old one.
+        let case_collision = lower_counts.get(&rel.to_lowercase()).is_some_and(|&n| n > 1);
+        if !case_collision && existing(&path).is_some_and(|now| now == then) {
+            continue;
+        }
+        out.push(PutBack { rel: rel.clone(), path, content: then });
+    }
+    Ok(out)
+}
+
+/// Writes what `rewind` or `plan_restore` planned, returning the files back to their saved
+/// pre-task copy so `before` can be restamped.
+pub(crate) fn put_back(
+    mut planned: Vec<PutBack>,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Vec<(String, Stamp)>> {
+    // Removals first so a case-only rename on a case-insensitive disk ends at its old name.
+    planned.sort_by_key(|f| f.content.is_some());
+    let mut restamped = Vec::new();
+    for file in planned {
+        let should_restamp = matches!(before.get(&file.rel), Some(Some(_)))
+            && file
+                .content
+                .as_deref()
+                .is_some_and(|bytes| saved.and_then(|d| saved_copy(d, &file.rel)).as_deref() == Some(bytes));
+        put(&file.path, file.content)?;
+        if should_restamp {
+            restamped.push((file.rel, stamp(&file.path)));
+        }
+    }
+    Ok(restamped)
 }
 
 /// The files that changed in `cwd` since the turn `start` began: in the working tree (as
@@ -884,7 +1421,12 @@ pub(crate) fn changed_in_turn(cwd: &Path, start: &TurnStart) -> IdeResult<(Vec<S
 fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Vec<u8>>> {
     match start.before.get(rel) {
         Some(None) => Ok(None),
-        Some(Some(_)) => match start.saved.contains(rel).then(|| saved_copy(dir, rel)).flatten() {
+        Some(Some(_)) => match start
+            .saved
+            .contains(rel)
+            .then(|| start.copy_name(rel).and_then(|name| std::fs::read(dir.join(name)).ok()))
+            .flatten()
+        {
             Some(bytes) => Ok(Some(bytes)),
             None => Err(IdeError::invalid(format!(
                 "{rel} had changes when the turn started that weren't saved; roll it back in Git instead"
@@ -1122,6 +1664,57 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn attributed_changes_only_diff_the_owning_checkout() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        for n in 0..15 {
+            let repo = root.join(format!("repo{n:02}"));
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-q", "-m", "initial"]);
+            std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        }
+        // Count real Git diff processes, not walks to discover the topology.
+        let git = tmp.path().join("count-git");
+        let log = tmp.path().join("count-git.log");
+        std::fs::write(
+            &git,
+            "#!/bin/sh\nfor arg do\nif [ \"$arg\" = diff ]; then pwd >> \"$0.log\"; break; fi\ndone\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let at = TaskBase::Local { cwd: root, start: None };
+        let before = BTreeMap::new();
+        let one = BTreeSet::from(["repo07/a.txt".to_owned()]);
+        let read = |touched: Option<&BTreeSet<String>>| {
+            std::fs::write(&log, "").unwrap();
+            let start = std::time::Instant::now();
+            let changes = ide_vcs::with_git_executable(Some(&git), || at.changes(&before, touched).unwrap());
+            let elapsed = start.elapsed();
+            let calls = std::fs::read_to_string(&log).unwrap();
+            eprintln!("change read: touched={:?} elapsed={elapsed:?}", touched.map(BTreeSet::len));
+            (changes, calls.lines().count())
+        };
+        let (all, full_calls) = read(None);
+        let (selected, selected_calls) = read(Some(&one));
+        let (empty, empty_calls) = read(Some(&BTreeSet::new()));
+        assert_eq!(all.len(), 15);
+        assert_eq!(
+            serde_json::to_value(selected).unwrap(),
+            serde_json::to_value(made_by_task(all, Some(&one))).unwrap()
+        );
+        assert!(empty.is_empty());
+        eprintln!("git diff children: full {full_calls}, one touched {selected_calls}, none touched {empty_calls}");
+        assert!(selected_calls > 0);
+        assert_eq!(selected_calls * 15, full_calls);
+        assert_eq!(empty_calls, 0);
+    }
+
     #[test]
     fn a_project_with_nested_repositories_sees_changes_in_each_one() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1144,7 +1737,7 @@ mod tests {
         std::fs::write(nested.join("b.txt"), "new\n").unwrap();
         std::fs::write(deeper.join("a.txt"), "two\n").unwrap();
         let at = TaskBase::Local { cwd: root.clone(), start: None };
-        let changed = at.changes(&before).unwrap();
+        let changed = at.changes(&before, None).unwrap();
         let listed: Vec<(&str, &Path)> =
             changed.iter().map(|c| (c.rel_path.as_str(), c.repo.as_ref().unwrap().0.as_path())).collect();
         assert_eq!(
@@ -1168,6 +1761,12 @@ mod tests {
         }
         assert!(!nested.join("b.txt").exists());
         assert!(root.join("mine.txt").exists(), "the user's own change stays");
+        // A deleted file cannot be canonicalized, but still belongs to its innermost repo.
+        std::fs::remove_file(deeper.join("a.txt")).unwrap();
+        let removed = at.changes(&before, Some(&BTreeSet::from(["libs/validation/pkg/sdk/a.txt".into()]))).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].repo.as_ref().unwrap().0, deeper);
+        assert_eq!(removed[0].kind, ChangeKind::Deleted);
     }
 
     #[test]
@@ -1220,30 +1819,64 @@ mod tests {
         git(&repo, &["commit", "-q", "-m", "init"]);
         let dir = tmp.path().join("turn");
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<BTreeSet<_>>();
+        let copy = |turn: &TurnStart, rel: &str| std::fs::read(dir.join(turn.copy_name(rel).unwrap())).ok();
+        let at = |turn: &TurnStart, rel: &str| {
+            at_turn_start(&TurnRepos::of(&repo).unwrap().unwrap(), rel, turn, &dir).unwrap()
+        };
 
         std::fs::write(repo.join("a.txt"), "turn 1\n").unwrap();
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
-        let first = start_turn(&repo, &dir, None).unwrap();
+        let first = start_turn(&repo, &dir).unwrap();
         assert_eq!(first.saved, set(&["a.txt", "b.txt"]));
         // A copy made again would replace this mark.
-        std::fs::write(dir.join(saved_name("b.txt")), "kept\n").unwrap();
+        std::fs::write(dir.join(first.copy_name("b.txt").unwrap()), "kept\n").unwrap();
 
         std::thread::sleep(std::time::Duration::from_millis(10));
         std::fs::write(repo.join("a.txt"), "turn two\n").unwrap();
-        let second = start_turn(&repo, &dir, Some(&first)).unwrap();
+        let second = start_turn(&repo, &dir).unwrap();
         assert_eq!(second.saved, set(&["a.txt", "b.txt"]));
-        assert_eq!(saved_copy(&dir, "a.txt").as_deref(), Some(&b"turn two\n"[..]));
-        assert_eq!(saved_copy(&dir, "b.txt").as_deref(), Some(&b"kept\n"[..]));
+        assert_eq!(copy(&second, "a.txt").as_deref(), Some(&b"turn two\n"[..]));
+        assert_eq!(copy(&second, "b.txt").as_deref(), Some(&b"kept\n"[..]));
+        // The first turn keeps its own copy of the file changed since.
+        assert_eq!(at(&first, "a.txt").as_deref(), Some(&b"turn 1\n"[..]));
 
-        // Back as committed: nothing to keep a copy of.
+        // Back as committed: nothing to keep a copy of, and the committed text is the start.
         git(&repo, &["checkout", "--", "a.txt"]);
-        let third = start_turn(&repo, &dir, Some(&second)).unwrap();
+        let third = start_turn(&repo, &dir).unwrap();
         assert_eq!(third.saved, set(&["b.txt"]));
-        assert_eq!(saved_copy(&dir, "a.txt"), None);
-        // Without a record of the last turn (a task from before), every copy is made afresh.
-        let fresh = start_turn(&repo, &dir, None).unwrap();
-        assert_eq!(fresh.saved, set(&["b.txt"]));
-        assert_eq!(saved_copy(&dir, "b.txt").as_deref(), Some(&b"b\n"[..]));
+        assert_eq!(at(&third, "a.txt").as_deref(), Some(&b"base\n"[..]));
+
+        // Dropping the earlier turns drops the copies only they used.
+        prune_turn_copies(&dir, [&third]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(copy(&third, "b.txt").as_deref(), Some(&b"kept\n"[..]));
+    }
+
+    #[test]
+    fn put_back_removes_new_name_before_writing_old_name_for_case_only_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("A.txt"), "upper\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let dir = tmp.path().join("turn");
+        let start = start_turn(&repo, &dir).unwrap();
+        git(&repo, &["mv", "A.txt", "a.txt"]);
+        let changed = changed_in_turn(&repo, &start).unwrap().1;
+        let planned = rewind(&repo, &start, &dir, &changed).unwrap();
+        put_back(planned, &BTreeMap::new(), None).unwrap();
+
+        assert_eq!(std::fs::read_to_string(repo.join("A.txt")).unwrap(), "upper\n");
+        let entries: Vec<String> = std::fs::read_dir(&repo)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".git")
+            .collect();
+        assert_eq!(entries, ["A.txt"]);
     }
 
     #[cfg(unix)]
@@ -1258,7 +1891,7 @@ mod tests {
         git(&repo, &["commit", "-q", "-m", "init"]);
         std::fs::write(repo.join("a.txt"), "turn 1\n").unwrap();
         let dir = tmp.path().join("turn");
-        let start = start_turn(&repo, &dir, None).unwrap();
+        let start = start_turn(&repo, &dir).unwrap();
         std::fs::write(repo.join("a.txt"), "turn 2\n").unwrap();
         std::fs::write(repo.join("new.txt"), "new\n").unwrap();
         let link = tmp.path().join("link");
@@ -1673,5 +2306,236 @@ mod tests {
         let mut changed = changed_between(&start, &end);
         changed.sort();
         assert_eq!(changed, ["edited", "new", "reverted"]);
+    }
+
+    #[test]
+    fn owned_worktree_cleanup_preserves_subproject_cwd_catches_staged_changes_and_verifies_ownership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("packages").join("subapp");
+        std::fs::create_dir_all(&sub).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("root.txt"), "root\n").unwrap();
+        std::fs::write(sub.join("index.ts"), "export const x = 1;\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&sub, &wt_dir, "task-1", "Sub Audit", None).unwrap();
+        assert_eq!(
+            dunce::canonicalize(&created.cwd).unwrap(),
+            dunce::canonicalize(&created.path).unwrap().join("packages").join("subapp"),
+            "project-relative cwd inside parent repo must be preserved inside worktree"
+        );
+
+        // Wrong task_id is refused and keeps the checkout untouched.
+        assert!(
+            remove_owned_automation_worktree(
+                &sub,
+                &wt_dir,
+                &created.cwd,
+                "wrong-task",
+                Some(&created.base_commit),
+                true,
+            )
+            .is_err()
+        );
+        assert!(created.path.exists());
+
+        // Staged-only change (index differs from HEAD while working tree matches HEAD!) is NOT clean!
+        std::fs::write(created.cwd.join("index.ts"), "export const x = 2;\n").unwrap();
+        git(&created.path, &["add", "packages/subapp/index.ts"]);
+        std::fs::write(created.cwd.join("index.ts"), "export const x = 1;\n").unwrap();
+        let removed_staged =
+            remove_owned_automation_worktree(&sub, &wt_dir, &created.cwd, "task-1", Some(&created.base_commit), true)
+                .unwrap();
+        assert!(!removed_staged, "staged-only index change must prevent zero-diff worktree GC");
+        assert!(created.path.exists());
+
+        // Reset index back to HEAD -> zero-diff GC removes the worktree via non-forced `git worktree remove`.
+        git(&created.path, &["reset", "-q", "HEAD", "--", "packages/subapp/index.ts"]);
+        let removed_clean =
+            remove_owned_automation_worktree(&sub, &wt_dir, &created.cwd, "task-1", Some(&created.base_commit), true)
+                .unwrap();
+        assert!(removed_clean);
+        assert!(!created.path.exists());
+
+        // Foreign / manually created git worktree inside `wt_dir` without ownership marker is NEVER deleted.
+        let manual_wt = wt_dir.join("foreign");
+        git(&repo, &["worktree", "add", "-q", "-b", "manual-branch", manual_wt.to_str().unwrap(), "HEAD"]);
+        assert!(
+            remove_owned_automation_worktree(&repo, &wt_dir, &manual_wt, "task-2", Some(&created.base_commit), false,)
+                .is_err()
+        );
+        assert!(manual_wt.exists(), "worktree without OpenIDEA ownership marker must never be deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_subproject_cwd_escaping_worktree_is_rejected_on_create_and_reuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "nope\n").unwrap();
+
+        let repo = tmp.path().join("repo");
+        let packages = repo.join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // 1a. Direct symlink pointing outside git is rejected immediately.
+        let escape_link = packages.join("escape");
+        std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "symlink escape"]);
+
+        let wt_dir = tmp.path().join("wt");
+        assert!(create_for_task(&escape_link, &wt_dir, "task-escape-direct", "Escape", None).is_err());
+
+        // 1b. Committed symlink in `HEAD` (`packages/tricky -> ../../outside`) while the main
+        //     checkout temporarily has a real directory at `packages/tricky`: `git worktree add`
+        //     checks out `HEAD`'s symlink inside the worktree, and `verify_confined_worktree_subdir`
+        //     must catch the escape and clean up the worktree!
+        let tricky = packages.join("tricky");
+        std::os::unix::fs::symlink(&outside, &tricky).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "committed tricky symlink"]);
+        std::fs::remove_file(&tricky).unwrap();
+        std::fs::create_dir_all(&tricky).unwrap();
+
+        let Err(err) = create_for_task(&tricky, &wt_dir, "task-escape-head", "Tricky", None) else {
+            panic!("expected committed symlink escaping worktree root to be rejected");
+        };
+        assert!(
+            err.to_string().contains("outside worktree") || err.to_string().contains("escapes worktree root"),
+            "unexpected error for committed symlink cwd: {err}"
+        );
+
+        // 2. Normal directory at creation time, later replaced with an escaping symlink before reuse,
+        //    must be rejected by `verify_confined_worktree_cwd`!
+        let legit_sub = packages.join("legit");
+        std::fs::create_dir_all(&legit_sub).unwrap();
+        std::fs::write(legit_sub.join("ok.txt"), "ok\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "legit sub"]);
+
+        let created = create_for_task(&legit_sub, &wt_dir, "task-reuse", "Legit", None).unwrap();
+        let verified = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap();
+        assert!(verified.starts_with(dunce::canonicalize(&created.path).unwrap()));
+
+        std::fs::remove_dir_all(&created.cwd).unwrap();
+        std::os::unix::fs::symlink(&outside, &created.cwd).unwrap();
+        let reuse_err = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap_err();
+        assert!(
+            reuse_err.to_string().contains("outside worktree") || reuse_err.to_string().contains("escapes"),
+            "symlink swap on worktree reuse must be rejected: {reuse_err}"
+        );
+    }
+
+    #[test]
+    fn reuse_for_task_validates_confinement_and_repo_membership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        std::fs::write(other.join("b.txt"), "world\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "init other"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&repo, &wt_dir, "task-1", "Feature work", None).unwrap();
+
+        // Reusing a managed worktree of the same repository succeeds and reports its live branch.
+        let reused = super::reuse_for_task(&repo, &wt_dir, &created.cwd).unwrap();
+        assert_eq!(reused.cwd, created.cwd);
+        assert_eq!(reused.branch, created.branch);
+        assert_eq!(reused.base_commit, created.base_commit);
+
+        // Paths outside `worktrees_dir` are rejected.
+        assert!(super::reuse_for_task(&repo, &wt_dir, &repo).is_err());
+
+        // Worktrees belonging to a different repository are rejected.
+        let other_wt = create_for_task(&other, &wt_dir, "task-2", "Other work", None).unwrap();
+        assert!(super::reuse_for_task(&repo, &wt_dir, &other_wt.cwd).is_err());
+    }
+
+    #[test]
+    fn checkout_branch_creates_and_switches_branches_in_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&repo, &wt_dir, "task-1", "Feature work", None).unwrap();
+
+        let (branch, head_commit, outcome) = super::checkout_branch(&created.cwd, "feat/follow-up", true).unwrap();
+        assert_eq!(outcome, ide_vcs::CheckoutOutcome::Done);
+        assert_eq!(branch, "feat/follow-up");
+        assert_eq!(head_commit.as_deref(), Some(created.base_commit.as_str()));
+
+        let (back, back_commit, outcome) = super::checkout_branch(&created.cwd, &created.branch, false).unwrap();
+        assert_eq!(outcome, ide_vcs::CheckoutOutcome::Done);
+        assert_eq!(back, created.branch);
+        assert_eq!(back_commit.as_deref(), Some(created.base_commit.as_str()));
+    }
+
+    #[test]
+    fn reuse_for_task_resolves_subdir_consistently_and_rejects_standalone_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("packages").join("app");
+        std::fs::create_dir_all(&sub).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(sub.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&sub, &wt_dir, "task-sub", "Subdir work", None).unwrap();
+        assert!(created.cwd.ends_with(Path::new("packages").join("app")));
+
+        // Passing either the worktree root or the subdir cwd resolves to the same subdir cwd.
+        let reused_from_root = super::reuse_for_task(&sub, &wt_dir, &created.path).unwrap();
+        assert_eq!(reused_from_root.cwd, created.cwd);
+        assert_eq!(reused_from_root.path, dunce::canonicalize(&created.path).unwrap());
+
+        let reused_from_sub = super::reuse_for_task(&sub, &wt_dir, &created.cwd).unwrap();
+        assert_eq!(reused_from_sub.cwd, created.cwd);
+
+        // `shared_worktree_root` matches root and subdir (and mixed casing on Windows).
+        assert_eq!(
+            super::shared_worktree_root(&wt_dir, &created.path),
+            super::shared_worktree_root(&wt_dir, &created.cwd)
+        );
+        #[cfg(windows)]
+        {
+            let upper = PathBuf::from(created.cwd.to_string_lossy().to_uppercase());
+            assert_eq!(
+                super::shared_worktree_root(&wt_dir, &created.path),
+                super::shared_worktree_root(&wt_dir, &upper)
+            );
+        }
+
+        // A standalone repo placed directly inside `worktrees_dir` (not a linked worktree) is rejected.
+        let standalone = wt_dir.join("standalone");
+        std::fs::create_dir_all(&standalone).unwrap();
+        git(&standalone, &["init", "-q", "-b", "main"]);
+        std::fs::write(standalone.join("x.txt"), "x\n").unwrap();
+        git(&standalone, &["add", "."]);
+        git(&standalone, &["commit", "-q", "-m", "standalone"]);
+        assert!(super::reuse_for_task(&standalone, &wt_dir, &standalone).is_err());
     }
 }

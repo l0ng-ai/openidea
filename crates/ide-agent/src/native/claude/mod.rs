@@ -3,9 +3,9 @@
 //!
 //! Each ACP session runs its own `claude` process, whose session id is the ACP one.
 //! The CLI writes a session's transcript only once it has a message, so a fork or an
-//! undo that has not been prompted yet is kept as a pending start (`<temp>/openidea-claude/
-//! <id>.json`): loading that session, from this connection or a fresh one, starts it that
-//! way.
+//! undo that has not been prompted yet is kept as a pending start (`claude/<id>.json` in this
+//! user's temporary folder, `ide_core::private_temp`): loading that session, from this
+//! connection or a fresh one, starts it that way.
 
 pub(crate) mod cli;
 pub(crate) mod history;
@@ -58,11 +58,11 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     let config = Config {
-        program: super::newest_install(&spec.command),
+        program: super::newest_install(spec.executable()),
         args: spec.args.clone(),
         env: spec.env.clone(),
         config_dir: cli::config_dir(&spec.env),
-        pending_dir: std::env::temp_dir().join("openidea-claude"),
+        pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: cwd.to_path_buf(),
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));
@@ -176,8 +176,10 @@ struct Session {
     skills_add_dir: Option<PathBuf>,
     /// The workspace's other roots, each passed as `--add-dir`.
     additional_dirs: Vec<String>,
-    /// The staged skills' `--settings` JSON (`skillOverrides` for the native ones too).
-    skills_settings: Option<String>,
+    /// Combined `--settings` JSON (`skillOverrides`, `autoMemoryEnabled`).
+    cli_settings: Option<String>,
+    /// `_meta.openidea.ephemeral`: `--no-session-persistence`, nothing saved under `~/.claude`.
+    ephemeral: bool,
     shim: Weak<Shim>,
     st: Mutex<State>,
     /// Serializes (re)starting the process.
@@ -334,7 +336,31 @@ impl Shim {
         Some(history::transcript(self.config.config_dir.as_deref()?, cwd, id))
     }
 
+    /// Whether session `id` is in the configuration directory, copied there from another one
+    /// if need be (see [`history::adopt`]).
+    fn adopt(&self, cwd: &Path, id: &str) -> bool {
+        self.config.config_dir.as_deref().is_some_and(|dir| history::adopt(dir, cwd, id))
+    }
+
     /// The conversation a session started with `start` begins with.
+    /// `start` (a fork's) cut after the source's first `turns` turns; `None` when the
+    /// transcript can't be read or has fewer turns.
+    fn pin_fork(&self, cwd: &Path, start: &Start, id: &str, turns: usize) -> Option<Start> {
+        let chain = match self.base_chain(cwd, start) {
+            Ok(chain) => chain,
+            Err(e) => {
+                tracing::debug!("Claude Code fork {id}: can't read the source transcript: {e}");
+                return None;
+            }
+        };
+        let refs: Vec<&Value> = chain.iter().collect();
+        Some(match (start, history::keep(&refs, turns)?) {
+            (_, None) => Start::New { id: id.to_owned() },
+            (Start::Fork { from, .. }, Some(at)) => Start::Fork { from: from.clone(), id: id.to_owned(), at: Some(at) },
+            _ => return None,
+        })
+    }
+
     fn base_chain(&self, cwd: &Path, start: &Start) -> Result<Vec<Value>, String> {
         let (id, at) = match start {
             Start::New { .. } => return Ok(Vec::new()),
@@ -363,13 +389,16 @@ impl Shim {
             }
         });
         let skills = params.pointer("/_meta/openidea/skills");
+        let memory = params.pointer("/_meta/openidea/memory");
+        let cli_settings = build_cli_settings(skills, memory);
         let session = Arc::new(Session {
             id: id.to_owned(),
             mcp_config,
             mcp_off,
             skills_add_dir: skills.and_then(|s| s.get("claudeAddDir")).and_then(Value::as_str).map(PathBuf::from),
             additional_dirs: additional_dirs(params),
-            skills_settings: skills.and_then(|s| s.get("claudeSettings")).and_then(Value::as_str).map(str::to_owned),
+            cli_settings,
+            ephemeral: params.pointer("/_meta/openidea/ephemeral").and_then(Value::as_bool).unwrap_or(false),
             shim: Arc::downgrade(self),
             st: Mutex::new(State {
                 proc: None,
@@ -435,10 +464,13 @@ impl Shim {
                 let id = params.get("sessionId").and_then(Value::as_str).ok_or_else(|| invalid("no sessionId"))?;
                 let cwd = self.cwd_of(&params);
                 let (start, pending) = match self.load_pending(id) {
-                    Some(s) => (s, true),
-                    None if self.transcript(&cwd, id).is_some_and(|p| p.exists()) => {
-                        (Start::Resume { id: id.to_owned(), at: None }, false)
+                    Some(s) => {
+                        if let Start::Resume { id: from, .. } | Start::Fork { from, .. } = &s {
+                            self.adopt(&cwd, from);
+                        }
+                        (s, true)
                     }
+                    None if self.adopt(&cwd, id) => (Start::Resume { id: id.to_owned(), at: None }, false),
                     None => return Err(invalid(format!("no Claude Code session {id} in {}", cwd.display()))),
                 };
                 let chain = self.base_chain(&cwd, &start).map_err(internal)?;
@@ -451,27 +483,63 @@ impl Shim {
                 Ok(json!({ "configOptions": session.st.lock().settings.options() }))
             }
             "session/fork" => {
-                let source = self.session(&params)?;
-                let id = new_uuid(false);
-                let (start, settings) = {
-                    let st = source.st.lock();
-                    let start = match &st.start {
-                        Start::New { .. } if !st.pending && st.titled_or_prompted() => {
-                            Start::Fork { from: source.id.clone(), id: id.clone(), at: None }
+                let source_id =
+                    params.get("sessionId").and_then(Value::as_str).ok_or_else(|| invalid("no sessionId"))?;
+                let source = self.sessions.lock().get(source_id).cloned();
+                // The host names the fork's session id so the task knows it before the CLI
+                // starts; only a canonical UUID is accepted.
+                let requested = params.pointer("/_meta/openidea/forkSessionId").and_then(Value::as_str);
+                if let Some(target) = requested
+                    && !crate::canonical_uuid(target)
+                {
+                    return Err(invalid("A fork session id must be a canonical UUID"));
+                }
+                let id = requested.map_or_else(|| new_uuid(false), str::to_owned);
+                if self.sessions.lock().contains_key(&id) {
+                    return Err(invalid(format!("session {id} is already open")));
+                }
+                let cwd = source.as_ref().map_or_else(|| self.cwd_of(&params), |session| session.cwd.clone());
+                let (start, settings) = match &source {
+                    Some(source) => {
+                        let st = source.st.lock();
+                        let start = match &st.start {
+                            Start::New { .. } if !st.pending && st.titled_or_prompted() => {
+                                Start::Fork { from: source.id.clone(), id: id.clone(), at: None }
+                            }
+                            Start::New { .. } => Start::New { id: id.clone() },
+                            Start::Resume { id: from, at } | Start::Fork { from, at, .. } if st.pending => {
+                                Start::Fork { from: from.clone(), id: id.clone(), at: at.clone() }
+                            }
+                            _ => Start::Fork { from: source.id.clone(), id: id.clone(), at: None },
+                        };
+                        (start, st.settings.clone())
+                    }
+                    // A recorded session is not open in this connection: the CLI forks it
+                    // from its transcript on disk when the task's first prompt starts it.
+                    None => (Start::Fork { from: source_id.to_owned(), id: id.clone(), at: None }, Settings::default()),
+                };
+                // Pinned now: the source may go on (or be running a turn) before the fork starts.
+                let wanted = params.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64);
+                let mut kept = None;
+                let start = match wanted {
+                    Some(turns) => match self.pin_fork(&cwd, &start, &id, turns as usize) {
+                        Some(pinned) => {
+                            kept = Some(turns);
+                            pinned
                         }
-                        Start::New { .. } => Start::New { id: id.clone() },
-                        Start::Resume { id: from, at } | Start::Fork { from, at, .. } if st.pending => {
-                            Start::Fork { from: from.clone(), id: id.clone(), at: at.clone() }
-                        }
-                        _ => Start::Fork { from: source.id.clone(), id: id.clone(), at: None },
-                    };
-                    (start, st.settings.clone())
+                        None => start,
+                    },
+                    None => start,
                 };
                 self.save_pending(&id, Some(&start));
-                let session = self.add_session(&id, source.cwd.clone(), start, true, &params);
+                let session = self.add_session(&id, cwd, start, true, &params);
                 session.st.lock().settings = settings;
                 let options = session.st.lock().settings.options();
-                Ok(json!({ "sessionId": id, "configOptions": options }))
+                let mut reply = json!({ "sessionId": id, "configOptions": options });
+                if let Some(turns) = kept {
+                    reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+                }
+                Ok(reply)
             }
             "session/set_config_option" | "session/set_mode" => {
                 let session = self.session(&params)?;
@@ -505,7 +573,16 @@ impl Shim {
             "_openidea/context_usage" => {
                 let session = self.session(&params)?;
                 let proc = session.st.lock().proc.clone().ok_or_else(|| internal("Claude Code is not running"))?;
-                rt.block_on(proc.control(json!({ "subtype": "get_context_usage" }))).map_err(internal)
+                let usage = rt.block_on(proc.control(json!({ "subtype": "get_context_usage" }))).map_err(internal)?;
+                // The meter shows the same numbers as these details from now on.
+                let n = |k: &str| usage.get(k).and_then(Value::as_u64);
+                if let (Some(used), Some(size)) = (n("totalTokens"), n("maxTokens").filter(|m| *m > 0)) {
+                    let update = session.st.lock().tr.on_context_usage(used, size);
+                    if let Some(shim) = session.shim() {
+                        shim.notify(vec![update]);
+                    }
+                }
+                Ok(usage)
             }
             "_openidea/stop_task" => {
                 let session = self.session(&params)?;
@@ -691,12 +768,15 @@ impl Session {
         for dir in &self.additional_dirs {
             args.extend(["--add-dir".to_owned(), dir.clone()]);
         }
-        if let Some(settings) = &self.skills_settings {
+        if let Some(settings) = &self.cli_settings {
             args.extend(["--settings".to_owned(), settings.clone()]);
         }
+        if self.ephemeral {
+            args.push("--no-session-persistence".to_owned());
+        }
         args.extend(start.args());
-        let launch =
-            Launch { program: shim.config.program.clone(), args, cwd: self.cwd.clone(), env: shim.config.env.clone() };
+        let env = shim.config.env.clone();
+        let launch = Launch { program: shim.config.program.clone(), args, cwd: self.cwd.clone(), env };
         let io = shim
             .cli
             .launch(&launch, shim.on_stderr.clone())
@@ -883,7 +963,7 @@ impl Session {
     fn steer(&self, prompt: Value) -> Result<(), String> {
         let uuid = new_uuid(true);
         let mut message = user_message(&prompt, &uuid, true);
-        message["priority"] = json!("now");
+        message["priority"] = json!("next");
         let mut st = self.st.lock();
         let proc = st.proc.clone().ok_or("Claude Code is not running")?;
         let turn = st.turn.as_mut().filter(|t| !t.cancelled).ok_or("no turn is running")?;
@@ -1007,11 +1087,16 @@ impl Session {
         let mut updates = Vec::new();
         let mut finished = None;
         let mut read_title = false;
+        let mut refresh_usage = false;
         {
             let mut st = self.st.lock();
             let st = &mut *st;
             match kind {
                 "system" => match msg.get("subtype").and_then(Value::as_str) {
+                    Some("compact_boundary") => {
+                        refresh_usage = msg.pointer("/compact_metadata/post_tokens").is_none_or(Value::is_null);
+                        updates.extend(st.tr.on_message(&msg));
+                    }
                     Some("init") => {
                         st.terminal_only = strings(msg.get("terminal_slash_commands"));
                     }
@@ -1115,6 +1200,31 @@ impl Session {
         if read_title {
             self.read_title();
         }
+        if refresh_usage {
+            self.refresh_usage();
+        }
+    }
+
+    /// Sends what the context holds after a compaction that didn't report it, as Claude Code
+    /// counts it (`get_context_usage`); until then the meter would show the count from before.
+    fn refresh_usage(self: &Arc<Self>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let Some(proc) = me.st.lock().proc.clone() else { return };
+            let usage = match proc.control(json!({ "subtype": "get_context_usage" })).await {
+                Ok(usage) => usage,
+                Err(e) => {
+                    tracing::debug!("reading claude context usage after compaction: {e}");
+                    return;
+                }
+            };
+            let n = |k: &str| usage.get(k).and_then(Value::as_u64);
+            let (Some(used), Some(size)) = (n("totalTokens"), n("maxTokens").filter(|m| *m > 0)) else { return };
+            let update = me.st.lock().tr.on_context_usage(used, size);
+            if let Some(shim) = me.shim() {
+                shim.notify(vec![update]);
+            }
+        });
     }
 
     /// Sends the session's title once it has one: the one in its transcript, or else one
@@ -1528,6 +1638,22 @@ fn write_mcp_config(json: &str) -> std::io::Result<tempfile::TempPath> {
 /// The servers switched off for the session (`_meta.openidea.mcpServersOff`) as Claude Code
 /// permission rules that deny all of a server's tools (`mcp__<server>`), so a server of
 /// Claude Code's own configuration stays off too.
+/// Combines `skillOverrides` from `_meta.openidea.skills.claudeSettings` with
+/// `autoMemoryEnabled` from `_meta.openidea.memory` into one `--settings` JSON.
+fn build_cli_settings(skills: Option<&Value>, memory: Option<&Value>) -> Option<String> {
+    let mut root = skills
+        .and_then(|s| s.get("claudeSettings"))
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(raw).ok())
+        .unwrap_or_default();
+
+    if let Some(auto) = memory.and_then(|m| m.get("claudeAutoMemory")).and_then(Value::as_bool) {
+        root.insert("autoMemoryEnabled".into(), json!(auto));
+    }
+
+    (!root.is_empty()).then(|| serde_json::to_string(&Value::Object(root)).expect("settings serialize"))
+}
+
 /// The session's `additionalDirectories`: the workspace's other roots.
 fn additional_dirs(params: &Value) -> Vec<String> {
     let dirs = params.get("additionalDirectories").and_then(Value::as_array);

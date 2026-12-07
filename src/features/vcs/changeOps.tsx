@@ -33,9 +33,12 @@ import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
 import { commitTestSelection } from "./commitTests";
 import { commitTodoRules } from "./commitTodo";
+import { confirmLeftOutOfMerge, leftOutOfMerge } from "./mergeCommitLeftOut";
 import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
-import { currentRepo, loadStashes, refreshNow, repoName, useVcs } from "./store";
+import { reloadLog } from "./logStore";
+import { closeCommittedDiffs } from "./committedDiffs";
+import { currentRepo, loadStashes, refreshNow, repoName, repoOf, rootOfKind, useVcs, vcsKindOf } from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
@@ -283,12 +286,17 @@ async function prepareAndCommit(
     }
   }
   // Concluding a merge needs no further changes (e.g. every conflict resolved as "yours").
-  const merging = useVcs.getState().branch?.operation === "merge";
-  if (!plan.repositories.length || (!plan.included.length && !amend && !merging)) {
+  if (!plan.repositories.length || (!plan.included.length && !amend && !plan.concludesMerge)) {
     notifications().notify({ group: "vcs", level: "warning", title: "No changes selected for commit" });
     return undefined;
   }
-  const unresolved = plan.included.filter((f) => effectiveKind(f) === "conflicted");
+  // Git refuses to commit with any unresolved conflict in the repository, checked or not.
+  const gitRepos = onlyChecks ? [] : plan.repositories.filter((repo) => vcsKindOf(repo) === "git");
+  const unresolved = useVcs
+    .getState()
+    .status.filter(
+      (f) => effectiveKind(f) === "conflicted" && (plan.included.includes(f) || gitRepos.includes(repoOf(f.path))),
+    );
   if (unresolved.length) {
     notifications().notify({
       group: "vcs",
@@ -297,6 +305,12 @@ async function prepareAndCommit(
       body: unresolved.map((f) => baseName(f.path)).join(", "),
     });
     return undefined;
+  }
+  // Before the checks, which may already modify files.
+  if (!onlyChecks) {
+    const leftOut = await leftOutOfMerge(plan);
+    if (leftOut.length && !(await confirmLeftOutOfMerge(leftOut))) return undefined;
+    if (!current()) return;
   }
   // IDEA: failed checks show in the commit panel; the next Commit ("Commit Anyway") skips them.
   const previous = useCommit.getState().checkResult;
@@ -368,13 +382,9 @@ async function prepareAndCommit(
     if (onlyChecks || review.problems.length) useCommit.setState({ checkResult: review });
   }
   if (onlyChecks || !current()) return;
-  if (
-    !(await ensureCommitIdentity(
-      selection.repositories.map((r) => r.root || null),
-      amend,
-    ))
-  )
-    return undefined;
+  // The commit identity is Git's (user.name / user.email); other systems have their own login.
+  const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
+  if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
   if (!current()) return;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const committed = await runOp(
@@ -385,6 +395,7 @@ async function prepareAndCommit(
         const root = repo.root || null;
         const checkRoot = root ?? useVcs.getState().root;
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
+        // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
         const id = await call(commands.vcsCommit(root, message.trim(), repo.options));
         commits.push({ repo: root, id });
         if (postpone && checkRoot && projectIsOpen()) {
@@ -403,8 +414,10 @@ async function prepareAndCommit(
           if (!modification) continue;
           const { path, workingBefore, workingEdits } = modification;
           try {
+            // oxlint-disable-next-line no-await-in-loop -- the committed text must be read from this repository's new commit before its edits can be synced; a mismatch skips the file
             const committedText = await call(commands.vcsFileAt(path, id));
             if (committedText?.replace(/\r\n?/g, "\n") !== file.prepared.text) continue;
+            // oxlint-disable-next-line no-await-in-loop -- workspace edits are applied one file at a time with a project-change check
             await syncCommitEdits(path, workingBefore, workingEdits, projectIsOpen);
           } catch (error) {
             logConsole("info", `Before-commit edits skipped for ${baseName(path)}: ${errorMessage(error)}`);
@@ -429,7 +442,8 @@ async function prepareAndCommit(
         const n = plan.included.length;
         const summary = firstLine(message);
         const several = selection.repositories.length;
-        const done = amend
+        // Amended only where Git amended (a working copy's files are committed anew).
+        const done = selection.repositories.some((r) => r.options.amend)
           ? several > 1
             ? n === 1
               ? tx`1 file amended in ${several} repositories`
@@ -449,7 +463,13 @@ async function prepareAndCommit(
     },
   );
   if (testSelection?.enabled && testTargets.length && projectIsOpen()) startPostCommitTests(testTargets, testSelection);
-  if (committed !== undefined) finishCommitDraft(messageDraft, plan.included, clearMessage);
+  if (committed !== undefined) {
+    finishCommitDraft(messageDraft, plan.included, clearMessage);
+    void closeCommittedDiffs(plan.included.map((file) => file.path));
+  }
+  // A Git commit moves HEAD, which reloads the Log; another system's working copy has no HEAD to watch.
+  if (committed?.some(({ repo }) => vcsKindOf(repo ?? useVcs.getState().root) !== "git"))
+    void reloadLog({ preserve: true });
   return committed;
 }
 
@@ -492,6 +512,7 @@ export async function deleteFiles(paths: readonly string[]) {
   if (!ok) return;
   await runOp("Delete", async () => {
     for (const path of paths) {
+      // oxlint-disable-next-line no-await-in-loop -- deletes and their notifications are issued per path so the UI reports them in selection order
       await call(commands.fsDelete(path));
       notifyFileOperation({ kind: "deleted", paths: [path] });
     }
@@ -534,7 +555,9 @@ export function rollbackPlan(
     const from = f.staged === "renamed" ? renamedFromPath(f) : null;
     if (f.staged) unstage.push(path, ...(from ? [from] : []));
     if (from) discard.push(path, from);
-    else if (f.staged !== "added" || deleteAdded) discard.push(path);
+    else if (effectiveKind(f) !== "added" || deleteAdded) discard.push(path);
+    // Added with no index to take it out of (a Subversion working copy's file): unscheduled, kept.
+    else if (!f.staged) unstage.push(path);
   }
   return { unstage, discard };
 }
@@ -620,8 +643,10 @@ function RollbackDialog({
             }
           }
           for (const path of savePaths) {
+            // oxlint-disable-next-line no-await-in-loop -- each document is attached, saved and released in sequence to keep editor state consistent before rollback
             const document = await attachDocument(path).catch(() => null);
             try {
+              // oxlint-disable-next-line no-await-in-loop -- dirty documents are saved one at a time before the rollback reads them
               if (document?.dirty()) await document.save({ exact: true });
             } finally {
               document?.release();
@@ -671,6 +696,7 @@ function RollbackDialog({
           onChange={setSelected}
           label="Files to roll back"
           className={rollbackStyles.tree}
+          diffSide={scope === "unstaged" ? "unstaged" : undefined}
         />
         <div className={rollbackStyles.summary} role="status">
           {!chosen.length && <T>No files selected</T>}
@@ -749,9 +775,23 @@ export async function addToVcs(paths: readonly string[]) {
     });
     return;
   }
-  await runOp(targets.length === 1 ? tx("Add 1 file to Git") : tx`Add ${targets.length} files to Git`, () =>
-    call(commands.vcsStage(targets.map(stripSlash))),
-  );
+  const project = useProject.getState().project;
+  const byRepo = new Map<string | null, string[]>();
+  for (const path of targets) {
+    const repo = repoOf(path);
+    const group = byRepo.get(repo);
+    if (group) group.push(path);
+    else byRepo.set(repo, [path]);
+  }
+  // A locked index in one repository must not skip the remaining repositories.
+  for (const [repo, files] of byRepo) {
+    if (useProject.getState().project !== project) return;
+    const action = files.length === 1 ? tx("Add 1 file to Git") : tx`Add ${files.length} files to Git`;
+    const title = repo && byRepo.size > 1 ? `${repoName(repo)}: ${action}` : action;
+    // oxlint-disable-next-line no-await-in-loop -- staging runs per repository with a project-change check so a locked index in one does not skip the others
+    await runOp(title, () => call(commands.vcsStage(files)), { refresh: false });
+  }
+  void refreshNow();
 }
 
 export async function stageWithoutContent(paths: readonly string[]) {
@@ -781,6 +821,7 @@ export async function stashSilently() {
     for (const root of stashableRoots(status, useVcs.getState().roots)) {
       if (useProject.getState().project !== project) return;
       const name = repoName(root);
+      // oxlint-disable-next-line no-await-in-loop -- stashes are pushed one repository at a time with a project-change check; the stashed list is accumulated in order
       const result = await runOp(
         tx`Stash changes in ${name}`,
         () => call(commands.vcsStashPush(root, null, false, false, null)),
@@ -805,7 +846,12 @@ export async function stashSilently() {
  * Stash Changes dialog: message, Keep index (staged changes stay), include untracked files.
  * `repo`: the repository it starts on; selected `paths` stash in the repositories holding them.
  */
-export function stashChanges(paths: readonly string[] = [], repo = currentRepo()): Promise<void> {
+/** The repository a stash starts in: the selected one when it is Git's, else the first Git one. */
+function stashRepo(): string | null {
+  return rootOfKind(currentRepo());
+}
+
+export function stashChanges(paths: readonly string[] = [], repo = stashRepo()): Promise<void> {
   return new Promise((resolve) => {
     const close = openDialog(() => (
       <StashDialog
@@ -952,7 +998,7 @@ export function applyStash(stash: Stash, pop: boolean, repo = currentRepo()) {
 }
 
 /** Unstash Changes dialog: pick a stash; Pop, Reinstate index, or As new branch; view or drop it. */
-export function showUnstashDialog(index = 0, repo = currentRepo()) {
+export function showUnstashDialog(index = 0, repo = rootOfKind(currentRepo())) {
   openDialog((close) => <UnstashDialog initial={index} repo={repo} onClose={close} />);
 }
 

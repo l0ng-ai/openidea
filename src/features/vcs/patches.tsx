@@ -1,5 +1,6 @@
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { commitRepo } from "./multiRoot";
+import { canCreatePatchFromLogChanges, logPatchRanges, logPatchRepository, type LogChange } from "./logChanges";
 /** Create Patch… (from local changes or commits) and Apply Patch… (file or clipboard, with a preview). */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
@@ -34,8 +35,8 @@ import {
   type MenuItem,
 } from "@/ui";
 import { executeAction } from "@/platform/actions";
-import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
-import { choosePath } from "@/platform/choosePath";
+import { shortcutLabel } from "@/platform/keymap";
+import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
@@ -63,19 +64,25 @@ import styles from "./common.module.css";
 import { tx, useTx } from "@/platform/i18n";
 import previewStyles from "./ApplyPatch.module.css";
 import type { PatchDiffRequest } from "./patchDiff";
+import { useDiffSource } from "./diffSource";
 
 export type PatchOrigin =
   | { kind: "changes"; files: FileStatus[]; staging?: readonly StagingPatchEntry[] }
   | { kind: "commits"; commits: Commit[] }
+  | { kind: "logChanges"; changes: LogChange[]; commits: Commit[] }
   | { kind: "shelf"; entry: ShelvedChangeList; path?: string };
 
 /** File name IDEA suggests: the change list or commit subject, sanitised. */
 export function suggestedPatchName(origin: PatchOrigin, listName: string): string {
   const base =
-    origin.kind === "commits"
+    origin.kind === "commits" || origin.kind === "logChanges"
       ? origin.commits.length === 1
         ? origin.commits[0]!.summary
-        : `${origin.commits.length} commits`
+        : origin.commits.length > 1
+          ? `${origin.commits.length} commits`
+          : origin.kind === "logChanges"
+            ? `${origin.changes.length} files`
+            : "0 commits"
       : origin.kind === "shelf"
         ? origin.entry.name
         : listName;
@@ -159,14 +166,45 @@ export function showCreatePatchForCommits(commits: Commit[]) {
   openDialog((close) => <CreatePatchDialog origin={{ kind: "commits", commits }} onClose={close} />);
 }
 
+async function createLogChangesPatch(changes: readonly LogChange[], reverse: boolean, base: string | null) {
+  const patches = await Promise.all(
+    logPatchRanges(changes, reverse).map(({ repo, before, after, paths }) =>
+      call(commands.vcsCreatePatch(repo, { from: "revisions", before, after, paths }, base)),
+    ),
+  );
+  return patches.join("");
+}
+
+export function showCreatePatchForLogChanges(changes: LogChange[], commits: Commit[]) {
+  if (!canCreatePatchFromLogChanges(changes)) return;
+  openDialog((close) => <CreatePatchDialog origin={{ kind: "logChanges", changes, commits }} onClose={close} />);
+}
+
+/** Copy the selected historical files as a patch directly, without the Create Patch dialog. */
+export async function copyLogChangesAsPatch(changes: readonly LogChange[]) {
+  if (!canCreatePatchFromLogChanges(changes)) return;
+  await runOp(
+    tx("Create patch"),
+    async () => {
+      const patch = await createLogChangesPatch(changes, false, null);
+      if (!patch) {
+        noPatchChanges();
+        return false;
+      }
+      await writeClipboardText(patch);
+      return true;
+    },
+    { success: (copied) => (copied ? "Patch copied to the clipboard" : ""), refresh: false },
+  );
+}
+
 export function showCreatePatchForShelf(entry: ShelvedChangeList, path?: string) {
   openDialog((close) => <CreatePatchDialog origin={{ kind: "shelf", entry, path }} onClose={close} />);
 }
 
 async function browseSave(current: string): Promise<string | null> {
   try {
-    const { save } = await import("@/platform/dialog");
-    return (await save({ defaultPath: current, filters: [{ name: "Patch", extensions: ["patch", "diff"] }] })) ?? null;
+    return await chooseSavePath({ defaultPath: current, filters: [{ name: "Patch", extensions: ["patch", "diff"] }] });
   } catch {
     return null;
   }
@@ -220,7 +258,11 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const root = useVcs((s) => s.root) ?? "";
   const roots = useVcs((s) => s.roots);
   const [repo] = useState(() =>
-    origin.kind === "commits" ? (commitRepo(origin.commits[0]!) ?? currentRepoRoot()) : currentRepoRoot(),
+    origin.kind === "commits"
+      ? (commitRepo(origin.commits[0]!) ?? currentRepoRoot())
+      : origin.kind === "logChanges"
+        ? (logPatchRepository(origin.changes) ?? currentRepoRoot())
+        : currentRepoRoot(),
   );
   const listName = useChangelists((s) => activeList(s.state).name);
   const [selected, setSelected] = useState(
@@ -254,7 +296,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
     setPending(true);
     setError("");
     const source: PatchSource | null =
-      origin.kind === "shelf"
+      origin.kind === "shelf" || origin.kind === "logChanges"
         ? null
         : origin.kind === "changes"
           ? localPatchSource(origin, selected, reverse)
@@ -273,7 +315,9 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
             ? await call(
                 commands.vcsShelfPatch(origin.entry.id, origin.path ?? null, baseInput === null ? null : directory),
               )
-            : await call(commands.vcsCreatePatch(origin.kind === "commits" ? repo : null, source!, directory));
+            : origin.kind === "logChanges"
+              ? await createLogChangesPatch(origin.changes, reverse, directory)
+              : await call(commands.vcsCreatePatch(origin.kind === "commits" ? repo : null, source!, directory));
         if (!patch) {
           noPatchChanges();
           return false;
@@ -414,14 +458,11 @@ export async function showApplyPatch(from: "file" | "clipboard", path?: string) 
     } else {
       let file = path ?? null;
       if (!file) {
-        const { open } = await import("@/platform/dialog");
-        const picked = await open({
-          multiple: false,
+        file = await choosePath({
           directory: false,
           defaultPath: useVcs.getState().root ?? undefined,
           filters: [{ name: "Patch", extensions: ["patch", "diff"] }],
         });
-        file = typeof picked === "string" ? picked : null;
       }
       if (!file) return;
       sourcePath = file;
@@ -681,23 +722,8 @@ function ApplyPatchDialog({
     },
     [base, files, mapped, patch, placements, repo],
   );
-  useEffect(
-    () =>
-      registerKeyClaim((event, stroke) => {
-        if (
-          !activeFile ||
-          !(event.target instanceof Element) ||
-          !fileList.current?.contains(event.target.closest('[role="tree"]')) ||
-          !bindingsFor("vcs.showDiff").some((binding) => normalizeBinding(binding) === stroke)
-        )
-          return false;
-        event.preventDefault();
-        event.stopPropagation();
-        showDiff(activeFile);
-        return true;
-      }),
-    [activeFile, showDiff],
-  );
+  // A patch's diff shows in its own dialog, also for Show Diff in New Window.
+  useDiffSource(fileList, activeFile ? { show: () => showDiff(activeFile) } : null);
   const count = files?.length ?? 0;
   const needsDirectory = (file: PatchFile) =>
     file.missingBase || (!!placements.get(file.path)?.error && directoryMatches.has(file.path));
@@ -932,7 +958,7 @@ function ApplyPatchDialog({
                 value={choice ?? (base ? PROJECT_PATCH_TARGET : repo)}
                 options={[
                   { value: PROJECT_PATCH_TARGET, label: t("Project paths"), detail: base ?? root ?? undefined },
-                  ...roots.map((value) => ({ value, label: baseName(value), detail: value })),
+                  ...roots.map((value) => ({ value, label: baseName(value), detail: value, verbatim: true })),
                 ]}
                 onChange={(value) => {
                   if (choice === value) return;

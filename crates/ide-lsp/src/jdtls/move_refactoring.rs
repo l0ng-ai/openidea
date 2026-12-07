@@ -6,12 +6,38 @@
 //! arguments back unchanged.
 use super::COMMAND_TIMEOUT;
 use super::signature::{RefactorEdit, changed};
-use crate::types::ServerRefactored;
-use crate::{LspManager, convert};
-use ide_core::{CancellationToken, DocId, IdeError, IdeResult};
+use crate::caps::ServerCaps;
+use crate::types::{MoveChoice, MoveInfo, ProblemSeverity, RefactoringProblem, ServerRefactored};
+use crate::{DocSnap, LspManager, Target, convert};
+use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Pos};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const FEATURE: &str = "Move";
+/// java-analyzer's dialog-driven Move pair, advertised in `capabilities.experimental`.
+const JAVA_INFO: &str = "java-analyzer/moveInfo";
+const JAVA_EDIT: &str = "java-analyzer/move";
+
+fn java_analyzer(caps: &ServerCaps) -> bool {
+    caps.raw["experimental"][JAVA_INFO] == true && caps.raw["experimental"][JAVA_EDIT] == true
+}
+
+#[derive(Default, Deserialize)]
+struct JavaMoveResult {
+    #[serde(default)]
+    problems: Vec<JavaProblem>,
+    edit: Option<lsp_types::WorkspaceEdit>,
+}
+
+/// java-analyzer's problem shape: the location is an LSP location, converted to the
+/// IDE's coordinates like the edit is.
+#[derive(Deserialize)]
+struct JavaProblem {
+    severity: ProblemSeverity,
+    message: String,
+    #[serde(default)]
+    location: Option<lsp_types::Location>,
+}
 /// What `java/getMoveDestinations` and `java/move` accept as `moveKind`.
 const KINDS: [&str; 6] =
     ["moveResource", "moveInstanceMethod", "moveStaticMember", "moveTypeToNewFile", "moveTypeToClass", "moveType"];
@@ -92,6 +118,71 @@ impl LspManager {
         }
         let conv = self.conv(t.enc());
         Ok(changed(answer.unwrap_or_default(), |e| convert::workspace_edit(&conv, e)))
+    }
+}
+
+impl LspManager {
+    async fn java_move_target(&self, doc: DocId) -> IdeResult<(DocSnap, Target)> {
+        let (snap, targets) = self.doc_targets(doc, FEATURE, |_| true).await?;
+        if let Some(t) = targets.iter().find(|t| java_analyzer(&t.caps())) {
+            return Ok((snap, t.clone()));
+        }
+        if targets.iter().any(|t| t.server.name == "java-analyzer") {
+            return Err(IdeError::unavailable(
+                "java-analyzer doesn't support Move; use the file tree's Move or the jdtls Move actions",
+            ));
+        }
+        Err(IdeError::unavailable(format!("{FEATURE} needs a Java language server")))
+    }
+
+    /// What can move at `pos` and where it can go (java-analyzer's `moveInfo`).
+    pub async fn java_move_info(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<MoveInfo> {
+        let (snap, t) = self.java_move_target(doc).await?;
+        let params = json!({
+            "textDocument": { "uri": snap.uri },
+            "position": snap.position(&t, pos),
+        });
+        let info: Option<MoveInfo> = self.call(&t, JAVA_INFO, params, Some(&cancel), COMMAND_TIMEOUT).await?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        info.ok_or_else(|| IdeError::invalid("There is nothing movable at the caret"))
+    }
+
+    /// Checks the chosen move and computes its edit (java-analyzer's `move`).
+    pub async fn java_move_refactor(
+        &self,
+        doc: DocId,
+        pos: Pos,
+        destination: MoveChoice,
+        cancel: CancellationToken,
+    ) -> IdeResult<ServerRefactored> {
+        let (snap, t) = self.java_move_target(doc).await?;
+        let params = json!({
+            "textDocument": { "uri": snap.uri },
+            "position": snap.position(&t, pos),
+            "destination": { "kind": destination.kind, "id": destination.id },
+        });
+        let answer: Option<JavaMoveResult> = self.call(&t, JAVA_EDIT, params, Some(&cancel), COMMAND_TIMEOUT).await?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let answer = answer.unwrap_or_default();
+        let conv = self.conv(t.enc());
+        let problems = answer
+            .problems
+            .into_iter()
+            .map(|problem| RefactoringProblem {
+                severity: problem.severity,
+                message: problem.message,
+                location: problem.location.as_ref().and_then(|loc| conv.location(loc)),
+            })
+            .collect();
+        Ok(ServerRefactored {
+            problems,
+            edit: answer.edit.map(|edit| convert::workspace_edit(&conv, edit)),
+            confirmation: None,
+        })
     }
 }
 

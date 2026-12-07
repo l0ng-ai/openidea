@@ -13,7 +13,7 @@ Use any of these:
 - The **Vim** widget in the status bar: click it and check **Enabled**.
 - **Settings › Editor › Vim** › **Enable Vim emulation**.
 
-The setting applies to every editor in every window right away and is remembered across restarts. While Vim mode is on, the status bar widget shows the current mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK` or `REPLACE`.
+The setting applies to every editor in every window right away and is remembered across restarts. It also applies to the commit message and to GitHub pull request comment and review fields; there, Escape first leaves Insert or Visual mode, and an Escape in Normal mode does what it does without Vim (leave the field, cancel the comment). While Vim mode is on, the status bar widget shows the current mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK` or `REPLACE`.
 
 ## What works
 
@@ -47,6 +47,10 @@ Supported lines:
 
 `set clipboard+=unnamedplus` (or `unnamed`) also copies yanks, deletes and changes without a register to the system clipboard. The `"+` register always reads and writes the system clipboard.
 
+`set number` (`nu`) and `set relativenumber` (`rnu`) switch the line numbers of every editor, as in IdeaVim: both together show hybrid numbers, `relativenumber` alone shows 0 on the caret line, and `nonumber norelativenumber` hides them. An option the file does not set follows **Settings › Editor › General › Appearance › Show line numbers**, and nothing is written to Settings.
+
+`<C-g>u` on the right-hand side of an Insert-mode mapping breaks the undo sequence, as in Vim.
+
 Anything else (functions, `if`, `autocmd`, plugin commands) is reported as ignored and never executed.
 
 ### Map keys to IDE actions
@@ -72,7 +76,7 @@ Some keys are both Vim commands and IDE shortcuts, for example `Ctrl+R` (redo in
 - **Vim**: the key goes to the editor while Vim mode is on and an editor has focus.
 - **IDE**: the IDE action runs first; Vim still gets the key when no IDE action is enabled.
 
-The defaults follow IdeaVim: `Esc`, `Ctrl+C`, `Ctrl+N`, `Ctrl+P`, `Ctrl+Q` and `Ctrl+T` go to the IDE, the others to Vim.
+The defaults follow IdeaVim: `Esc`, `Ctrl+C`, `Ctrl+N`, `Ctrl+P`, `Ctrl+Q` and `Ctrl+T` go to the IDE, the others to Vim. While a completion list is open in Insert mode, `Ctrl+N` and `Ctrl+P` move through it, as in Vim, unless you set their handler yourself.
 
 ## Limits
 

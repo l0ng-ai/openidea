@@ -34,10 +34,15 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/inlay-hints/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/language-features/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover-actions/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/completion-list/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/symbols/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/api14/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/execution/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/execution-output/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/decorations/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/search/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/run-anything/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/watch-paths/dist/plugin.wasm"),
     ];
     let official = repo().join("plugins/official");
     let mut dirs: Vec<_> = std::fs::read_dir(&official).unwrap().map(|e| e.unwrap().path()).collect();
@@ -91,9 +96,27 @@ fn the_sdk_carries_the_hosts_wit() {
     }
 }
 
+/// `MockHost::install()` grants every capability that takes no value, so plugin tests see what
+/// a fully granted plugin sees.
+#[test]
+fn the_sdk_mock_grants_every_capability_without_a_value() {
+    let mock = std::fs::read_to_string(repo().join("sdk/rust/openidea-plugin/src/mock.rs")).unwrap();
+    let list = mock.split_once("const ALL: &[&str] = &[").unwrap().1.split_once("];").unwrap().0;
+    let granted: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    let parser = std::fs::read_to_string(repo().join("crates/ide-extension/src/capability.rs")).unwrap();
+    let fixed = parser.split_once("Ok(match s {").unwrap().1.split_once("_ => return Err").unwrap().0;
+    let names: Vec<&str> =
+        fixed.lines().filter_map(|line| line.trim().strip_prefix('"')?.split_once('"').map(|(n, _)| n)).collect();
+    assert!(names.len() > 10, "{names:?}");
+    for name in names {
+        assert!(granted.contains(&name), "MockHost::install() in the SDK does not grant {name:?}");
+        assert!(name.parse::<ide_extension::Capability>().is_ok());
+    }
+}
+
 #[test]
 fn the_version_check_runs_compatible_components_and_explains_the_rest() {
-    let host = v("1.15.0");
+    let host = v("1.22.0");
     for ok in [
         "1.0.0",
         "1.3.0",
@@ -109,15 +132,22 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.13.0",
         "1.14.0",
         "1.15.0",
+        "1.16.0",
+        "1.17.0",
+        "1.18.0",
+        "1.19.0",
+        "1.20.0",
+        "1.21.0",
+        "1.22.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.16.0"), &host).unwrap_err();
-    assert!(newer.contains("1.16") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.23.0"), &host).unwrap_err();
+    assert!(newer.contains("1.23") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.15 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.22 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());
@@ -160,6 +190,38 @@ fn the_hover_actions_component_exports_the_optional_hover_actions_world() {
     let old_exports: Vec<String> =
         old.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect();
     assert!(!old_exports.iter().any(|name| name.starts_with("openidea:plugin/hover-actions")));
+}
+
+#[test]
+fn the_completion_list_component_exports_the_optional_completion_list_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/completion-list/dist/plugin.wasm");
+    let list = format!("openidea:plugin/completion-list-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&list)), "{exports:?}");
+    // Next to `providers`, which still serves the other kinds and older hosts.
+    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    // A plugin that does not export the optional world stays valid.
+    let old = exports_of("plugins/official/test-runner/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/completion-list-provider")));
+}
+
+#[test]
+fn the_execution_configurations_component_exports_the_optional_execution_configurations_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/execution-output/dist/plugin.wasm");
+    let exec = format!("openidea:plugin/execution-configurations@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&exec)), "{exports:?}");
+    // An older-world plugin that only exports launch-configurations stays valid.
+    let old = exports_of("crates/ide-plugin/tests/fixtures/execution/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/execution-configurations")));
 }
 
 // --- a later host, simulated -------------------------------------------------------------

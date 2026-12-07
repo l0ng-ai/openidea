@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
 
@@ -21,25 +21,36 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-import { registerAction, executeAction } from "@/platform/actions";
+vi.mock("@/platform/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: vi.fn(async () => {}),
+}));
+
+import { getAction, registerAction, executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
+import { setLocale } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
 import { ContextMenuHost, hideContextMenu, useContextMenuStore } from "@/ui";
 import { PageContext, useSetting } from "../components/context";
 import { DEFAULT_SETTINGS, setAt, validateSettings } from "../model/schema";
-import { openSettings, stage, useSettingsDialog } from "../model/staging";
+import { closeSettings, openSettings, selectPage, stage, useSettingsDialog } from "../model/staging";
 import { SettingsDialog } from "../dialog/SettingsDialog";
 import { ProjectStructureDialog } from "../languages/ProjectStructurePage";
 import { SettingsWindow } from "../window/SettingsWindow";
 import dialogStyles from "../dialog/SettingsDialog.module.css";
 import { activate } from "..";
+import { copySettingsPath } from "../actions";
 import { MessagesHost } from "@/workbench/messages";
+import { resolveActionId } from "@/features/vim/rc";
 
 let current: Settings;
 let dispose: () => void = () => {};
+const HTTP_PROXY_CONTEXT = { pageId: "general.httpProxy", scope: "global" } as const;
 
 beforeEach(() => {
+  vi.mocked(writeClipboardText).mockClear();
   current = structuredClone(DEFAULT_SETTINGS) as Settings;
   settingsSet.mockReset().mockImplementation(async (_scope: string, key: string, json: string) => {
     current = setAt(current, key, JSON.parse(json));
@@ -52,7 +63,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => useSettingsDialog.setState({ open: false, projectStructureOpen: false }));
+  act(() => {
+    closeSettings();
+    useSettingsDialog.setState({ projectStructureOpen: false });
+  });
   act(hideContextMenu);
   dispose();
 });
@@ -71,6 +85,53 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("applies a whole-number code insight file size limit from Editor General", async () => {
+    const dialog = await openDialog("editor.general");
+    const limit = within(dialog).getByLabelText("Maximum file size for code insight");
+    const apply = within(dialog).getByRole("button", { name: "Apply" });
+    expect(limit).toHaveValue("5");
+    expect(within(dialog).getByText("Reopen files to apply the new limit.")).toBeInTheDocument();
+
+    for (const invalid of ["0", "51", "2.5"]) {
+      fireEvent.change(limit, { target: { value: invalid } });
+      expect(limit).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(limit);
+      expect(limit).toHaveValue("5");
+      expect(apply).toBeDisabled();
+    }
+    fireEvent.change(limit, { target: { value: "10" } });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenCalledWith("global", "editor.maxCodeInsightFileSizeMb", "10");
+    expect(validateSettings(useProject.getState().settings).editor.maxCodeInsightFileSizeMb).toBe(10);
+  });
+
+  it("copies the current Settings page path through the IDEA action", async () => {
+    expect(getAction("settings.copyPath")).toMatchObject({
+      title: "Copy Settings Path",
+      description: "Copy the relative path to the selected configurable option",
+      category: "Settings",
+      when: "settingsOpen",
+    });
+    expect(resolveActionId("CopySettingsPath")).toBe("settings.copyPath");
+    expect(await executeAction("settings.copyPath")).toBe(false);
+    expect(writeClipboardText).not.toHaveBeenCalled();
+
+    await openDialog("editor.font");
+    await act(async () => expect(await executeAction("settings.copyPath")).toBe(true));
+    expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font");
+    expect(await copySettingsPath("missing.page")).toBe(false);
+    expect(writeClipboardText).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Copy Settings Path in the page tree context menu", async () => {
+    const dialog = await openDialog("editor.font");
+    render(<ContextMenuHost />);
+    fireEvent.contextMenu(within(dialog).getByRole("treeitem", { name: "Font" }), { button: 2 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Settings Path" }));
+    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font"));
+  });
+
   it("offers new window, current window, a new tab and ask, but not attach", async () => {
     current = setAt(current, "general.openProjectIn", "attach");
     const dialog = await openDialog("general");
@@ -114,7 +175,7 @@ describe("Settings dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Build type"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Generator"), { target: { value: "Ninja" } });
-    fireEvent.change(within(dialog).getByLabelText("Build arguments"), { target: { value: "-j 8" } });
+    fireEvent.change(within(dialog).getByLabelText("Build options"), { target: { value: "-j 8" } });
     expect(settingsSet).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     const write = settingsSet.mock.calls.find((c) => c[1] === "cmake.profiles")!;
@@ -173,7 +234,8 @@ describe("Settings dialog", () => {
   it("finds the Maven toolchains setting", async () => {
     useProject.setState({ project: { root: "/project" } as never });
     const dialog = await openDialog("build.maven");
-    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains" } });
+    // "Toolchains" alone names the Build › Toolchains page.
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains file" } });
     expect(within(dialog).getByLabelText("Toolchains file")).toBeInTheDocument();
   });
 
@@ -226,6 +288,64 @@ describe("Settings dialog", () => {
     expect(settingsGet).toHaveBeenCalled();
     expect(useProject.getState().settings?.editor?.softWrap).toBe(false);
     expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  });
+
+  it("keeps Ruff safe fixes on save separate from formatting", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    const dialog = await openDialog("python.ruff");
+    const format = within(dialog).getByRole("checkbox", { name: "Format on save" });
+    const fix = within(dialog).getByRole("checkbox", { name: "Fix safe lint issues on save" });
+    expect(format).not.toBeChecked();
+    expect(fix).not.toBeChecked();
+    expect(within(dialog).getByText(/ruff check --fix-only/)).toBeInTheDocument();
+    fireEvent.click(fix);
+    expect(format).not.toBeChecked();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
+  });
+
+  it("notes on both pages that a selected Black wins when Ruff is selected too", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    // The Ruff page names Black as the winner and the way out.
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).getByRole("note")).toHaveTextContent(
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic/,
+    );
+    // The Black page states the same outcome without the switch instruction.
+    cleanup();
+    const black = await openDialog("python.black");
+    expect(within(black).getByRole("note")).toHaveTextContent(
+      /Black is selected here and Ruff is selected on its page too\. When both are selected, Black formats Python\./,
+    );
+  });
+
+  it("shows no overlap note while only one of the tools is selected", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({ settings: setAt(current, "languages.ruff.prefer", true) });
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).queryByRole("note")).not.toBeInTheDocument();
+    // An unrelated formatter page never grows the note, even with both Python tools selected.
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    cleanup();
+    const prettier = await openDialog("languages.prettier");
+    expect(within(prettier).queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("offers Ruff safe fixes as a distinct before-commit modification", async () => {
+    const dialog = await openDialog("vcs.commit");
+    const fix = within(dialog).getByRole("checkbox", { name: "Fix Ruff safe lint issues" });
+    const reformat = within(dialog).getByRole("checkbox", { name: "Reformat code" });
+    expect(fix).not.toBeChecked();
+    expect(reformat).not.toBeChecked();
+    fireEvent.click(fix);
+    expect(reformat).not.toBeChecked();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledWith("global", "vcs.commit.fixOnCommit", "true");
   });
 
   it("stages manual editor and proportional CJK fallback names and applies them", async () => {
@@ -609,7 +729,7 @@ describe("Settings dialog", () => {
     }
     openSettings("general.httpProxy");
     const view = render(
-      <PageContext.Provider value={{ pageId: "general.httpProxy", scope: "global" }}>
+      <PageContext.Provider value={HTTP_PROXY_CONTEXT}>
         <Probe />
       </PageContext.Provider>,
     );
@@ -649,6 +769,72 @@ describe("Settings dialog", () => {
     expect(within(tree).queryByText("Project Structure")).toBeNull();
   });
 
+  it("navigates the page history from breadcrumb links and the Back / Forward buttons", async () => {
+    const dialog = await openDialog("editor.font");
+    // Font sits under the Editor group: its breadcrumb links back up.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Editor" }));
+    expect(useSettingsDialog.getState().pageId).toBe("group:Editor");
+    expect(within(dialog).queryByRole("button", { name: "Editor" })).toBeNull();
+    // Back returns to Font; Forward becomes available again.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+    expect(useSettingsDialog.getState().pageId).toBe("editor.font");
+    expect(within(dialog).getByRole("button", { name: "Forward" })).toBeEnabled();
+    // Forward walks to the Editor group; visiting a new page truncates ahead of it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Forward" }));
+    expect(useSettingsDialog.getState().pageId).toBe("group:Editor");
+    fireEvent.click(within(dialog).getByRole("button", { name: "General" }));
+    expect(useSettingsDialog.getState().pageId).toBe("editor.general");
+    expect(within(dialog).getByRole("button", { name: "Forward" })).toBeDisabled();
+  });
+
+  it("routes navigate.back / navigate.forward to the page history while Settings is open", async () => {
+    await openDialog("appearance");
+    selectPage("keymap");
+    expect(useSettingsDialog.getState().pageId).toBe("keymap");
+    await act(async () => {
+      await executeAction("navigate.back");
+    });
+    expect(useSettingsDialog.getState().pageId).toBe("appearance");
+    await act(async () => {
+      await executeAction("navigate.forward");
+    });
+    expect(useSettingsDialog.getState().pageId).toBe("keymap");
+    await act(async () => {
+      await executeAction("navigate.back");
+    });
+    expect(useSettingsDialog.getState().pageId).toBe("appearance");
+    // Closing hands the actions back: with the dialog shut there is nothing to navigate.
+    await act(async () => {
+      await closeSettings();
+    });
+  });
+
+  it("restores the previous navigate.back / navigate.forward actions on close", async () => {
+    const editorBack = vi.fn();
+    const editorForward = vi.fn();
+    const remove = registerAction({ id: "navigate.back", title: "Back", run: editorBack });
+    const removeForward = registerAction({ id: "navigate.forward", title: "Forward", run: editorForward });
+    try {
+      await openDialog("appearance");
+      selectPage("keymap");
+      await act(async () => {
+        await executeAction("navigate.back");
+      });
+      expect(useSettingsDialog.getState().pageId).toBe("appearance");
+      expect(editorBack).not.toHaveBeenCalled();
+      await act(async () => {
+        await closeSettings();
+      });
+      await act(async () => {
+        await executeAction("navigate.back");
+      });
+      expect(editorBack).toHaveBeenCalledOnce();
+    } finally {
+      remove();
+      removeForward();
+    }
+  });
+
   it("opens Project Structure as its own standalone IDEA-style dialog instead of Settings", async () => {
     useProject.setState({ project: { name: "demo", root: "/project" } as never });
     render(
@@ -667,6 +853,17 @@ describe("Settings dialog", () => {
     const nav = within(psDialog).getByRole("navigation", { name: "Project Structure sections" });
     expect(within(nav).getByText("Project Settings")).toBeInTheDocument();
     expect(within(nav).getByText("Platform Settings")).toBeInTheDocument();
+    const navIcons = within(nav)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("svg")!);
+    expect(navIcons).toHaveLength(7);
+    for (const icon of navIcons) {
+      expect(icon).toHaveAttribute("width", "14");
+      expect(icon).toHaveAttribute("height", "14");
+      expect(icon.innerHTML).toContain("currentColor");
+      expect(icon.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    }
+    expect(new Set(navIcons.map((icon) => icon.innerHTML)).size).toBe(navIcons.length);
     expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     await act(async () => {
       fireEvent.click(within(nav).getByRole("button", { name: "Modules" }));
@@ -692,19 +889,77 @@ describe("Settings dialog", () => {
     expect(settingsSet).toHaveBeenCalledWith("project", "projectStructure.compilerOutput", '"out/classes"');
   });
 
+  it("searches Project Structure settings, opens the matching module tab and keeps a draft", async () => {
+    useProject.setState({ project: { name: "demo", root: "/project" } as never });
+    render(<ProjectStructureDialog />);
+    await act(async () => executeAction("file.projectStructure"));
+
+    fireEvent.change(screen.getByLabelText("Compiler output"), { target: { value: "out/classes" } });
+    const nav = screen.getByRole("navigation", { name: "Project Structure sections" });
+    const search = within(nav).getByRole("textbox", { name: "Search settings" });
+    fireEvent.change(search, { target: { value: "test output path" } });
+    expect(within(nav).getByRole("button", { name: "Modules" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("tab", { name: "Paths" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Test output path").closest("[data-search-match]")).toBeInTheDocument();
+    expect(within(nav).queryByRole("button", { name: "Project" })).toBeNull();
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => search.focus());
+    fireEvent.change(search, { target: { value: "jdk" } });
+    expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(within(nav).getByRole("button", { name: "SDKs" })).toHaveAttribute("aria-current", "page");
+    expect(search).toHaveFocus();
+
+    fireEvent.change(search, { target: { value: "missing setting" } });
+    expect(within(nav).getByText("No matches")).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Project" }));
+    expect(screen.getByLabelText("Compiler output")).toHaveValue("out/classes");
+  });
+
+  it("matches translated Project Structure labels and clears the filter for a direct navigation", async () => {
+    try {
+      await act(async () => setLocale("zh"));
+      useProject.setState({ project: { name: "demo", root: "/project" } as never });
+      render(<ProjectStructureDialog />);
+      await act(async () => executeAction("file.projectStructure"));
+
+      const nav = screen.getByRole("navigation", { name: "项目结构分区" });
+      const search = within(nav).getByRole("textbox", { name: "搜索设置" });
+      fireEvent.change(search, { target: { value: "测试输出路径" } });
+      expect(within(nav).getByRole("button", { name: "模块" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("tab", { name: "路径" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("测试输出路径").closest("[data-search-match]")).toBeInTheDocument();
+
+      await act(async () => executeAction("file.projectStructure", "project"));
+      expect(search).toHaveValue("");
+      expect(within(nav).getByRole("button", { name: "项目" })).toHaveAttribute("aria-current", "page");
+    } finally {
+      await act(async () => setLocale("en"));
+    }
+  });
+
   it("disables Project Structure controls whose settings have no execution support", async () => {
     useProject.setState({ project: { name: "demo", root: "/project" } as never });
     render(<ProjectStructureDialog />);
     await act(async () => executeAction("file.projectStructure", "modules"));
     fireEvent.click(screen.getByRole("tab", { name: "Paths" }));
-    expect(screen.getByLabelText("Test output path")).toBeDisabled();
+    // Without Maven or Gradle, the IDE compiles against the module's custom output and test output paths.
+    expect(screen.getByLabelText("Output path")).toBeEnabled();
+    expect(screen.getByLabelText("Test output path")).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Dependencies" }));
     // Project dependencies are supported: the checklist is live, no disabled placeholder.
     expect(screen.getByRole("group", { name: "The project depends on these projects" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add Project…" })).toBeEnabled();
+    // Without a build tool the IDE packs artifacts itself (Build Artifacts, Tomcat deployment).
     fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
-    expect(screen.getByRole("button", { name: "JAR" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "WAR" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "JAR" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "WAR" })).toBeEnabled();
+    expect(screen.queryByText(/built by Maven or Gradle/)).toBeNull();
   });
 
   it("shows the selected module's source tree", async () => {
@@ -721,6 +976,61 @@ describe("Settings dialog", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Paths" }));
     expect(screen.getByLabelText("Module language level")).toBeDisabled();
     expect(screen.getByLabelText("Output path")).toBeDisabled();
+    expect(screen.getByLabelText("Test output path")).toBeDisabled();
+  });
+
+  it.each([
+    { os: "windows", modifier: { ctrlKey: true } },
+    { os: "macos", modifier: { metaKey: true } },
+  ] as const)("marks and unmarks multiple selected module folders on $os", async ({ os, modifier }) => {
+    current = setAt(current, "projectStructure.sourceRoots", ["alpha", "beta"]);
+    useProject.setState({ settings: current, project: { name: "demo", root: "/project" } as never });
+    const platform = usePlatform.getState();
+    usePlatform.setState({ os });
+    const readDir = vi.spyOn(commands, "fsReadDir").mockResolvedValue({
+      status: "ok",
+      data: ["alpha", "beta", "gamma"].map((name) => ({
+        name,
+        path: `/project/${name}`,
+        kind: "dir",
+        size: 0,
+        mtimeMs: null,
+        ignored: false,
+        excluded: false,
+        hidden: false,
+      })),
+    });
+    try {
+      render(<ProjectStructureDialog />);
+      await act(async () => executeAction("file.projectStructure", "modules"));
+      const tree = within(screen.getByRole("tree", { name: "Content root" }));
+      const alpha = await tree.findByRole("treeitem", { name: "alpha" });
+      const beta = tree.getByRole("treeitem", { name: "beta" });
+      const gamma = tree.getByRole("treeitem", { name: "gamma" });
+      fireEvent.mouseDown(alpha);
+      fireEvent.mouseDown(gamma, { shiftKey: true });
+      expect(beta).toHaveAttribute("aria-selected", "true");
+      fireEvent.mouseDown(beta, modifier);
+      expect(beta).toHaveAttribute("aria-selected", "false");
+
+      const mark = within(screen.getByRole("toolbar", { name: "Mark as" })).getByRole("button", { name: "Sources" });
+      const marked = within(screen.getByRole("region", { name: "Marked folders" }));
+      expect(mark).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(mark);
+      expect(mark).toHaveAttribute("aria-pressed", "true");
+      expect(marked.getByText("gamma")).toBeInTheDocument();
+      fireEvent.click(mark);
+      expect(marked.queryByText("alpha")).toBeNull();
+      expect(marked.queryByText("gamma")).toBeNull();
+      expect(marked.getByText("beta")).toBeInTheDocument();
+      expect(settingsSet).not.toHaveBeenCalled();
+
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledWith("project", "projectStructure.sourceRoots", '["beta"]');
+    } finally {
+      readDir.mockRestore();
+      act(() => usePlatform.setState(platform));
+    }
   });
 });
 

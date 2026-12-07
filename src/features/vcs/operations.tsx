@@ -21,8 +21,8 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
+import type { RevisionComparison } from "@/workbench/gitActions";
 import { ask } from "@/workbench/messages";
-import { windowBackgroundHex } from "@/workbench/theme";
 import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } from "./diffInput";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import { KIND_COLOR, fileCount } from "./model";
@@ -54,13 +54,15 @@ import {
   repoOf,
   selectRepo,
   useVcs,
+  vcsKindOf,
 } from "./store";
 import styles from "./common.module.css";
 import resetStyles from "./ResetDialog.module.css";
 import tagStyles from "./TagDialog.module.css";
-import { ComparisonTree } from "./ComparisonTree";
-import { showWorktreeComparison } from "./compareTool";
+import { ComparisonTree, chainedDiff } from "./ComparisonTree";
+import { showComparisonTab, showWorktreeComparison } from "./compareTool";
 import { buildFileTree, type FileTreeNode } from "./fileTree";
+import { filesUnder, getFilesFromRevision, type RevisionFile } from "./logChanges";
 import { tx, txPart } from "@/platform/i18n";
 import { displayPath } from "./compareData";
 import { repositoryPath } from "./repositoryPaths";
@@ -647,6 +649,7 @@ async function applyCommitSelection(commits: Commit[], kind: "cherryPick" | "rev
           if (cancelRequested()) throw new IpcError({ kind: "cancelled", message: "cancelled" });
           activeRepo = repo;
           const revisions = (pick ? group.reverse() : group).map((commit) => commit.id);
+          // oxlint-disable-next-line no-await-in-loop -- each repository runs in order under one shared request and cancellation state
           const origins = addOrigin ? await cherryPickOrigins(repo, group) : [];
           const op: GitOperation = pick
             ? {
@@ -659,6 +662,7 @@ async function applyCommitSelection(commits: Commit[], kind: "cherryPick" | "rev
           if (cancelRequested()) throw new IpcError({ kind: "cancelled", message: "cancelled" });
           const name = repo ? repoName(repo) : "";
           logConsole("cmd", `git ${describeOperation(op, repo)}${multiple && name ? ` (${name})` : ""}`);
+          // oxlint-disable-next-line no-await-in-loop -- the git command consumes the shared request/channel and cancellation is checked between targets
           const result = await call(commands.vcsOperation(repo, request, op, output()));
           if (result && "emptyCherryPicks" in result && result.emptyCherryPicks !== undefined) {
             empty[result.action] += result.emptyCherryPicks;
@@ -1060,6 +1064,14 @@ export function showCompareRevisions(from: string, to: string, fromLabel = from,
   showComparison({ rev: from, label: fromLabel }, { rev: to, label: toLabel }, undefined, repo);
 }
 
+/** A plugin's comparison of two commits (`views.open-revision-comparison`), opened like Compare Versions. */
+export function openGitRevisionComparison({ repository, left, right, leftLabel, rightLabel }: RevisionComparison) {
+  const repo = ipcPath(repository);
+  if (!useVcs.getState().roots.includes(repo) || vcsKindOf(repo) !== "git")
+    throw new Error(tx("Could not open comparison"));
+  showCompareRevisions(left, right, leftLabel ?? short(left), rightLabel ?? short(right), repo);
+}
+
 export function showPathComparison(paths: string[], rev: string, repositories: string[] | null) {
   showComparison({ rev, label: rev }, null, { paths, repositories });
 }
@@ -1069,10 +1081,9 @@ function showComparison(from: Revision, to: Revision | null, scope?: ScopedCompa
     openDialog((close) => <ChangesBetweenDialog from={from} to={to} scope={scope} repo={repo} onClose={close} />);
     return;
   }
-  const comparison = { from, to, scope: scope ?? null, repo };
-  void call(commands.windowOpenComparison(comparison, windowBackgroundHex())).catch((error) =>
-    notifications().notify({ level: "error", title: "Could not open comparison", body: String(error) }),
-  );
+  // A closable tab of the Compare tool window (IDEA routes these through
+  // CompareWithLocalDialog.showChanges / GitShowDiffWithBranchPanel.showAsTab).
+  showComparisonTab(from, to, scope, repo);
 }
 
 export interface Revision {
@@ -1080,7 +1091,7 @@ export interface Revision {
   label: string;
 }
 
-interface ScopedComparison {
+export interface ScopedComparison {
   paths: string[];
   repositories: string[] | null;
 }
@@ -1138,6 +1149,18 @@ export function comparisonDiffData(
   return swapped ? { path, left: right, right: left } : { path, left, right };
 }
 
+/**
+ * Get: what the working files take from the compared revision. A file the revision lacks is
+ * deleted; a renamed one goes back to its old name.
+ */
+export function comparisonRevisionFiles(file: ComparisonFile): RevisionFile[] {
+  const path = repositoryPath(file.root, file.path);
+  if (file.kind === "added" || file.kind === "untracked") return [{ path }];
+  if (!file.oldPath) return [{ path, from: { path, rev: file.revision } }];
+  const old = repositoryPath(file.root, file.oldPath);
+  return [{ path }, { path: old, from: { path: old, rev: file.revision } }];
+}
+
 export function comparisonEmpty(revision: string, repositories: number): string {
   return repositories === 1
     ? tx`No changes against ${revision} in 1 repository`
@@ -1157,6 +1180,7 @@ export function ChangesBetweenDialog({
   onShowDiff,
   swapped = false,
   onSelect,
+  onFiles,
   listOnly = false,
 }: {
   from: Revision;
@@ -1174,6 +1198,8 @@ export function ChangesBetweenDialog({
   swapped?: boolean;
   /** Reports the selected file (the Compare tool window's Jump to Source / Swap Sides). */
   onSelect?: (file: ComparisonFile | null) => void;
+  /** Reports the comparison's files in tree order (the Compare tool window's Swap Sides). */
+  onFiles?: (files: readonly ComparisonFile[]) => void;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
 }) {
@@ -1182,6 +1208,7 @@ export function ChangesBetweenDialog({
   const [result, setResult] = useState<ComparisonResults | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrentState] = useState<ComparisonFile | null>(null);
+  const [loads, setLoads] = useState(0);
   const setCurrent = (file: ComparisonFile | null) => {
     setCurrentState(file);
     onSelect?.(file);
@@ -1241,7 +1268,7 @@ export function ChangesBetweenDialog({
       alive = false;
       if (scope && pending) void commands.cancelRequest(request);
     };
-  }, [fromRev, toRev, repo, root, scope, repositories]);
+  }, [fromRev, toRev, repo, root, scope, repositories, loads]);
   const files = useMemo(() => result?.repositories.flatMap((repo) => repo.files) ?? null, [result]);
   const tree = useMemo(() => {
     if (!grouped) return buildFileTree(files ?? [], (f) => f.path);
@@ -1258,6 +1285,10 @@ export function ChangesBetweenDialog({
       };
     });
   }, [files, result, grouped, scope]);
+  const ordered = useMemo(() => filesUnder(tree), [tree]);
+  useEffect(() => {
+    onFiles?.(ordered);
+  }, [onFiles, ordered]);
   const diffFor = (f: ComparisonFile): DiffData => comparisonDiffData(f, from, to, swapped);
   const input = current ? diffInput(diffFor(current)) : null;
   const title = to
@@ -1273,14 +1304,24 @@ export function ChangesBetweenDialog({
   useEffect(() => {
     if (native) onCaption?.(caption);
   }, [native, onCaption, caption]);
-  const showDiff = () => {
-    if (!current) return;
-    if (onShowDiff) onShowDiff(diffFor(current));
+  const showFileDiff = (file: ComparisonFile) => {
+    const data = chainedDiff(tree, file, diffFor) ?? diffFor(file);
+    if (onShowDiff) onShowDiff(data);
     else {
-      void openVcsDiff(diffFor(current));
+      void openVcsDiff(data);
       // A diff window opens on top of this list (#1863); an editor tab would sit behind it.
       if (!vcsDiffInFront()) onClose();
     }
+  };
+  const showDiff = () => {
+    if (current) showFileDiff(current);
+  };
+  // Against the working tree only: the selected file takes its content from the compared revision.
+  const canGet = !to && !listOnly;
+  const getFile = async () => {
+    if (!current || !(await getFilesFromRevision(comparisonRevisionFiles(current)))) return;
+    setCurrent(null);
+    setLoads((n) => n + 1);
   };
   const contents = (
     <>
@@ -1326,8 +1367,11 @@ export function ChangesBetweenDialog({
           renderFileIcon={listOnly && !to ? renderWorktreeFileIcon : undefined}
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
           ariaLabel="Changed files"
+          // In its own window the tree is where keyboard focus starts.
+          autoFocus={native}
           inlineDiff={!listOnly}
           openOnActivate={listOnly}
+          onShowDiff={showFileDiff}
           renderDetails={(n) =>
             n.file ? (
               <>
@@ -1360,6 +1404,11 @@ export function ChangesBetweenDialog({
         {!listOnly && (
           <Toolbar className={styles.comparisonWindowToolbar} aria-label="Comparison actions">
             {diffButton}
+            {canGet && (
+              <Button variant="ghost" size="small" icon="download" disabled={!current} onClick={() => void getFile()}>
+                Get
+              </Button>
+            )}
           </Toolbar>
         )}
         <div className={styles.comparisonWindowBody}>{contents}</div>
@@ -1379,8 +1428,9 @@ export function ChangesBetweenDialog({
       resizable="both"
       className={styles.comparisonDialog}
       buttons={[
-        { label: "Show Diff", role: "default", disabled: !current, onClick: showDiff },
-        { label: "Close", role: "cancel" },
+        ...(canGet ? [{ label: "Get", disabled: !current, onClick: () => void getFile() }] : []),
+        { label: "Show Diff", role: "default" as const, disabled: !current, onClick: showDiff },
+        { label: "Close", role: "cancel" as const },
       ]}
     >
       {contents}

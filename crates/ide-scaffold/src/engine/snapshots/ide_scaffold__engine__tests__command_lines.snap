@@ -8,6 +8,10 @@ angular:
 astro:
   - npx --yes create-astro@latest my-app --template basics --no-install --no-git --skip-houston --yes
   - npm install
+cakephp:
+  - composer create-project cakephp/app my-app --prefer-dist --no-interaction
+codeigniter:
+  - composer create-project codeigniter4/appstarter my-app --prefer-dist --no-interaction
 dart:
   - dart create --template console --no-pub my_app
   - dart pub get
@@ -16,15 +20,28 @@ django:
   - uv add django
   - uv run django-admin startproject my_app .
 dotnet:
-  - "dotnet new console --name my-app --output . --language C#"
+  - dotnet new sln --name my-app
+  - "dotnet new console --name my-app --output my-app --language C#"
+  - dotnet sln add my-app
   - dotnet new gitignore
+electron:
+  - npx --yes create-electron-app@latest init my-app --skip-git --package-manager npm --template vite --typescript
 elixir:
   - mix new . --app my_app
+elysia:
+  - bun create --no-install --no-git elysia my-app
+  - bun install
+expo:
+  - npx --yes create-expo-app@latest my-app --template blank-typescript --no-install --yes
+  - npm install
 express:
   - npm install
 fastapi:
   - uv init --bare --name my-app --vcs none --no-workspace
   - "uv add fastapi[standard]"
+fastify:
+  - npx --yes create-fastify@latest my-app
+  - npm install
 flask:
   - uv init --bare --name my-app --vcs none --no-workspace
   - uv add flask
@@ -35,6 +52,8 @@ go:
   - go mod init example.com/my-app
 haskell:
   - cabal init --non-interactive --exe --package-name=my-app --tests
+hono:
+  - npx --yes create-hono@latest my-app --template nodejs --pm npm --install
 kotlin:
   - gradle wrapper --no-daemon -q
 ktor:
@@ -74,6 +93,9 @@ symfony:
   - composer require webapp --no-interaction
 vite:
   - npx --yes create-vite@latest my-app --template react-ts --no-interactive
+  - npm install
+vue:
+  - npx --yes create-vue@latest my-app --ts
   - npm install
 zig:
   - zig init

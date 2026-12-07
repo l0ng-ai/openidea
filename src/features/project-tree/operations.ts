@@ -2,9 +2,9 @@
  * File operations behind the project view's actions: new / rename / delete,
  * internal copy-cut-paste, drag & drop moves and OS file imports.
  */
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { createElement, Fragment } from "react";
-import { askUsagesDetected, fileUsages, viewUsages } from "@/editor/refactor";
+import { askUsagesDetected, fileUsages, showFileUsages, viewUsages } from "@/editor/refactor";
 import { executeAction, getAction } from "@/platform/actions";
 import {
   canRevealInFileManager,
@@ -14,18 +14,24 @@ import {
   revealInFileManager,
 } from "@/platform/fileManager";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
-import { ask, confirmChecked } from "@/workbench/messages";
+import { ask, confirm, confirmChecked } from "@/workbench/messages";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
 import { beginLocalImport, projectFs } from "./fs";
-import { IpcError, isCancelled } from "@/platform/ipc";
+import { renameCopiedJavaType } from "./javaCopy";
+import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
+import { currentRoots } from "@/platform/projectRoots";
+import { notifyFileOperation } from "@/platform/fileOps";
+import { ipcPath } from "@/platform/paths";
+import { IpcError, isCancelled, isTauri } from "@/platform/ipc";
 import { MEMBER_PREFIX, type ProjectNode } from "./model";
 import {
   isInside,
   isSameOrInside,
   joinPath,
   nameOf,
+  outermostPaths,
   packageSegments,
   parentOf,
   uniqueName,
@@ -37,7 +43,9 @@ import {
   type Editing,
   isFilteredMode,
   isReadOnlyPath,
+  isUnavailablePath,
   loadDir,
+  reloadLoadedDirs,
   revealPath,
   setClipboard,
   setExpanded,
@@ -49,11 +57,11 @@ import { tx, txPart } from "@/platform/i18n";
 import { hostOs, isRemoteWindow } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { pathToCopy, type PathKind } from "@/platform/copyPath";
-import { projectFolder, useProject } from "@/platform/project";
+import { projectFolder, relativePath, useProject } from "@/platform/project";
 export type { PathKind } from "@/platform/copyPath";
 
-/** Nodes that may be renamed, moved or deleted (not roots, groups or library sources). */
-const mutable = (n: ProjectNode) => !n.root && !n.placeholder && !n.readOnly;
+/** Nodes that may be renamed, moved or deleted (not roots, groups, library sources or unavailable paths). */
+const mutable = (n: ProjectNode) => !n.root && !n.placeholder && !n.readOnly && !isUnavailablePath(n.path);
 
 const get = () => useProjectTree.getState();
 const caseInsensitiveOs = (os: string) => os === "windows" || os === "macos";
@@ -69,14 +77,14 @@ function fail(title: string, e: unknown) {
 // ---------------------------------------------------------------------------
 // Selection helpers
 
-/** Selected nodes in tree order (placeholders excluded). */
+/** Selected nodes in tree order for the native selection actions. */
 export function selectedNodes(): ProjectNode[] {
   const { selected } = get();
   const model = currentModel();
   const out: ProjectNode[] = [];
   for (const key of selected) {
     const n = model.byKey.get(key);
-    if (n && !n.placeholder) out.push(n);
+    if (n && !n.placeholder && !n.virtualFolder) out.push(n);
   }
   return out;
 }
@@ -91,8 +99,7 @@ export function leadNode(): ProjectNode | null {
 
 /** Selected paths without entries nested in other selected folders. */
 export function topLevelPaths(nodes: ProjectNode[] = selectedNodes()): string[] {
-  const paths = assetPaths(nodes.map((n) => n.path));
-  return paths.filter((p) => !paths.some((q) => q !== p && isInside(p, q)));
+  return outermostPaths(assetPaths(nodes.map((n) => n.path)));
 }
 
 /** A visible sidecar is already included by the backend asset operation. */
@@ -111,6 +118,7 @@ function isUnityAssetFolder(path: string): boolean {
 
 /** Folder that receives new / pasted items: the selected folder or the selected file's parent. */
 export function targetFolder(node: ProjectNode | null = leadNode()): string | null {
+  if (node?.virtualFolder) return null;
   if (!node && get().lead?.startsWith(MEMBER_PREFIX)) return null;
   const { root } = get();
   if (!root) return null;
@@ -137,6 +145,15 @@ export async function openFile(
   path: string,
   opts: { preview?: boolean; focus?: boolean; external?: boolean; side?: boolean } = {},
 ) {
+  if (isUnavailablePath(path) && !get().openFiles.includes(path)) {
+    notifications().notify({
+      level: "warning",
+      title: tx`Cannot open ${nameOf(path)}`,
+      body: tx("The project directory is currently unavailable."),
+      key: "project.unavailable",
+    });
+    return;
+  }
   const editor = maybeEditorService();
   if (!editor) {
     notifications().notify({ level: "warning", title: "No editor available", body: path, key: "project.noEditor" });
@@ -165,7 +182,9 @@ export function selectedFiles(): ProjectNode[] {
 
 /** Open in Right Split (⇧Enter): the selected files in the pane right of the current editor. */
 export async function openSelectionInRightSplit(nodes = selectedFiles()) {
-  for (const [i, n] of nodes.entries()) await openFile(n.path, { side: true, focus: i === nodes.length - 1 });
+  for (const [i, n] of nodes.entries())
+    // oxlint-disable-next-line no-await-in-loop -- files open into the same split in order; the last one takes focus
+    await openFile(n.path, { side: true, focus: i === nodes.length - 1 });
 }
 
 // ---------------------------------------------------------------------------
@@ -218,12 +237,12 @@ export function openMoveDialog(nodes: ProjectNode[] = selectedNodes(), target?: 
 }
 
 /** Copy… (F5): IDEA's Copy dialog for the selection, into the folder it is in. */
-export function openCopyDialog(nodes: ProjectNode[] = selectedNodes()) {
-  const copyable = nodes.filter((n) => !n.root && !n.group);
+export function openCopyDialog(nodes: ProjectNode[] = selectedNodes(), options: { forceOpenInEditor?: boolean } = {}) {
+  const copyable = nodes.filter((n) => !n.root && !n.group && !isUnavailablePath(n.path));
   const paths = topLevelPaths(copyable);
   if (!paths.length) return;
   const single = paths.length === 1 && copyable.some((n) => n.path === paths[0] && n.dir);
-  openCopyDialogFor(paths, parentOf(paths[0]!), single);
+  openCopyDialogFor(paths, parentOf(paths[0]!), single, options.forceOpenInEditor);
 }
 
 function openMoveDialogFor(paths: string[], target?: string, dir?: boolean, done?: () => void) {
@@ -300,13 +319,30 @@ export async function commitEditing(name: string): Promise<boolean> {
     const path = joinPath(editing.parent, newRelPath(editing, name) ?? name);
     startEditing(null);
     try {
-      if (editing.nodeKind === "file") await fs.createFile(path);
-      else await fs.createDir(path);
+      if (editing.nodeKind === "file") {
+        if (/\.ipynb$/i.test(path)) {
+          const notebook = {
+            cells: [],
+            metadata: {},
+            nbformat: 4,
+            nbformat_minor: 5,
+          };
+
+          await fs.createFileBytes(path, new TextEncoder().encode(`${JSON.stringify(notebook, null, 2)}\n`));
+        } else {
+          await fs.createFile(path);
+        }
+      } else {
+        await fs.createDir(path);
+      }
       // Every folder of a Python package gets an `__init__.py`, as in PyCharm.
-      if (editing.pkg === "python")
+      if (editing.pkg === "python") {
+        const dirs: string[] = [];
         for (let dir = path; isInside(dir, editing.parent) && dir !== editing.parent; dir = parentOf(dir))
-          // An existing intermediate package keeps its own `__init__.py`.
-          await fs.createFile(joinPath(dir, "__init__.py")).catch(() => {});
+          dirs.push(dir);
+        // Each folder is a distinct path and existing files are left alone, so the writes can run together.
+        await Promise.all(dirs.map((dir) => fs.createFile(joinPath(dir, "__init__.py")).catch(() => {})));
+      }
     } catch (e) {
       fail(editing.nodeKind === "file" ? tx("Cannot create file") : tx("Cannot create folder"), e);
       return true;
@@ -330,6 +366,7 @@ export async function commitEditing(name: string): Promise<boolean> {
 async function refreshAfterCreate(parent: string, path: string) {
   const dirs = [parent];
   for (let p = parentOf(path); isInside(p, parent); p = parentOf(p)) dirs.push(p);
+  // oxlint-disable-next-line no-await-in-loop -- reloads mutate shared listings/selection; each folder must settle before the next
   for (const d of dirs) await loadDir(d, true);
 }
 
@@ -438,36 +475,25 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
   return answer === "delete";
 }
 
-/** Find Usages (⌥F7) on a file: usages of its top-level symbols from other files. */
-export async function findFileUsages(path: string) {
-  const name = nameOf(path);
-  let result;
-  try {
-    result = await fileUsages([path]);
-  } catch (e) {
-    fail(`Cannot find usages of '${name}'`, e);
-    return;
-  }
-  if (result.status !== "ok")
-    notifications().notify({
-      level: "info",
-      title: `Cannot find usages of '${name}'`,
-      body: result.reason,
-      group: "search",
-    });
-  else if (!result.usages.length)
-    notifications().notify({ level: "info", title: `No usages of '${name}' found`, group: "search" });
-  else viewUsages(name, result.usages);
+/** Find Usages (⌥F7) on a file: its imports and usages of its top-level symbols from other files. */
+export function findFileUsages(path: string) {
+  return showFileUsages(path);
 }
 
 /** Reload from Disk: re-reads the selected folders (and the folders of selected files) and their open documents. */
 export async function reloadFromDisk(nodes: ProjectNode[] = selectedNodes()) {
   const targets = nodes.filter((n) => !n.placeholder);
   if (!targets.length) return;
+  const { listings, unavailableRoots } = get();
   const dirs = new Set(targets.map((n) => (n.dir ? n.path : parentOf(n.path))));
-  const loaded = [...get().listings.keys()].filter((p) => [...dirs].some((d) => isSameOrInside(p, d)));
-  await Promise.all(loaded.map((p) => loadDir(p, true)));
-  const files = targets.filter((n) => !n.dir).map((n) => n.path);
+  const loaded = [...listings.keys()].filter((p) => [...dirs].some((d) => isSameOrInside(p, d)));
+  const missingRoots =
+    unavailableRoots.size > 0
+      ? [...unavailableRoots].filter((r) => [...dirs].some((d) => isSameOrInside(d, r)) && !listings.has(r))
+      : [];
+  if (missingRoots.length) await Promise.all(missingRoots.map((r) => loadDir(r, true)));
+  await reloadLoadedDirs([...loaded, ...dirs]);
+  const files = targets.filter((n) => !n.dir && !isUnavailablePath(n.path)).map((n) => n.path);
   if (files.length) delegate("file.reloadFromDisk", files);
 }
 
@@ -477,8 +503,9 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   if (!root || !paths.length) return;
   // Invoked from the tree (or its context menu): give the tree its focus back afterwards.
   const refocus = typeof document !== "undefined" && !!document.activeElement?.closest('[role="tree"], [role="menu"]');
-  const folders = nodes.filter((n) => n.dir && paths.includes(n.path)).length;
-  const files = nodes.filter((n) => !n.dir && paths.includes(n.path)).map((n) => n.path);
+  const top = new Set(paths);
+  const folders = nodes.filter((n) => n.dir && top.has(n.path)).length;
+  const files = nodes.filter((n) => !n.dir && top.has(n.path)).map((n) => n.path);
   // IDEA's Delete dialog: "Safe delete (with usage search)", remembered.
   const searchable = files.length > 0 && files.length <= SAFE_DELETE_MAX_FILES;
   const answer = await confirmChecked({
@@ -511,6 +538,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const deleted: NonNullable<typeof lastDelete>["items"] = [];
   for (const p of paths) {
     try {
+      // oxlint-disable-next-line no-await-in-loop -- deletes run in order; snapshots and errors keep path order for Undo
       const restore = await fs.delete(p);
       parents.add(parentOf(p));
       deleted.push({ path: p, restore });
@@ -552,6 +580,7 @@ export async function undoDelete(): Promise<boolean> {
   for (const { path, restore } of op.items) {
     if (get().root !== op.root) break;
     try {
+      // oxlint-disable-next-line no-await-in-loop -- restores run in order and stop as soon as the project changes
       const skipped = await restore();
       for (const skippedPath of skipped) failed.add(skippedPath);
       if (!restored && !skipped.includes(path)) restored = path;
@@ -578,7 +607,9 @@ export async function undoDelete(): Promise<boolean> {
 // Clipboard / move / copy
 
 export function copySelection(cut: boolean) {
-  const paths = topLevelPaths(selectedNodes().filter((n) => (cut ? mutable(n) : !n.root && !n.group)));
+  const paths = topLevelPaths(
+    selectedNodes().filter((n) => (cut ? mutable(n) : !n.root && !n.group && !isUnavailablePath(n.path))),
+  );
   if (!paths.length) return;
   // Remote paths are useful as text, but do not name files on the client.
   const remote = isRemoteWindow();
@@ -593,14 +624,24 @@ export function copySelection(cut: boolean) {
 /** Files or an image on the OS clipboard, cached: `canPaste` runs while a menu renders. */
 let osHasFiles = false;
 let osHasImage = false;
+/** The clipboard holds Java code, which Paste turns into a file. */
+let osHasJava = false;
 
-/** Keeps Paste enabled for what Explorer copied; called when the window gains focus. */
-export async function refreshOsClipboard() {
-  try {
-    await readOsClipboard();
-  } catch {
+let refreshing: Promise<void> | null = null;
+
+/**
+ * Keeps Paste enabled for what Explorer copied; called when the window gains focus. A focus
+ * while a refresh is still reading (restoring a window fires several) joins that refresh.
+ */
+export function refreshOsClipboard(): Promise<void> {
+  refreshing ??= readOsClipboard()
+    .then(() => undefined)
     // A busy clipboard is not evidence that the user's copy has changed.
-  }
+    .catch(() => undefined)
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
 }
 
 async function readOsClipboard(): Promise<string[] | null> {
@@ -611,6 +652,10 @@ async function readOsClipboard(): Promise<string[] | null> {
   if (get().clipboard !== clipboard) return null;
   osHasFiles = external.length > 0;
   osHasImage = image;
+  // Only the desktop app reads the text without asking; in a browser Paste still tries. Checked on
+  // every window focus, so a huge clipboard is not parsed for the menu item.
+  const text = !osHasFiles && !image && isTauri() ? await readClipboardPlainText().catch(() => "") : "";
+  osHasJava = text.length <= 1_000_000 && !!pastedJavaClass(text);
   // Our remote text write removes file URLs, so any files were copied later.
   // A failed write leaves ownership uncertain; retain the remote copy then.
   if (handedOff && (clipboard?.remote ? external.length > 0 : !sameFiles(external, clipboard?.paths)))
@@ -619,7 +664,7 @@ async function readOsClipboard(): Promise<string[] | null> {
 }
 
 export function canPaste(): boolean {
-  return !!get().clipboard?.paths.length || osHasFiles || osHasImage;
+  return !!get().clipboard?.paths.length || osHasFiles || osHasImage || osHasJava;
 }
 
 /**
@@ -647,6 +692,7 @@ export async function paste(target = targetFolder()) {
     return pasteFromOsClipboard(external, target);
   if (!clipboard?.paths.length) {
     if (await pasteImage(target)) return;
+    if (await pasteJavaCode(target)) return;
     notifications().notify({ level: "info", title: "No files on the clipboard" });
     return;
   }
@@ -659,6 +705,47 @@ export async function paste(target = targetFolder()) {
   openMoveDialogFor(paths, target, single, () => {
     if (get().clipboard === clipboard) setClipboard(null);
   });
+}
+
+/**
+ * Java code on the clipboard becomes `<Class>.java` in `target`, declaring the folder's package
+ * inside a source root, and opens (IDEA's Java file paste). Asks before replacing a file of that
+ * name. False when the clipboard holds no Java type.
+ */
+async function pasteJavaCode(target: string): Promise<boolean> {
+  const text = (await readClipboardPlainText().catch(() => "")).replace(/\r\n?/g, "\n");
+  const className = pastedJavaClass(text);
+  if (!className) return false;
+  const name = `${className}.java`;
+  const root = get().root ?? target;
+  const pkg = javaPackageAt(target === root ? "" : relativePath(root, target), currentRoots());
+  const path = joinPath(target, name);
+  await loadDir(target);
+  const exists = (get().listings.get(target) ?? []).some((e) => e.name === name);
+  if (
+    exists &&
+    !(await confirm({
+      title: tx("Paste"),
+      message: tx`File '${name}' already exists. Do you want to overwrite it?`,
+      ok: "Overwrite",
+    }))
+  )
+    return true;
+  const fs = projectFs(root);
+  const create = async () => {
+    await fs.createFileBytes(path, new TextEncoder().encode(pkg === null ? text : withJavaPackage(text, pkg)));
+    return [];
+  };
+  try {
+    await (exists ? replaceFile(path, create) : create());
+  } catch (e) {
+    fail(tx`Cannot paste ${name}`, e);
+    return true;
+  }
+  await loadDir(target, true);
+  revealPath(path, true);
+  await maybeEditorService()?.openFile(path, { focus: true });
+  return true;
 }
 
 /**
@@ -681,6 +768,7 @@ async function pasteImage(target: string): Promise<boolean> {
     if (taken.has(name)) continue;
     const path = joinPath(target, name);
     try {
+      // oxlint-disable-next-line no-await-in-loop -- names are tried one at a time; alreadyExists selects the next name
       await projectFs(get().root ?? target).createFileBytes(path, png);
     } catch (e) {
       // Created since the listing was read: take the next name.
@@ -688,6 +776,7 @@ async function pasteImage(target: string): Promise<boolean> {
       fail(tx`Cannot paste the image into ${name}`, e);
       return true;
     }
+    // oxlint-disable-next-line no-await-in-loop -- the listing is refreshed before revealing the successfully saved image
     await loadDir(target, true);
     revealPath(path, true);
     return true;
@@ -712,7 +801,7 @@ function sameFiles(files: string[], paths: string[] | undefined): boolean {
   return key(files) === key(paths);
 }
 
-function openCopyDialogFor(paths: string[], target: string, dir?: boolean) {
+function openCopyDialogFor(paths: string[], target: string, dir?: boolean, forceOpenInEditor = false) {
   if (!paths.length) return;
   void loadDir(target);
   openFileRefactorDialog({
@@ -720,17 +809,101 @@ function openCopyDialogFor(paths: string[], target: string, dir?: boolean) {
     paths,
     target,
     dir,
+    forceOpenInEditor,
     copy: async (to, name, openInEditor) => {
-      const first = await transfer(paths, to, "copy", name ?? undefined);
+      const first = await copyDialogPaths(paths, to, name, dir);
       if (typeof first === "string" && openInEditor) void openFile(first, { focus: true });
       return !!first;
     },
   });
 }
 
+/** A single open file is copied from its document buffer; closed files keep the filesystem copy path. */
+async function copyDialogPaths(
+  paths: string[],
+  target: string,
+  name: string | null,
+  dir?: boolean,
+): Promise<string | boolean> {
+  const source = !dir && paths.length === 1 ? paths[0]! : null;
+  if (!source) return transfer(paths, target, "copy", name ?? undefined);
+  const to = joinPath(target, name ?? nameOf(source));
+  try {
+    const copied = await maybeEditorService()?.copyAs?.(source, to);
+    if (copied === undefined || copied === null) return transfer(paths, target, "copy", name ?? undefined);
+    if (!copied) return false;
+    notifyFileOperation({ kind: "created", paths: [to] });
+    // Preserve the Copy dialog's Java class rename for buffer-backed copies too.
+    await renameCopiedJavaType(source, to).catch(() => undefined);
+    await loadDir(target, true);
+    expandFolder(target);
+    revealPath(to, false);
+    return to;
+  } catch (e) {
+    fail("Some items could not be copied", e);
+    return false;
+  }
+}
+
+/**
+ * Replaces the file at `path` with what `write` puts there. The old file goes to the Trash and Local
+ * History, like any delete, and comes back when `write` fails or reports what it skipped.
+ */
+async function replaceFile(path: string, write: () => Promise<string[]>): Promise<string[]> {
+  const restore = await projectFs(get().root ?? "/").delete(path);
+  let written = false;
+  try {
+    const skipped = await write();
+    written = !skipped.length;
+    return skipped;
+  } finally {
+    const lost = written ? [] : await restore().catch(() => [path]);
+    if (lost.length) {
+      const names = lost.join("\n");
+      notifications().notify({
+        level: "warning",
+        title: "Some items could not be restored",
+        body: tx`Check the system Trash for these items. ${names}`,
+      });
+    }
+  }
+}
+
+type ConflictChoice = "overwrite" | "skip" | "copy";
+
+/**
+ * A file dropped or pasted from outside the project whose name is taken in `target`: replace
+ * the existing one, skip it, or keep both under a new name (`Foo copy.kt`). A folder can't
+ * be overwritten. `null` cancels the rest of the import.
+ */
+async function askNameConflict(
+  name: string,
+  target: string,
+  dir: boolean,
+  more: boolean,
+): Promise<{ choice: ConflictChoice; all: boolean } | null> {
+  const folder = nameOf(target) || target;
+  const r = await ask({
+    title: dir ? "Folder Already Exists" : "File Already Exists",
+    body: tx`${name} already exists in ${folder}.`,
+    icon: "warning",
+    buttons: [
+      ...(dir ? [] : [{ id: "overwrite", label: "Overwrite" }]),
+      { id: "skip", label: "Skip" },
+      { id: "copy", label: "Create Copy", primary: true },
+    ],
+    checkbox: more ? "Do this for the other conflicts" : undefined,
+  });
+  return r.button === "overwrite" || r.button === "skip" || r.button === "copy"
+    ? { choice: r.button, all: r.checked }
+    : null;
+}
+
 /**
  * Moves or copies `paths` into `target`. Copies take `name` (a single item) or
- * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite.
+ * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite. Files
+ * from outside the project (`local`) whose name is taken ask first: overwrite,
+ * skip or keep both; one that is already in `target` just gets a copy there.
  * Returns whether anything changed (for copies: the first copy's path).
  */
 export async function transfer(
@@ -755,6 +928,18 @@ export async function transfer(
   let first: string | null = null;
   const newName = name;
   const upload = source === "local" && isRemoteWindow() ? beginLocalImport() : undefined;
+  const ask = source === "local" && !(paths.length === 1 && newName);
+  const conflicts = ask ? paths.filter((p) => isTaken(nameOf(p))) : [];
+  const own = new Set<string>();
+  // A client path that reads like a remote project's names another machine's file.
+  if (!upload)
+    await Promise.all(
+      conflicts.map(async (p) => {
+        if (await fs.sameFile(p, joinPath(target, nameOf(p))).catch(() => false)) own.add(p);
+      }),
+    );
+  let conflictsLeft = conflicts.length - own.size;
+  let forAll: ConflictChoice | null = null;
   try {
     for (const src of paths) {
       if (upload?.cancelled) break;
@@ -770,13 +955,43 @@ export async function transfer(
       }
       const srcIsDir =
         get().listings.has(src) || currentModel().byKey.get(currentModel().keyOfPath.get(src) ?? src)?.dir === true;
-      const finalName = paths.length === 1 && newName ? newName : uniqueName(name, isTaken, srcIsDir);
+      let finalName = paths.length === 1 && newName ? newName : uniqueName(name, isTaken, srcIsDir);
+      let replace = false;
+      if (ask && isTaken(name) && !own.has(src)) {
+        conflictsLeft--;
+        // A dropped folder isn't in the listings: what decides is the entry already there.
+        const existing = (get().listings.get(target) ?? []).find((e) =>
+          caseInsensitive ? e.name.toLowerCase() === name.toLowerCase() : e.name === name,
+        );
+        const folder = existing?.kind !== "file";
+        let choice: ConflictChoice | null = forAll;
+        if (!choice) {
+          // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
+          const answer = await askNameConflict(name, target, folder, conflictsLeft > 0);
+          if (!answer) break;
+          choice = answer.choice;
+          if (answer.all) forAll = choice;
+        }
+        if (choice === "skip") continue;
+        // A folder is never overwritten: "for all" keeps both instead.
+        replace = choice === "overwrite" && !folder;
+        if (replace) finalName = name;
+      }
       const to = joinPath(target, finalName);
       try {
         if (source === "local") {
-          const skipped = await fs.importLocal(src, to, upload);
+          const write = () => fs.importLocal(src, to, upload);
+          // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
+          const skipped = await (replace ? replaceFile(to, write) : write());
           errors.push(...skipped);
-        } else await fs.copy(src, to);
+          if (replace && skipped.length) continue;
+        } else {
+          // oxlint-disable-next-line no-await-in-loop -- copies pick conflict-free names from the shared taken set
+          await fs.copy(src, to);
+          if (!srcIsDir)
+            // oxlint-disable-next-line no-await-in-loop -- the Java type rename follows this copy, before the next source
+            await renameCopiedJavaType(src, to).catch(() => undefined);
+        }
         taken.add(caseInsensitive ? finalName.toLowerCase() : finalName);
         first ??= to;
       } catch (e) {
@@ -832,7 +1047,7 @@ export async function dropPaths(paths: string[], target: string, copy: boolean) 
   const movable = topLevelPaths(
     paths
       .map((p) => currentModel().byKey.get(currentModel().keyOfPath.get(p) ?? p))
-      .filter((n): n is ProjectNode => !!n && (copy || !n.readOnly)),
+      .filter((n): n is ProjectNode => !!n && !isUnavailablePath(n.path) && (copy || !n.readOnly)),
   ).filter((p) => copy || parentOf(p) !== target);
   if (!movable.length) return;
   // IDEA opens the Move refactoring dialog for drops inside the project.
@@ -850,6 +1065,8 @@ export async function dropPaths(paths: string[], target: string, copy: boolean) 
 export async function importExternal(paths: string[], target: string) {
   const { root } = get();
   if (!root || !paths.length || isReadOnlyPath(target)) return;
+  // The OS reports Windows paths as `E:\\dir\\file`; entries are named from `/`-separated paths.
+  paths = paths.map(ipcPath);
   if (isRemoteWindow()) return void (await transfer(paths, target, "copy", undefined, "local"));
   const inside = paths.filter((p) => isSameOrInside(p, root));
   const outside = paths.filter((p) => !isSameOrInside(p, root));
@@ -869,7 +1086,34 @@ export function pathsFor(kind: PathKind, nodes: ProjectNode[] = selectedNodes())
 }
 
 export async function copyPaths(kind: PathKind, nodes: ProjectNode[] = selectedNodes()) {
-  const text = pathsFor(kind, nodes).join("\n");
+  await copyText(pathsFor(kind, nodes).join("\n"));
+}
+
+/** IDEA's Reference of each node: `com.example.App` for `App.java`, the package for a folder. */
+export function referencesFor(nodes: ProjectNode[] = selectedNodes()): string[] {
+  const root = useProject.getState().project?.root;
+  const roots = currentRoots();
+  return nodes
+    .map((n) =>
+      root && n.path !== root && isSameOrInside(n.path, root)
+        ? javaReference(relativePath(root, n.path), n.dir, roots)
+        : null,
+    )
+    .filter((r): r is string => r !== null);
+}
+
+export async function copyReferences(nodes: ProjectNode[] = selectedNodes()) {
+  await copyText(referencesFor(nodes).join("\n"));
+}
+
+function javaReference(rel: string, dir: boolean, roots: ReturnType<typeof currentRoots>): string | null {
+  if (!dir && !rel.endsWith(".java")) return null;
+  const name = javaPackageAt(dir ? rel : rel.slice(0, -".java".length), roots);
+  // Every segment a Java identifier: leaves out `package-info.java` and folders like `my-app`.
+  return name && /^[\p{L}_$][\p{L}\p{N}_$]*(\.[\p{L}_$][\p{L}\p{N}_$]*)*$/u.test(name) ? name : null;
+}
+
+async function copyText(text: string) {
   if (!text) return;
   try {
     await writeClipboardText(text);
@@ -907,6 +1151,7 @@ export async function revealInFinder(nodes: ProjectNode[] = selectedNodes()) {
 /** Opens each selected file with the application the OS associates with it. */
 export async function openWithAssociatedApp(nodes: ProjectNode[] = selectedNodes()) {
   for (const file of nodes.filter((n) => !n.dir && !n.placeholder)) {
+    // oxlint-disable-next-line no-await-in-loop -- stop at the first file the OS cannot open
     if (!(await openWithSystemApp(file.path))) {
       notifications().notify({ level: "error", title: tx`Cannot open ${nameOf(file.path)} with its application` });
       return;
@@ -930,17 +1175,11 @@ export function delegate(id: string, arg: unknown): boolean {
  * a directory or several nodes open the Reformat Code dialog. False when nothing applies.
  */
 export function reformatNodes(nodes: readonly ProjectNode[]): boolean {
-  const targets = nodes.filter((n) => !n.group && !n.readOnly);
+  const targets = nodes.filter((n) => !n.group && !n.readOnly && !isUnavailablePath(n.path));
   if (!targets.length) return false;
   if (targets.length === 1 && !targets[0]!.dir) return delegate("code.reformatFile", { path: targets[0]!.path });
   return delegate("code.reformatFiles", {
     files: targets.filter((n) => !n.dir).map((n) => n.path),
     directories: targets.filter((n) => n.dir).map((n) => n.path),
   });
-}
-
-/** Argument for VCS actions: one path or several. */
-export function vcsArg(nodes: ProjectNode[] = selectedNodes()): string | string[] {
-  const paths = nodes.map((n) => n.path);
-  return paths.length === 1 ? paths[0]! : paths;
 }

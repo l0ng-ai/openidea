@@ -11,9 +11,12 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { highlightInto } from "@/editor/lsp/markdown";
-import { mathExtension, renderMath } from "@/editor/lsp/markdownMath";
+import { mathExtension } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { iconNode } from "@/ui/iconNode";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { copyText } from "@/ui";
@@ -21,6 +24,7 @@ import { editorService, type DeclarationChoice } from "@/workbench/contributions
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { useAgentsHomeDir } from "./home";
 import { loadImages, type MessageImages } from "./markdownImages";
 import { fileExists } from "./ReferenceChip";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
@@ -179,6 +183,37 @@ function wrapLooseText(li: Element) {
 
 export function openPathLink(link: PathLink) {
   const selection = link.line === undefined ? undefined : { line: link.line, col: link.col ?? 0 };
+  if (selection) {
+    void editorService().openFile(link.path, { selection, focus: true });
+    return;
+  }
+  const trimmed = link.path.replace(/[\\/]+$/, "");
+  if (link.path.endsWith("/") || link.path.endsWith("\\")) {
+    void executeAction("navigate.selectInProjectView", trimmed || link.path);
+    return;
+  }
+  const name = trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
+  // Paths without a file extension (e.g. `fixtures/java-app` from Find/Search tool locations)
+  // are often directories; probe first so we select them in the Project view instead of opening
+  // a broken "is a directory" editor tab.
+  const looksLikeFile = name.includes(".") && !name.startsWith(".");
+  if (!looksLikeFile && isTauri() && typeof commands.fsProbe === "function") {
+    void call(commands.fsProbe(link.path)).then(
+      () => void editorService().openFile(link.path, { focus: true }),
+      (err: unknown) => {
+        const msg =
+          typeof err === "object" && err && "message" in err
+            ? String((err as { message: unknown }).message)
+            : String(err);
+        if (/is a directory/i.test(msg)) {
+          void executeAction("navigate.selectInProjectView", trimmed || link.path);
+        } else {
+          void editorService().openFile(link.path, { focus: true });
+        }
+      },
+    );
+    return;
+  }
   void editorService().openFile(link.path, { selection, focus: true });
 }
 
@@ -234,13 +269,34 @@ async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string)
   );
 }
 
+const COPIED_MS = 2000;
+const copiedTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+function setCopyState(button: HTMLElement, copied: boolean) {
+  const label = tx(copied ? "Copied" : "Copy Code");
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.replaceChildren(iconNode(copied ? "check" : "copy", 14));
+  button.toggleAttribute("data-copied", copied);
+}
+
+/** Shows a check on a code block's Copy button for a moment. */
+function flashCopied(button: HTMLElement) {
+  clearTimeout(copiedTimers.get(button));
+  setCopyState(button, true);
+  copiedTimers.set(
+    button,
+    setTimeout(() => setCopyState(button, false), COPIED_MS),
+  );
+}
+
 /** Highlighting, Copy buttons and file links over freshly rendered `root`. */
-function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => void {
+function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
   const disposeImages = loadImages(root, cwd, images);
   root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
     const href = anchor.getAttribute("href")!;
-    const link = fileHref(href, cwd);
+    const link = fileHref(href, cwd, home);
     const location =
       link?.line === undefined ? "" : `:${link.line + 1}${link.col === undefined ? "" : `:${link.col + 1}`}`;
     const target = link ? `${link.path}${location}` : href;
@@ -255,10 +311,7 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = styles.codeCopy!;
-    const label = tx("Copy Code");
-    copy.title = label;
-    copy.setAttribute("aria-label", label);
-    copy.appendChild(iconNode("copy", 14));
+    setCopyState(copy, false);
     copy.dataset.copy = text;
     const block = pre.parentElement!;
     block.appendChild(copy);
@@ -270,7 +323,7 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
     const text = code.textContent ?? "";
     const ref = symbolRef(text);
     if (ref) symbolRefs.set(code, ref);
-    const link = pathLink(text, cwd);
+    const link = pathLink(text, cwd, home);
     if (!link) return;
     const exists = fileExists(link.path);
     if (ref) fileChecks.set(code, exists);
@@ -280,7 +333,10 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
   });
   return () => {
     alive = false;
-    copies.forEach((copy) => copy.remove());
+    copies.forEach((copy) => {
+      clearTimeout(copiedTimers.get(copy));
+      copy.remove();
+    });
     disposeImages();
   };
 }
@@ -310,6 +366,7 @@ function paintBlocks(
   painted: PaintedBlock[],
   sources: string[],
   cwd: string,
+  home: string | null,
   images: MessageImages,
 ) {
   let same = 0;
@@ -320,7 +377,7 @@ function paintBlocks(
     // A streaming reply changes its last block on every frame: kept, those would push
     // the finished blocks of other messages out of the cache.
     holder.innerHTML = i === rest.length - 1 && !rendered.has(source) ? renderHtml(source) : markdownHtml(source);
-    const dispose = enhance(holder, cwd, images);
+    const dispose = enhance(holder, cwd, home, images);
     const nodes = [...holder.childNodes];
     root.append(...nodes);
     painted.push({ source, nodes, dispose });
@@ -337,11 +394,12 @@ export function Markdown({
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
 }) {
+  const home = useAgentsHomeDir();
   const ref = useRef<HTMLDivElement>(null);
   const images = useRef<MessageImages>({ reads: new Map(), asked: new Set() });
   /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
   const painted = useRef<PaintedBlock[]>([]);
-  const paintedCwd = useRef(cwd);
+  const paintedScope = useRef(`${cwd}\0${home ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
   // Diagrams are drawn in the active theme's colours: a theme change redraws them.
@@ -352,16 +410,17 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    if (paintedCwd.current !== cwd) {
+    const scope = `${cwd}\0${home ?? ""}`;
+    if (paintedScope.current !== scope) {
       clearBlocks(painted.current, 0);
-      paintedCwd.current = cwd;
+      paintedScope.current = scope;
     }
     const sources = markdownBlocks(
       text,
       painted.current.map((b) => b.source),
     );
-    paintBlocks(root, painted.current, sources, cwd, images.current);
-  }, [text, cwd]);
+    paintBlocks(root, painted.current, sources, cwd, home, images.current);
+  }, [text, cwd, home]);
   useLayoutEffect(() => {
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
@@ -421,7 +480,7 @@ export function Markdown({
         const target = e.target as HTMLElement;
         const copy = target.closest<HTMLElement>("button[data-copy]");
         if (copy) {
-          void copyText(copy.dataset.copy ?? "");
+          void copyText(copy.dataset.copy ?? "").then(() => flashCopied(copy));
           return;
         }
         const code = target.closest<HTMLElement>("code");
@@ -445,7 +504,7 @@ export function Markdown({
         const href = a.getAttribute("href") ?? "";
         if (/^https?:/i.test(href)) void openExternalUrl(href);
         else {
-          const link = fileHref(href, cwd);
+          const link = fileHref(href, cwd, home);
           if (link) openPathLink(link);
         }
       }}

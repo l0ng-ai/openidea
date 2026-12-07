@@ -6,8 +6,8 @@
   justify-content: flex-end;
 }
 .runMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -160,9 +160,10 @@
 .pre {
   margin: 0;
   padding: 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-code);
-  line-height: var(--lh-code);
+  font-family: var(--openidea-editor-font, var(--font-mono));
+  font-weight: var(--fw-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
   color: var(--fg-editor);
   white-space: pre-wrap;
   word-break: break-all;

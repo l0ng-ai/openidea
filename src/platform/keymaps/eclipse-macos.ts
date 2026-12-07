@@ -15,6 +15,8 @@ export const eclipseMacos: Record<string, string[]> = {
   "refactor.changeSignature": ["Alt+Meta+C"],
   "db.modifyTable": ["Alt+Meta+C"],
   "vcs.commit": [],
+  // Eclipse gives ⌃⇧Space to Parameter Info / Quick Documentation.
+  "code.smartTypeCompletion": [],
   "editor.closeTab": ["Meta+W"],
   "toolwindow.closeContent": ["Meta+W"],
   "editor.closeAllTabs": ["Meta+Shift+W"],
@@ -34,6 +36,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "find.popup.openResult": ["F3"],
   "editor.codeBlockEnd": ["Ctrl+]", "Shift+Ctrl+P"],
   "code.deleteLine": ["Meta+D"],
+  "code.deleteToLineEnd": ["Shift+Meta+Delete"],
   "code.duplicateLine": [],
   "code.extendSelection": ["Shift+Ctrl+Up"],
   "code.toggleCase": ["Shift+Meta+X", "Shift+Meta+Y"],
@@ -111,6 +114,8 @@ export const eclipseMacos: Record<string, string[]> = {
   "navigate.prevOccurrence": [],
   "editor.prevTab": ["Shift+Meta+F6", "Meta+Alt+Left"],
   "db.previousResultTab": ["Shift+Meta+F6", "Meta+Alt+Left"],
+  "editor.moveToPageTop": [],
+  "editor.moveToPageBottom": [],
   "code.quickDocumentation": ["F2"],
   "db.quickDoc": ["F2"],
   "localHistory.recentChanges": [],
@@ -138,6 +143,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "code.surroundWith": ["Meta+Alt+Z"],
   // ⌥⌘Z is Surround With here, not the table editor's Revert.
   "db.revertChanges": [],
+  "db.revertSelected": [],
   "file.reloadFromDisk": [],
   "project.reloadFromDisk": [],
   "navigate.toggleBookmark": [],
@@ -168,5 +174,8 @@ export const eclipseMacos: Record<string, string[]> = {
   "toolwindow.resizeUp": [],
   "toolwindow.resizeDown": [],
   "editor.decreaseFontSize": ["Meta+-"],
+  // Increase / Decrease Font Size already take these keys, and zoom the focused Markdown preview.
+  "markdown.preview.increaseFontSize": [],
+  "markdown.preview.decreaseFontSize": [],
   "editor.increaseFontSize": ["Meta+="],
 };

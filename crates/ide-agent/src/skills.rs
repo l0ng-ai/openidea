@@ -209,6 +209,7 @@ impl Frontmatter {
             source,
             description: truncate(&description),
             hint: self.get("argument-hint").filter(|h| !h.is_empty()).map(str::to_owned),
+            choices: Vec::new(),
         }
     }
 }
@@ -274,12 +275,45 @@ pub fn discover_skills_in(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Ag
 }
 
 /// [`discover_skills_in`] plus the `<dir>` skill folders contributed by enabled OpenIDEA
-/// plugins (`[[contributes.skills]]`). Workspace and user skills take precedence on a name
-/// clash; a plugin skill is never silently renamed.
+/// plugins (`[[contributes.skills]]`) and unified agent plugin bundles (`plugins.rs`).
+/// Workspace and user skills take precedence on a name clash; a plugin skill is never silently renamed.
 pub fn discover_skills_with_plugins(
     workspaces: &[PathBuf],
     home: Option<&Path>,
     plugin_skill_dirs: &[PathBuf],
+) -> Vec<AgentSkill> {
+    let default_policy = crate::plugins::PluginsPolicy { workspace_roots: workspaces.to_vec(), ..Default::default() };
+    let states =
+        crate::plugins::resolve_plugins(crate::plugins::discover_plugins(workspaces, home), &default_policy, None);
+    let projected = crate::plugins::projected_skill_roots(&states, None);
+    discover_skills_with_agent_plugins(workspaces, home, plugin_skill_dirs, &projected)
+}
+
+/// Discovers skills across `workspaces`, `home`, OpenIDEA IDE-plugin skill folders (`plugin_skill_dirs`),
+/// and resolved agent plugin bundle roots (`agent_plugin_roots`).
+pub fn discover_skills_with_agent_plugins(
+    workspaces: &[PathBuf],
+    home: Option<&Path>,
+    plugin_skill_dirs: &[PathBuf],
+    agent_plugin_roots: &[crate::plugins::ProjectedSkillRoot],
+) -> Vec<AgentSkill> {
+    discover_skills_with_indexed_files(workspaces, home, plugin_skill_dirs, agent_plugin_roots, &[])
+}
+
+/// Discovers skills across `workspaces`, `home`, OpenIDEA IDE-plugin skill folders (`plugin_skill_dirs`),
+/// resolved agent plugin bundle roots (`agent_plugin_roots`), and deeply nested workspace packages
+/// inferred from `indexed_skill_files` (typically `ProjectIndex::files_with_names(&["SKILL.md"])`).
+///
+/// Direct workspace roots and shallow monorepo packages (depth 1–2) are scanned directly on disk
+/// first so discovery works before indexing finishes and preserves shallow-over-deep precedence.
+/// Any deeper package roots discovered via `indexed_skill_files` are scanned next, sorted from
+/// shallowest to deepest and deduplicated by canonical path.
+pub fn discover_skills_with_indexed_files(
+    workspaces: &[PathBuf],
+    home: Option<&Path>,
+    plugin_skill_dirs: &[PathBuf],
+    agent_plugin_roots: &[crate::plugins::ProjectedSkillRoot],
+    indexed_skill_files: &[PathBuf],
 ) -> Vec<AgentSkill> {
     let mut out: Vec<AgentSkill> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -303,6 +337,13 @@ pub fn discover_skills_with_plugins(
             if seen_workspaces.insert(sub_canon) {
                 roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
             }
+        }
+    }
+    // Deeply nested packages (arbitrary depth) surfaced by the project file index.
+    for sub in indexed_package_roots(&all_workspaces, indexed_skill_files) {
+        let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+        if seen_workspaces.insert(sub_canon) {
+            roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
         }
     }
     if let Some(home) = home {
@@ -337,9 +378,19 @@ pub fn discover_skills_with_plugins(
         let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else { continue };
         push_skill(parse_skill_file(dir, &folder, &text, AgentSkillSource::Plugin));
     }
-    if let Some(home) = home {
-        for (root, source) in copilot_installed_plugin_roots(&home.join(".copilot")) {
-            for skill in skills_of(&root, source) {
+    for proj in agent_plugin_roots {
+        if proj.dir.join("SKILL.md").is_file() && proj.dir.file_name().and_then(|s| s.to_str()) != Some("skills") {
+            let Some(folder) = file_name(&proj.dir) else { continue };
+            if let Ok(text) = std::fs::read_to_string(proj.dir.join("SKILL.md")) {
+                let mut skill = parse_skill_file(&proj.dir, &folder, &text, proj.source);
+                skill.plugin_id = Some(proj.plugin_id.clone());
+                skill.plugin_name = Some(proj.plugin_name.clone());
+                push_skill(skill);
+            }
+        } else {
+            for mut skill in skills_of(&proj.dir, proj.source) {
+                skill.plugin_id = Some(proj.plugin_id.clone());
+                skill.plugin_name = Some(proj.plugin_name.clone());
                 push_skill(skill);
             }
         }
@@ -387,81 +438,72 @@ fn monorepo_subdirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
     out
 }
 
-/// Discovers skill roots inside `~/.copilot/installed-plugins`, supporting both Copilot CLI's
-/// 2-level `<marketplace-or-_direct>/<plugin>` layout (and `config.json` `installedPlugins`
-/// enablement) and flat 1-level `<plugin>` folders.
-fn copilot_installed_plugin_roots(copilot_dir: &Path) -> Vec<(PathBuf, AgentSkillSource)> {
-    let mut disabled_paths: HashSet<PathBuf> = HashSet::new();
-    let mut plugin_dirs: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut push_plugin = |dir: PathBuf, disabled: &HashSet<PathBuf>| {
-        if !dir.is_dir() {
-            return;
-        }
-        let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if disabled.contains(&canon) || !seen_dirs.insert(canon) {
-            return;
-        }
-        plugin_dirs.push(dir);
-    };
-
-    if let Ok(text) = std::fs::read_to_string(copilot_dir.join("config.json"))
-        && let Ok(root) = serde_json::from_str::<serde_json::Value>(&crate::mcp::strip_jsonc(&text))
-        && let Some(installed) = root.get("installedPlugins").and_then(serde_json::Value::as_array)
-    {
-        for entry in installed {
-            let Some(raw_cache) = entry.get("cache_path").and_then(serde_json::Value::as_str).map(str::trim) else {
-                continue;
-            };
-            if raw_cache.is_empty() {
-                continue;
-            }
-            let dir =
-                if Path::new(raw_cache).is_relative() { copilot_dir.join(raw_cache) } else { PathBuf::from(raw_cache) };
-            if entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
-                disabled_paths.insert(dunce::canonicalize(&dir).unwrap_or(dir));
-            } else {
-                push_plugin(dir, &disabled_paths);
-            }
-        }
+/// Extracts workspace package roots from indexed `SKILL.md` file paths.
+///
+/// Only accepts `SKILL.md` files located inside one of [`WORKSPACE_ROOTS`] at depth 0, 1, or 2
+/// below `<dot_dir>/skills` (`skills/SKILL.md`, `skills/<name>/SKILL.md`, or
+/// `skills/<category>/<name>/SKILL.md`), rejecting unrelated fixture/doc `SKILL.md` files as well
+/// as packages under hidden directories or [`SKIP_MONOREPO_DIRS`]. Returns roots sorted from
+/// shallowest to deepest (then lexicographically) so shallower packages always win on name clashes.
+fn indexed_package_roots(workspaces: &[PathBuf], indexed_skill_files: &[PathBuf]) -> Vec<PathBuf> {
+    if workspaces.is_empty() || indexed_skill_files.is_empty() {
+        return Vec::new();
     }
-
-    let plugins_root = copilot_dir.join("installed-plugins");
-    for entry in sorted(&plugins_root) {
-        if !entry.is_dir() {
+    let workspace_pairs: Vec<(&Path, Option<PathBuf>)> =
+        workspaces.iter().map(|ws| (ws.as_path(), dunce::canonicalize(ws).ok())).collect();
+    let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
+    for file in indexed_skill_files {
+        let Some(pkg_root) = package_root_of_skill_file(file) else { continue };
+        let Some(rel) = relative_within_workspaces(&pkg_root, &workspace_pairs) else { continue };
+        if rel.components().any(|c| match c {
+            std::path::Component::Normal(seg) => {
+                seg.to_str().is_none_or(|s| s.starts_with('.') || SKIP_MONOREPO_DIRS.contains(&s))
+            }
+            _ => true,
+        }) {
             continue;
         }
-        if looks_like_plugin_dir(&entry) {
-            push_plugin(entry, &disabled_paths);
-        } else {
-            // 2-level `<marketplace>/<plugin>` or `_direct/<plugin>`.
-            for sub in sorted(&entry) {
-                if sub.is_dir() {
-                    push_plugin(sub, &disabled_paths);
-                }
-            }
+        if !pkg_root.is_dir() {
+            continue;
         }
+        candidates.push((rel.components().count(), pkg_root));
     }
-
-    let mut roots = Vec::new();
-    for plugin in plugin_dirs {
-        let skills_sub = plugin.join("skills");
-        if skills_sub.is_dir() {
-            roots.push((skills_sub, AgentSkillSource::CopilotUser));
-        } else {
-            roots.push((plugin, AgentSkillSource::CopilotUser));
-        }
-    }
-    roots
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.dedup_by(|a, b| a.1 == b.1);
+    candidates.into_iter().map(|(_, p)| p).collect()
 }
 
-fn looks_like_plugin_dir(dir: &Path) -> bool {
-    dir.join("skills").is_dir()
-        || dir.join("plugin.json").is_file()
-        || dir.join(".plugin").is_dir()
-        || dir.join(".claude-plugin").is_dir()
-        || dir.join(".cursor-plugin").is_dir()
-        || dir.join("SKILL.md").is_file()
+/// If `skill_md` sits inside `<pkg>/<dot_dir>/skills[/<category>][/<name>]/SKILL.md` for one of
+/// [`WORKSPACE_ROOTS`], returns `<pkg>`.
+fn package_root_of_skill_file(skill_md: &Path) -> Option<PathBuf> {
+    if skill_md.file_name().and_then(|n| n.to_str()) != Some("SKILL.md") {
+        return None;
+    }
+    let mut cur = skill_md.parent()?;
+    for _ in 0..=2 {
+        if cur.file_name().and_then(|n| n.to_str()) == Some("skills")
+            && let Some(dot_dir) = cur.parent()
+            && let Some(dot_name) = dot_dir.file_name().and_then(|n| n.to_str())
+            && WORKSPACE_ROOTS.iter().any(|(rel, _)| rel.split('/').next() == Some(dot_name))
+            && let Some(pkg_root) = dot_dir.parent()
+        {
+            return Some(pkg_root.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn relative_within_workspaces(pkg_root: &Path, workspaces: &[(&Path, Option<PathBuf>)]) -> Option<PathBuf> {
+    let pick_shortest =
+        |iter: &mut dyn Iterator<Item = &Path>| iter.min_by_key(|rel| rel.components().count()).map(Path::to_path_buf);
+    let mut direct = workspaces.iter().filter_map(|(ws, _)| pkg_root.strip_prefix(ws).ok());
+    if let Some(rel) = pick_shortest(&mut direct) {
+        return Some(rel);
+    }
+    let canon_pkg = dunce::canonicalize(pkg_root).ok()?;
+    let mut canonical = workspaces.iter().filter_map(|(_, canon_ws)| canon_pkg.strip_prefix(canon_ws.as_ref()?).ok());
+    pick_shortest(&mut canonical)
 }
 
 /// The skills of one root: `<name>/SKILL.md` folders and `<category>/<name>/SKILL.md`
@@ -543,6 +585,8 @@ fn parse_skill_file(dir: &Path, folder: &str, text: &str, source: AgentSkillSour
         paths,
         valid: warnings.is_empty(),
         warnings,
+        plugin_id: None,
+        plugin_name: None,
     }
 }
 
@@ -649,11 +693,14 @@ pub struct Delivery {
 
 /// Stages the skills a session of `provider` runs with into `farm` — linking (copying on
 /// Windows, where directory symlinks need Developer Mode) every active skill folder into
-/// the CLI's tree — and reports what to hand the CLI. Skills the CLI discovers natively
-/// (its own folders of the working directory and the home) are not staged again: it already
-/// sees them, and seeing both would list one skill twice. Skills `off` are never staged;
-/// the CLI's native disable (where it has one) receives their names or paths. An ACP
-/// agent gets nothing here: its `/` menu is filtered instead.
+/// the CLI's tree — and reports what to hand the CLI. For Claude Code and Codex, skills
+/// the CLI discovers natively (its own folders of the working directory and the home) are
+/// not staged again so the CLI does not see duplicates. For Copilot (`copilot --headless`),
+/// config discovery is off by default (enabling it would also auto-load workspace `.mcp.json`
+/// outside OpenIDEA's MCP approvals), so every active `Auto` skill is staged into
+/// `skillDirectories`. Skills `off` are never staged; the CLI's native disable (where it has
+/// one) receives their names or paths. An ACP agent gets nothing here: its `/` menu is
+/// filtered instead.
 pub fn stage(
     farm: &Path,
     provider: &str,
@@ -705,7 +752,7 @@ pub fn stage(
                 if let Some(tree) = claude_tree.as_ref().filter(|_| !native_claude(&state.skill, &cwd, home)) {
                     link_skill(&tree.join(name), path)?;
                 }
-                if let Some(tree) = copilot_tree.as_ref().filter(|_| !native_copilot(&state.skill, &cwd, home)) {
+                if let Some(tree) = copilot_tree.as_ref() {
                     link_skill(&tree.join(name), path)?;
                 }
                 if let Some(tree) = codex_tree.as_ref().filter(|_| !native_codex(&state.skill, &cwd, home)) {
@@ -792,29 +839,6 @@ fn native_claude(skill: &AgentSkill, cwd: &Path, home: Option<&Path>) -> bool {
         }
         _ => false,
     }
-}
-
-/// Copilot natively scans `.github/skills`, `.agents/skills` and `.claude/skills` in `cwd`,
-/// plus `~/.copilot` and `~/.agents/skills` in `home`. `.openidea/skills` is NOT native.
-fn native_copilot(skill: &AgentSkill, cwd: &Path, home: Option<&Path>) -> bool {
-    let target = skill.path.0.as_path();
-    for rel in [".github/skills", ".agents/skills", ".claude/skills"] {
-        let root = cwd.join(rel);
-        if is_under(target, &root) || direct_link_matches(&root, &skill.name, target) {
-            return true;
-        }
-    }
-    if let Some(h) = home {
-        let h = dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
-        if is_under(target, &h.join(".copilot"))
-            || is_under(target, &h.join(".agents/skills"))
-            || direct_link_matches(&h.join(".copilot/skills"), &skill.name, target)
-            || direct_link_matches(&h.join(".agents/skills"), &skill.name, target)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Codex natively scans `.codex/skills` and `.agents/skills` in `cwd` and `home`.
@@ -933,6 +957,7 @@ pub fn menu_commands(offered: Vec<AgentCommand>, states: &[AgentSkillState]) -> 
                 description: state.skill.description.clone(),
                 hint: state.skill.hint.clone(),
                 source: AgentCommandSource::Skill,
+                choices: Vec::new(),
             });
         }
     }
@@ -958,6 +983,7 @@ mod tests {
             description: description.into(),
             hint: None,
             source: AgentCommandSource::Command,
+            choices: Vec::new(),
         }
     }
 
@@ -1087,6 +1113,8 @@ mod tests {
             paths: Vec::new(),
             valid: true,
             warnings: Vec::new(),
+            plugin_id: None,
+            plugin_name: None,
         }
     }
 
@@ -1232,12 +1260,20 @@ mod tests {
             true,
         );
 
-        //For a local session, `.github/skills`, `.agents/skills` and `~/.agents/skills` are
-        // already scanned natively by Copilot; `.openidea/skills` and `~/.codex/skills` are staged.
+        // Copilot headless does not run disk config discovery unless explicitly opted in, so
+        // every active `Auto` skill — including `.github/skills`, `.agents/skills`, `~/.agents/skills`,
+        // `~/.copilot/installed-plugins`, `.openidea/skills`, and `~/.codex/skills` — must be staged.
         let mut states = states;
         std::fs::create_dir_all(repo.join(".openidea/skills/ideonly")).unwrap();
         states.push(AgentSkillState {
             skill: skill("ideonly", AgentSkillSource::Workspace, &repo.join(".openidea/skills")),
+            mode: AgentSkillMode::Auto,
+            origin: AgentSkillOrigin::None,
+        });
+        let copilot_plugin_skills = home.join(".copilot/installed-plugins/_direct/azure/skills");
+        std::fs::create_dir_all(copilot_plugin_skills.join("azure-ai")).unwrap();
+        states.push(AgentSkillState {
+            skill: skill("azure-ai", AgentSkillSource::CopilotUser, &copilot_plugin_skills),
             mode: AgentSkillMode::Auto,
             origin: AgentSkillOrigin::None,
         });
@@ -1249,7 +1285,7 @@ mod tests {
         let staged = listed(&claude_tree);
         assert_eq!(
             staged,
-            ["codexy", "gh", "ideonly", "lint", "muted", "tdd"],
+            ["azure-ai", "codexy", "gh", "ideonly", "lint", "muted", "tdd"],
             "everything but the off one: none is native to Claude here, and slash-only needs the folder"
         );
 
@@ -1259,8 +1295,8 @@ mod tests {
         let copilot_staged = listed(&farm.join("copilot"));
         assert_eq!(
             copilot_staged,
-            ["codexy", "ideonly"],
-            "`gh` (.github), `tdd` (.agents) and `lint` (~/.agents) are native to Copilot; `.openidea` & `~/.codex` are staged"
+            ["azure-ai", "codexy", "gh", "ideonly", "lint", "tdd"],
+            "all active Auto skills (including .github, .agents, ~/.agents, and ~/.copilot/installed-plugins) are staged for Copilot headless"
         );
         assert_eq!(
             delivery.codex_off,
@@ -1276,12 +1312,12 @@ mod tests {
             ]
         );
 
-        // A worktree task: the repo's skills are untracked, so workspace skills are staged now.
+        // A worktree task also stages all active workspace, user, and plugin skills.
         let worktree = root.join("wt");
         std::fs::create_dir_all(&worktree).unwrap();
         let _ = stage(&farm, "copilot", &states, &worktree, Some(&home)).unwrap();
         let copilot_staged = listed(&farm.join("copilot"));
-        assert!(copilot_staged.contains(&"gh".to_string()) && copilot_staged.contains(&"tdd".to_string()));
+        assert_eq!(copilot_staged, ["azure-ai", "codexy", "gh", "ideonly", "lint", "tdd"]);
 
         // Slash-only reaches Claude as `user-invocable-only`, off as `off`.
         let delivery = stage(&farm, "claude", &states, &repo, Some(&home)).unwrap();
@@ -1289,7 +1325,7 @@ mod tests {
         assert_eq!(settings["skillOverrides"]["muted"], "user-invocable-only");
         assert_eq!(settings["skillOverrides"]["off"], "off");
 
-        // Restaging after a session turned `lint` off drops its link and leaves the skill.
+        // Restaging after a session turned `lint` off drops its link and leaves the skill on disk.
         let session = BTreeMap::from([("lint".to_owned(), AgentSkillMode::Off)]);
         let restated = resolve(
             states.iter().map(|s| s.skill.clone()).collect(),
@@ -1299,9 +1335,13 @@ mod tests {
             true,
         );
         stage(&farm, "claude", &restated, &repo, Some(&home)).unwrap();
-        assert_eq!(listed(&claude_tree), ["codexy", "gh", "ideonly", "muted", "tdd"]);
+        assert_eq!(listed(&claude_tree), ["azure-ai", "codexy", "gh", "ideonly", "muted", "tdd"]);
         assert!(home.join(".agents/skills/lint").is_dir());
         assert!(farm.join("copilot").is_dir(), "restaging Claude's tree leaves Copilot's alone");
+
+        let delivery = stage(&farm, "copilot", &restated, &repo, Some(&home)).unwrap();
+        assert_eq!(listed(&farm.join("copilot")), ["azure-ai", "codexy", "gh", "ideonly", "tdd"]);
+        assert_eq!(delivery.copilot_disabled_skills, ["lint", "muted", "off"]);
 
         // An ACP agent gets no farm.
         let delivery = stage(&farm, "cursor-acp", &states, &repo, Some(&home)).unwrap();
@@ -1521,5 +1561,66 @@ mod tests {
         let _ = stage(&farm, "copilot", &states, &ws, None).unwrap();
         let staged_md = std::fs::read_to_string(farm.join("copilot/verify-ux/SKILL.md")).unwrap();
         assert_eq!(staged_md, raw_md);
+    }
+
+    #[test]
+    fn indexed_skill_files_discover_deep_monorepo_skills_and_respect_filters_and_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = root.join("ws");
+
+        let deep_grafana =
+            ws.join("mango/tools/mai-grafana-dashboards/.github/skills/edit-grafana-dashboards/SKILL.md");
+        let deep_category = ws.join("a/b/c/.agents/skills/ops/deploy/SKILL.md");
+        let deep_named_skills = ws.join("a/b/c/.claude/skills/skills/SKILL.md");
+        let shallow_clash = ws.join("pkg/.agents/skills/shared/SKILL.md");
+        let deep_clash = ws.join("a/b/c/.github/skills/shared/SKILL.md");
+        let depth3_clash = ws.join("x/y/z/.github/skills/depth-race/SKILL.md");
+        let depth4_clash = ws.join("x/y/z/w/.agents/skills/depth-race/SKILL.md");
+        let fixture_skill = ws.join("crates/ide-plugin/tests/fixtures/agent-skills/skills/fixture-only/SKILL.md");
+        let hidden_dir_skill = ws.join(".worktrees/branch/.github/skills/wt-only/SKILL.md");
+        let target_dir_skill = ws.join("crates/app/target/gen/.github/skills/build-only/SKILL.md");
+
+        write(&deep_grafana, "---\nname: edit-grafana-dashboards\ndescription: Edit Grafana dashboards\n---\n");
+        write(&deep_category, "---\nname: deploy\ndescription: Deploy service\n---\n");
+        write(&deep_named_skills, "---\nname: skills\ndescription: Skill named skills\n---\n");
+        write(&shallow_clash, "---\nname: shared\ndescription: Shallow copy\n---\n");
+        write(&deep_clash, "---\nname: shared\ndescription: Deep copy\n---\n");
+        write(&depth3_clash, "---\nname: depth-race\ndescription: Depth 3 wins\n---\n");
+        write(&depth4_clash, "---\nname: depth-race\ndescription: Depth 4 loses\n---\n");
+        write(&fixture_skill, "---\nname: fixture-only\ndescription: Fixture not under a skill root\n---\n");
+        write(&hidden_dir_skill, "---\nname: wt-only\ndescription: Inside hidden dir\n---\n");
+        write(&target_dir_skill, "---\nname: build-only\ndescription: Inside target dir\n---\n");
+
+        // Without indexed files, depth-3+ packages are beyond the 2-level direct walk.
+        let shallow_only = discover_skills(&ws, None);
+        assert!(shallow_only.iter().all(|s| s.name != "edit-grafana-dashboards"));
+        assert!(shallow_only.iter().any(|s| s.name == "shared" && s.description == "Shallow copy"));
+
+        // Passing indexed `SKILL.md` paths (even in reversed depth order) surfaces deep skills
+        // while keeping shallow-over-deep precedence and ignoring fixtures/hidden/build dirs.
+        let indexed = vec![
+            depth4_clash,
+            depth3_clash,
+            deep_clash,
+            deep_grafana,
+            deep_category,
+            deep_named_skills,
+            fixture_skill,
+            hidden_dir_skill,
+            target_dir_skill,
+        ];
+        let found = discover_skills_with_indexed_files(std::slice::from_ref(&ws), None, &[], &[], &indexed);
+        let by = |n: &str| found.iter().find(|s| s.name == n);
+
+        let grafana = by("edit-grafana-dashboards").expect("depth-3 .github/skills discovered");
+        assert_eq!(grafana.source, AgentSkillSource::GithubWorkspace);
+        assert!(by("deploy").is_some(), "category skill under depth-3 package discovered");
+        assert!(by("skills").is_some(), "skill named `skills` under depth-3 package discovered");
+        assert_eq!(by("shared").unwrap().description, "Shallow copy", "shallow package beats deep package");
+        assert_eq!(by("depth-race").unwrap().description, "Depth 3 wins", "depth 3 beats depth 4");
+        assert!(by("fixture-only").is_none(), "unrelated fixture SKILL.md ignored");
+        assert!(by("wt-only").is_none(), "hidden directory tree ignored");
+        assert!(by("build-only").is_none(), "SKIP_MONOREPO_DIRS tree ignored");
     }
 }

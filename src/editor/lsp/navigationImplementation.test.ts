@@ -3,9 +3,11 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { commands, Location } from "@/platform/ipc";
 
-const { lspGoto, lspGotoImplementation } = vi.hoisted(() => ({
+const { lspGoto, lspGotoImplementation, findSymbols, navIndexDefinitions } = vi.hoisted(() => ({
   lspGoto: vi.fn<typeof commands.lspGoto>(),
   lspGotoImplementation: vi.fn<typeof commands.lspGotoImplementation>(),
+  findSymbols: vi.fn<typeof commands.findSymbols>(),
+  navIndexDefinitions: vi.fn<typeof commands.navIndexDefinitions>(),
 }));
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
@@ -17,7 +19,15 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, lspGoto, lspGotoImplementation, fsReadText, navInheritance },
+    commands: {
+      ...real.commands,
+      lspGoto,
+      lspGotoImplementation,
+      findSymbols,
+      navIndexDefinitions,
+      fsReadText,
+      navInheritance,
+    },
   };
 });
 vi.mock("@tauri-apps/api/core", async (orig) => ({
@@ -60,6 +70,8 @@ beforeEach(() => {
   invalidateConfigurationNavigation();
   lspGoto.mockResolvedValue(ok([]));
   lspGotoImplementation.mockResolvedValue(ok([]));
+  findSymbols.mockResolvedValue({ status: "ok", data: [] });
+  navIndexDefinitions.mockResolvedValue({ status: "ok", data: [] });
   view = editor(TEXT, "go", "/p/store.go");
 });
 afterEach(() => {
@@ -153,5 +165,182 @@ describe("Go to Implementation on a symbol nothing implements", () => {
     lspGoto.mockResolvedValue(ok([loc("/p/order.py", 0, 6)]));
     await gotoTargets(view, "implementation", text.lastIndexOf("Order") + 2);
     expect(openFile).toHaveBeenCalledWith("/p/order.py", { selection: { line: 0, col: 6 }, focus: true });
+  });
+
+  it("finds a C source definition from the project index when clangd only returns the header", async () => {
+    const name = "verify_firmware";
+    const text = `int ${name}(const char *signed_fw_path);\n`;
+    const col = text.indexOf(name);
+    const range = { start: { line: 0, col }, end: { line: 0, col: col + name.length } };
+    const symbol = (path: string, line: number, definition = true) => ({
+      name,
+      kind: "function" as const,
+      container: null,
+      path,
+      relPath: path.slice(1),
+      range: { start: { line, col }, end: { line, col: col + name.length } },
+      definition,
+      score: 1,
+      indices: [],
+    });
+    view.destroy();
+    view = editor(text, "c", "/p/pki_check_bin.h");
+    lspGoto.mockResolvedValue(ok([{ path: "/p/pki_check_bin.h", range }]));
+    findSymbols.mockResolvedValue({
+      status: "ok",
+      data: [symbol("/p/pki_check_bin.h", 0, false), symbol("/p/pki_check_bin.c", 190)],
+    });
+    await gotoTargets(view, "implementation", col + 2);
+    expect(findSymbols).toHaveBeenCalledWith(name, "all", 500);
+    expect(openFile).toHaveBeenCalledWith("/p/pki_check_bin.c", { selection: { line: 190, col }, focus: true });
+    expect(navIndexDefinitions).not.toHaveBeenCalled();
+  });
+
+  it("does not treat another header declaration as a C implementation", async () => {
+    const name = "verify_firmware";
+    const text = `int ${name}(const char *signed_fw_path);\n`;
+    const col = text.indexOf(name);
+    const range = { start: { line: 0, col }, end: { line: 0, col: col + name.length } };
+    view.destroy();
+    view = editor(text, "c", "/p/pki_check_bin.h");
+    lspGoto.mockResolvedValue(ok([{ path: "/p/pki_check_bin.h", range }]));
+    findSymbols.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name,
+          kind: "function" as const,
+          container: null,
+          path: "/p/other.h",
+          relPath: "p/other.h",
+          range,
+          definition: false,
+          score: 1,
+          indices: [],
+        },
+      ],
+    });
+    await gotoTargets(view, "implementation", col + 2);
+    expect(openFile).not.toHaveBeenCalled();
+    expect(document.querySelector(".cm-lsp-hint")?.textContent).toBe("No implementations found");
+  });
+
+  it("prefers the header's own source among same-name definitions elsewhere", async () => {
+    const name = "verify_firmware";
+    const text = `int ${name}(const char *signed_fw_path);\n`;
+    const col = text.indexOf(name);
+    const range = { start: { line: 0, col }, end: { line: 0, col: col + name.length } };
+    const symbol = (path: string, line: number, definition = true) => ({
+      name,
+      kind: "function" as const,
+      container: null,
+      path,
+      relPath: path.slice(1),
+      range: { start: { line, col }, end: { line, col: col + name.length } },
+      definition,
+      score: 1,
+      indices: [],
+    });
+    view.destroy();
+    view = editor(text, "c", "/p/pki_check_bin.h");
+    lspGoto.mockResolvedValue(ok([{ path: "/p/pki_check_bin.h", range }]));
+    findSymbols.mockResolvedValue({
+      status: "ok",
+      data: [
+        symbol("/p/pki_check_bin.h", 0, false),
+        symbol("/p/pki_check_bin.c", 190),
+        symbol("/kernel/5.15/gvt/firmware.c", 149),
+        symbol("/kernel/5.4/gvt/firmware.c", 154),
+      ],
+    });
+    await gotoTargets(view, "implementation", col + 2);
+    expect(openFile).toHaveBeenCalledExactlyOnceWith("/p/pki_check_bin.c", {
+      selection: { line: 190, col },
+      focus: true,
+    });
+  });
+
+  it("finds a static inline definition in the header clangd points at", async () => {
+    const name = "clamp_value";
+    const text = `#include "util.h"\nint main(void) { return ${name}(1, 0, 10); }\n`;
+    const range = { start: { line: 0, col: 0 }, end: { line: 0, col: 4 } };
+    view.destroy();
+    view = editor(text, "c", "/p/main.c");
+    lspGoto.mockResolvedValue(ok([{ path: "/p/util.h", range }]));
+    findSymbols.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name,
+          kind: "function" as const,
+          container: null,
+          path: "/p/util.h",
+          relPath: "p/util.h",
+          range: { start: { line: 5, col: 23 }, end: { line: 5, col: 23 + name.length } },
+          definition: true,
+          score: 1,
+          indices: [],
+        },
+      ],
+    });
+    await gotoTargets(view, "implementation", text.indexOf(name) + 2);
+    expect(openFile).toHaveBeenCalledWith("/p/util.h", { selection: { line: 5, col: 23 }, focus: true });
+  });
+
+  it("picks the included header's definition among arch copies", async () => {
+    const name = "in_compat_syscall";
+    const text = `#include <linux/compat.h>\nint main(void) { return ${name}(); }\n`;
+    const definition = (path: string, line: number) => ({
+      name,
+      kind: "function" as const,
+      container: null,
+      path,
+      relPath: path.slice(1),
+      range: { start: { line, col: 19 }, end: { line, col: 19 + name.length } },
+      definition: true,
+      score: 1,
+      indices: [],
+    });
+    view.destroy();
+    view = editor(text, "c", "/p/net/core/sock.c");
+    findSymbols.mockResolvedValue({
+      status: "ok",
+      data: [
+        definition("/p/arch/sparc/include/asm/compat.h", 182),
+        definition("/p/include/linux/compat.h", 936),
+        definition("/p/include/linux/compat.h", 944),
+        definition("/p/arch/x86/include/asm/compat.h", 171),
+      ],
+    });
+    await gotoTargets(view, "implementation", text.indexOf(name) + 2);
+    expect(openFile).toHaveBeenCalledWith("/p/include/linux/compat.h", {
+      selection: { line: 936, col: 19 },
+      focus: true,
+    });
+  });
+
+  it("finds a static inline definition when clangd answers nothing", async () => {
+    const name = "clamp_value";
+    const text = `#include "util.h"\nint main(void) { return ${name}(1, 0, 10); }\n`;
+    view.destroy();
+    view = editor(text, "c", "/p/main.c");
+    findSymbols.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name,
+          kind: "function" as const,
+          container: null,
+          path: "/p/common.h",
+          relPath: "p/common.h",
+          range: { start: { line: 5, col: 23 }, end: { line: 5, col: 23 + name.length } },
+          definition: true,
+          score: 1,
+          indices: [],
+        },
+      ],
+    });
+    await gotoTargets(view, "implementation", text.indexOf(name) + 2);
+    expect(openFile).toHaveBeenCalledWith("/p/common.h", { selection: { line: 5, col: 23 }, focus: true });
   });
 });

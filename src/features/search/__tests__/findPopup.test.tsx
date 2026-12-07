@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { FileMatches, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import type { ProjectInfo } from "@/bindings";
+import { useProjectRoots } from "@/platform/projectRoots";
 import type { ReplaceRequest } from "../find/replaceFlow";
 
 const replaced: ReplaceRequest[] = [];
@@ -39,8 +41,10 @@ vi.mock("../find/windowStore", async (orig) => ({
     nextRequestId: () => 1,
   }),
 }));
+const validateReplacement = vi.hoisted(() => vi.fn(async (_query: SearchQuery, _replacement: string) => {}));
 vi.mock("../find/replaceFlow", async (orig) => ({
   ...(await orig<typeof import("../find/replaceFlow")>()),
+  validateReplacement,
   startReplace: (r: ReplaceRequest) => {
     replaced.push(r);
     const replacements = r.targets.reduce((n, t) => n + (t.only?.length ?? 0), 0);
@@ -95,6 +99,8 @@ beforeEach(() => {
   validation = null;
   search = null;
   confirmation = null;
+  validateReplacement.mockReset();
+  validateReplacement.mockResolvedValue(undefined);
   useFindPopup.setState({
     pattern: "",
     caseSensitive: false,
@@ -276,7 +282,7 @@ describe("Find in Files popup", () => {
     expect(screen.getByRole("listbox", { name: "Matches" })).toHaveTextContent("a.kt");
 
     const directory = screen.getByRole("textbox", { name: "Directory" });
-    expect(directory).toHaveValue(".");
+    expect(directory).toHaveValue("/p");
     fireEvent.change(directory, { target: { value: "" } });
     expect(screen.queryByText("a.kt")).not.toBeInTheDocument();
     await settle();
@@ -312,6 +318,17 @@ describe("Find in Files popup", () => {
     await settle();
     expect(queries.at(-1)?.scope).toEqual({ kind: "project" });
     expect(screen.getByRole("button", { name: "Open in Find Window" })).toBeEnabled();
+  });
+
+  it("clicking a scope tab keeps focus in the search field", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    screen.getByRole("tab", { name: "Module" }).dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: "Module" }));
+    expect(useFindPopup.getState().scopeTab).toBe("module");
   });
 
   it("closing remembers the search text", async () => {
@@ -457,6 +474,40 @@ describe("outdated popup results", () => {
     else fireEvent.keyDown(field(), { key: "Enter" });
     expect(useFindPopup.getState().open).toBe(false);
     expect(replaced).toHaveLength(0);
+  });
+
+  it("reports an invalid regex replacement at the field and replaces nothing until it is fixed", async () => {
+    const message = "Invalid replacement: the pattern has no group 2";
+    validateReplacement.mockImplementation(async (_query, replacement) => {
+      if (replacement === "$2") throw new Error(message);
+    });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(true, { query: "(order)" }));
+    act(() => useFindPopup.setState({ replacement: "$2" }));
+    await settle();
+    await settle();
+    expect(validateReplacement).not.toHaveBeenCalled();
+
+    act(() => useFindPopup.setState({ isRegex: true }));
+    await settle();
+    await settle();
+    const replace = screen.getByLabelText("Replace with");
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(replace).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Replace All" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Replace" })).toBeDisabled();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    fireEvent.keyDown(field(), { key: "a", code: "KeyA", altKey: true });
+    await settle();
+    expect([replaced, confirms]).toEqual([[], []]);
+
+    fireEvent.change(replace, { target: { value: "$1_new" } });
+    await settle();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(replace).not.toHaveAttribute("aria-invalid");
+    fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
+    await settle();
+    expect(replaced).toHaveLength(1);
   });
 
   it("rejects Replace All if the query changes while confirmation is open", async () => {
@@ -615,5 +666,64 @@ describe("empty results, as IDEA", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Search with Regex" }));
     expect(useFindPopup.getState().isRegex).toBe(true);
+  });
+});
+
+describe("Find in Files module picker", () => {
+  it("shows module names as written in Chinese and translates only the unnamed project", async () => {
+    const { _resetI18nForTests, setLocale, tx } = await import("@/platform/i18n");
+    await setLocale("zh");
+    try {
+      // Precondition: the zh catalog translates these words, so a translated label would differ.
+      expect(tx("dev")).not.toBe("dev");
+      expect(tx("Project")).not.toBe("Project");
+      useFindPopup.setState({ scopeTab: "module", module: "" });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await settle();
+      const picker = screen.getByRole("button", { name: tx("Module") });
+      expect(picker).toHaveTextContent(tx("Project"));
+
+      act(() => {
+        useProject.setState({
+          project: {
+            root: "/ws",
+            name: "Workspace",
+            trusted: true,
+            isGit: false,
+            workspace: { version: 1, name: "Workspace", projects: ["/ws/dev", "/ws/test"] },
+          } as ProjectInfo,
+        });
+        useFindPopup.setState({ module: "/ws/dev" });
+      });
+      expect(picker).toHaveTextContent(/^dev$/);
+      fireEvent.click(picker);
+      expect(
+        within(screen.getByRole("listbox", { name: tx("Module") }))
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["dev/ws/dev", "test/ws/test"]);
+      fireEvent.keyDown(screen.getByRole("listbox", { name: tx("Module") }), { key: "Escape" });
+
+      // A module detected inside a project shows its project-relative folder as the detail.
+      act(() => {
+        useProject.setState({ project: { root: "/p", name: "p", trusted: true, isGit: false } as ProjectInfo });
+        useProjectRoots.setState({
+          root: "/p",
+          detected: [{ path: "/p/test/src", kind: "source", detectedFrom: "test/pom.xml" }] as never,
+        });
+        useFindPopup.setState({ module: "test" });
+      });
+      expect(picker).toHaveTextContent(/^test$/);
+      fireEvent.click(picker);
+      expect(
+        within(screen.getByRole("listbox", { name: tx("Module") }))
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["p", "testtest"]);
+    } finally {
+      useProjectRoots.setState({ root: null, detected: [] });
+      _resetI18nForTests();
+    }
   });
 });

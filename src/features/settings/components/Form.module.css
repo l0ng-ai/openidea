@@ -21,8 +21,15 @@
   height: 1px;
   background: var(--border);
 }
+/* IDEA indents a titled group's rows by IntelliJSpacingConfiguration.horizontalIndent:
+   CheckBox.iconSize 18 - CheckBox.borderInsets 1 + CheckBox.textIconGap 5 = 22. Rows outside a
+   group line up with the group titles and the breadcrumb. In a shared subgrid the padding only
+   moves the labels, so the controls of every section still share one column. */
 .sectionBody {
-  padding-left: 18px;
+  padding-left: 22px;
+}
+.sectionBody.untitled {
+  padding-left: 0;
 }
 .formGroup {
   display: grid;
@@ -37,16 +44,27 @@
   grid-column: 1 / -1;
   min-width: 0;
 }
+/* An indented block lays out its own label column, like IDEA's `indent { }` rows: on Appearance
+   the Theme combo box follows "Theme:" and the color scheme one follows its own label. */
 .formGroup > .row,
-.formGroup > .formGroup {
+.formGroup > .formGroup:not(.indented),
+.formGroup > .section,
+.formGroup > .section > .sectionBody {
   grid-template-columns: subgrid;
+}
+.formGroup > .section {
+  display: grid;
+}
+.formGroup > .section > * {
+  grid-column: 1 / -1;
 }
 .formGroup > .stacked,
 .formGroup > .toggleRow {
   grid-template-columns: minmax(0, 1fr);
 }
 .indented {
-  padding-left: 20px;
+  /* `indent { }`: the same horizontalIndent as a group. */
+  padding-left: 22px;
 }
 
 .row {
@@ -109,7 +127,8 @@
 }
 .toggleRow {
   grid-template-columns: minmax(0, 1fr);
-  min-height: 26px;
+  /* WebStorm lays plain checkbox rows 28px apart (the checkbox plus verticalComponentGap 6). */
+  min-height: var(--h-field);
 }
 .toggleHint {
   grid-column: 1 / -1;
@@ -149,6 +168,11 @@
 }
 
 @container settings-content (max-width: 440px) {
+  /* Stacked fields sit under their labels; keep them on one edge across sections. */
+  .sectionBody.untitled.stackFields {
+    padding-left: 22px;
+  }
+
   .stackFields > .row:not(.toggleRow) {
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-1-5);

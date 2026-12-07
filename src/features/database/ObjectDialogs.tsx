@@ -4,41 +4,83 @@
  * Preview of the SQL they run), Remove Data Source, Data Source from URL, and the Quick Documentation popup.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { call, commands, type DbColumnInfo, type DbDriver } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  type DbColumnInfo,
+  type DbDriver,
+  type DbPersistence,
+  type DbSourceFolder,
+  type DbTableDetails,
+  type DbTableGrant,
+} from "@/platform/ipc";
 import { highlightInto } from "@/editor/lsp/markdown";
-import { Button, Checkbox, Dialog, IconButton, Input, Popup, Icon, Select, T, type SelectOption } from "@/ui";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  IconButton,
+  Input,
+  Popup,
+  Icon,
+  SearchField,
+  Select,
+  T,
+  Tabs,
+  tooltipAttrs,
+  type SelectOption,
+} from "@/ui";
 import { parseSourceUrl, sourceLabel, splitTarget } from "./model";
 import { nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
 import {
   alterTableSql,
   canAlterColumn,
+  canAlterIndex,
+  canChangePrimaryKey,
   createDatabaseSql,
   createSchemaSql,
+  commentsSupported,
+  createTableCommentSql,
+  createTableKeySql,
   createTableSql,
   draftOf,
   dropDatabaseSql,
+  grantMatrix,
+  grantsSupported,
+  hasTableProperties,
+  indexDraftOf,
+  keyName,
+  keySupport,
+  propertySupport,
   renameDatabaseSql,
   dropSql,
   ident,
   reference,
   renameSql,
+  tablePropertiesOf,
   truncateSql,
   type ColumnDraft,
+  type IndexDraft,
+  type TableProperties,
   templateOf,
   type CreateOptions,
   type DbObjectRef,
 } from "./objects";
 import {
   closeDialog,
+  createSourceFolder,
   detailsKey,
   connectedTargets,
   createDatabase,
   dropDatabase,
   renameDatabase,
   loadDetails,
+  loadGrants,
+  loadTables,
   openSourceDialog,
   readableDdl,
   refresh,
+  renameSourceFolder,
   renameSource,
   runSql,
   sourceById,
@@ -522,6 +564,7 @@ function blankColumn(driver: DbDriver, n: number): ColumnDraft {
     notNull: false,
     default: "",
     primaryKey: false,
+    comment: "",
     dropped: false,
   };
 }
@@ -535,7 +578,8 @@ function ModifyTableDialog(props: ModifyProps) {
     if (table && !details) void loadDetails(id, schema, table);
   }, [details, id, schema, table]);
   if (!table) return <ModifyTableForm {...props} initial={null} />;
-  if (details?.status === "ok") return <ModifyTableForm {...props} initial={details.value.columns} />;
+  if (details?.status === "ok")
+    return <ModifyTableForm {...props} initial={details.value.columns} details={details.value} />;
   return (
     <Dialog
       open
@@ -549,6 +593,81 @@ function ModifyTableDialog(props: ModifyProps) {
   );
 }
 
+/** A row of the Modify Table list after Columns: a key, foreign key, index or trigger. */
+interface ObjectRow {
+  key: string;
+  name: string;
+  detail: string;
+  /** The unique key or index draft it shows (selectable); absent: read-only. */
+  draft?: IndexDraft;
+}
+
+/** A key / index draft of the dialog; a new one names its columns by their drafts' keys, so a rename carries over. */
+type KeyDraft = IndexDraft & { columnKeys: number[] };
+
+/** What the Modify Table list has selected: a column or a key / index draft, by its draft key. */
+interface Selection {
+  group: "column" | "index";
+  key: number;
+}
+
+/**
+ * The groups after Columns, as DataGrip lists them: the primary key of the columns as edited and
+ * the unique keys, then the foreign keys and triggers the table has (shown, not edited here), and the indexes.
+ */
+function objectGroups(
+  columns: readonly ColumnDraft[],
+  indexes: readonly IndexDraft[],
+  details: DbTableDetails | null | undefined,
+): Array<{ id: string; label: string; icon: string; rows: ObjectRow[] }> {
+  const pk = columns.filter((c) => c.primaryKey && !c.dropped).map((c) => c.name);
+  const list = (names: readonly string[]) => `(${names.join(", ")})`;
+  const draftRow = (d: IndexDraft): ObjectRow => ({
+    key: `d-${d.key}`,
+    name: d.name,
+    // `UNIQUE` is SQL, not UI text.
+    detail: d.unique ? ["UNIQUE", list(d.columns)].join(" ") : list(d.columns),
+    draft: d,
+  });
+  return [
+    {
+      id: "keys",
+      label: "Keys",
+      icon: "db-key",
+      rows: [
+        ...(pk.length ? [{ key: "primary", name: "PRIMARY KEY", detail: list(pk) }] : []),
+        ...indexes.filter((d) => d.kind === "unique").map(draftRow),
+      ],
+    },
+    {
+      id: "foreignKeys",
+      label: "Foreign Keys",
+      icon: "db-foreign-key",
+      rows: (details?.foreignKeys ?? []).map((fk, i) => ({
+        key: `fk-${i}`,
+        name: list(fk.columns),
+        detail: `→ ${fk.refTable} ${list(fk.refColumns)}`,
+      })),
+    },
+    {
+      id: "indexes",
+      label: "Indexes",
+      icon: "db-index",
+      rows: indexes.filter((d) => d.kind === "index").map(draftRow),
+    },
+    {
+      id: "triggers",
+      label: "Triggers",
+      icon: "db-trigger",
+      rows: (details?.triggers ?? []).map((t) => ({
+        key: `tr-${t.name}`,
+        name: t.name,
+        detail: `${t.timing} ${t.events}`.toUpperCase(),
+      })),
+    },
+  ];
+}
+
 function ModifyTableForm({
   id,
   schema,
@@ -556,7 +675,8 @@ function ModifyTableForm({
   focusColumn,
   addColumn,
   initial,
-}: ModifyProps & { initial: DbColumnInfo[] | null }) {
+  details,
+}: ModifyProps & { initial: DbColumnInfo[] | null; details?: DbTableDetails }) {
   const driver = driverOf(id);
   const [name, setName] = useState(table ?? "table_name");
   const [columns, setColumns] = useState<ColumnDraft[]>(() => {
@@ -566,35 +686,141 @@ function ModifyTableForm({
     if (addColumn) drafts.push(blankColumn(driver, drafts.length + 1));
     return drafts;
   });
-  const [selected, setSelected] = useState<number | null>(() => {
+  const [drafts, setDrafts] = useState<KeyDraft[]>(() =>
+    (details?.indexes ?? []).flatMap((i) => {
+      const d = indexDraftOf(i, nextDraftKey++);
+      return d ? [{ ...d, columnKeys: [] }] : [];
+    }),
+  );
+  // New keys and indexes list their columns as named now; existing ones as the catalog has them.
+  const indexes = useMemo(
+    () =>
+      drafts.map((d): KeyDraft => {
+        if (d.original) return d;
+        const named = d.columnKeys.flatMap((k) => {
+          const c = columns.find((c) => c.key === k);
+          return c && !c.dropped && c.name.trim() ? [c.name.trim()] : [];
+        });
+        return { ...d, columns: named };
+      }),
+    [drafts, columns],
+  );
+  const [selected, setSelected] = useState<Selection | null>(() => {
     const focus = addColumn ? columns.length - 1 : columns.findIndex((c) => c.name === focusColumn);
-    return columns[Math.max(0, focus)]?.key ?? null;
+    const key = columns[Math.max(0, focus)]?.key;
+    return key === undefined ? null : { group: "column", key };
   });
   const { busy, runAndClose } = useRunner();
+  const comments = commentsSupported(driver);
+  const [comment, setComment] = useState(details?.comment ?? "");
+  const support = keySupport(driver);
+  const pkIndex = details?.indexes.find((i) => i.key === "primary")?.name;
+  const [properties, setProperties] = useState<TableProperties>(() => tablePropertiesOf(details));
 
   const statements = useMemo(() => {
-    if (!table) return [createTableSql(driver, schema, name.trim() || "table_name", columns)];
-    return alterTableSql(driver, schema, table, name, columns);
-  }, [columns, driver, schema, table, name]);
+    if (!table) {
+      const created = name.trim() || "table_name";
+      return [
+        createTableSql(driver, schema, created, columns, comment),
+        ...createTableCommentSql(driver, schema, created, columns, comment),
+        ...createTableKeySql(driver, schema, created, indexes),
+      ];
+    }
+    return alterTableSql(
+      driver,
+      schema,
+      table,
+      name,
+      columns,
+      { original: details?.comment ?? "", value: comment },
+      { primaryKeyName: pkIndex, indexes },
+      { original: tablePropertiesOf(details), value: properties },
+    );
+  }, [columns, indexes, driver, schema, table, name, comment, details, pkIndex, properties]);
 
-  const current = columns.find((c) => c.key === selected) ?? null;
-  const patch = (p: Partial<ColumnDraft>) =>
-    setColumns((cs) => cs.map((c) => (c.key === selected ? { ...c, ...p } : c)));
+  const current = (selected?.group === "column" && columns.find((c) => c.key === selected.key)) || null;
+  const currentIndex = (selected?.group === "index" && indexes.find((d) => d.key === selected.key)) || null;
+  const patch = (p: Partial<ColumnDraft>) => {
+    if (!current) return;
+    setColumns((cs) => cs.map((c) => (c.key === current.key ? { ...c, ...p } : c)));
+  };
+  const patchIndex = (p: Partial<KeyDraft>) =>
+    setDrafts((ds) => ds.map((d) => (d.key === currentIndex?.key ? { ...d, ...p } : d)));
   const add = () => {
     const c = blankColumn(driver, columns.length + 1);
     setColumns((cs) => [...cs, c]);
-    setSelected(c.key);
+    setSelected({ group: "column", key: c.key });
+  };
+  /** Adds a unique key or an index on the selected column, named as DataGrip names them. */
+  const addIndex = (kind: IndexDraft["kind"]) => {
+    const base = name.trim() || table || "table_name";
+    const taken = new Set(indexes.map((d) => d.name));
+    const suffix = kind === "unique" ? "uk" : "index";
+    let indexName = keyName(driver, base, suffix);
+    for (let n = 2; taken.has(indexName); n++) indexName = keyName(driver, base, `${suffix}_${n}`);
+    const d: KeyDraft = {
+      key: nextDraftKey++,
+      kind,
+      original: null,
+      name: indexName,
+      columns: [],
+      columnKeys: current && !current.dropped ? [current.key] : [],
+      unique: kind === "unique",
+      dropped: false,
+    };
+    setDrafts((ds) => [...ds, d]);
+    setSelected({ group: "index", key: d.key });
   };
   const remove = () => {
+    if (currentIndex) {
+      if (currentIndex.original) patchIndex({ dropped: !currentIndex.dropped });
+      else {
+        setDrafts((ds) => ds.filter((d) => d.key !== currentIndex.key));
+        setSelected(null);
+      }
+      return;
+    }
     if (!current) return;
     if (current.original) patch({ dropped: !current.dropped });
     else {
       const rest = columns.filter((c) => c.key !== current.key);
       setColumns(rest);
-      setSelected(rest.at(-1)?.key ?? null);
+      const last = rest.at(-1);
+      setSelected(last ? { group: "column", key: last.key } : null);
     }
   };
   const locked = !!current && !canAlterColumn(driver, current);
+  // An existing table's primary key changes where the engine can drop and add it.
+  const primaryKeyEditable = !table || canChangePrimaryKey(driver, columns, pkIndex);
+  const indexLocked = !!currentIndex?.original && !canAlterIndex(driver, currentIndex);
+  // An existing key or index is kept or dropped, not edited (see `IndexDraft`).
+  const indexFixed = !!currentIndex && (!!currentIndex.original || currentIndex.dropped);
+  const liveColumns = columns.filter((c) => !c.dropped && c.name.trim());
+  // The list's filter (names and types) and its collapsed groups.
+  const [filter, setFilter] = useState("");
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const query = filter.trim().toLowerCase();
+  const matches = (...texts: string[]) => !query || texts.some((t) => t.toLowerCase().includes(query));
+  const shownColumns = columns.filter((c) => matches(c.name, c.dataType));
+  const groups = objectGroups(columns, indexes, details)
+    .map((g) => ({ ...g, rows: g.rows.filter((r) => matches(r.name, r.detail)) }))
+    .filter((g) => g.rows.length);
+  const toggleGroup = (group: string) =>
+    setCollapsed((c) => {
+      const next = new Set(c);
+      if (!next.delete(group)) next.add(group);
+      return next;
+    });
+  const groupHeader = (group: string, label: string, count: number) => (
+    <div className={styles.modifyGroup} onMouseDown={() => toggleGroup(group)}>
+      <Icon name={collapsed.has(group) ? "chevron-right" : "chevron-down"} size={12} />
+      <span>{tx(label)}</span>
+      <span className={styles.treeType}>{count}</span>
+    </div>
+  );
+  const showGrants = !!table && grantsSupported(driver);
+  const showProperties = !!table && hasTableProperties(details);
+  const [tab, setTab] = useState<"columns" | "properties" | "grants">("columns");
   const title = table ? `Modify Table ${table}` : "Create Table";
   const typeList = `db-types-${driver}`;
 
@@ -604,13 +830,24 @@ function ModifyTableForm({
       onClose={closeDialog}
       title={title}
       width={760}
+      minWidth={560}
+      minHeight={360}
+      initialSize={{ w: 760, h: 700 }}
+      resizable="both"
       buttons={[
         { label: "Cancel", role: "cancel" },
         {
           label: "OK",
           role: "default",
           disabled: busy || !statements.length || !name.trim(),
-          onClick: () => void runAndClose(id, statements),
+          onClick: () =>
+            void runAndClose(id, statements).then((ok) => {
+              if (!ok) return;
+              // The tree and the next Modify Table show the table as it now is.
+              const final = name.trim();
+              void loadDetails(id, schema, final);
+              if (final !== table) void loadTables(id, schema);
+            }),
         },
       ]}
     >
@@ -628,107 +865,270 @@ function ModifyTableForm({
           />
           <span className={styles.formHint}>{schema}</span>
         </div>
-        <div className={styles.modifyMain}>
-          <div className={styles.modifyColumns}>
-            <div className={styles.modifyToolbar}>
-              <IconButton icon="plus" title="Add Column" size="small" onClick={add} />
-              <IconButton
-                icon="minus"
-                title={current?.dropped ? "Keep Column" : "Drop Column"}
-                size="small"
-                disabled={!current}
-                onClick={remove}
-              />
-            </div>
-            <div role="listbox" aria-label={tx("Columns")} className={styles.modifyList}>
-              {columns.map((c) => (
-                <div
-                  key={c.key}
-                  role="option"
-                  aria-selected={c.key === selected}
-                  tabIndex={-1}
-                  className={styles.modifyItem}
-                  data-dropped={c.dropped || undefined}
-                  onMouseDown={() => setSelected(c.key)}
-                >
-                  <Icon name={c.primaryKey ? "db-column-key" : "db-column"} size={16} />
-                  <span className={styles.nodeLabel}>{c.name || "<unnamed>"}</span>
-                  <span className={styles.treeType}>{c.dataType}</span>
+        {comments && (
+          <div className={styles.formRow}>
+            <label className={styles.formLabel} htmlFor="db-table-comment">
+              <T>Comment:</T>
+            </label>
+            <Input
+              id="db-table-comment"
+              className={styles.fill}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+            />
+          </div>
+        )}
+        {(showGrants || showProperties) && (
+          <Tabs
+            variant="compact"
+            aria-label={tx("Table properties")}
+            activeId={tab}
+            onSelect={(t) => setTab(t as typeof tab)}
+            items={[
+              { id: "columns", label: tx("Columns") },
+              ...(showProperties ? [{ id: "properties", label: tx("Properties") }] : []),
+              ...(showGrants ? [{ id: "grants", label: tx("Grants") }] : []),
+            ]}
+          />
+        )}
+        {showGrants && tab === "grants" ? (
+          <GrantsPanel id={id} schema={schema} table={table} />
+        ) : showProperties && tab === "properties" ? (
+          <PropertiesPanel
+            driver={driver}
+            details={details}
+            value={properties}
+            onChange={(p) => setProperties((v) => ({ ...v, ...p }))}
+          />
+        ) : (
+          <div className={styles.modifyMain}>
+            <div className={styles.modifyColumns}>
+              <div className={styles.modifyToolbar}>
+                <IconButton icon="plus" title="Add Column" size="small" onClick={add} />
+                {support.uniqueKey && (
+                  <IconButton icon="db-key" title="Add Unique Key" size="small" onClick={() => addIndex("unique")} />
+                )}
+                {support.index && (
+                  <IconButton icon="db-index" title="Add Index" size="small" onClick={() => addIndex("index")} />
+                )}
+                <IconButton
+                  icon="minus"
+                  title={
+                    currentIndex
+                      ? currentIndex.dropped
+                        ? currentIndex.kind === "unique"
+                          ? "Keep Key"
+                          : "Keep Index"
+                        : currentIndex.kind === "unique"
+                          ? "Drop Key"
+                          : "Drop Index"
+                      : current?.dropped
+                        ? "Keep Column"
+                        : "Drop Column"
+                  }
+                  size="small"
+                  disabled={!(current || (currentIndex && !indexLocked))}
+                  onClick={remove}
+                />
+                <SearchField
+                  variant="bare"
+                  className={styles.modifyFilter}
+                  value={filter}
+                  onChange={setFilter}
+                  placeholder="Filter by name or type"
+                  aria-label="Filter columns"
+                />
+              </div>
+              <div role="listbox" aria-label={tx("Columns")} className={styles.modifyList}>
+                <div role="group" aria-label={tx("Columns")}>
+                  {groupHeader("columns", "Columns", shownColumns.length)}
+                  {!collapsed.has("columns") &&
+                    shownColumns.map((c) => (
+                      <div
+                        key={c.key}
+                        role="option"
+                        aria-selected={selected?.group === "column" && c.key === selected.key}
+                        tabIndex={-1}
+                        className={styles.modifyItem}
+                        data-dropped={c.dropped || undefined}
+                        onMouseDown={() => setSelected({ group: "column", key: c.key })}
+                      >
+                        <Icon name={c.primaryKey ? "db-column-key" : "db-column"} size={16} />
+                        <span className={styles.nodeLabel}>{c.name || "<unnamed>"}</span>
+                        <span className={styles.treeType}>{c.dataType}</span>
+                      </div>
+                    ))}
                 </div>
-              ))}
+                {groups.map((g) => (
+                  <div key={g.id} role="group" aria-label={tx(g.label)}>
+                    {groupHeader(g.id, g.label, g.rows.length)}
+                    {!collapsed.has(g.id) &&
+                      g.rows.map((r) => (
+                        <div
+                          key={r.key}
+                          role="option"
+                          aria-selected={!!r.draft && selected?.group === "index" && r.draft.key === selected.key}
+                          aria-disabled={!r.draft || undefined}
+                          tabIndex={r.draft ? -1 : undefined}
+                          className={styles.modifyItem}
+                          data-dropped={r.draft?.dropped || undefined}
+                          onMouseDown={() => {
+                            const d = r.draft;
+                            if (d) setSelected({ group: "index", key: d.key });
+                          }}
+                        >
+                          <Icon name={g.icon} size={16} />
+                          <span className={styles.nodeLabel}>{r.name}</span>
+                          <span className={styles.treeType}>{r.detail}</span>
+                        </div>
+                      ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className={styles.modifyProps}>
+              {current ? (
+                <>
+                  <label className={styles.formLabel} htmlFor="db-col-name">
+                    <T>Name</T>
+                  </label>
+                  <Input
+                    id="db-col-name"
+                    value={current.name}
+                    disabled={current.dropped}
+                    onChange={(e) => patch({ name: e.target.value })}
+                  />
+                  <label className={styles.formLabel} htmlFor="db-col-type">
+                    <T>Data type</T>
+                  </label>
+                  <Input
+                    id="db-col-type"
+                    mono
+                    list={typeList}
+                    value={current.dataType}
+                    disabled={current.dropped || locked}
+                    onChange={(e) => patch({ dataType: e.target.value })}
+                  />
+                  {driver !== "clickhouse" && (
+                    <>
+                      <span />
+                      <Checkbox
+                        checked={current.notNull}
+                        disabled={current.dropped || locked}
+                        onChange={(notNull) => patch({ notNull })}
+                        label="Not null"
+                      />
+                    </>
+                  )}
+                  {(table ? support.primaryKey : driver !== "clickhouse") && (
+                    <>
+                      <span />
+                      <Checkbox
+                        checked={current.primaryKey}
+                        disabled={current.dropped || !primaryKeyEditable}
+                        // A primary key column is NOT NULL.
+                        onChange={(primaryKey) => patch(primaryKey ? { primaryKey, notNull: true } : { primaryKey })}
+                        label="Primary key"
+                      />
+                    </>
+                  )}
+                  <label className={styles.formLabel} htmlFor="db-col-default">
+                    <T>Default</T>
+                  </label>
+                  <Input
+                    id="db-col-default"
+                    mono
+                    placeholder="expression"
+                    value={current.default}
+                    disabled={current.dropped || locked}
+                    onChange={(e) => patch({ default: e.target.value })}
+                  />
+                  {comments && (
+                    <>
+                      <label className={styles.formLabel} htmlFor="db-col-comment">
+                        <T>Column comment</T>
+                      </label>
+                      <Input
+                        id="db-col-comment"
+                        value={current.comment}
+                        disabled={current.dropped || locked}
+                        onChange={(e) => patch({ comment: e.target.value })}
+                      />
+                    </>
+                  )}
+                  {locked && (
+                    <>
+                      <span />
+                      <span className={styles.formHint}>
+                        <T>SQLite can rename or drop an existing column, not change its type, NOT NULL or default.</T>
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : currentIndex ? (
+                <>
+                  <label className={styles.formLabel} htmlFor="db-key-name">
+                    <T>Name</T>
+                  </label>
+                  <Input
+                    id="db-key-name"
+                    value={currentIndex.name}
+                    disabled={indexFixed}
+                    onChange={(e) => patchIndex({ name: e.target.value })}
+                  />
+                  <span className={styles.formLabel}>
+                    <T>Columns</T>
+                  </span>
+                  <div role="group" aria-label={tx("Key columns")} className={styles.modifyKeyColumns}>
+                    {currentIndex.original
+                      ? currentIndex.original.columns.map((n) => (
+                          <Checkbox key={n} checked disabled onChange={() => {}} label={<span>{n}</span>} />
+                        ))
+                      : liveColumns.map((c) => (
+                          <Checkbox
+                            key={c.key}
+                            checked={currentIndex.columnKeys.includes(c.key)}
+                            disabled={indexFixed}
+                            // Checked in the order the key lists them.
+                            onChange={(on) =>
+                              patchIndex({
+                                columnKeys: on
+                                  ? [...currentIndex.columnKeys, c.key]
+                                  : currentIndex.columnKeys.filter((k) => k !== c.key),
+                              })
+                            }
+                            label={<span>{c.name}</span>}
+                          />
+                        ))}
+                  </div>
+                  {currentIndex.kind === "index" && (
+                    <>
+                      <span />
+                      <Checkbox
+                        checked={currentIndex.unique}
+                        disabled={indexFixed}
+                        onChange={(unique) => patchIndex({ unique })}
+                        label="Unique"
+                      />
+                    </>
+                  )}
+                  {indexLocked && (
+                    <>
+                      <span />
+                      <span className={styles.formHint}>
+                        <T>SQLite cannot drop the index of a primary key or unique constraint.</T>
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className={styles.formHint}>
+                  <T>Select a column</T>
+                </span>
+              )}
             </div>
           </div>
-          <div className={styles.modifyProps}>
-            {current ? (
-              <>
-                <label className={styles.formLabel} htmlFor="db-col-name">
-                  <T>Name</T>
-                </label>
-                <Input
-                  id="db-col-name"
-                  value={current.name}
-                  disabled={current.dropped}
-                  onChange={(e) => patch({ name: e.target.value })}
-                />
-                <label className={styles.formLabel} htmlFor="db-col-type">
-                  <T>Data type</T>
-                </label>
-                <Input
-                  id="db-col-type"
-                  mono
-                  list={typeList}
-                  value={current.dataType}
-                  disabled={current.dropped || locked}
-                  onChange={(e) => patch({ dataType: e.target.value })}
-                />
-                {driver !== "clickhouse" && (
-                  <>
-                    <span />
-                    <Checkbox
-                      checked={current.notNull}
-                      disabled={current.dropped || locked}
-                      onChange={(notNull) => patch({ notNull })}
-                      label="Not null"
-                    />
-                  </>
-                )}
-                {!table && driver !== "clickhouse" && (
-                  <>
-                    <span />
-                    <Checkbox
-                      checked={current.primaryKey}
-                      onChange={(primaryKey) => patch({ primaryKey })}
-                      label="Primary key"
-                    />
-                  </>
-                )}
-                <label className={styles.formLabel} htmlFor="db-col-default">
-                  <T>Default</T>
-                </label>
-                <Input
-                  id="db-col-default"
-                  mono
-                  placeholder="expression"
-                  value={current.default}
-                  disabled={current.dropped || locked}
-                  onChange={(e) => patch({ default: e.target.value })}
-                />
-                {locked && (
-                  <>
-                    <span />
-                    <span className={styles.formHint}>
-                      <T>SQLite can rename or drop an existing column, not change its type, NOT NULL or default.</T>
-                    </span>
-                  </>
-                )}
-              </>
-            ) : (
-              <span className={styles.formHint}>
-                <T>Select a column</T>
-              </span>
-            )}
-          </div>
-        </div>
+        )}
         <datalist id={typeList}>
           {TYPES[driver].map((t) => (
             <option key={t} value={t} />
@@ -737,6 +1137,195 @@ function ModifyTableForm({
         <SqlPreview sql={statements.join("\n") || "-- no changes"} />
       </div>
     </Dialog>
+  );
+}
+
+const PERSISTENCE: Record<DbPersistence, string> = {
+  permanent: "Logged",
+  unlogged: "Unlogged",
+  temporary: "Temporary",
+};
+
+/**
+ * The Modify Table dialog's Properties tab: the owner, tablespace, storage options and
+ * persistence the engine reports (editable per `propertySupport`), its access method and partition key read-only.
+ */
+function PropertiesPanel({
+  driver,
+  details,
+  value,
+  onChange,
+}: {
+  driver: DbDriver;
+  details: DbTableDetails | undefined;
+  value: TableProperties;
+  onChange: (p: Partial<TableProperties>) => void;
+}) {
+  const support = propertySupport(driver);
+  const reported = (v: unknown) => v !== undefined && v !== null;
+  const original = details?.persistence;
+  // A temporary table can't be made permanent, nor a permanent one temporary.
+  const persistence: DbPersistence[] = original === "temporary" ? ["temporary"] : ["permanent", "unlogged"];
+  return (
+    <div className={styles.propertiesPanel}>
+      {reported(details?.owner) && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-owner">
+            <T>Owner</T>
+          </label>
+          <Input
+            id="db-table-owner"
+            value={value.owner}
+            disabled={!support.owner}
+            onChange={(e) => onChange({ owner: e.target.value })}
+          />
+        </>
+      )}
+      {reported(details?.tablespace) && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-tablespace">
+            <T>Tablespace</T>
+          </label>
+          <Input
+            id="db-table-tablespace"
+            value={value.tablespace}
+            disabled={!support.tablespace}
+            onChange={(e) => onChange({ tablespace: e.target.value })}
+          />
+        </>
+      )}
+      {reported(details?.persistence) && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-persistence">
+            <T>Persistence</T>
+          </label>
+          <Select
+            id="db-table-persistence"
+            value={value.persistence}
+            options={persistence.map((p) => ({ value: p, label: PERSISTENCE[p] }))}
+            disabled={!support.persistence || original === "temporary"}
+            onChange={(p) => onChange({ persistence: p })}
+          />
+        </>
+      )}
+      {reported(details?.storageOptions) && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-options">
+            <T>Storage options</T>
+          </label>
+          <Input
+            id="db-table-options"
+            mono
+            placeholder="fillfactor=70, autovacuum_enabled=false"
+            value={value.storageOptions}
+            disabled={!support.storageOptions}
+            onChange={(e) => onChange({ storageOptions: e.target.value })}
+          />
+        </>
+      )}
+      {reported(details?.accessMethod) && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-access-method">
+            <T>Access method</T>
+          </label>
+          <Input id="db-table-access-method" mono value={details?.accessMethod ?? ""} readOnly disabled />
+        </>
+      )}
+      {reported(details?.partitioning) && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-partitioning">
+            <T>Partitioning</T>
+          </label>
+          <Input id="db-table-partitioning" mono value={details?.partitioning ?? ""} readOnly disabled />
+        </>
+      )}
+    </div>
+  );
+}
+
+type GrantsState =
+  | { status: "loading" }
+  | { status: "ok"; grants: DbTableGrant[] }
+  | { status: "error"; message: string };
+
+/** The Modify Table dialog's Grants tab: who holds which privilege on `table`, read-only. */
+function GrantsPanel({ id, schema, table }: { id: string; schema: string; table: string }) {
+  const [state, setState] = useState<GrantsState>({ status: "loading" });
+  useEffect(() => {
+    let live = true;
+    loadGrants(id, schema, table).then(
+      (grants) => live && setState({ status: "ok", grants }),
+      (e: unknown) => live && setState({ status: "error", message: e instanceof Error ? e.message : String(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, schema, table]);
+  if (state.status !== "ok")
+    return (
+      <div className={styles.grantsPanel}>
+        <span className={styles.formHint}>{state.status === "error" ? state.message : tx("Loading…")}</span>
+      </div>
+    );
+  const { privileges, rows } = grantMatrix(state.grants);
+  if (!rows.length)
+    return (
+      <div className={styles.grantsPanel}>
+        <span className={styles.formHint}>
+          <T>No privileges are granted on this table.</T>
+        </span>
+      </div>
+    );
+  return (
+    <div className={styles.grantsPanel}>
+      <div className={styles.grantsScroll}>
+        <table className={styles.grantsTable} aria-label={tx("Grants")}>
+          <thead>
+            <tr>
+              <th>
+                <T>Grantee</T>
+              </th>
+              <th>
+                <T>Grantor</T>
+              </th>
+              {privileges.map((p) => (
+                <th key={p} className={styles.grantsFlag}>
+                  {p}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={`${r.grantee}\u0000${r.grantor ?? ""}`}>
+                <td>{r.grantee}</td>
+                <td className={r.grantor ? undefined : styles.grantsNone}>{r.grantor ?? "—"}</td>
+                {privileges.map((p) => {
+                  const grantable = r.privileges.get(p);
+                  return (
+                    <td key={p} className={styles.grantsFlag}>
+                      {grantable !== undefined && (
+                        <span
+                          className={styles.grantsMark}
+                          aria-label={grantable ? tx("Granted with grant option") : tx("Granted")}
+                          {...tooltipAttrs(grantable ? tx("Granted with grant option") : undefined)}
+                        >
+                          <Icon name="check" size={16} />
+                          {grantable && <span className={styles.grantsOption}>*</span>}
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <span className={styles.formHint}>
+        <T>* With grant option: the grantee may grant the privilege to others.</T>
+      </span>
+    </div>
   );
 }
 
@@ -749,7 +1338,7 @@ function SourceUrlDialog() {
     if (!parsed) return;
     closeDialog();
     const s = parsed.source;
-    const name = s.driver === "sqlite" ? s.name : `${s.database || s.user || "db"}@${s.host}`;
+    const name = s.name ?? (s.driver === "jdbc" ? undefined : `${s.database || s.user || "db"}@${s.host}`);
     openSourceDialog(null, { ...s, name }, parsed.password);
   };
   return (
@@ -779,7 +1368,7 @@ function SourceUrlDialog() {
         <span className={styles.formHint}>
           {url.trim() && !parsed
             ? tx("Not a URL of PostgreSQL, MySQL, SQLite or a compatible database")
-            : "postgresql://, mysql://, mariadb://, redshift://, tidb://…, jdbc:…, sqlite:path"}
+            : "postgresql://, mysql://, mariadb://, redshift://, tidb://…, jdbc:…, sqlite:path, jdbc:duckdb:path"}
         </span>
       </div>
     </Dialog>
@@ -910,6 +1499,61 @@ function QuickDoc({ node, anchor }: { node: DbNode; anchor: { x: number; y: numb
   );
 }
 
+const NO_SOURCES: readonly string[] = [];
+
+function SourceFolderDialog({
+  folder,
+  sources = NO_SOURCES,
+}: {
+  folder: DbSourceFolder | null;
+  sources?: readonly string[];
+}) {
+  const [name, setName] = useState(folder?.name ?? "");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    const saved = folder ? await renameSourceFolder(folder.id, name) : await createSourceFolder(name, sources);
+    if (saved) closeDialog();
+    else setBusy(false);
+  };
+  return (
+    <Dialog
+      open
+      onClose={closeDialog}
+      title={folder ? tx("Rename Data Source Folder") : tx("New Data Source Folder")}
+      width={480}
+      buttons={[
+        { label: "Cancel", role: "cancel" },
+        {
+          label: folder ? "Rename" : "Create",
+          role: "default",
+          disabled: busy || !name.trim(),
+          onClick: () => void submit(),
+        },
+      ]}
+    >
+      <div className={styles.dialogBody}>
+        <label className={styles.formLabelLeft} htmlFor="db-source-folder-name">
+          <T>Folder name:</T>
+        </label>
+        <Input
+          id="db-source-folder-name"
+          autoFocus
+          value={name}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setName(e.target.value)}
+        />
+        {!folder && sources.length > 0 && (
+          <span
+            className={styles.formHint}
+          >{tx`The ${sources.length} selected data sources will be moved into this folder.`}</span>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 export function ObjectDialogs() {
   const dialog = useDatabase((s) => s.dialog) as DialogState | null;
   if (!dialog) return null;
@@ -920,6 +1564,8 @@ export function ObjectDialogs() {
       return (
         <RenameDialog key={`${dialog.id}:${dialog.database}`} id={dialog.id} object={null} database={dialog.database} />
       );
+    case "sourceFolder":
+      return <SourceFolderDialog key={dialog.folder?.id ?? "new"} folder={dialog.folder} sources={dialog.sources} />;
     case "drop":
       return <DropDialog id={dialog.id} object={dialog.object} />;
     case "truncate":

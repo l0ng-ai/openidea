@@ -1,4 +1,67 @@
-import { expect, openFromTree, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
+
+test("the gutter only offers blame without Git roots once a linked target has confirmed history", async ({
+  workbench: page,
+}) => {
+  const root = "/dev/acme-api";
+  const plain = `${root}/plain.txt`;
+  const linked = `${root}/linked.txt`;
+  await stubDesktop(page);
+  await page.evaluate(
+    async ({ plain, linked }) => {
+      const handlers = window.__ipc.handlers;
+      handlers.fs_probe = () => ({ size: 15, binary: false, tooLarge: false });
+      handlers.fs_read_text = () => "Committed line\n";
+      handlers.vcs_linked_file_has_history = ({ path }) => path === linked;
+      handlers.vcs_line_hunks = () => [];
+      handlers.vcs_blame = () => [
+        { commit: "a".repeat(40), author: "Demo Author", timeMs: Date.UTC(2026, 4, 3), summary: "Add note" },
+      ];
+      const storeModule = "/src/features/vcs/store.ts";
+      const { useVcs } = await import(/* @vite-ignore */ storeModule);
+      useVcs.setState({ available: false, roots: [] });
+      const contextModule = "/src/platform/context.ts";
+      const { setContext } = await import(/* @vite-ignore */ contextModule);
+      setContext("vcsAvailable", false);
+      const serviceModule = "/src/workbench/contributions.ts";
+      const { editorService } = await import(/* @vite-ignore */ serviceModule);
+      await editorService().openFile(plain);
+    },
+    { plain, linked },
+  );
+  const gutter = page.locator(".cm-lineNumbers .cm-gutterElement").filter({ hasText: /^1$/ });
+  const annotate = page.getByRole("menuitem", { name: "Annotate with Git Blame", exact: true });
+  await expect.poll(() => ipcCalls(page, "vcs_linked_file_has_history")).toContainEqual({ path: plain });
+  await gutter.click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(annotate).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+Shift+A");
+  const search = page.getByRole("combobox");
+  const action = page.getByRole("option", { name: /Annotate with Git Blame/ });
+  await search.fill("Annotate with Git Blame");
+  await expect(action).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  expect(await ipcCalls(page, "vcs_line_hunks")).toEqual([]);
+
+  await page.evaluate(async (path) => {
+    const serviceModule = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ serviceModule);
+    await editorService().openFile(path);
+  }, linked);
+  await expect.poll(() => ipcCalls(page, "vcs_line_hunks")).toContainEqual({ path: linked });
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+Shift+A");
+  await search.fill("Annotate with Git Blame");
+  await expect(action).toBeVisible();
+  await page.keyboard.press("Escape");
+  await gutter.click({ button: "right" });
+  await annotate.click();
+  await expect(page.locator(`.cm-vcs-blame [data-commit="${"a".repeat(40)}"] .cm-vcs-blame-author`)).toHaveText(
+    "Author",
+  );
+});
 
 test("Git annotations align dates and full author names at UI text size", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
@@ -24,8 +87,9 @@ test("Git annotations align dates and full author names at UI text size", async 
     ];
     handlers.vcs_blame = () => lines;
     handlers.vcs_log = ({ query }) => {
-      const { branch } = query as { branch?: string };
-      const line = lines.find(({ commit }) => commit === branch);
+      const { branch, path } = query as { branch?: string | null; path?: string | null };
+      // The file's last commit, which Annotate draws bold, is the newer one.
+      const line = path && branch === "HEAD" ? lines[1] : lines.find(({ commit }) => commit === branch);
       if (!line) return [];
       return [
         {
@@ -54,6 +118,10 @@ test("Git annotations align dates and full author names at UI text size", async 
     const contextModule = "/src/platform/context.ts";
     const { setContext } = await import(/* @vite-ignore */ contextModule);
     setContext("vcsAvailable", true);
+    // Options › Names › Full Name: the default (Last Name) would hide what is measured here.
+    const blameModule = "/src/features/vcs/blame.ts";
+    const { useAnnotateNames } = await import(/* @vite-ignore */ blameModule);
+    useAnnotateNames.setState({ names: "fullName" });
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("vcs.annotate", file);
@@ -69,6 +137,11 @@ test("Git annotations align dates and full author names at UI text size", async 
   await expect
     .poll(async () => Math.abs((await firstAuthor.boundingBox())!.x - (await secondAuthor.boundingBox())!.x))
     .toBeLessThan(1);
+  // The bold labels of the file's last commit still fit their columns.
+  await expect(secondAuthor).toHaveCSS("font-weight", "700");
+  await expect(firstAuthor).toHaveCSS("font-weight", "400");
+  for (const cell of [second.locator(".cm-vcs-blame-date"), secondAuthor])
+    await expect.poll(() => cell.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 
   await first.hover();
   const details = page.getByRole("dialog").filter({ has: page.getByTitle("Show Commit in Git Log") });

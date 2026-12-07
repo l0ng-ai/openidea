@@ -49,6 +49,75 @@ pub struct AgentCapabilities {
     pub context_usage: bool,
 }
 
+/// Why `AgentManager` is shutting down its live tasks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentShutdownReason {
+    WindowClose,
+    #[default]
+    Quit,
+    Restart,
+    BackendUpgrade,
+    BackendStop,
+}
+
+/// Why an in-flight turn stopped before completing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum InterruptionReason {
+    WindowClose,
+    Quit,
+    Restart,
+    BackendUpgrade,
+    BackendStop,
+    UnexpectedExit,
+    NetworkTimeout,
+    CursorCapacity,
+}
+
+impl From<AgentShutdownReason> for InterruptionReason {
+    fn from(reason: AgentShutdownReason) -> Self {
+        match reason {
+            AgentShutdownReason::WindowClose => Self::WindowClose,
+            AgentShutdownReason::Quit => Self::Quit,
+            AgentShutdownReason::Restart => Self::Restart,
+            AgentShutdownReason::BackendUpgrade => Self::BackendUpgrade,
+            AgentShutdownReason::BackendStop => Self::BackendStop,
+        }
+    }
+}
+
+/// Recovery metadata recorded when an active turn was interrupted before finishing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInterrupted {
+    pub reason: InterruptionReason,
+    pub at_ms: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub was_waiting_for_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_resume_once: bool,
+}
+
+/// Summary returned when reconciling interrupted tasks for a connected project window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRecoveryReport {
+    /// Unique identifier of this `AgentManager` process incarnation.
+    pub instance_id: String,
+    /// `true` on the first reconciliation of this `AgentManager` incarnation.
+    pub first_reconcile: bool,
+    /// Task IDs automatically resumed during this reconciliation.
+    pub auto_resumed: Vec<String>,
+    /// Task IDs remaining in `Interrupted` (`Ask to resume`).
+    pub interrupted: Vec<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Isolation {
@@ -113,10 +182,32 @@ pub struct AgentTask {
     /// Per-session skill modes (`skill name` -> mode), on top of the settings' policies.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_overrides: BTreeMap<String, AgentSkillMode>,
+    /// Per-session memory overrides (auto-memory mode and per-entry modes), boxed to keep `AgentEvent::Task` small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub memory_overrides: Option<Box<AgentMemoryOverrides>>,
     /// Token counts of the last turn and context compressions, when the agent reports them.
     // Boxed so that `AgentEvent::Task` stays within clippy's `large_enum_variant` bound on Windows.
     #[serde(default)]
     pub stats: Box<AgentSessionStats>,
+    /// Set when the task's last active turn was interrupted (window close, restart, crash, or
+    /// expired network retry window) and has not been resumed or dismissed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<Box<AgentInterrupted>>,
+    /// Persisted unseen reply / input / failure state across window closes and remote reattaches.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unread: bool,
+    /// Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_window_mins: Option<u32>,
+    /// Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub automation: Option<Box<crate::automation::AgentTaskAutomation>>,
+    /// Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub prompt_suggestions: Box<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -159,6 +250,9 @@ pub struct AgentRetry {
     /// When the next attempt starts (ms since the epoch).
     pub retry_at_ms: f64,
     pub error: Option<String>,
+    /// Set when OpenIDEA holds an active turn in `Waiting for network` until `deadline_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<f64>,
 }
 
 /// Token pricing (Credits per 1M tokens) and context window capacity for one tier.
@@ -257,6 +351,14 @@ pub enum AgentCommandSource {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentCommandChoice {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentCommand {
     /// Without the leading `/`.
     pub name: String,
@@ -265,6 +367,9 @@ pub struct AgentCommand {
     pub hint: Option<String>,
     #[serde(default)]
     pub source: AgentCommandSource,
+    /// Fixed subcommand/argument choices advertised by the agent (e.g. `list`, `info` for `/skills`).
+    #[serde(default)]
+    pub choices: Vec<AgentCommandChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -289,6 +394,9 @@ pub struct AgentContextUsage {
     pub model: String,
     pub is_auto_compact_enabled: Option<bool>,
     pub auto_compact_threshold: Option<u32>,
+    /// Tokens reserved for model response / output buffer, when the agent reports it.
+    #[serde(default)]
+    pub reserved_tokens: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -296,13 +404,16 @@ pub struct AgentContextCategory {
     pub name: String,
     pub tokens: u32,
     pub kind: Option<String>,
+    /// Visual section group (e.g. `"System"`, `"User Context"`).
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCost {
     pub amount: f64,
-    /// ISO 4217 code, e.g. `USD`.
+    /// ISO 4217 code (e.g. `USD`), or `"credits"` for AI-credit billing.
     pub currency: String,
 }
 
@@ -325,6 +436,9 @@ pub struct AgentImage {
     /// Base64, without a `data:` prefix.
     pub data: String,
     pub name: Option<String>,
+    /// The `[Image #n]` label in the prompt text for an inline attachment.
+    #[specta(optional)]
+    pub inline_number: Option<u32>,
 }
 
 impl AgentImage {
@@ -352,11 +466,29 @@ pub struct AgentPrompt {
     pub images: Vec<AgentImage>,
 }
 
+/// Provenance carried with a scheduled turn (`SameTask`, `Send Later`, or `/loop`), including
+/// while queued behind a busy turn, so trust and approval ceilings are re-checked at dispatch.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTurnMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::automation::AutomationPermissionMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_choices: Vec<AgentConfigChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_schedule_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentQueued {
     pub id: String,
     pub prompt: AgentPrompt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub scheduled: Option<ScheduledTurnMeta>,
 }
 
 /// A setting chosen for a new task, by [`AgentConfigOption::id`].
@@ -511,6 +643,12 @@ pub enum AgentEntry {
         /// Sent into a running turn rather than starting one.
         #[serde(default)]
         steered: bool,
+        /// Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn.
+        #[serde(default)]
+        recovery: Option<InterruptionReason>,
+        /// One-based automatic retry number for this continuation.
+        #[serde(default)]
+        retry_attempt: Option<u32>,
     },
     Agent {
         text: String,
@@ -536,6 +674,9 @@ pub enum AgentEntry {
         kind: String,
         status: AgentToolStatus,
         locations: Vec<IpcPath>,
+        /// Images returned by the tool, kept separately from its truncated text.
+        #[serde(default)]
+        images: Vec<AgentImage>,
         /// Text the tool reported (command output…), truncated.
         output: Option<String>,
         diffs: Vec<AgentToolDiff>,
@@ -544,6 +685,9 @@ pub enum AgentEntry {
         started_ms: Option<f64>,
         #[serde(default)]
         ended_ms: Option<f64>,
+        /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
+        #[serde(default)]
+        command: Option<String>,
     },
     Plan {
         items: Vec<AgentPlanItem>,
@@ -609,6 +753,9 @@ pub struct AgentProvider {
     /// Executable and arguments actually launched, without flattening paths containing spaces.
     pub program: String,
     pub args: Vec<String>,
+    /// Settings-managed suffix of `args`; absent for launches that cannot be edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_args: Option<Vec<String>>,
     pub default_program: Option<String>,
     pub default_args: Vec<String>,
     pub login_hint: Option<String>,
@@ -617,9 +764,21 @@ pub struct AgentProvider {
     pub command_read_only_reason: Option<AgentCommandReadOnlyReason>,
     /// Whether the command was found (on `PATH`).
     pub installed: bool,
+    /// Command the project host can run to install this missing built-in CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_install_command: Option<String>,
+    /// Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal.
+    #[serde(default)]
+    pub can_sign_in: bool,
     /// The built-in command can be owned by a global npm package.
     #[serde(default)]
     pub can_check_cli_update: bool,
+    /// The built-in agent this one is an instance of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// A built-in agent, of which another instance can be added.
+    #[serde(default)]
+    pub can_duplicate: bool,
     /// Environment variables it starts with (from its agent file).
     pub env: BTreeMap<String, String>,
     /// Settings (models, modes…) the agent offered last time it ran; empty before its first session.
@@ -639,6 +798,34 @@ pub enum AgentCommandReadOnlyReason {
     PackageRunner,
     Registry,
     CustomAgent,
+}
+
+/// An authenticated `github.com` account stored in GitHub CLI (`gh`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GhAuthAccount {
+    pub login: String,
+    pub active: bool,
+}
+
+/// GitHub Copilot's default sign-in status alongside the accounts available through `gh`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotAuthStatus {
+    pub authenticated: bool,
+    pub login: Option<String>,
+    pub auth_type: Option<String>,
+    pub status_message: Option<String>,
+    pub gh_installed: bool,
+    pub gh_accounts: Vec<GhAuthAccount>,
+}
+
+/// Output and completion of an interactive sign-in PTY started by the IDE.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AgentLoginEvent {
+    Output { data: String },
+    Exited { code: Option<i32> },
 }
 
 /// Where an agent comes from.
@@ -687,16 +874,28 @@ pub struct NewAgentTask {
     pub isolation: Isolation,
     /// Branch to start the worktree from; the current branch when `None`.
     pub base: Option<String>,
+    /// Reuse an existing managed worktree directory instead of creating a new one (`Isolation::Worktree` only).
+    #[serde(default)]
+    #[specta(optional)]
+    pub worktree_path: Option<IpcPath>,
     /// Per-session MCP server enable/disable overrides (`server_name` -> `enabled`).
     #[serde(default)]
     pub mcp_overrides: BTreeMap<String, bool>,
     /// Per-session skill modes (`skill name` -> mode).
     #[serde(default)]
     pub skill_overrides: BTreeMap<String, AgentSkillMode>,
+    /// Per-session memory overrides (auto-memory mode and per-entry modes).
+    #[serde(default)]
+    #[specta(optional)]
+    pub memory_overrides: Option<AgentMemoryOverrides>,
     /// Creates the task without sending `prompt` (it only names the task): the composer's
     /// `!` command runs in it first.
     #[serde(default)]
     pub idle: bool,
+    /// A throwaway task (Generate Commit Message): it isn't saved, so it doesn't outlive a
+    /// restart, and the agent keeps no session history of its own for it.
+    #[serde(default)]
+    pub ephemeral: bool,
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
@@ -766,8 +965,8 @@ pub struct AgentModelCatalog {
     pub error: Option<String>,
 }
 
-/// Streamed to the window that subscribed (`AgentManager::subscribe`).
-#[derive(Clone, Debug, Serialize, Type)]
+/// Streamed to the window that subscribed (`AgentManager::subscribe_as`).
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
     /// A task was created or its metadata changed.
@@ -798,6 +997,16 @@ pub enum AgentEvent {
         from: u32,
         text: String,
     },
+    /// Text was appended to the output of tool entry `index`: it read the first `from` UTF-16
+    /// units of its output when the previous event for it was sent. Any other change of the
+    /// tool (status, title, diffs…) arrives as an `Entry`.
+    ToolOutput {
+        task: String,
+        subagent: Option<String>,
+        index: u32,
+        from: u32,
+        text: String,
+    },
     /// An agent reported the usage limits of its account (shared by every task of `provider`).
     Limits {
         provider: String,
@@ -820,7 +1029,7 @@ pub enum AgentEvent {
 pub use ide_core::settings::{AgentMcpServer, McpTransport};
 
 /// Where an MCP server configuration is stored (`settings.toml` vs `.openidea/settings.toml`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum McpScope {
     User,
@@ -855,6 +1064,22 @@ pub struct McpServer {
     /// True when this Workspace server was added outside OpenIDEA and has not been approved yet.
     #[serde(default)]
     pub unapproved: bool,
+    /// Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_id: Option<String>,
+    /// Display name of the parent agent plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_name: Option<String>,
+    /// Canonical MCP registry server identifier when installed from an MCP registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL when installed from an MCP registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 /// Payload for creating or updating a user or workspace MCP server.
@@ -881,13 +1106,235 @@ pub struct McpServerInput {
     /// Agent provider ids this server is enabled for; empty means enabled for all agents.
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Canonical MCP registry server identifier when installed from an MCP registry.
+    #[serde(default)]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL when installed from an MCP registry.
+    #[serde(default)]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 fn default_true() -> bool {
     true
 }
 
-pub use ide_core::settings::{AgentSkillMode, AgentSkillPolicy};
+pub use ide_core::settings::{
+    AgentMemorySettings, AgentPluginEntryPolicy, AgentPluginSettings, AgentProviderMemoryPolicy, AgentSkillMode,
+    AgentSkillPolicy, AutoMemoryMode,
+};
+
+/// Kind of discovered agent memory entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMemoryKind {
+    /// Always-loaded instruction document (`AGENTS.md`, `CLAUDE.md`, `copilot-instructions.md`, `GEMINI.md`).
+    #[default]
+    Instruction,
+    /// Path-scoped or conditional rule (`.claude/rules/*.md`, `*.instructions.md`, `.cursor/rules/*.mdc`).
+    Rule,
+    /// Agent-authored cross-session memory note (`MEMORY.md`, Claude topic files, Codex summaries, Hermes `USER.md`).
+    AutoNote,
+}
+
+/// Which workspace, user, or CLI store a memory entry was discovered in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMemorySource {
+    /// Portable workspace instructions: `AGENTS.md`, `AGENTS.override.md`.
+    #[default]
+    Workspace,
+    /// `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**`.
+    ClaudeWorkspace,
+    /// `~/.claude/CLAUDE.md`, `~/.claude/rules/**`.
+    ClaudeUser,
+    /// `~/.claude/projects/<repo>/memory/**` (or custom `autoMemoryDirectory`).
+    ClaudeAuto,
+    /// `.github/copilot-instructions.md`, `.github/instructions/**/*.instructions.md`.
+    GithubWorkspace,
+    /// `~/.copilot/copilot-instructions.md`, `~/.copilot/instructions/**/*.instructions.md`.
+    CopilotUser,
+    /// `~/.codex/AGENTS.md`, `~/.codex/AGENTS.override.md`.
+    CodexUser,
+    /// `~/.codex/memories/**` / `~/.codex/memories_v2/**`.
+    CodexAuto,
+    /// `.cursor/rules/**/*.mdc`, `.cursorrules`.
+    CursorWorkspace,
+    /// `GEMINI.md`.
+    GeminiWorkspace,
+    /// `~/.gemini/GEMINI.md`.
+    GeminiUser,
+    /// `<hermes_profile>/memories/{MEMORY.md,USER.md}`.
+    HermesAuto,
+}
+
+impl AgentMemorySource {
+    /// True when the entry lives inside the current workspace and requires Workspace Trust.
+    pub fn is_workspace(self) -> bool {
+        matches!(
+            self,
+            Self::Workspace
+                | Self::ClaudeWorkspace
+                | Self::GithubWorkspace
+                | Self::CursorWorkspace
+                | Self::GeminiWorkspace
+        )
+    }
+
+    /// True when the entry is an agent's learned cross-session auto-memory store.
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::ClaudeAuto | Self::CodexAuto | Self::HermesAuto)
+    }
+}
+
+/// Which layer decided a provider's effective [`AutoMemoryMode`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMemoryOrigin {
+    #[default]
+    None,
+    Session,
+    Workspace,
+    User,
+    /// Configured directly in the agent's own native config file (e.g. `~/.hermes/config.yaml`).
+    Native,
+}
+
+/// One discovered instruction file, rule file, or learned auto-memory note.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMemoryEntry {
+    /// Stable identifier (`"<source>::<rel_key>"`).
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub kind: AgentMemoryKind,
+    pub source: AgentMemorySource,
+    /// Secondary sources whose symlink or `@AGENTS.md` import resolved to this same canonical file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_in: Vec<AgentMemorySource>,
+    /// Canonical file path on disk.
+    pub path: IpcPath,
+    /// Normalized path-scoping globs (`paths:` in Claude, `applyTo:` in Copilot, `globs:` in Cursor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Optional memory category (`user`, `feedback`, `project`, `reference`, `profile`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub category: Option<String>,
+    /// Approximate prompt token cost (~4 chars/token).
+    pub approx_tokens: u32,
+    pub line_count: u32,
+    pub byte_len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub modified_ms: Option<f64>,
+    /// True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes).
+    pub writable: bool,
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_id: Option<String>,
+    /// Display name of the parent agent plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_name: Option<String>,
+}
+
+/// Live auto-memory status and capability summary for one agent family.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAutoMemoryStatus {
+    pub provider: String,
+    pub label: String,
+    pub mode: AutoMemoryMode,
+    pub origin: AgentMemoryOrigin,
+    /// Auto-memory modes this provider enforces (empty when the agent manages auto-memory itself).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_modes: Vec<AutoMemoryMode>,
+    /// True when changing the mode edits the agent's own global config (e.g. `~/.hermes/config.yaml`)
+    /// rather than a project or per-session override.
+    #[serde(default)]
+    pub native_config_only: bool,
+    pub note_count: u32,
+    pub rollout_count: u32,
+    pub approx_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub storage_path: Option<IpcPath>,
+    pub supports_reset: bool,
+}
+
+/// Full catalog returned to Settings › Agents › Rules & Memory and the Composer `MemoryPicker`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMemoryCatalog {
+    pub entries: Vec<AgentMemoryEntry>,
+    pub providers: Vec<AgentAutoMemoryStatus>,
+    pub workspace_trusted: bool,
+}
+
+/// Per-session auto-memory override stored on an [`AgentTask`] or automation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentMemoryOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub auto_memory: Option<AutoMemoryMode>,
+}
+
+impl AgentMemoryOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.auto_memory.is_none()
+    }
+}
+
+/// Target format when creating a new memory or instruction file from Settings › Agents › Memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMemoryCreateTarget {
+    /// `<workspace>/AGENTS.md` (or `~/.codex/AGENTS.md` in User scope).
+    #[default]
+    AgentsMd,
+    /// `<workspace>/.claude/rules/<slug>.md` or `~/.claude/rules/<slug>.md`.
+    ClaudeRule,
+    /// `<workspace>/.github/instructions/<slug>.instructions.md` or `~/.copilot/instructions/<slug>.instructions.md`.
+    CopilotInstruction,
+    /// `<workspace>/.cursor/rules/<slug>.mdc`.
+    CursorRule,
+}
+
+/// Payload for creating a new instruction or rule file.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAgentMemoryInput {
+    pub scope: McpScope,
+    pub target: AgentMemoryCreateTarget,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    pub content: String,
+}
+
+/// Payload for promoting an auto-memory note into `AGENTS.md`.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteAgentMemoryInput {
+    pub source_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub heading: Option<String>,
+    #[serde(default)]
+    pub remove_source: bool,
+}
 
 /// Which CLI's own folders a skill was discovered in (Settings › Agents › Skills groups by it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -958,6 +1405,14 @@ pub struct AgentSkill {
     pub valid: bool,
     /// What validation found (`name` mismatch, missing or over-long description…).
     pub warnings: Vec<String>,
+    /// Parent agent plugin ID when this skill comes from an agent plugin bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_id: Option<String>,
+    /// Display name of the parent agent plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_name: Option<String>,
 }
 
 /// A skill as Settings › Agents › Skills shows it: discovery plus the effective mode and
@@ -1019,6 +1474,386 @@ pub struct McpDiscoveredServer {
     pub header_keys: Vec<String>,
 }
 
+/// Which workspace, user, or CLI store an agent plugin bundle was discovered in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPluginSource {
+    /// `~/.copilot/installed-plugins/{<marketplace>,_direct}/*`.
+    #[default]
+    CopilotUser,
+    /// `~/.claude/plugins/installed_plugins.json` & `~/.claude/plugins/cache/*`.
+    ClaudeUser,
+    /// `~/.codex/plugins/cache/*`.
+    CodexUser,
+    /// `~/.gemini/extensions/*`.
+    GeminiUser,
+}
+
+/// Manifest format(s) recognized inside an agent plugin directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPluginFormat {
+    /// Vendor-neutral Agent Plugins 1.0 / 1.1 (`plugin.json` with `$schema`).
+    #[default]
+    AgentPluginsV1,
+    /// `.openidea/plugin.json`.
+    OpenIdea,
+    /// `.claude-plugin/plugin.json`.
+    Claude,
+    /// `.plugin/plugin.json`, `.github/plugin/plugin.json`, or legacy root `plugin.json`.
+    Copilot,
+    /// `.codex-plugin/plugin.json`.
+    Codex,
+    /// `gemini-extension.json`.
+    GeminiExtension,
+}
+
+/// Which policy layer decided an [`AgentPluginState::enabled`] status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPluginOrigin {
+    /// Native harness configuration owns the enabled state.
+    #[default]
+    None,
+    /// Locked `Off` because the workspace is untrusted.
+    Trust,
+    /// Locked `Off` until executable capabilities (stdio MCP / lifecycle hooks) are approved.
+    Consent,
+}
+
+/// Data type of a plugin `userConfig` / `variables` / `settings` option.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPluginConfigFieldKind {
+    #[default]
+    String,
+    Number,
+    Boolean,
+    Secret,
+}
+
+/// One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginConfigField {
+    pub key: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: AgentPluginConfigFieldKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub default_value: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub env_var: Option<String>,
+    /// Current non-sensitive value (always empty when `kind == Secret`).
+    #[serde(default)]
+    pub value: String,
+    /// True when a secret is stored in OS Keychain for this field.
+    #[serde(default)]
+    pub has_secret: bool,
+}
+
+/// Summary of components and executable capabilities bundled inside an agent plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginCapabilities {
+    pub skill_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_names: Vec<String>,
+    pub mcp_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_names: Vec<String>,
+    pub rule_count: u32,
+    pub subagent_count: u32,
+    pub command_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stdio_commands: Vec<String>,
+    /// Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lsp_commands: Vec<String>,
+    #[serde(default)]
+    pub has_lsp: bool,
+    #[serde(default)]
+    pub has_canvas_or_app: bool,
+    /// Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_harnesses: Vec<String>,
+    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub capability_hash: Option<String>,
+    #[serde(default)]
+    pub requires_consent: bool,
+}
+
+/// One discovered agent plugin bundle on disk (or built-in).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPlugin {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub version: Option<String>,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub marketplace: Option<String>,
+    pub source: AgentPluginSource,
+    /// Scope this bundle is installed in. Native plugin folders and enablement config are
+    /// resolved relative to this scope.
+    pub scope: McpScope,
+    /// Workspace whose native configuration owns this row's enablement (workspace scope only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub workspace_root: Option<IpcPath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_in: Vec<AgentPluginSource>,
+    pub formats: Vec<AgentPluginFormat>,
+    pub root_path: IpcPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub manifest_path: Option<IpcPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub readme_path: Option<IpcPath>,
+    pub default_enabled: bool,
+    pub approx_tokens: u32,
+    pub capabilities: AgentPluginCapabilities,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_fields: Vec<AgentPluginConfigField>,
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Resolved agent plugin state paired with its policy origin and consent status.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginState {
+    pub plugin: AgentPlugin,
+    pub enabled: bool,
+    pub origin: AgentPluginOrigin,
+    /// True when executable stdio MCP / hook capabilities require user approval before enabling.
+    pub consent_required: bool,
+}
+
+/// Summary of a configured or repository-discovered plugin marketplace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMarketplaceInfo {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub scope: McpScope,
+    /// True when discovered from a harness-native marketplace/configuration file.
+    pub discovered: bool,
+}
+
+/// Full catalog returned to Settings › Agents › Plugins.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginCatalog {
+    pub plugins: Vec<AgentPluginState>,
+    pub marketplaces: Vec<AgentMarketplaceInfo>,
+    pub projected_skills: u32,
+    pub projected_mcp_servers: u32,
+    pub projected_rules: u32,
+}
+
+/// One installable plugin entry listed inside a marketplace or repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMarketplaceCandidate {
+    pub name: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub version: Option<String>,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub marketplace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_dark_url: Option<String>,
+    /// Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path).
+    pub source_spec: String,
+    pub subpath: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    pub already_installed_user: bool,
+    pub already_installed_workspace: bool,
+}
+
+/// Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMarketplaceBrowseResult {
+    pub source: String,
+    pub marketplace_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub tree_sha: Option<String>,
+    pub candidates: Vec<AgentMarketplaceCandidate>,
+}
+
+/// Whether a previewed plugin can be installed for one harness, and where it is already installed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginInstallTarget {
+    pub harness: String,
+    pub supported: bool,
+    /// Why the harness cannot install this plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reason: Option<String>,
+    /// Whether this harness can enable the plugin for just one workspace.
+    pub workspace_supported: bool,
+    /// This harness already records the plugin for the user / for the current workspace.
+    pub installed_user: bool,
+    pub installed_workspace: bool,
+    /// The harness store already holds this plugin version's folder, so installing replaces it.
+    pub overwrite_required: bool,
+}
+
+/// Security and capability preview of an agent plugin bundle before installation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginPreview {
+    /// `"github"` or `"local"`.
+    pub source_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub tree_sha: Option<String>,
+    /// Pinned commit SHA from preview when `source_kind == "github"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub subpath: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub local_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub marketplace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub marketplace_source: Option<String>,
+    pub name: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub version: Option<String>,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_dark_url: Option<String>,
+    pub formats: Vec<AgentPluginFormat>,
+    pub capabilities: AgentPluginCapabilities,
+    pub files: Vec<crate::skill_installer::RemoteSkillFile>,
+    pub scan_warnings: Vec<crate::skill_installer::SkillScanWarning>,
+    /// Per-harness install eligibility and existing installs for this plugin and marketplace.
+    pub targets: Vec<AgentPluginInstallTarget>,
+}
+
+/// Request payload to install a previewed agent plugin into a selected harness's native plugin directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallAgentPluginRequest {
+    /// `"github"` or `"local"`.
+    pub source_kind: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub git_ref: Option<String>,
+    /// Pinned root tree SHA from preview when `source_kind == "github"`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub tree_sha: Option<String>,
+    /// Pinned commit SHA from preview when `source_kind == "github"`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub subpath: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub local_path: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub marketplace: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub marketplace_source: Option<String>,
+    pub scope: McpScope,
+    /// Native harness the plugin is installed for (`claude`, `copilot`, `codex`, or `gemini`).
+    pub harness: String,
+    #[serde(default)]
+    pub approve_capabilities: bool,
+    /// The preview's `capabilityHash` the user approved; the install is refused if the installed
+    /// folder resolves to different executable capabilities.
+    #[serde(default)]
+    #[specta(optional)]
+    pub approved_capability_hash: Option<String>,
+    #[serde(default)]
+    pub confirm_warnings: bool,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
 /// Selection of one server from an external MCP configuration source to import.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1048,13 +1883,16 @@ pub struct McpProbeResult {
     pub error: Option<String>,
 }
 
-/// Payload for creating a custom ACP agent (always the ACP driver); the id
-/// becomes the `<config>/agents/<id>.toml` file name.
+/// Payload for creating a custom ACP agent, or an instance of built-in `base` (which
+/// launches as its base does when `command` is empty); the id becomes the
+/// `<config>/agents/<id>.toml` file name.
 #[derive(Clone, Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomAgentInput {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub base: Option<String>,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,

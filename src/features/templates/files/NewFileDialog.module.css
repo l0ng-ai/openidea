@@ -21,7 +21,7 @@
 }
 .icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .form {
   display: flex;

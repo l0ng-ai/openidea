@@ -4,6 +4,7 @@
  * this for Settings › Version Control › Confirmation.
  */
 import type { FileMove } from "./ipc";
+import { isSameOrInside } from "./paths";
 
 export interface FileOperation {
   kind: "created" | "deleted";
@@ -26,6 +27,13 @@ export function notifyFileOperation(op: FileOperation) {
 export function onFileOperation(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** `path` after `moves`. */
+export function movedPath(path: string, moves: readonly FileMove[]): string {
+  let p = path;
+  for (const m of moves) if (isSameOrInside(p, m.from)) p = m.to + p.slice(m.from.length);
+  return p;
 }
 
 const moveListeners = new Set<(moves: readonly FileMove[]) => void | Promise<void>>();
@@ -52,6 +60,7 @@ export function pendingFileMoves(root: string | null) {
 export async function notifyFilesMoved(moves: readonly FileMove[]): Promise<void> {
   for (const listener of moveListeners) {
     try {
+      // oxlint-disable-next-line no-await-in-loop -- listeners run in registration order before editors reopen; failures stay in sequence
       await listener(moves);
     } catch (e) {
       console.warn("file move listener failed", e);

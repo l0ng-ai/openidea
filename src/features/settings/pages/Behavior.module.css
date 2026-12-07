@@ -138,6 +138,14 @@
   flex-direction: column;
   min-width: 0;
 }
+.strengthSlider {
+  flex: 1 1 80px;
+  width: 110px;
+  min-width: 56px;
+  max-width: 120px;
+  margin: 0;
+  accent-color: var(--accent);
+}
 
 @container settings-content (max-width: 580px) {
   .grid {
@@ -218,6 +226,20 @@
   grid-template-columns: repeat(var(--icon-pack-columns, 1), minmax(0, 1fr));
   gap: var(--space-1-5) 24px;
   padding: 2px 0;
+}
+
+.iconPackLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.iconPackLabel > svg,
+.iconPackSlot {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 .iconLabel {

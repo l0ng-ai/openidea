@@ -1,20 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
-import { codeFolding, foldEffect, foldService, foldable, foldedRanges } from "@codemirror/language";
+import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
+import { codeFolding, foldEffect, foldService, foldable, foldedRanges, syntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
 import {
   backendFoldingChanged,
   backendFolds,
+  collapseAll,
+  collapseRecursively,
+  compactFoldFits,
   enclosingFoldRange,
   expandToLevelEffects,
+  foldAtCaret,
+  foldRegions,
   foldChipWidth,
   foldSelectionEffects,
   foldsFromRanges,
+  markdownImageFolds,
   foldingExtension,
   foldToExpand,
   setBackendFolds,
 } from "./folding";
+import { findLanguageDescription, loadSupport } from "./languages";
 
 /** Folds `{ … }` blocks whose header line ends with `{`. */
 const braces = foldService.of((state, from, to) => {
@@ -98,6 +105,85 @@ describe("foldsFromRanges", () => {
     view.destroy();
   });
 
+  it("shows Go statements with their source highlighting and expands them on click or edit", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = [
+      "package main",
+      "func print(mode string) error {",
+      "  switch mode {",
+      '  case "go":',
+      '    fmt.Println("ready")',
+      "  }",
+      '  if mode == "" {',
+      '    return fmt.Errorf("missing")',
+      "  }",
+      "  return nil",
+      "}",
+    ].join("\n");
+    const view = new EditorView({ doc, extensions: [support!, foldingExtension(true)], parent: document.body });
+    try {
+      view.dispatch({
+        effects: setBackendFolds.of([
+          { start_line: 3, end_line: 4, kind: "compact" },
+          { start_line: 6, end_line: 8, kind: "compact" },
+        ]),
+      });
+      const [singleCase, guard] = view.state.field(backendFolds);
+      expect(compactFoldFits(view.state, singleCase!, 40)).toBe(true);
+      expect(compactFoldFits(view.state, guard!, 40)).toBe(false);
+      view.dispatch({ effects: [foldEffect.of(singleCase!), foldEffect.of(guard!)] });
+      const chips = view.dom.querySelectorAll<HTMLElement>(".cm-foldCompact");
+      expect([...chips].map((chip) => chip.parentElement?.textContent)).toEqual([
+        '  case "go": fmt.Println("ready")',
+        '  if mode == "" { return fmt.Errorf("missing") }',
+      ]);
+      expect([...chips[1]!.querySelectorAll("span")].map((span) => span.textContent)).toContain("return");
+      expect([...chips[0]!.querySelectorAll("span")].map((span) => span.textContent)).toContain("Println");
+      expect(view.state.doc.toString()).toBe(doc);
+      chips[0]!.click();
+      const body = view.state.doc.line(8);
+      view.dispatch({ changes: { from: body.from, to: body.to, insert: "    return nil" } });
+      expect(view.dom.querySelectorAll(".cm-foldCompact")).toHaveLength(0);
+      expect(view.dom.textContent).toContain("return nil");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("highlights a compact Go statement beyond the initial syntax tree", async () => {
+    expect.assertions(3);
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const prefix = ["package main", ...Array.from({ length: 200 }, (_, i) => `var example${i} = "filler"`)];
+    let state = EditorState.create({
+      doc: [
+        ...prefix,
+        "func example() error {",
+        "  if err != nil {",
+        "    return err",
+        "  }",
+        "  return nil",
+        "}",
+      ].join("\n"),
+      extensions: [support!, foldingExtension(true)],
+    });
+    state = state.update({
+      effects: setBackendFolds.of([{ start_line: prefix.length + 1, end_line: prefix.length + 3, kind: "compact" }]),
+    }).state;
+    const [fold] = state.field(backendFolds);
+    expect(syntaxTree(state).length).toBeLessThan(fold!.from);
+    state = state.update({ effects: foldEffect.of(fold!) }).state;
+    const view = new EditorView({ state });
+    try {
+      foldedRanges(state).between(fold!.from, fold!.to, (_from, _to, decoration) => {
+        const chip = decoration.spec.widget.toDOM(view);
+        expect(chip.textContent).toBe(" return err ");
+        expect(chip.querySelector("span")?.textContent).toBe("return");
+      });
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("starts an Allman block's fold on its declaration line", () => {
     const s = EditorState.create({ doc: "namespace Demo\n{\n    class A\n    {\n    }\n}\n" });
     const folds = foldsFromRanges(s, [fold(1, 5), fold(3, 4)]);
@@ -171,6 +257,135 @@ describe("foldSelectionEffects (⌘.)", () => {
     expect(folded).toEqual([[9, 30]]);
     s = s.update({ effects: foldSelectionEffects(s) }).state;
     expect(foldedRanges(s).size).toBe(0);
+  });
+});
+
+describe("collapse commands move a caret out of the new fold", () => {
+  const folds = (s: EditorState) => {
+    const out: Array<[number, number]> = [];
+    foldedRanges(s).between(0, s.doc.length, (a, b) => void out.push([a, b]));
+    return out;
+  };
+  it.each([
+    ["Collapse", foldAtCaret, [[19, 37]], 19],
+    [
+      "Collapse All",
+      collapseAll,
+      [
+        [8, 48],
+        [19, 37],
+      ],
+      8,
+    ],
+    ["Collapse Recursively", collapseRecursively, [[19, 37]], 19],
+  ] as const)("%s", (_, collapse, folded, head) => {
+    const state = EditorState.create({ doc: text, selection: { anchor: 29 }, extensions: [braces, codeFolding()] });
+    const view = new EditorView({ state, parent: document.body });
+    collapse(view);
+    expect(view.state.selection.main.head).toBe(head);
+    expect(folds(view.state)).toEqual(folded);
+    // Typing at a caret left inside the fold would unfold it.
+    view.dispatch(view.state.replaceSelection("Q"));
+    expect(folds(view.state)).toHaveLength(folded.length);
+    view.destroy();
+  });
+
+  const open = (selection: { anchor: number; head?: number }) =>
+    new EditorView({
+      state: EditorState.create({ doc: text, selection, extensions: [braces, codeFolding()] }),
+      parent: document.body,
+    });
+
+  it("moves past an outer fold that is already collapsed instead of opening it", () => {
+    const view = open({ anchor: 29 });
+    view.dispatch({ effects: foldEffect.of({ from: 8, to: 48 }) });
+    foldAtCaret(view);
+    expect(view.state.selection.main.head).toBe(8);
+    expect(folds(view.state)).toEqual([
+      [8, 48],
+      [19, 37],
+    ]);
+    view.destroy();
+  });
+
+  it("moves past a collapsed fold that overlaps the new one", () => {
+    const view = open({ anchor: 30 });
+    view.dispatch({ effects: foldEffect.of({ from: 3, to: 25 }) });
+    foldAtCaret(view);
+    expect(view.state.selection.main.head).toBe(3);
+    expect(folds(view.state)).toEqual([
+      [3, 25],
+      [19, 37],
+    ]);
+    view.destroy();
+  });
+
+  it("keeps the fold when carets merge at its start", () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: text,
+        selection: EditorSelection.create([EditorSelection.range(30, 22), EditorSelection.cursor(32)]),
+        extensions: [braces, codeFolding(), EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    foldAtCaret(view);
+    expect(view.state.selection.ranges.map((r) => [r.anchor, r.head])).toEqual([[19, 19]]);
+    expect(folds(view.state)).toContainEqual([19, 37]);
+    view.destroy();
+  });
+
+  it("leaves a selection whose head stays visible as it is", () => {
+    const view = open({ anchor: 29, head: 44 });
+    foldRegions(view, [{ from: 19, to: 37 }], true);
+    expect(view.state.selection.main).toMatchObject({ anchor: 29, head: 44 });
+    expect(folds(view.state)).toEqual([[19, 37]]);
+    view.destroy();
+  });
+
+  it.each([
+    ["a new fold", [], [[29, 10]]],
+    ["a collapsed outer fold", [[8, 48]], [[29, 3]]],
+  ] as const)("keeps %s when a caret merges into a visible-head selection", (_, before, ranges) => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: text,
+        selection: EditorSelection.create([
+          ...ranges.map(([anchor, head]) => EditorSelection.range(anchor, head)),
+          EditorSelection.cursor(30),
+        ]),
+        extensions: [braces, codeFolding(), EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    for (const [from, to] of before) view.dispatch({ effects: foldEffect.of({ from, to }) });
+    foldAtCaret(view);
+    const after = folds(view.state);
+    expect(after).toEqual(expect.arrayContaining([...before, [19, 37]]));
+    for (const r of view.state.selection.ranges)
+      expect(after.some(([from, to]) => from < r.head && r.head < to)).toBe(false);
+    view.destroy();
+  });
+
+  it("keeps a selection's anchor", () => {
+    const view = open({ anchor: 3, head: 29 });
+    collapseRecursively(view);
+    expect(view.state.selection.main).toMatchObject({ anchor: 3, head: 19 });
+    view.destroy();
+  });
+
+  it("leaves the selection out of the transaction when no caret is folded", () => {
+    const view = open({ anchor: 3 });
+    let selectionSet = false;
+    view.dispatch({
+      effects: StateEffect.appendConfig.of(
+        EditorView.updateListener.of((u) => void (selectionSet ||= u.transactions.some((t) => t.selection))),
+      ),
+    });
+    collapseAll(view);
+    expect(folds(view.state)).toHaveLength(2);
+    expect(selectionSet).toBe(false);
+    view.destroy();
   });
 });
 
@@ -458,4 +673,25 @@ describe("foldChipWidth", () => {
     expect(foldChipWidth(anchor)).toBe(0);
     view.destroy();
   });
+});
+
+it("folds long embedded image payloads without changing the Markdown source", () => {
+  const data = "abcd".repeat(100);
+  const url = "data:image/png;base64," + data;
+  const first = `![a](<${url}>)`;
+  const second = `<img alt="b" src="${url}">`;
+  const source = [first, second, "```md", first, "```", "![small](data:image/png;base64,YQ==)"].join("\n");
+  const state = EditorState.create({ doc: source, extensions: codeFolding() });
+  const folded = state.update({ effects: markdownImageFolds(state) }).state;
+  const ranges: number[][] = [];
+  foldedRanges(folded).between(0, source.length, (from, to) => {
+    ranges.push([from, to]);
+  });
+  const a = first.indexOf(data),
+    b = first.length + 1 + second.indexOf(data);
+  expect(ranges).toEqual([
+    [a, a + data.length],
+    [b, b + data.length],
+  ]);
+  expect(folded.doc.toString()).toBe(source);
 });

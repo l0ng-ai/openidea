@@ -50,15 +50,16 @@ async function ensureConfigs() {
 }
 
 /** The focused editor's file, text and caret line. */
-/** Project folders outside its root: Project Structure content roots and Gradle modules (as of the last sync). */
+/** Attached projects, Project Structure content roots and external Gradle modules. */
 export function projectContentRoots(): string[] {
-  const own = effectiveContentRoots(validateProjectStructure(useProject.getState().settings?.projectStructure));
+  const { project, settings } = useProject.getState();
+  const own = effectiveContentRoots(validateProjectStructure(settings?.projectStructure));
   // The build model keeps the folders of modules outside the project absolute.
   const gradle = (useBuildModel.getState().model?.gradle ?? [])
     .flatMap((g) => g.projects)
     .map((p) => p.dir)
     .filter((d) => isAbsolute(d));
-  return [...new Set([...own, ...gradle])];
+  return [...new Set([...(project?.workspace?.projects ?? []), ...own, ...gradle])];
 }
 
 const isAbsolute = (p: string) => p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
@@ -380,7 +381,8 @@ function peekContent(path: string): string | undefined {
 /** Whether the file's runnability depends on its text (`package main`, `fn main`, `#!`…). */
 function needsContent(path: string): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  return /\.(go|rs|java|kt|c|cpp|cc|cxx|zig)$/.test(name) || !name.includes(".");
+  // Python: a module with docstring examples runs its doctests.
+  return /\.(go|rs|java|kt|c|cpp|cc|cxx|zig|py)$/.test(name) || !name.includes(".");
 }
 
 export async function prepareMenu(_menu: ContextMenuId, ctx: MenuGroupContext): Promise<void> {

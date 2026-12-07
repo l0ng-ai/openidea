@@ -1,0 +1,7 @@
+id = "xcconfig"
+name = "Xcode Config"
+extensions = ["xcconfig"]
+line-comment = "//"
+indent = { tab-size = 4, insert-spaces = true }
+# C-like: `//` comments, `#include` directives and quoted values.
+ui-mode = "C"

@@ -6,7 +6,7 @@
 //! (`window_take_launch`), and re-taken whenever [`LAUNCH_EVENT`] fires (a
 //! second app instance asking an already-loaded window to open a path).
 //!
-//! Auxiliary windows ([`AuxKind`]: Settings, Compare with Local, Diff, Sync with Deployed) belong to a project window and share its project (see
+//! Auxiliary windows ([`AuxKind`]: Settings, Compare with Local, Diff, Sync with Deployed, New Project, Get from VCS, Remote Development) belong to a project window and share its project (see
 //! [`AppState::project`]). Their labels name the kind and the parent
 //! (`settings-main`, `comparison-project-2-3`, `diff-main-0`); their [`Launch`] says what to show.
 
@@ -24,8 +24,9 @@ use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::utils::config::{Color, WindowConfig};
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuilder};
@@ -45,6 +46,12 @@ const EDITOR_SIZE: (f64, f64) = (1100.0, 720.0);
 const EDITOR_MIN_SIZE: (f64, f64) = (640.0, 360.0);
 const DEPLOYMENT_SIZE: (f64, f64) = (1400.0, 900.0);
 const DEPLOYMENT_MIN_SIZE: (f64, f64) = (800.0, 500.0);
+const NEW_PROJECT_SIZE: (f64, f64) = (860.0, 620.0);
+const NEW_PROJECT_MIN_SIZE: (f64, f64) = (720.0, 480.0);
+const CLONE_SIZE: (f64, f64) = (920.0, 620.0);
+const CLONE_MIN_SIZE: (f64, f64) = (640.0, 420.0);
+const CONNECT_SIZE: (f64, f64) = (600.0, 460.0);
+const CONNECT_MIN_SIZE: (f64, f64) = (520.0, 380.0);
 
 /// What a freshly opened window should do once its frontend is up.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -82,6 +89,9 @@ pub struct Launch {
     /// Editor windows: the file to show (Open in New Window → lightweight aux editor).
     #[serde(default)]
     pub editor: Option<Box<EditorLaunch>>,
+    /// Get from VCS windows: the repository URL to fill in.
+    #[serde(default)]
+    pub clone_url: Option<String>,
 }
 
 /// What a lightweight editor window shows: a file, with optional caret / selection (0-based), or
@@ -299,7 +309,7 @@ pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Opt
             .next()
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
-        return Ok(Some(create_window_for(app, title, launch, true)?));
+        return Ok(Some(create_window_for(app, title, launch, true, None)?));
     }
     if let Some(w) = find_project_window(app, path) {
         return Ok(Some(w));
@@ -320,20 +330,25 @@ pub struct WindowsState {
     cli: Mutex<cli::Queue>,
     /// Most recently focused window label (menu events go there).
     last_focused: Mutex<Option<String>>,
-    /// Set by Quit while windows close one by one.
+    /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
-    /// The last closed project opted out of Welcome; macOS keeps its app in the Dock.
+    /// Keep the macOS app alive in the Dock after the last window closes (`closeWithoutWelcome`
+    /// or active local agent automations/runs when `keepAliveInBackground` is enabled).
     #[cfg(target_os = "macos")]
     pub keep_alive: AtomicBool,
-    /// Windows asked to close whose guards have not finished. AppKit closes a whole tab group at
-    /// once, so its members ask together.
-    close_requests: Mutex<Vec<String>>,
-    /// Project tabs closing one by one (Close Other Tabs and friends).
+    /// Coordinates parallel window/tab-group closes so clean tabs hide together in one frame
+    /// and interactive prompts still run one at a time.
+    close: Mutex<CloseState>,
+    pub close_notify: Arc<tokio::sync::Notify>,
+    /// Project tabs closing in parallel (Close Other Tabs and friends).
     pub tab_closes: Mutex<Option<crate::window_groups::TabCloses>>,
     /// Relaunch once the quit completes (after installing an update).
     restart: AtomicBool,
     /// Numbers windows of kinds that can open several times per project window.
     aux_serial: AtomicU64,
+    /// Auxiliary windows being built: commands run in parallel, so a burst of the same request
+    /// (Settings pressed repeatedly) would otherwise pass the already-open check together.
+    creating: Mutex<HashSet<String>>,
     /// Logical sizes remembered per [`AuxKind`] on macOS (`auxiliary-windows.json`), avoiding
     /// `tauri-plugin-window-state`'s physical-pixel scale-factor drift across mixed-DPI displays.
     #[cfg(target_os = "macos")]
@@ -355,20 +370,180 @@ pub(crate) struct AuxGeometry {
     pub maximized: bool,
 }
 
+#[derive(Default)]
+struct CloseState {
+    /// Windows asked to close whose guards have not finished. AppKit closes a whole tab group at
+    /// once, so its members ask together; Quit and Close Other Tabs also close members in parallel.
+    pending: Vec<String>,
+    /// Members that passed their close guard and are waiting at the batch barrier before destroying.
+    ready: HashSet<String>,
+    /// Members whose batch was cancelled while they waited; they stay open.
+    aborted: HashSet<String>,
+    /// Windows already hidden as part of their closing cohort so hiding only runs once per batch.
+    hidden: HashSet<String>,
+    /// Window currently showing an interactive close dialog (at most one across a batch).
+    prompt_holder: Option<String>,
+}
+
 impl WindowsState {
     pub fn close_requested(&self, label: &str) {
-        let mut requests = self.close_requests.lock();
-        if !requests.iter().any(|l| l == label) {
-            requests.push(label.to_owned());
+        let mut close = self.close.lock();
+        close.aborted.remove(label);
+        close.ready.remove(label);
+        close.hidden.remove(label);
+        if !close.pending.iter().any(|l| l == label) {
+            close.pending.push(label.to_owned());
         }
     }
 
     pub fn close_settled(&self, label: &str) {
-        self.close_requests.lock().retain(|l| l != label);
+        {
+            let mut close = self.close.lock();
+            close.pending.retain(|l| l != label);
+            close.ready.remove(label);
+            close.aborted.remove(label);
+            close.hidden.remove(label);
+            if close.prompt_holder.as_deref() == Some(label) {
+                close.prompt_holder = None;
+            }
+        }
+        self.close_notify.notify_waiters();
     }
 
     pub fn pending_closes(&self) -> Vec<String> {
-        self.close_requests.lock().clone()
+        self.close.lock().pending.clone()
+    }
+
+    pub fn is_closing(&self, label: &str) -> bool {
+        let in_close = {
+            let close = self.close.lock();
+            close.pending.iter().any(|l| l == label) || close.ready.contains(label)
+        };
+        in_close || self.in_tab_close_batch(label)
+    }
+
+    pub fn has_other_pending_closes(&self, exclude: &str) -> bool {
+        let other_pending = self.close.lock().pending.iter().any(|l| l != exclude);
+        other_pending || self.tab_closes.lock().as_ref().is_some_and(|b| b.has_other(exclude))
+    }
+
+    pub fn in_tab_close_batch(&self, label: &str) -> bool {
+        self.tab_closes.lock().as_ref().is_some_and(|b| b.contains(label))
+    }
+
+    /// Marks `label` ready to destroy. Returns `false` if its batch was already cancelled.
+    pub fn mark_ready(&self, label: &str) -> bool {
+        let ok = {
+            let mut close = self.close.lock();
+            if close.aborted.remove(label) {
+                close.pending.retain(|l| l != label);
+                close.ready.remove(label);
+                close.hidden.remove(label);
+                if close.prompt_holder.as_deref() == Some(label) {
+                    close.prompt_holder = None;
+                }
+                false
+            } else {
+                if close.prompt_holder.as_deref() == Some(label) {
+                    close.prompt_holder = None;
+                }
+                close.ready.insert(label.to_owned());
+                true
+            }
+        };
+        self.close_notify.notify_waiters();
+        ok
+    }
+
+    pub fn is_ready(&self, label: &str) -> bool {
+        self.close.lock().ready.contains(label)
+    }
+
+    pub fn take_aborted(&self, label: &str) -> bool {
+        let mut close = self.close.lock();
+        if close.aborted.remove(label) {
+            close.pending.retain(|l| l != label);
+            close.ready.remove(label);
+            close.hidden.remove(label);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Marks `labels` as hidden once and returns those newly claimed for hiding.
+    pub fn claim_hide(&self, labels: &[String]) -> Vec<String> {
+        let mut close = self.close.lock();
+        labels.iter().filter(|l| close.hidden.insert((*l).clone())).cloned().collect()
+    }
+
+    /// Marks `labels` as aborted so peers waiting at the close barrier or prompt turn stay open.
+    pub fn abort_batch(&self, labels: impl IntoIterator<Item = String>) {
+        {
+            let mut close = self.close.lock();
+            for label in labels {
+                close.ready.remove(&label);
+                close.hidden.remove(&label);
+                close.pending.retain(|l| l != &label);
+                close.aborted.insert(label);
+            }
+            close.prompt_holder = None;
+        }
+        self.close_notify.notify_waiters();
+    }
+
+    /// Aborts every in-flight close except `initiator` (used when cancelling Quit).
+    pub fn abort_all_closing(&self, initiator: Option<&str>) {
+        {
+            let mut close = self.close.lock();
+            let mut targets: Vec<String> = std::mem::take(&mut close.pending);
+            for label in close.ready.drain() {
+                if !targets.iter().any(|l| l == &label) {
+                    targets.push(label);
+                }
+            }
+            close.hidden.clear();
+            close.prompt_holder = None;
+            for label in targets {
+                if initiator != Some(label.as_str()) {
+                    close.aborted.insert(label);
+                }
+            }
+        }
+        self.close_notify.notify_waiters();
+    }
+
+    /// Tries to acquire the interactive prompt turn. `Err(())` means this close was aborted.
+    pub fn try_acquire_prompt(&self, label: &str) -> Result<bool, ()> {
+        let mut close = self.close.lock();
+        if close.aborted.contains(label) {
+            return Err(());
+        }
+        if close.prompt_holder.is_none() || close.prompt_holder.as_deref() == Some(label) {
+            close.prompt_holder = Some(label.to_owned());
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn release_prompt(&self, label: &str) {
+        let released = {
+            let mut close = self.close.lock();
+            if close.prompt_holder.as_deref() == Some(label) {
+                close.prompt_holder = None;
+                true
+            } else {
+                false
+            }
+        };
+        if released {
+            self.close_notify.notify_waiters();
+        }
+    }
+
+    pub fn has_prompt_holder(&self) -> bool {
+        self.close.lock().prompt_holder.is_some()
     }
 
     pub fn set_launch(&self, label: &str, launch: Launch) {
@@ -379,6 +554,13 @@ impl WindowsState {
     #[cfg(target_os = "macos")]
     pub fn opens_project(&self, label: &str) -> bool {
         self.pending(label).is_some_and(|l| l.project.is_some() || l.remote.is_some())
+    }
+
+    /// Whether `label` has a pending or in-flight launch that has not completed yet.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn is_opening(&self, label: &str) -> bool {
+        self.pending(label)
+            .is_some_and(|l| l.project.is_some() || l.remote.is_some() || !l.files.is_empty() || l.diff.is_some())
     }
 
     pub fn take_launch(&self, label: &str) -> Option<Launch> {
@@ -426,6 +608,11 @@ impl WindowsState {
 
     pub fn focused(&self, label: &str) {
         *self.last_focused.lock() = Some(label.to_owned());
+    }
+
+    /// Claims the creation of window `label`; `None` while another request is already building it.
+    fn begin_creating(&self, label: &str) -> Option<CreatingWindow<'_>> {
+        self.creating.lock().insert(label.to_owned()).then(|| CreatingWindow { state: self, label: label.to_owned() })
     }
 
     pub fn forget(&self, label: &str) {
@@ -476,11 +663,22 @@ pub enum AuxKind {
     Diff,
     Editor,
     Deployment,
+    NewProject,
+    Clone,
+    Connect,
 }
 
 impl AuxKind {
-    const ALL: [AuxKind; 5] =
-        [AuxKind::Settings, AuxKind::Comparison, AuxKind::Diff, AuxKind::Editor, AuxKind::Deployment];
+    const ALL: [AuxKind; 8] = [
+        AuxKind::Settings,
+        AuxKind::Comparison,
+        AuxKind::Diff,
+        AuxKind::Editor,
+        AuxKind::Deployment,
+        AuxKind::NewProject,
+        AuxKind::Clone,
+        AuxKind::Connect,
+    ];
 
     /// Label prefix, and the key of the one remembered geometry shared by every window of the kind.
     pub fn name(self) -> &'static str {
@@ -490,6 +688,9 @@ impl AuxKind {
             AuxKind::Diff => "diff",
             AuxKind::Editor => "editor",
             AuxKind::Deployment => "deployment",
+            AuxKind::NewProject => "new-project",
+            AuxKind::Clone => "clone",
+            AuxKind::Connect => "connect",
         }
     }
 
@@ -501,17 +702,23 @@ impl AuxKind {
     /// Shows the project's documents: gets its parent's events and edits made in sibling windows,
     /// and asks about its own unsaved changes before the parent closes it.
     pub fn shares_documents(self) -> bool {
-        self != AuxKind::Settings
+        !self.dialog()
     }
 
-    /// Has no actions of its own: menu items run in its project window.
-    fn runs_menu_in_parent(self) -> bool {
-        self == AuxKind::Settings
+    /// Has no actions of its own: menu items run in its project window, which owns the menu.
+    pub fn runs_menu_in_parent(self) -> bool {
+        self.dialog()
     }
 
     /// Needs its parent to have a project open.
     fn needs_project(self) -> bool {
-        self != AuxKind::Settings
+        !self.dialog()
+    }
+
+    /// A dialog in its own window (Settings, New Project, Get from VCS, Remote Development):
+    /// works without the parent's project or documents, and leaves the menu to the parent.
+    fn dialog(self) -> bool {
+        matches!(self, AuxKind::Settings | AuxKind::NewProject | AuxKind::Clone | AuxKind::Connect)
     }
 
     pub fn min_size(self) -> (f64, f64) {
@@ -521,6 +728,9 @@ impl AuxKind {
             AuxKind::Diff => DIFF_MIN_SIZE,
             AuxKind::Editor => EDITOR_MIN_SIZE,
             AuxKind::Deployment => DEPLOYMENT_MIN_SIZE,
+            AuxKind::NewProject => NEW_PROJECT_MIN_SIZE,
+            AuxKind::Clone => CLONE_MIN_SIZE,
+            AuxKind::Connect => CONNECT_MIN_SIZE,
         }
     }
 
@@ -531,6 +741,9 @@ impl AuxKind {
             AuxKind::Diff => DIFF_SIZE,
             AuxKind::Editor => EDITOR_SIZE,
             AuxKind::Deployment => DEPLOYMENT_SIZE,
+            AuxKind::NewProject => NEW_PROJECT_SIZE,
+            AuxKind::Clone => CLONE_SIZE,
+            AuxKind::Connect => CONNECT_SIZE,
         }
     }
 }
@@ -559,10 +772,56 @@ pub enum MenuDestination<'a> {
     Parent { label: &'a str, raise: bool },
     /// The window itself is the tab: Close Tab closes it.
     Close,
+    /// Next / Previous Window ([`cycle`]), run here from whichever window is focused: an auxiliary
+    /// window's page may not have the action, and a dialog's parent would cycle from itself.
+    CycleWindows { forward: bool },
 }
 
-/// Actions an auxiliary window always leaves to its project window.
-const PARENT_ACTIONS: [&str; 4] = ["app.quit", "file.settings", "file.projectStructure", "file.newProjectsSettings"];
+/// Actions an auxiliary window always leaves to its project window, which stays where it is: they
+/// open their own window or change every window.
+const PARENT_ACTIONS: [&str; 6] = [
+    "app.quit",
+    "file.settings",
+    "file.projectStructure",
+    "file.newProjectsSettings",
+    "view.toggleTheme",
+    "file.togglePowerSave",
+];
+
+/// Application actions no auxiliary window's page registers. Chosen there they run in the project
+/// window, brought to the front to show what they open (About, a file chooser, a popup).
+const APP_ACTIONS: [&str; 30] = [
+    "app.about",
+    "app.checkForUpdates",
+    "app.installCli",
+    "app.uninstallCli",
+    "file.newProject",
+    "file.newUntitled",
+    "file.openProject",
+    "file.openFile",
+    "file.openInNewWindow",
+    crate::menu::OPEN_RECENT_ACTION,
+    "file.renameProject",
+    "file.exportSettings",
+    "file.importSettings",
+    "file.importJetBrainsSettings",
+    "file.importJetBrainsRecentProjects",
+    "file.syncSettings",
+    "file.invalidateCaches",
+    "help.keymapReference",
+    "help.showLog",
+    "project.attach",
+    "vcs.clone",
+    "vcs.cloneProject",
+    "view.quickSwitchScheme",
+    "view.notifications",
+    "welcome.recentProjects",
+    "window.new",
+    "window.mergeAllWindows",
+    "workspace.create",
+    "workspace.manage",
+    "workspace.open",
+];
 
 /// Where menu item `action` runs while window `label` is focused. As in IDEA, the menu stays usable
 /// with Settings open: it runs in the project window, whose enablement (no focused editor) the menu shows.
@@ -572,9 +831,46 @@ pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a>
         Some((_, parent)) if PARENT_ACTIONS.contains(&action) => {
             MenuDestination::Parent { label: parent, raise: false }
         }
-        Some((kind, parent)) if kind.runs_menu_in_parent() => MenuDestination::Parent { label: parent, raise: true },
+        Some(_) if action == "window.toggleFullScreen" => MenuDestination::Own,
+        Some(_) if action == "window.next" => MenuDestination::CycleWindows { forward: true },
+        Some(_) if action == "window.previous" => MenuDestination::CycleWindows { forward: false },
+        Some((kind, parent)) if kind.runs_menu_in_parent() || APP_ACTIONS.contains(&action) => {
+            MenuDestination::Parent { label: parent, raise: true }
+        }
         Some(_) if action == "editor.closeTab" => MenuDestination::Close,
         Some(_) => MenuDestination::Own,
+    }
+}
+
+/// The disabled action ids the shared menu should show while `label` is focused. Items routed to
+/// a parent window follow that destination window's enablement, not the focused auxiliary page's.
+pub fn effective_menu_disabled(
+    label: &str,
+    by_window: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) -> std::collections::HashSet<String> {
+    let all: std::collections::HashSet<String> = by_window.values().flatten().cloned().collect();
+    all.into_iter()
+        .filter(|action| {
+            let source = match menu_destination(label, action) {
+                MenuDestination::Own => label,
+                MenuDestination::Parent { label: parent, .. } => parent,
+                MenuDestination::Close | MenuDestination::CycleWindows { .. } => return false,
+            };
+            by_window.get(source).is_some_and(|disabled| disabled.contains(action))
+        })
+        .collect()
+}
+
+/// Whether the key equivalent of menu item `action`, pressed in window `label`, runs the item. A
+/// page declines the keys it has no action for, and for an item that runs in that page the keymap
+/// has spoken; items that never run there (window cycling, application actions from an auxiliary
+/// window) still need the key. Only the macOS menu fires key equivalents (`on_menu_event`).
+#[cfg(any(target_os = "macos", test))]
+pub fn key_equivalent_runs(label: &str, action: &str) -> bool {
+    match menu_destination(label, action) {
+        MenuDestination::CycleWindows { .. } => true,
+        MenuDestination::Parent { .. } => PARENT_ACTIONS.contains(&action) || APP_ACTIONS.contains(&action),
+        MenuDestination::Own | MenuDestination::Close => false,
     }
 }
 
@@ -626,8 +922,14 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
-            Some((kind, p)) if p == parent && kind.shares_documents() => drop(window.destroy()),
-            Some((_, p)) if p == parent => drop(window.close()),
+            Some((kind, p)) if p == parent && kind.shares_documents() => {
+                tracing::debug!(label, parent, kind = kind.name(), "destroying auxiliary window");
+                drop(window.destroy());
+            }
+            Some((kind, p)) if p == parent => {
+                tracing::debug!(label, parent, kind = kind.name(), "closing auxiliary window");
+                drop(window.close());
+            }
             _ => {}
         }
     }
@@ -747,22 +1049,68 @@ pub fn focus(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
-/// Present one project's save prompt at a time, including hidden group members.
-pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
-    if !app.state::<WindowsState>().quitting() {
+pub fn hide_windows(windows: Vec<WebviewWindow>) {
+    #[cfg(target_os = "macos")]
+    crate::macos::hide_windows(windows);
+    #[cfg(not(target_os = "macos"))]
+    for window in windows {
+        let _ = window.hide();
+    }
+}
+
+/// Closes every project window in parallel without flipping focus across clean tabs.
+/// Windows that need user confirmation acquire the prompt turn one at a time via `begin_prompt`.
+pub fn start_quit(app: &AppHandle) {
+    let state = app.state::<WindowsState>();
+    let labels = project_window_labels(app);
+    if labels.is_empty() {
+        app.exit(0);
         return;
     }
-    let next = project_window_labels(app)
-        .into_iter()
-        .filter(|label| Some(label.as_str()) != closed)
-        .find_map(|label| app.get_webview_window(&label));
-    if let Some(window) = next {
-        focus(&window);
-        if window.close().is_err() {
-            app.state::<WindowsState>().set_quitting(false);
+    for label in &labels {
+        state.close_requested(label);
+    }
+    let mut any_sent = false;
+    for label in labels {
+        if let Some(window) = app.get_webview_window(&label)
+            && window.close().is_ok()
+        {
+            any_sent = true;
+            continue;
         }
-    } else {
+        state.close_settled(&label);
+    }
+    if !any_sent {
+        if project_window_labels(app).is_empty() {
+            app.exit(0);
+        } else {
+            state.set_quitting(false);
+        }
+    }
+}
+
+/// Exits once every project window has finished closing during Quit.
+pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
+    let state = app.state::<WindowsState>();
+    if !state.quitting() {
+        return;
+    }
+    let remaining: Vec<String> =
+        project_window_labels(app).into_iter().filter(|label| Some(label.as_str()) != closed).collect();
+    if remaining.is_empty() {
         app.exit(0);
+        return;
+    }
+    // Close any window that appeared after Quit began and was not yet asked to close.
+    for label in remaining {
+        if !state.is_closing(&label)
+            && let Some(window) = app.get_webview_window(&label)
+        {
+            state.close_requested(&label);
+            if window.close().is_err() {
+                state.close_settled(&label);
+            }
+        }
     }
 }
 
@@ -850,13 +1198,29 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     }
     #[cfg(target_os = "linux")]
     let show_after_build = crate::linux_window_state::prepare(app, &mut config);
+    // Windows opens a project window at the configured size (window-state restores only the
+    // maximized flag there), which Restore Down returns to, on the display last worked on.
+    #[cfg(windows)]
+    if let Some(monitor) = crate::window_display::place(app, &mut config) {
+        let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+        let min = (config.min_width.unwrap_or(0.0), config.min_height.unwrap_or(0.0));
+        let (size, min) = fit_new_window((config.width, config.height), min, (area.width, area.height));
+        (config.width, config.height) = size;
+        (config.min_width, config.min_height) = (Some(min.0), Some(min.1));
+    }
     let window = WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|b| dev_font_preferences(b).on_new_window(open_popup_in_browser).build())
+        .and_then(|b| {
+            macos_webview_configuration(app, webview_profile(app, b)).on_new_window(open_popup_in_browser).build()
+        })
         .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
-    crate::page_swipe::install(&window);
+    {
+        suppress_window_writing_tools_affordance(&window);
+        crate::macos::install_webview_key_handlers(&window);
+        crate::page_swipe::install(&window);
+    }
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, app.try_state::<WindowsState>().is_some_and(|w| w.opens_project(window.label())));
@@ -936,7 +1300,7 @@ pub fn create_main_window(app: &AppHandle) -> IdeResult<WebviewWindow> {
 
 /// Creates a new project window; `project` is opened by its frontend on load.
 pub fn create_window(app: &AppHandle, project: Option<PathBuf>) -> IdeResult<WebviewWindow> {
-    create_window_with(app, project, Vec::new(), false)
+    create_window_with(app, project, Vec::new(), false, None)
 }
 
 /// [`create_window`] that also opens `files` (without `project`: in LightEdit).
@@ -945,26 +1309,43 @@ fn create_window_with(
     project: Option<PathBuf>,
     files: Vec<PathBuf>,
     restoring: bool,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<WebviewWindow> {
     let title = project.as_deref().or(files.first().map(PathBuf::as_path)).and_then(Path::file_name);
     let title = title.map(|n| n.to_string_lossy().into_owned());
     let files = files.into_iter().map(Into::into).collect();
-    create_window_for(app, title, Launch { project: project.map(Into::into), files, ..Default::default() }, restoring)
+    create_window_for(
+        app,
+        title,
+        Launch { project: project.map(Into::into), files, ..Default::default() },
+        restoring,
+        tab_anchor,
+    )
 }
 
 /// Restoring a saved group preserves its membership and selected tab.
 pub fn create_restored_window(app: &AppHandle, project: PathBuf) -> IdeResult<WebviewWindow> {
-    create_window_with(app, Some(project), Vec::new(), true)
+    create_window_with(app, Some(project), Vec::new(), true, None)
 }
 
 fn create_window_for(
     app: &AppHandle,
     title: Option<String>,
     launch: Launch,
-    _restoring: bool,
+    restoring: bool,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<WebviewWindow> {
+    let explicit_tab = if restoring { None } else { tab_anchor.and_then(|label| app.get_webview_window(label)) };
     #[cfg(target_os = "macos")]
-    let tab_target = if _restoring { None } else { crate::macos::new_project_tab_target(app, &launch)? };
+    let tab_target = if restoring {
+        None
+    } else if explicit_tab.is_some() {
+        explicit_tab
+    } else {
+        crate::macos::new_project_tab_target(app, &launch)?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tab_target = explicit_tab;
     // The label is free only until the window exists, so concurrent opens take turns.
     let creating = CREATING.lock();
     let windows = app.webview_windows();
@@ -985,11 +1366,12 @@ fn create_window_for(
         config.center = false;
     }
     app.state::<WindowsState>().set_launch(&label, launch);
-    #[cfg(target_os = "macos")]
     if tab_target.is_some() {
+        #[cfg(target_os = "macos")]
         JOINING_GROUP.lock().push(label.clone());
         // Selecting it in the group shows it; shown before, a window opened over a fullscreen
-        // group lands on the desktop and takes the screen there.
+        // group lands on the desktop and takes the screen there, and an explicit New Tab would
+        // briefly flash as a standalone window before joining the group.
         config.visible = false;
     }
     let window = build_project_window(app, config);
@@ -1001,10 +1383,29 @@ fn create_window_for(
         let _ = app.run_on_main_thread(move || JOINING_GROUP.lock().retain(|l| *l != joined));
     }
     let window = window?;
-    #[cfg(target_os = "macos")]
     if let Some(target) = tab_target {
-        crate::window_groups::join(app, target.label(), window.label())?;
-        return Ok(window);
+        match crate::window_groups::join(app, target.label(), window.label()) {
+            Ok(()) => {
+                tracing::debug!(target = target.label(), label = window.label(), "joined window group");
+                return Ok(window);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target = target.label(),
+                    label = window.label(),
+                    error = %error.message,
+                    "cannot join window group"
+                );
+                // The window was created hidden for tabbing; show it standalone unless it is gone too.
+                if window.show().is_err() {
+                    return Err(error);
+                }
+                if tab_anchor.is_some() {
+                    focus(&window);
+                    return Err(error);
+                }
+            }
+        }
     }
     focus(&window);
     Ok(window)
@@ -1024,11 +1425,11 @@ fn spawn_window_with(app: &AppHandle, project: Option<PathBuf>, files: Vec<PathB
 
 fn open_launch_window(app: &AppHandle, title: Option<String>, launch: Launch, wait: bool) -> IdeResult<()> {
     if wait {
-        return create_window_for(app, title, launch, false).map(|_| ());
+        return create_window_for(app, title, launch, false, None).map(|_| ());
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = create_window_for(&app, title, launch, false) {
+        if let Err(e) = create_window_for(&app, title, launch, false, None) {
             tracing::warn!("cannot open window: {}", e.message);
         }
     });
@@ -1048,21 +1449,30 @@ pub enum OpenOutcome {
 }
 
 /// Opens folder `path` as a project and then `files` in its editor; see [`OpenOutcome`]
-/// (`Current`: the caller opens both itself).
+/// (`Current`: the caller opens both itself). When `tab_anchor` is set, the opened or
+/// already-open project window joins that window's tab group before it is shown.
 pub fn open_project_window(
     app: &AppHandle,
     path: &Path,
     new_window: bool,
     files: Vec<PathBuf>,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<OpenOutcome> {
     // Before touching the share: a stat on `\\wsl.localhost` is what makes it slow.
     if let Some(remote) = wsl_launch(path) {
-        return open_remote_window(app, &remote.target, &remote.path, new_window);
+        return open_remote_window(app, &remote.target, &remote.path, new_window, tab_anchor);
     }
     let root = dunce::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
-    tracing::info!("open_project_window {} new_window={new_window}", root.display());
+    tracing::info!("open_project_window {} new_window={new_window} tab_anchor={tab_anchor:?}", root.display());
     if let Some(w) = find_project_window(app, &root) {
-        if files.is_empty() {
+        if let Some(anchor) = tab_anchor
+            && w.label() != anchor
+        {
+            crate::window_groups::join(app, anchor, w.label())?;
+            if !files.is_empty() {
+                send_files(app, &w, files);
+            }
+        } else if files.is_empty() {
             focus(&w);
         } else {
             send_files(app, &w, files);
@@ -1072,7 +1482,7 @@ pub fn open_project_window(
     if !new_window {
         return Ok(OpenOutcome::Current);
     }
-    let window = create_window_with(app, Some(root), files, false)?;
+    let window = create_window_with(app, Some(root), files, false, tab_anchor)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 
@@ -1082,7 +1492,7 @@ pub fn open_project_window(
 /// detach an editor tab out of its window.
 pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: PathBuf) -> IdeResult<OpenOutcome> {
     tracing::info!("open_file_in_new_window {} project={:?}", file.display(), project);
-    let window = create_window_with(app, project, vec![file], false)?;
+    let window = create_window_with(app, project, vec![file], false, None)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 
@@ -1101,12 +1511,19 @@ pub fn open_remote_window(
     target: &RemoteTarget,
     path: &str,
     new_window: bool,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<OpenOutcome> {
-    tracing::info!("open_remote_window {target:?}:{path} new_window={new_window}");
+    tracing::info!("open_remote_window {target:?}:{path} new_window={new_window} tab_anchor={tab_anchor:?}");
     let windows = app.webview_windows();
     let open = app.try_state::<AppState>().and_then(|s| s.remote_dev.window_of(target, path));
     if let Some(w) = open.and_then(|label| windows.get(&label)) {
-        focus(w);
+        if let Some(anchor) = tab_anchor
+            && w.label() != anchor
+        {
+            crate::window_groups::join(app, anchor, w.label())?;
+        } else {
+            focus(w);
+        }
         return Ok(OpenOutcome::Focused { label: w.label().to_owned() });
     }
     if !new_window {
@@ -1114,7 +1531,8 @@ pub fn open_remote_window(
     }
     let title = path.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty() && *n != "~").map(str::to_owned);
     let remote = RemoteLaunch { target: target.clone(), path: path.to_owned() };
-    let window = create_window_for(app, title, Launch { remote: Some(remote), ..Default::default() }, false)?;
+    let window =
+        create_window_for(app, title, Launch { remote: Some(remote), ..Default::default() }, false, tab_anchor)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 
@@ -1352,6 +1770,63 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     {
         tracing::warn!("cannot open window: {}", error.message);
     }
+}
+
+/// Local project roots currently open in desktop windows, focused window first.
+pub(crate) fn open_project_roots(app: &AppHandle) -> Vec<PathBuf> {
+    let preferred = target_window(app).map(|w| w.label().to_owned());
+    let mut roots = Vec::new();
+    for (_, held) in window_holds(app, preferred.as_deref()) {
+        if let Holds::Project(root) = held
+            && !roots.contains(&root)
+        {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+/// Label of the open window holding `project_root`, preferring the focused window.
+pub(crate) fn project_window_label(app: &AppHandle, project_root: &Path) -> Option<String> {
+    let preferred = target_window(app).map(|w| w.label().to_owned());
+    window_holds(app, preferred.as_deref()).into_iter().find_map(|(label, held)| match held {
+        Holds::Project(root) if root == project_root => Some(label),
+        _ => None,
+    })
+}
+
+/// Brings the window `label` to the foreground (runs on the main thread).
+pub(crate) fn focus_window(app: &AppHandle, label: &str) {
+    let handle = app.clone();
+    let label = label.to_owned();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = handle.get_webview_window(&label) {
+            focus(&w);
+        }
+    });
+}
+
+/// Focuses the window holding `project_root` and opens `file` at 1-based `line` / `column`.
+pub(crate) fn open_file_in_project_window(
+    app: &AppHandle,
+    project_root: &Path,
+    file: PathBuf,
+    line: Option<u32>,
+    column: Option<u32>,
+) -> IdeResult<()> {
+    let label = project_window_label(app, project_root)
+        .ok_or_else(|| ide_core::IdeError::not_found("Project window is no longer open"))?;
+    let positions = line.map(|l| FilePosition {
+        path: ide_core::IpcPath::from(file.clone()),
+        line: l.saturating_sub(1),
+        column: column.unwrap_or(1).saturating_sub(1),
+    });
+    let slice = positions.as_slice();
+    match app.get_webview_window(&label) {
+        Some(w) => send_files_at(app, &w, vec![file], slice),
+        None => app.state::<WindowsState>().add_files_at(&label, vec![file], slice),
+    }
+    Ok(())
 }
 
 /// What each window holds, `preferred` first.
@@ -1603,12 +2078,34 @@ fn drain_cli(app: &AppHandle) {
     });
 }
 
+/// Next / Previous Window (⌘` / ⇧⌘` on macOS) on every OS: steps through every window, not just
+/// project windows, so a diff opened in a new window can be reached. Project windows count even
+/// when hidden (a background tab of a window group: [`focus`] selects it); any other window only
+/// while it is shown.
 pub fn cycle(app: &AppHandle, current: &str, forward: bool) {
     let windows = app.webview_windows();
-    let sorted = project_window_labels(app);
-    if let Some(w) = cycle_target(&sorted, current, forward).and_then(|l| windows.get(&l)) {
+    let order = window_cycle_order(
+        windows
+            .iter()
+            .filter(|(label, w)| auxiliary_parent(label).is_none() || w.is_visible().unwrap_or(false))
+            .map(|(label, _)| label.as_str()),
+    );
+    if let Some(w) = cycle_target(&order, current, forward).and_then(|l| windows.get(&l)) {
         focus(w);
     }
+}
+
+/// The order window cycling steps through: each project window followed by its auxiliary windows
+/// (diff, editor, Settings, …). Built from every label it is given and drops none, so a new kind
+/// of window is reachable without being listed anywhere: an auxiliary window sorts under its
+/// parent's label, anything else as a project window.
+pub fn window_cycle_order<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut order: Vec<String> = labels.into_iter().map(str::to_owned).collect();
+    order.sort_by_key(|label| {
+        let parent = auxiliary_parent(label);
+        (order_key(parent.unwrap_or(label)), parent.is_some(), order_key(label))
+    });
+    order
 }
 
 /// An auxiliary window to open over its parent.
@@ -1622,8 +2119,20 @@ pub struct AuxWindow {
     pub background: Option<String>,
 }
 
-/// Opens an auxiliary window of `caller`'s project window, centred over it. A kind with one window
-/// per parent reuses it: the new launch is handed over ([`LAUNCH_EVENT`]) and the window focused.
+/// Opens an auxiliary window of `caller`'s project window, centred over it. A matching window
+/// receives the new launch ([`LAUNCH_EVENT`]) and is focused.
+/// Releases a [`WindowsState::begin_creating`] claim once the window exists (or failed to).
+struct CreatingWindow<'a> {
+    state: &'a WindowsState,
+    label: String,
+}
+
+impl Drop for CreatingWindow<'_> {
+    fn drop(&mut self) {
+        self.state.creating.lock().remove(&self.label);
+    }
+}
+
 pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWindow) -> IdeResult<()> {
     // Asked from an auxiliary window itself: open it for that window's parent.
     let parent_label = auxiliary_parent(caller.label()).unwrap_or(caller.label()).to_owned();
@@ -1641,8 +2150,16 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     } else {
         format!("{}-{parent_label}", aux.kind.name())
     };
+    // Already being built for an earlier request: that window shows and focuses itself. Claimed
+    // before the check below, so a request arriving as the build finishes finds the window.
+    let Some(_creating) = windows.begin_creating(&label) else {
+        if aux.launch != Launch::default() {
+            windows.set_launch(&label, aux.launch);
+        }
+        return Ok(());
+    };
     if let Some(existing) = app.get_webview_window(&label) {
-        if aux.kind != AuxKind::Diff && aux.launch != Launch::default() {
+        if aux.launch != Launch::default() {
             windows.set_launch(&label, aux.launch);
             let _ = app.emit_to(label.as_str(), LAUNCH_EVENT, ());
         }
@@ -1689,14 +2206,19 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     // display's Space, so macOS keeps it too.
     #[cfg(target_os = "linux")]
     let builder = builder.and_then(|b| b.parent(&parent));
-    let window = builder.and_then(|b| dev_font_preferences(b).build()).map_err(|e| {
-        windows.forget(&label);
-        IdeError::internal(format!("cannot create {} window: {e}", aux.kind.name()))
-    })?;
+    let window =
+        builder.and_then(|b| macos_webview_configuration(app, webview_profile(app, b)).build()).map_err(|e| {
+            windows.forget(&label);
+            IdeError::internal(format!("cannot create {} window: {e}", aux.kind.name()))
+        })?;
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
-    crate::page_swipe::install(&window);
+    {
+        suppress_window_writing_tools_affordance(&window);
+        crate::macos::install_webview_key_handlers(&window);
+        crate::page_swipe::install(&window);
+    }
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, false);
@@ -1908,6 +2430,60 @@ pub fn open_deployment_window(
     )
 }
 
+/// Opens (or focuses) the New Project window of `parent`'s project window: a separate window
+/// centred over it, so the wizard can be moved and sized on its own.
+pub fn open_new_project_window(app: &AppHandle, parent: &WebviewWindow, background: Option<String>) -> IdeResult<()> {
+    open_auxiliary_window(
+        app,
+        parent,
+        AuxWindow {
+            kind: AuxKind::NewProject,
+            title: "New Project",
+            size: AuxKind::NewProject.default_size(),
+            min_size: AuxKind::NewProject.min_size(),
+            launch: Launch::default(),
+            background,
+        },
+    )
+}
+
+/// Opens (or focuses, filling in `url`) the Get from VCS window of `parent`'s project window.
+pub fn open_clone_window(
+    app: &AppHandle,
+    parent: &WebviewWindow,
+    url: Option<String>,
+    background: Option<String>,
+) -> IdeResult<()> {
+    open_auxiliary_window(
+        app,
+        parent,
+        AuxWindow {
+            kind: AuxKind::Clone,
+            title: "Get from Version Control",
+            size: AuxKind::Clone.default_size(),
+            min_size: AuxKind::Clone.min_size(),
+            launch: Launch { clone_url: url.filter(|u| !u.trim().is_empty()), ..Default::default() },
+            background,
+        },
+    )
+}
+
+/// Opens (or focuses) the Remote Development window of `parent`'s project window.
+pub fn open_connect_window(app: &AppHandle, parent: &WebviewWindow, background: Option<String>) -> IdeResult<()> {
+    open_auxiliary_window(
+        app,
+        parent,
+        AuxWindow {
+            kind: AuxKind::Connect,
+            title: "Remote Development",
+            size: AuxKind::Connect.default_size(),
+            min_size: AuxKind::Connect.min_size(),
+            launch: Launch::default(),
+            background,
+        },
+    )
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn resolve_aux_geometry(saved: Option<AuxGeometry>, default_size: (f64, f64), min_size: (f64, f64)) -> AuxGeometry {
     match saved.filter(|g| g.width.is_finite() && g.height.is_finite() && g.width > 0.0 && g.height > 0.0) {
@@ -2104,6 +2680,18 @@ fn fit_over_parent(
     rx.recv_timeout(FIT_ON_MAIN_TIMEOUT).map_err(|_| tauri::Error::FailedToReceiveMessage)
 }
 
+/// A new window's size and minimum size (logical pixels) shrunk to fit `area`, the work area of
+/// the monitor it opens on: the default 1440×900 is taller than a 1920×1080 laptop screen at
+/// 150 % scaling once the taskbar is taken off.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fit_new_window(size: (f64, f64), min: (f64, f64), area: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    if area.0 <= 0.0 || area.1 <= 0.0 {
+        return (size, min);
+    }
+    let size = (size.0.min(area.0), size.1.min(area.1));
+    (size, (min.0.min(size.0), min.1.min(size.1)))
+}
+
 /// Centres the settings window over its owner, inside the owner's monitor work area. The window
 /// may still be on another display with a different scale, so its size is converted with its own
 /// scale and its position is given in physical pixels.
@@ -2196,41 +2784,287 @@ fn open_popup_in_browser<R: tauri::Runtime>(
     tauri::webview::NewWindowResponse::Deny
 }
 
-/// Reproduce WKWebView's user-font restriction before WKWebView creation. The
-/// private selector and environment override are absent from release builds.
-#[cfg(all(debug_assertions, target_os = "macos"))]
-fn dev_font_preferences(
-    builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
-) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+/// On Windows every window keeps WebView2's profile (localStorage, IndexedDB) in the local
+/// data directory, so a custom location from Settings › System Settings › Caches holds it too;
+/// Tauri would always use the default one. All windows share it: one WebView2 browser process
+/// serves a single profile folder.
+fn webview_profile<'a>(
+    app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    #[cfg(windows)]
+    if let Some(state) = app.try_state::<AppState>() {
+        return builder.data_directory(state.host.local_data_dir.clone());
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+    builder
+}
+
+/// Configure macOS `WKWebViewConfiguration` before `WKWebView` creation:
+/// - Disable WebKit's `PreferPageRenderingUpdatesNear60FPSEnabled` cap so ProMotion and other
+///   high-refresh displays (120Hz+) drive scrolling, `requestAnimationFrame`, and viewport updates
+///   at native refresh rate instead of throttling page rendering updates to 60fps.
+/// - Disable macOS 15+ Apple Intelligence Writing Tools (`writingToolsBehavior = None`) and, on
+///   macOS 27 where `WKWebView` ignores `writingToolsBehavior = None` for the Siri selection
+///   affordance (WebKit bug 327446), also disable `TextInputClientSelectionUpdatesEnabled` on
+///   `WKPreferences` and override `allowsWritingToolsAffordance` on `WryWebView` so the floating
+///   affordance never appears over Markdown previews, Quick Documentation, chat, or editors.
+/// - In debug builds, optionally reproduce WKWebView's user-font restriction when
+///   `OPENIDEA_DEV_DISALLOW_USER_FONTS=1` is set (absent from release builds).
+#[cfg(target_os = "macos")]
+fn macos_webview_configuration<'a>(
+    app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    match build_macos_webview_configuration(app) {
+        Some(config) => builder.with_webview_configuration(config),
+        None => builder,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_webview_configuration(
+    app: &AppHandle,
+) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
+    build_macos_webview_configuration_with(|f| app.run_on_main_thread(f))
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_webview_configuration_with(
+    run_on_main_thread: impl FnOnce(Box<dyn FnOnce() + Send>) -> tauri::Result<()>,
+) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
+    const ON_MAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    struct SendConfig(objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>);
+    // SAFETY: Created and configured exclusively on the main thread, then moved untouched into
+    // `WebviewWindowBuilder::with_webview_configuration`, which transfers it back to the main
+    // thread when Wry constructs the WKWebView.
+    unsafe impl Send for SendConfig {}
+
+    let make = |mtm: objc2::MainThreadMarker| {
+        let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+        configure_macos_webview_configuration(&config).then_some(SendConfig(config))
+    };
+
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        return make(mtm).map(|c| c.0);
+    }
+
+    // Secondary project windows (`spawn_window`) and auxiliary windows (`open_auxiliary_window`)
+    // build off the main thread; create the configuration on the AppKit main thread and fall back
+    // to the default builder if the event loop cannot service it.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if let Err(err) = run_on_main_thread(Box::new(move || {
+        let result = objc2::MainThreadMarker::new().and_then(make);
+        let _ = tx.send(result);
+    })) {
+        tracing::warn!("could not schedule macOS WKWebViewConfiguration on main thread: {err}");
+        return None;
+    }
+    match rx.recv_timeout(ON_MAIN_TIMEOUT) {
+        Ok(Some(config)) => Some(config.0),
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!("timed out waiting for macOS WKWebViewConfiguration on main thread: {err}");
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfiguration) -> bool {
+    use objc2::{msg_send, sel};
+    use objc2_app_kit::NSWritingToolsBehavior;
+    use objc2_foundation::NSObjectProtocol;
+
+    let mut configured = false;
+    let preferences = unsafe { config.preferences() };
+    if disable_macos_60fps_rendering_cap(&preferences) {
+        configured = true;
+    }
+    if config.respondsToSelector(sel!(setWritingToolsBehavior:)) {
+        unsafe {
+            let _: () = msg_send![config, setWritingToolsBehavior: NSWritingToolsBehavior::None];
+        }
+        disable_macos_text_input_selection_updates(&preferences);
+        if let Some(wry_cls) = objc2::runtime::AnyClass::get(c"WryWebView") {
+            suppress_webview_class_writing_tools_affordance(wry_cls);
+        }
+        configured = true;
+    }
+    #[cfg(debug_assertions)]
     if std::env::var("OPENIDEA_DEV_DISALLOW_USER_FONTS").as_deref() == Ok("1") {
-        use objc2::{MainThreadMarker, msg_send, sel};
-        use objc2_foundation::NSObjectProtocol;
-        let config = unsafe {
-            objc2_web_kit::WKWebViewConfiguration::new(MainThreadMarker::new().expect("window creation on main thread"))
-        };
-        let preferences = unsafe { config.preferences() };
         if preferences.respondsToSelector(sel!(_setShouldAllowUserInstalledFonts:)) {
             unsafe {
                 let _: () = msg_send![&preferences, _setShouldAllowUserInstalledFonts: false];
             }
             let allowed: bool = unsafe { msg_send![&preferences, _shouldAllowUserInstalledFonts] };
             tracing::info!(allowed, "Development user-installed fonts override");
-            return builder.with_webview_configuration(config);
+            configured = true;
+        } else {
+            tracing::warn!("WKPreferences user-font development selector unavailable");
         }
-        tracing::warn!("WKPreferences user-font development selector unavailable");
     }
-    builder
+    configured
 }
 
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-fn dev_font_preferences(
-    builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
-) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+/// Toggle a private WebKit preference feature by key. Checks `_features` / `_setEnabled:forFeature:`
+/// (macOS 13.3+ / Safari 16.4+) first and falls back to `_experimentalFeatures` /
+/// `_setEnabled:forExperimentalFeature:` for earlier ProMotion macOS versions (12.0–13.2).
+#[cfg(target_os = "macos")]
+fn set_macos_webkit_feature(
+    preferences: &objc2_web_kit::WKPreferences,
+    feature_key: &objc2_foundation::NSString,
+    enabled: bool,
+) -> bool {
+    use objc2::{ClassType, msg_send, rc::Retained, runtime::AnyObject, sel};
+    use objc2_foundation::{NSArray, NSObjectProtocol, NSString};
+    use objc2_web_kit::WKPreferences;
+
+    fn find_feature(features: &NSArray<AnyObject>, target: &NSString) -> Option<Retained<AnyObject>> {
+        for i in 0..features.count() {
+            let feature = features.objectAtIndex(i);
+            let has_key: bool = unsafe { msg_send![&*feature, respondsToSelector: sel!(key)] };
+            if !has_key {
+                continue;
+            }
+            let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+            if key.as_deref() == Some(target) {
+                return Some(feature);
+            }
+        }
+        None
+    }
+
+    let cls = WKPreferences::class();
+    if preferences.respondsToSelector(sel!(_setEnabled:forFeature:)) {
+        let responds: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_features)] };
+        if responds {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _features] };
+            if let Some(features) = features
+                && let Some(feature) = find_feature(&features, feature_key)
+            {
+                unsafe {
+                    let _: () = msg_send![preferences, _setEnabled: enabled, forFeature: &*feature];
+                }
+                return true;
+            }
+        }
+    }
+    if preferences.respondsToSelector(sel!(_setEnabled:forExperimentalFeature:)) {
+        let responds: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_experimentalFeatures)] };
+        if responds {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _experimentalFeatures] };
+            if let Some(features) = features
+                && let Some(feature) = find_feature(&features, feature_key)
+            {
+                unsafe {
+                    let _: () = msg_send![preferences, _setEnabled: enabled, forExperimentalFeature: &*feature];
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Disable WebKit's default 60fps page rendering update cap (`PreferPageRenderingUpdatesNear60FPSEnabled`)
+/// so ProMotion and high-refresh displays run scrolling and viewport updates at 120Hz+.
+#[cfg(target_os = "macos")]
+fn disable_macos_60fps_rendering_cap(preferences: &objc2_web_kit::WKPreferences) -> bool {
+    set_macos_webkit_feature(
+        preferences,
+        objc2_foundation::ns_string!("PreferPageRenderingUpdatesNear60FPSEnabled"),
+        false,
+    )
+}
+
+/// Work around WebKit bug 327446 on macOS 27: `WebViewImpl::selectionDidChange` sends selection
+/// updates to `NSTextInputContext` whenever `TextInputClientSelectionUpdatesEnabled` is true
+/// without checking `writingToolsBehavior == None`, triggering the Siri selection affordance.
+/// Turning this embedder feature off keeps `inputContext()` active for editable content (IME
+/// composition, dictation) while skipping non-editable selection notifications.
+#[cfg(target_os = "macos")]
+fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPreferences) -> bool {
+    set_macos_webkit_feature(preferences, objc2_foundation::ns_string!("TextInputClientSelectionUpdatesEnabled"), false)
+}
+
+/// Work around WebKit bug 327446 on macOS 27: `-[WKWebView allowsWritingToolsAffordance]` ignores
+/// `writingToolsBehavior == None` and returns `YES` for any ranged or editable selection. Override
+/// `allowsWritingToolsAffordance` on the `WKWebView` subclass (`WryWebView`) so AppKit always
+/// suppresses the affordance even if `NSTextInputContext` queries the view directly.
+#[cfg(target_os = "macos")]
+fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
+    let _ = crate::macos::with_web_view(window, |webview| unsafe {
+        let ptr = webview.cast::<objc2::runtime::AnyObject>();
+        if !ptr.is_null() {
+            let cls = (*ptr).class();
+            suppress_webview_class_writing_tools_affordance(cls);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn suppress_webview_class_writing_tools_affordance(webview_cls: &objc2::runtime::AnyClass) -> bool {
+    use objc2::{
+        runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+        sel,
+    };
+
+    type AllowsAffordance = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+    unsafe extern "C-unwind" fn disallow_writing_tools_affordance(_this: *mut AnyObject, _cmd: Sel) -> Bool {
+        Bool::NO
+    }
+
+    // Only patch subclasses of WKWebView (such as WryWebView), never WKWebView itself.
+    let Some(wk_cls) = AnyClass::get(c"WKWebView") else {
+        return false;
+    };
+    if std::ptr::eq(webview_cls, wk_cls) {
+        return false;
+    }
+    let Some(super_cls) = webview_cls.superclass() else {
+        return false;
+    };
+    let selector = sel!(allowsWritingToolsAffordance);
+    if !super_cls.responds_to(selector) {
+        return false;
+    }
+    unsafe {
+        let imp: Imp = std::mem::transmute(disallow_writing_tools_affordance as AllowsAffordance);
+        if webview_cls.instance_method(selector).is_some_and(|m| std::ptr::fn_addr_eq(m.implementation(), imp)) {
+            return true;
+        }
+        let cls = (webview_cls as *const AnyClass).cast_mut();
+        let added = objc2::ffi::class_addMethod(cls, selector, imp, c"B@:".as_ptr());
+        if !added.as_bool() {
+            objc2::ffi::class_replaceMethod(cls, selector, imp, c"B@:".as_ptr());
+        }
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_webview_configuration<'a>(
+    _app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     builder
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_being_built_is_claimed_once_until_it_exists() {
+        let state = WindowsState::default();
+        let first = state.begin_creating("settings-main").expect("first request builds");
+        assert!(state.begin_creating("settings-main").is_none(), "a second request waits for the first");
+        assert!(state.begin_creating("settings-other").is_some(), "other windows are independent");
+        drop(first);
+        assert!(state.begin_creating("settings-main").is_some());
+    }
+
     use super::*;
 
     #[test]
@@ -2314,6 +3148,191 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_webview_configuration_disables_writing_tools() {
+        use objc2::{ClassType, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
+        use objc2_app_kit::NSWritingToolsBehavior;
+        use objc2_foundation::{NSArray, NSObjectProtocol, NSString, ns_string};
+        use objc2_web_kit::WKPreferences;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+        let configured = configure_macos_webview_configuration(&config);
+        if config.respondsToSelector(sel!(writingToolsBehavior)) {
+            assert!(configured);
+            let behavior: NSWritingToolsBehavior = unsafe { msg_send![&config, writingToolsBehavior] };
+            assert_eq!(behavior, NSWritingToolsBehavior::None);
+
+            // If WebKit exposes the `TextInputClientSelectionUpdatesEnabled` embedder feature
+            // (macOS 27+), `configure_macos_webview_configuration` must turn it off.
+            let preferences = unsafe { config.preferences() };
+            let cls = WKPreferences::class();
+            let has_features: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_features)] };
+            if has_features && preferences.respondsToSelector(sel!(_isEnabledForFeature:)) {
+                let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _features] };
+                let target = ns_string!("TextInputClientSelectionUpdatesEnabled");
+                if let Some(features) = features {
+                    for i in 0..features.count() {
+                        let feature = features.objectAtIndex(i);
+                        let has_key: bool = unsafe { msg_send![&*feature, respondsToSelector: sel!(key)] };
+                        if !has_key {
+                            continue;
+                        }
+                        let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+                        if key.as_deref() == Some(target) {
+                            let enabled: bool = unsafe { msg_send![&preferences, _isEnabledForFeature: &*feature] };
+                            assert!(!enabled, "TextInputClientSelectionUpdatesEnabled must be disabled");
+                        }
+                    }
+                }
+            }
+
+            // If `WKWebView` implements `allowsWritingToolsAffordance`, overriding a `WKWebView`
+            // subclass (`WryWebView`) must replace `allowsWritingToolsAffordance` with `NO` while
+            // leaving `WKWebView` itself untouched.
+            if let Some(wk_cls) = objc2::runtime::AnyClass::get(c"WKWebView")
+                && wk_cls.responds_to(sel!(allowsWritingToolsAffordance))
+            {
+                assert!(
+                    !suppress_webview_class_writing_tools_affordance(wk_cls),
+                    "base WKWebView class must not be modified directly"
+                );
+                let sub_cls = objc2::runtime::ClassBuilder::new(c"OpenIdeaTestWebView", wk_cls)
+                    .map(|b| b.register())
+                    .unwrap_or_else(|| {
+                        objc2::runtime::AnyClass::get(c"OpenIdeaTestWebView").expect("OpenIdeaTestWebView should exist")
+                    });
+                assert!(suppress_webview_class_writing_tools_affordance(sub_cls));
+                assert!(suppress_webview_class_writing_tools_affordance(sub_cls));
+                let method = sub_cls
+                    .instance_method(sel!(allowsWritingToolsAffordance))
+                    .expect("subclass should resolve allowsWritingToolsAffordance");
+                let super_method = wk_cls
+                    .instance_method(sel!(allowsWritingToolsAffordance))
+                    .expect("WKWebView should resolve allowsWritingToolsAffordance");
+                assert!(
+                    !std::ptr::fn_addr_eq(method.implementation(), super_method.implementation()),
+                    "subclass must override WKWebView's allowsWritingToolsAffordance"
+                );
+                type AllowsAffordance =
+                    unsafe extern "C-unwind" fn(*const AnyObject, objc2::runtime::Sel) -> objc2::runtime::Bool;
+                let imp: AllowsAffordance = unsafe { std::mem::transmute(method.implementation()) };
+                let allowed = unsafe { imp(std::ptr::null(), sel!(allowsWritingToolsAffordance)) };
+                assert!(!allowed.as_bool());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_webview_configuration_disables_60fps_rendering_cap() {
+        use objc2::{ClassType, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
+        use objc2_foundation::{NSArray, NSObjectProtocol, NSString, ns_string};
+        use objc2_web_kit::WKPreferences;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+        let configured = configure_macos_webview_configuration(&config);
+        let preferences = unsafe { config.preferences() };
+        let cls = WKPreferences::class();
+        let target = ns_string!("PreferPageRenderingUpdatesNear60FPSEnabled");
+
+        let find_key = |features: &NSArray<AnyObject>| -> Option<Retained<AnyObject>> {
+            for i in 0..features.count() {
+                let feature = features.objectAtIndex(i);
+                let has_key: bool = unsafe { msg_send![&*feature, respondsToSelector: sel!(key)] };
+                if !has_key {
+                    continue;
+                }
+                let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+                if key.as_deref() == Some(target) {
+                    return Some(feature);
+                }
+            }
+            None
+        };
+
+        let has_features: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_features)] };
+        if has_features && preferences.respondsToSelector(sel!(_isEnabledForFeature:)) {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _features] };
+            if let Some(features) = features
+                && let Some(feature) = find_key(&features)
+            {
+                assert!(configured);
+                let enabled: bool = unsafe { msg_send![&preferences, _isEnabledForFeature: &*feature] };
+                assert!(!enabled, "PreferPageRenderingUpdatesNear60FPSEnabled must be disabled");
+                return;
+            }
+        }
+
+        let has_experimental: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_experimentalFeatures)] };
+        if has_experimental && preferences.respondsToSelector(sel!(_isEnabledForExperimentalFeature:)) {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _experimentalFeatures] };
+            if let Some(features) = features
+                && let Some(feature) = find_key(&features)
+            {
+                assert!(configured);
+                let enabled: bool = unsafe { msg_send![&preferences, _isEnabledForExperimentalFeature: &*feature] };
+                assert!(!enabled, "PreferPageRenderingUpdatesNear60FPSEnabled must be disabled");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_webview_configuration_handles_non_main_thread() {
+        use objc2::MainThreadMarker;
+
+        // Off-thread scheduling failure falls back to None instead of panicking.
+        let result = std::thread::spawn(|| {
+            assert!(MainThreadMarker::new().is_none());
+            build_macos_webview_configuration_with(|_| Err(tauri::Error::FailedToReceiveMessage)).is_none()
+        })
+        .join()
+        .expect("worker thread must not panic");
+        assert!(result);
+
+        // Off-thread callback without a main-thread marker falls back to None instead of panicking.
+        let result = std::thread::spawn(|| {
+            assert!(MainThreadMarker::new().is_none());
+            build_macos_webview_configuration_with(|f| {
+                f();
+                Ok(())
+            })
+            .is_none()
+        })
+        .join()
+        .expect("worker thread must not panic");
+        assert!(result);
+
+        // When a main thread is available (e.g. nextest or --test-threads=1), dispatching from a
+        // worker thread constructs and configures WKWebViewConfiguration on the main thread.
+        if let Some(mtm) = MainThreadMarker::new() {
+            let probe = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+            let expects_config = configure_macos_webview_configuration(&probe);
+
+            let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
+            let worker = std::thread::spawn(move || {
+                assert!(MainThreadMarker::new().is_none());
+                build_macos_webview_configuration_with(move |f| {
+                    work_tx.send(f).map_err(|_| tauri::Error::FailedToReceiveMessage)
+                })
+                .is_some()
+            });
+            let work = work_rx.recv().expect("worker should schedule onto main thread");
+            work();
+            let got_config = worker.join().expect("worker thread must not panic");
+            if expects_config {
+                assert!(got_config);
+            }
+        }
+    }
+
     #[test]
     fn frame_colours_from_the_ui_parse_as_hex() {
         for (hex, expected) in [
@@ -2339,6 +3358,84 @@ mod tests {
     fn next_label_fills_gaps() {
         assert_eq!(next_label(["main"]), "project-1");
         assert_eq!(next_label(["main", "project-1", "project-3"]), "project-2");
+    }
+
+    /// A routed action that the menu doesn't have (renamed, removed) would silently fall back to
+    /// the auxiliary window's page, where it does nothing.
+    #[test]
+    fn actions_routed_to_the_project_window_are_menu_items() {
+        let mac = crate::menu::action_ids(&crate::menu::spec(crate::menu::Os::Mac));
+        for action in PARENT_ACTIONS.iter().chain(&APP_ACTIONS) {
+            assert!(
+                mac.contains(action) || *action == crate::menu::OPEN_RECENT_ACTION,
+                "{action} is not in the macOS menu"
+            );
+        }
+    }
+
+    #[test]
+    fn key_equivalents_run_only_items_outside_the_page() {
+        for (label, action, runs) in [
+            // The diff window's page has no About: its key goes to the project window.
+            ("diff-main-1", "app.about", true),
+            ("diff-main-1", "file.settings", true),
+            ("settings-main", "help.showLog", true),
+            ("diff-main-1", "window.next", true),
+            ("main", "window.previous", false),
+            // The keymap already declined these: the page runs them, or nothing does.
+            ("main", "app.about", false),
+            ("diff-main-1", "window.toggleFullScreen", false),
+            ("diff-main-1", "find.inFile", false),
+            ("settings-main", "find.inFile", false),
+            ("comparison-main-0", "editor.closeTab", false),
+        ] {
+            assert_eq!(key_equivalent_runs(label, action), runs, "{label} {action}");
+        }
+    }
+
+    #[test]
+    fn menu_enablement_comes_from_the_destination_window() {
+        let mut by_window = std::collections::HashMap::new();
+        by_window.insert("main".to_owned(), std::collections::HashSet::from(["workspace.manage".to_owned()]));
+        by_window.insert(
+            "diff-main-1".to_owned(),
+            std::collections::HashSet::from([
+                "workspace.manage".to_owned(),
+                "app.about".to_owned(),
+                "window.next".to_owned(),
+            ]),
+        );
+        assert!(effective_menu_disabled("diff-main-1", &by_window).contains("workspace.manage"));
+        by_window.get_mut("main").unwrap().remove("workspace.manage");
+        let effective = effective_menu_disabled("diff-main-1", &by_window);
+        assert!(!effective.contains("workspace.manage"));
+        assert!(!effective.contains("window.next"));
+    }
+
+    #[test]
+    fn window_cycling_reaches_auxiliary_windows() {
+        let order = window_cycle_order(["project-1", "diff-main-42", "settings-main", "main", "editor-project-1-3"]);
+        assert_eq!(order, s(&["main", "diff-main-42", "settings-main", "project-1", "editor-project-1-3"]));
+        // One project window and its diff window: Next Window goes back and forth between them.
+        let order = window_cycle_order(["main", "diff-main-42"]);
+        assert_eq!(cycle_target(&order, "main", true).as_deref(), Some("diff-main-42"));
+        assert_eq!(cycle_target(&order, "diff-main-42", true).as_deref(), Some("main"));
+        assert_eq!(cycle_target(&order, "diff-main-42", false).as_deref(), Some("main"));
+    }
+
+    /// The diff window was once unreachable because cycling listed project windows only. Every
+    /// label stays in the order, whatever its kind, so a new kind of window can't be skipped.
+    #[test]
+    fn window_cycling_drops_no_window() {
+        let mut labels = vec!["main", "project-2", "some-future-window", "diff-project-9-7"];
+        labels.extend(AuxKind::ALL.map(|kind| kind.name()));
+        let names: Vec<String> = AuxKind::ALL.iter().map(|k| format!("{}-main-1", k.name())).collect();
+        labels.extend(names.iter().map(String::as_str));
+        let mut order = window_cycle_order(labels.iter().copied());
+        order.sort();
+        let mut expected = s(&labels);
+        expected.sort();
+        assert_eq!(order, expected);
     }
 
     #[test]
@@ -2865,15 +3962,24 @@ mod tests {
     #[test]
     fn completing_a_launch_keeps_later_requests_and_forgetting_clears_both() {
         let st = WindowsState::default();
+        assert!(!st.is_opening("main"));
         st.set_launch("main", path_launch_of(Some(p("/project")), vec![]));
+        assert!(st.is_opening("main"));
         st.take_launch("main").unwrap();
+        assert!(st.is_opening("main"));
         st.add_files_at("main", vec![p("/project/late.cs")], &[]);
         assert_eq!(pending_holds(st.pending("main").as_ref()), Holds::Project(p("/project")));
         st.complete_launch("main");
+        assert!(st.is_opening("main"));
         let late = st.take_launch("main").unwrap();
         assert_eq!(late.files, [ide_core::IpcPath::from(p("/project/late.cs"))]);
+        assert!(st.is_opening("main"));
+        st.complete_launch("main");
+        assert!(!st.is_opening("main"));
         st.add_files_at("main", vec![p("/project/later.cs")], &[]);
+        assert!(st.is_opening("main"));
         st.forget("main");
+        assert!(!st.is_opening("main"));
         assert!(st.pending("main").is_none());
         assert!(st.take_launch("main").is_none());
     }
@@ -2886,6 +3992,10 @@ mod tests {
         assert_eq!(auxiliary("diff-project-2-3"), Some((AuxKind::Diff, "project-2")));
         assert_eq!(auxiliary("editor-project-2-3"), Some((AuxKind::Editor, "project-2")));
         assert_eq!(auxiliary("deployment-project-2"), Some((AuxKind::Deployment, "project-2")));
+        assert_eq!(auxiliary("new-project-project-2"), Some((AuxKind::NewProject, "project-2")));
+        assert_eq!(auxiliary("new-project-main"), Some((AuxKind::NewProject, "main")));
+        assert_eq!(auxiliary("clone-project-2"), Some((AuxKind::Clone, "project-2")));
+        assert_eq!(auxiliary("connect-main"), Some((AuxKind::Connect, "main")));
         for label in ["main", "project-1", "comparison-main", "comparison-main-x", "settings-", "settingsmain"] {
             assert_eq!(auxiliary(label), None, "{label}");
         }
@@ -2915,15 +4025,52 @@ mod tests {
             ("settings-main", "app.checkForUpdates", Parent { label: "main", raise: true }),
             ("settings-project-2", "file.newFile", Parent { label: "project-2", raise: true }),
             ("settings-main", "editor.closeTab", Parent { label: "main", raise: true }),
+            ("new-project-main", "file.newFile", Parent { label: "main", raise: true }),
+            ("clone-main", "vcs.clone", Parent { label: "main", raise: true }),
+            ("clone-main", "vcs.cloneProject", Parent { label: "main", raise: true }),
+            ("new-project-project-2", "editor.closeTab", Parent { label: "project-2", raise: true }),
             ("settings-main", "file.settings", Parent { label: "main", raise: false }),
             ("settings-main", "app.quit", Parent { label: "main", raise: false }),
             ("comparison-main-0", "app.quit", Parent { label: "main", raise: false }),
             ("comparison-main-0", "editor.closeTab", Close),
             ("diff-main-1", "vcs.diff.next", Own),
-            ("deployment-main", "app.about", Own),
+            // Its page has no About: before, choosing it there did nothing.
+            ("deployment-main", "app.about", Parent { label: "main", raise: true }),
+            ("deployment-main", "vcs.diff.next", Own),
+            // ⌘` from any window, its page's actions and a dialog's parent notwithstanding.
+            ("main", "window.next", Own),
+            ("diff-main-1", "window.next", CycleWindows { forward: true }),
+            ("diff-main-1", "window.previous", CycleWindows { forward: false }),
+            ("settings-main", "window.next", CycleWindows { forward: true }),
+            ("editor-project-2-4", "window.previous", CycleWindows { forward: false }),
+            // Application actions no auxiliary page registers run in its project window.
+            ("diff-main-1", "app.about", Parent { label: "main", raise: true }),
+            ("editor-project-2-4", "file.openFile", Parent { label: "project-2", raise: true }),
+            ("deployment-main", "help.showLog", Parent { label: "main", raise: true }),
+            ("comparison-main-0", "file.openRecentProject", Parent { label: "main", raise: true }),
+            ("diff-main-1", "view.toggleTheme", Parent { label: "main", raise: false }),
+            ("main", "app.about", Own),
+            // Toggle Full Screen is the window's own: every auxiliary page registers it.
+            ("diff-main-1", "window.toggleFullScreen", Own),
+            ("settings-main", "window.toggleFullScreen", Own),
+            // What concerns the project itself stays with the window (greyed out where unregistered).
+            ("diff-main-1", "file.closeProject", Own),
         ] {
             assert_eq!(menu_destination(label, action), expected, "{label} {action}");
         }
+    }
+
+    #[test]
+    fn a_new_window_fits_the_work_area() {
+        // 1920×1080 at 150 % with a 48-pixel taskbar (#5750).
+        let area = (1280.0, 1032.0 / 1.5);
+        assert_eq!(fit_new_window((1440.0, 900.0), (400.0, 500.0), area), ((1280.0, 688.0), (400.0, 500.0)));
+        // A minimum larger than the screen gives way too.
+        assert_eq!(fit_new_window((1440.0, 900.0), (400.0, 800.0), area).1, (400.0, 688.0));
+        // A large screen keeps the configured size; an unknown work area changes nothing.
+        let big = ((1440.0, 900.0), (400.0, 500.0));
+        assert_eq!(fit_new_window(big.0, big.1, (2560.0, 1400.0)), big);
+        assert_eq!(fit_new_window(big.0, big.1, (0.0, 0.0)), big);
     }
 
     #[test]
@@ -2971,6 +4118,9 @@ mod tests {
             "comparison-project-2-0",
             "diff-main-9",
             "deployment-main",
+            "new-project-main",
+            "clone-main",
+            "connect-main",
         ] {
             assert!(!keeps_window_state(label), "{label} must not use physical window-state");
         }
@@ -3053,5 +4203,39 @@ mod tests {
         assert_eq!(menu_settings_launch("main", false, false, "file.settings", None), None);
         assert_eq!(menu_settings_launch("main", true, true, "file.settings", None), None);
         assert_eq!(menu_settings_launch("main", false, true, "file.openProject", None), None);
+    }
+
+    #[test]
+    fn parallel_close_coordination_tracks_ready_prompt_and_abort() {
+        let st = WindowsState::default();
+        st.close_requested("main");
+        st.close_requested("project-1");
+        assert!(st.is_closing("main"));
+        assert!(st.has_other_pending_closes("main"));
+
+        // Prompt turn allows only one holder at a time.
+        assert_eq!(st.try_acquire_prompt("main"), Ok(true));
+        assert_eq!(st.try_acquire_prompt("project-1"), Ok(false));
+        assert!(st.has_prompt_holder());
+
+        // Marking ready releases the prompt turn.
+        assert!(st.mark_ready("main"));
+        assert!(!st.has_prompt_holder());
+        assert_eq!(st.try_acquire_prompt("project-1"), Ok(true));
+
+        // Cancelling the batch aborts waiting ready peers and clears the prompt holder.
+        st.abort_all_closing(Some("project-1"));
+        assert!(!st.has_prompt_holder());
+        assert!(st.take_aborted("main"));
+        assert!(!st.is_closing("main"));
+        assert!(!st.take_aborted("project-1"));
+
+        // A fresh close clears any stale aborted state and claims hide once per cohort.
+        st.close_requested("main");
+        assert_eq!(
+            st.claim_hide(&["main".into(), "project-1".into()]),
+            vec!["main".to_string(), "project-1".to_string()]
+        );
+        assert!(st.claim_hide(&["main".into(), "project-1".into()]).is_empty());
     }
 }

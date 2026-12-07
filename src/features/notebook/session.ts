@@ -1,9 +1,20 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { EditorState } from "@codemirror/state";
-import type { NotebookCellDoc, NotebookSnapshot, NotebookEdit, NotebookOutputEvent, Sdk, RequestId } from "@/bindings";
+import type { VirtualItem } from "@tanstack/react-virtual";
+import type {
+  JupyterServer,
+  NotebookCellDoc,
+  NotebookSnapshot,
+  NotebookEdit,
+  NotebookOutputEvent,
+  Sdk,
+  RequestId,
+} from "@/bindings";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
 import { OutputReducer } from "./outputs";
+
+let savedServers: Promise<JupyterServer[]> | null = null;
 
 export const notebookBackend = {
   open: (path: string) => call(commands.notebookOpen(path)),
@@ -25,6 +36,15 @@ export const notebookBackend = {
     output: Channel<NotebookOutputEvent>,
   ) => call(commands.notebookExecute(id, cells, python, request, output)),
   environments: () => Promise.all([call(commands.sdkDetect("python")), call(commands.sdkPythonEffective(null))]),
+  /** Saved Jupyter servers, probed over the network once for every notebook until `refresh`. */
+  servers: (refresh = false) => {
+    if (refresh || !savedServers)
+      savedServers = call(commands.jupyterServers()).catch((error: unknown) => {
+        savedServers = null;
+        throw error;
+      });
+    return savedServers;
+  },
   cancel: (request: RequestId) => commands.cancelRequest(request),
 };
 
@@ -48,6 +68,8 @@ export interface NotebookViewState {
   kernel: string;
   python: string | null;
   environments: Sdk[];
+  /** Saved Jupyter servers and their kernel specs. */
+  servers: JupyterServer[];
   pending: number;
   /** Language-server documents of the code cells, by cell id (none without a server). */
   cellDocs: ReadonlyMap<string, NotebookCellDoc>;
@@ -55,13 +77,54 @@ export interface NotebookViewState {
   reveal: CellReveal | null;
 }
 
+/** Identifies one notebook editor among those showing a session (split panes). */
+export type NotebookView = object;
+
 export interface CellReveal {
   cell: string;
   /** 0-based line, UTF-16 column within the cell. */
   selection?: { line: number; col: number };
   /** Where the cell lands in the viewport: at the top, or scrolled only as far as needed. */
   align?: "start" | "auto";
+  /** What takes focus: the cell's text (default), or the cell itself, selected without editing it. */
+  target?: "cell";
+  /** The only editor to act on it; every one when absent. */
+  view?: NotebookView;
   seq: number;
+}
+
+/** Offset `pos` of `text` as a reveal position: 0-based line and UTF-16 column. */
+function positionOf(text: string, pos: number): { line: number; col: number } {
+  const before = text.slice(0, pos);
+  const lineStart = before.lastIndexOf("\n") + 1;
+  return { line: before.split("\n").length - 1, col: pos - lineStart };
+}
+
+/** Whether two cell-document maps name the same cells and documents. */
+function sameCellDocs(
+  before: ReadonlyMap<string, NotebookCellDoc>,
+  after: ReadonlyMap<string, NotebookCellDoc>,
+): boolean {
+  if (before.size !== after.size) return false;
+  for (const [cell, doc] of after) {
+    const old = before.get(cell);
+    if (!old || old.doc !== doc.doc || old.uri !== doc.uri) return false;
+  }
+  return true;
+}
+
+/**
+ * Where the caret goes after undo/redo turned `before` into `after`: the end of the changed
+ * text, as IDEA puts it at the undone change; the old caret when the cell did not change.
+ */
+export function caretAfterHistory(before: string, after: string, head: number): { line: number; col: number } {
+  if (before === after) return positionOf(after, Math.min(head, after.length));
+  let prefix = 0;
+  const max = Math.min(before.length, after.length);
+  while (prefix < max && before[prefix] === after[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < max - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
+  return positionOf(after, after.length - suffix);
 }
 
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
@@ -75,6 +138,7 @@ export class NotebookSession {
     kernel: "idle",
     python: null,
     environments: [],
+    servers: [],
     pending: 0,
     cellDocs: new Map(),
     reveal: null,
@@ -95,14 +159,22 @@ export class NotebookSession {
   private output = new OutputReducer();
   private stopEvents: (() => void) | null = null;
   private errors = new Map<ErrorOwner, { cause: unknown; message: string }>();
-  /** The code cells `cellDocs` was fetched for. */
-  private cellDocsKey: string | null = null;
+  /** Orders cell-document lookups so a slow one cannot publish over a newer answer. */
+  private cellDocsSeq = 0;
   private revealSeq = 0;
   // EditorState contains selection and syntax state, but deliberately no local history.
   readonly editors = new Map<string, EditorState>();
   readonly markdownEditing = new Set<string>();
+  /** Cells folded to one line, source and outputs (view state, not saved in the notebook). */
+  readonly collapsedCells = new Set<string>();
+  /** Code cells whose outputs alone are folded. */
+  readonly hiddenOutputs = new Set<string>();
   selectedCell: string | null = null;
+  /** The cell whose editor holds DOM focus, tracked so history can put its caret back. */
+  focusedCell: string | null = null;
   scrollTop = 0;
+  /** Measured cell heights must travel with the scroll offset when a tab remounts. */
+  measurements: VirtualItem[] = [];
   /** The last `reveal` request a cell editor carried out. */
   revealed = 0;
 
@@ -168,18 +240,23 @@ export class NotebookSession {
     for (const id of this.editors.keys()) if (!live.has(id)) this.editors.delete(id);
     this.syncCellDocs(snapshot);
   }
-  /** The backend gives cells their documents as it applies edits; fetch them when the code cells change. */
+  /**
+   * The backend gives cells their documents as it applies edits; fetch them when the code
+   * cells change. The ids alone are not enough: the backend also hands a cell a new
+   * `DocId` when its servers open the notebook again (a restarted language server, a
+   * reopened file), and a request on a spent id answers "DocId#N is not open". The
+   * lookup is cheap, so it runs on every snapshot and only publishes what moved.
+   */
   private syncCellDocs(snapshot: NotebookSnapshot) {
-    const code = snapshot.cells.filter((cell) => cell.cellType === "code").map((cell) => cell.id);
-    const key = [snapshot.id, ...code].join("\n");
-    if (key === this.cellDocsKey) return;
-    this.cellDocsKey = key;
+    const seq = ++this.cellDocsSeq;
     Promise.resolve()
       .then(() => this.backend.cellDocs(snapshot.id))
       .then(
         (docs) => {
-          if (!this.disposed && this.cellDocsKey === key)
-            this.publish({ cellDocs: new Map(docs.map((doc) => [doc.cell, doc])) });
+          if (this.disposed || seq !== this.cellDocsSeq) return;
+          const next = new Map(docs.map((doc) => [doc.cell, doc]));
+          if (sameCellDocs(this.state.cellDocs, next)) return;
+          this.publish({ cellDocs: next });
         },
         // Without language servers cells keep plain editing.
         () => {},
@@ -191,9 +268,27 @@ export class NotebookSession {
     return null;
   }
   /** Shows `cell` (and a location in it) in the notebook's editor. */
-  reveal(cell: string, selection?: { line: number; col: number }, align: CellReveal["align"] = "start") {
+  reveal(
+    cell: string,
+    selection?: { line: number; col: number },
+    align: CellReveal["align"] = "start",
+    options?: Pick<CellReveal, "target" | "view">,
+  ) {
     this.selectedCell = cell;
-    this.publish({ reveal: { cell, selection, align, seq: ++this.revealSeq } });
+    this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });
+  }
+  /** Claims a request for the cell it names; false once it has been carried out. */
+  takeReveal(reveal: CellReveal): boolean {
+    if (this.revealed >= reveal.seq) return false;
+    this.revealed = reveal.seq;
+    return true;
+  }
+  /** Shows a Markdown cell's source, or its rendered text. */
+  setMarkdownEditing(cell: string, editing: boolean) {
+    if (this.markdownEditing.has(cell) === editing) return;
+    if (editing) this.markdownEditing.add(cell);
+    else this.markdownEditing.delete(cell);
+    this.publish();
   }
   /**
    * Moves the caret from `cell` into the nearest cell before or after it that shows an editor
@@ -242,7 +337,10 @@ export class NotebookSession {
       .finally(() => this.publish({ loading: false }));
     return this.loading;
   }
-  async detectEnvironments() {
+  async detectEnvironments(refreshServers = false) {
+    // Saved servers answer over the network, or not at all: local interpreters do not wait.
+    // They are optional: an untrusted project or an unreachable store leaves local ones.
+    const servers = this.backend.servers(refreshServers).catch(() => []);
     try {
       const [environments, effective] = await this.backend.environments();
       if (!this.disposed) {
@@ -252,6 +350,8 @@ export class NotebookSession {
     } catch (error) {
       if (!this.disposed) this.reportOperation(error, "environment");
     }
+    const listed = await servers;
+    if (!this.disposed) this.publish({ servers: listed });
   }
   selectPython(python: string) {
     if (this.state.running || this.state.frozen) return;
@@ -312,8 +412,10 @@ export class NotebookSession {
             try {
               const result =
                 item.edit.type === "undo" || item.edit.type === "redo"
-                  ? await this.backend[item.edit.type](snapshot.id)
-                  : await this.backend.edit(snapshot.id, snapshot.version, item.edit);
+                  ? // oxlint-disable-next-line no-await-in-loop -- queued edits commit in order against the snapshot accepted by the previous edit.
+                    await this.backend[item.edit.type](snapshot.id)
+                  : // oxlint-disable-next-line no-await-in-loop -- queued edits commit in order against the snapshot accepted by the previous edit.
+                    await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
               this.accept(result);
             } catch (error) {
@@ -324,10 +426,12 @@ export class NotebookSession {
                 item.edit.type === "redo"
               )
                 throw error;
+              // oxlint-disable-next-line no-await-in-loop -- out-of-sync recovery refetches the snapshot before rebasing; the queue stays blocked meanwhile.
               snapshot = await this.backend.get(snapshot.id);
               this.accept(snapshot);
               // Semantic stable-id rebase, once. Missing/deleted targets remain pending
               // with an actionable backend error rather than silently dropping user intent.
+              // oxlint-disable-next-line no-await-in-loop -- the rebased edit must commit before the next queued edit is processed.
               const result = await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
               this.accept(result);
@@ -371,10 +475,24 @@ export class NotebookSession {
     if (this.state.running || this.state.frozen || this.disposed) throw new Error("Notebook is busy or closing.");
     // History is a queue barrier: later typing must commit AFTER undo/redo, not
     // race it and get overwritten by the history response.
+    // The response re-accepts a full snapshot and the cell views re-render, which
+    // drops the caret; put it back where the change happened once it is authoritative.
+    const focused = this.focusedCell;
+    const editor = focused ? this.editors.get(focused) : null;
+    const before = editor?.doc.toString();
+    const head = editor?.selection.main.head ?? 0;
     this.pending.push({ edit: { type: direction }, committed: false });
     this.publish();
     this.blocked = false;
     await this.pump();
+    const after = this.state.snapshot?.cells.find((c) => c.id === focused)?.source;
+    if (focused && before !== undefined && after !== undefined && this.showsEditor(focused))
+      this.reveal(focused, caretAfterHistory(before, after, head), "auto");
+  }
+  /** Whether the cell shows a CodeMirror editor the reveal can move the caret into. */
+  private showsEditor(cell: string): boolean {
+    const found = this.state.snapshot?.cells.find((c) => c.id === cell);
+    return !!found && (found.cellType === "code" || this.markdownEditing.has(cell));
   }
   undo = () => this.history("undo");
   redo = () => this.history("redo");
@@ -386,6 +504,7 @@ export class NotebookSession {
       while (this.refreshAgain && !this.disposed) {
         this.refreshAgain = false;
         const id = this.state.snapshot!.id;
+        // oxlint-disable-next-line no-await-in-loop -- refresh responses are accepted in order; refreshAgain is rechecked after each fetch.
         this.accept(await this.backend.get(id));
       }
     })().finally(() => {
@@ -554,19 +673,35 @@ export class NotebookSession {
 }
 
 const sessions = new Map<string, NotebookSession>();
+const sessionListeners = new Set<() => void>();
+// Deferred: a session is often created while a notebook editor renders.
+const sessionsChanged = () => queueMicrotask(() => sessionListeners.forEach((fn) => fn()));
+/** Calls `fn` after a notebook session opens or closes. */
+export function onNotebookSessionsChange(fn: () => void): () => void {
+  sessionListeners.add(fn);
+  return () => void sessionListeners.delete(fn);
+}
 export function notebookSession(path: string): NotebookSession {
   let session = sessions.get(path);
   if (!session) {
     session = new NotebookSession(path);
     sessions.set(path, session);
+    sessionsChanged();
   }
   return session;
 }
 export function existingNotebookSession(path: string) {
   return sessions.get(path);
 }
+/** Open sessions, the notebook made active last at the end. */
 export function notebookSessions(): Iterable<NotebookSession> {
   return sessions.values();
+}
+export function markNotebookActive(path: string) {
+  const session = sessions.get(path);
+  if (!session) return;
+  sessions.delete(path);
+  sessions.set(path, session);
 }
 export async function closeNotebook(path: string) {
   const session = sessions.get(path);
@@ -574,6 +709,9 @@ export async function closeNotebook(path: string) {
   try {
     await session.close();
   } finally {
-    if (sessions.get(path) === session) sessions.delete(path);
+    if (sessions.get(path) === session) {
+      sessions.delete(path);
+      sessionsChanged();
+    }
   }
 }

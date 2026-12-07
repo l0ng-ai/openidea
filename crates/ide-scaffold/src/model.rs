@@ -23,6 +23,17 @@ pub(crate) struct Def {
     pub order: i32,
     #[serde(default)]
     pub description: String,
+    /// Apple platforms (`multiplatform`, `ios`, `macos`): the generator is a template of the
+    /// Xcode Project chooser, shown under each platform's tab, and the chosen tab is the
+    /// `platform` value its templates see.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// Its section in that chooser (`Application`).
+    #[serde(default)]
+    pub section: String,
+    /// What the project name must match (a regex), besides being a folder name.
+    #[serde(default)]
+    pub name_pattern: Option<String>,
     /// Offer "Create Git repository".
     #[serde(default = "yes")]
     pub git: bool,
@@ -30,6 +41,11 @@ pub(crate) struct Def {
     pub requires: Vec<RequireDef>,
     #[serde(default)]
     pub fields: Vec<FieldDef>,
+    /// The project folder's name, when it isn't the project name: a template over the fields
+    /// (.NET's solution name). Steps that create the folder themselves (`cwd = "parent"`) can't
+    /// use it.
+    #[serde(default)]
+    pub directory: Option<String>,
     #[serde(default)]
     pub service: Option<ServiceDef>,
     /// Generation runs: the service's zip, `steps`, `files`, then `after`.
@@ -107,6 +123,9 @@ pub(crate) struct FieldDef {
     pub visible: When,
     #[serde(default)]
     pub hint: String,
+    /// The UI offers the value last used as the default.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,6 +136,9 @@ pub(crate) enum FieldKindDef {
         pattern: Option<String>,
         #[serde(default)]
         placeholder: String,
+        /// Always its default (a preview of other fields).
+        #[serde(default)]
+        readonly: bool,
     },
     Choice {
         options: Vec<OptionDef>,
@@ -124,9 +146,14 @@ pub(crate) enum FieldKindDef {
         segmented: bool,
     },
     Checkbox,
-    /// An installed SDK of this `ide-sdk` kind (`jdk`); the value is its home.
+    /// An installed SDK of this `ide-sdk` kind (`jdk`); the value is its home, or its
+    /// version with `version = true`. SDKs older than `min` are not offered.
     Sdk {
         sdk: String,
+        #[serde(default)]
+        version: bool,
+        #[serde(default)]
+        min: Option<String>,
     },
 }
 
@@ -164,8 +191,16 @@ pub(crate) struct FileDef {
     pub content: String,
     #[serde(default)]
     pub when: When,
+    #[serde(default, rename = "if-set")]
+    pub if_set: Option<String>,
     #[serde(default)]
     pub executable: bool,
+}
+
+impl FileDef {
+    pub fn applies(&self, values: &Values) -> bool {
+        is_set(self.if_set.as_deref(), values) && crate::template::matches(&self.when, values)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,11 +226,24 @@ pub(crate) struct StepDef {
     pub creates: Option<String>,
     #[serde(default)]
     pub when: When,
+    /// Runs only when this field is not empty.
+    #[serde(default, rename = "if-set")]
+    pub if_set: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Skipped with a note when the program is not installed.
     #[serde(default)]
     pub optional: bool,
+}
+
+impl StepDef {
+    pub fn applies(&self, values: &Values) -> bool {
+        is_set(self.if_set.as_deref(), values) && crate::template::matches(&self.when, values)
+    }
+}
+
+fn is_set(field: Option<&str>, values: &Values) -> bool {
+    field.is_none_or(|f| values.get(f).is_some_and(|v| !v.trim().is_empty()))
 }
 
 /// `"--flag"`, or arguments passed only when `when` holds and the `if-set` field is not
@@ -219,8 +267,7 @@ impl ArgDef {
         match self {
             Self::Plain(a) => vec![a.as_str()],
             Self::When { when, if_set, args } => {
-                let set = if_set.as_ref().is_none_or(|f| values.get(f).is_some_and(|v| !v.trim().is_empty()));
-                if set && crate::template::matches(when, values) {
+                if is_set(if_set.as_deref(), values) && crate::template::matches(when, values) {
                     args.iter().map(String::as_str).collect()
                 } else {
                     Vec::new()
@@ -252,9 +299,18 @@ pub struct GeneratorInfo {
     pub icon: String,
     pub order: i32,
     pub description: String,
+    /// Apple platforms whose tab of the Xcode Project chooser lists it; empty for other generators.
+    pub platforms: Vec<String>,
+    /// Its section in that chooser.
+    pub section: String,
+    /// A regex the project name must match.
+    pub name_pattern: Option<String>,
     /// Offer "Create Git repository".
     pub git: bool,
     pub fields: Vec<Field>,
+    /// The project folder's name when it isn't the project name: a template over the fields
+    /// shown (a hidden field has its default), like [`Field::default`]; empty renders the name.
+    pub directory: Option<String>,
     /// More fields come from `scaffold_options` (a project service's metadata).
     pub dynamic: bool,
 }
@@ -271,6 +327,8 @@ pub struct Field {
     /// Shown only while each listed field has one of its values.
     pub visible: BTreeMap<String, Vec<String>>,
     pub hint: String,
+    /// The UI offers the value last used as the default.
+    pub remember: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -280,6 +338,8 @@ pub enum FieldKind {
     Text {
         pattern: Option<String>,
         placeholder: String,
+        /// Always its default.
+        readonly: bool,
     },
     #[serde(rename_all = "camelCase")]
     Choice {
@@ -287,9 +347,12 @@ pub enum FieldKind {
         segmented: bool,
     },
     Checkbox,
-    /// An installed SDK of this kind (`jdk`); the value is its home, empty = automatic.
+    /// An installed SDK of this kind (`jdk`); the value is its home (its version when
+    /// `version`), empty = automatic. SDKs older than `min` are not offered.
     Sdk {
         sdk: String,
+        version: bool,
+        min: Option<String>,
     },
     /// Several ids out of grouped items; the value is comma-separated.
     Dependencies {

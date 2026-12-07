@@ -14,7 +14,7 @@ mod tests;
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandSource};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
@@ -34,6 +34,14 @@ const OUTPUT_EVERY: Duration = Duration::from_millis(200);
 const EARLY_CANCEL: Duration = Duration::from_secs(1);
 /// How long the client's connection outlives codex.
 const EXIT_GRACE: Duration = Duration::from_millis(100);
+/// How often running background terminals are listed again: codex announces neither a
+/// terminal that outlives its turn nor its end.
+#[cfg(not(test))]
+const TERMINAL_POLL: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const TERMINAL_POLL: Duration = Duration::from_millis(20);
+/// How long closing the connection waits for codex to stop the background terminals.
+const TERMINAL_CLEAN: Duration = Duration::from_secs(3);
 /// What a thread's name is asked for with, after its first turn.
 const NAME_PROMPT: &str = "Name this conversation for a list of tasks: a short title of at most six words, in the \
     language the user writes in. Reply with the title only, without quotes or a closing period.";
@@ -47,6 +55,14 @@ pub(crate) fn builtin_commands() -> Vec<AgentCommand> {
             description: command.description.to_owned(),
             hint: command.hint.map(str::to_owned),
             source: AgentCommandSource::Command,
+            choices: command
+                .choices
+                .iter()
+                .map(|(name, description)| AgentCommandChoice {
+                    name: (*name).to_owned(),
+                    description: (*description).to_owned(),
+                })
+                .collect(),
         })
         .collect()
 }
@@ -58,7 +74,7 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     attach(client, |events| {
-        let command = super::newest_install(&spec.command);
+        let command = super::newest_install(spec.executable());
         Peer::spawn_framed(&command, &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
     })
 }
@@ -108,7 +124,7 @@ pub(crate) async fn discover(
                 let options = translate::config_options(&models, &settings);
                 let levels = crate::config::options_of(&json!({ "configOptions": options }))
                     .into_iter()
-                    .filter(|o| o.category.as_deref() == Some("thought_level"))
+                    .filter(|o| matches!(o.category.as_deref(), Some("thought_level" | "model_config")))
                     .collect();
                 (model.id.clone(), levels)
             })
@@ -179,6 +195,10 @@ fn attach(
     }
     tokio::spawn(async move {
         to_client.closed().await;
+        // Background terminals run in process groups of their own: stopping codex alone
+        // would leave them running with nothing left to report or stop them.
+        let threads: Vec<String> = shim.state.lock().threads.keys().cloned().collect();
+        shim.clean_terminals(&threads).await;
         codex.kill();
     });
     Ok(ours)
@@ -240,6 +260,14 @@ struct Thread {
     token_usage: Option<Value>,
     /// The thread has a name.
     named: bool,
+    /// Running background terminals of this session and its subagents, by task id:
+    /// `(thread, processId)`.
+    terminals: HashMap<String, (String, String)>,
+    /// The background tasks reported last.
+    shown_tasks: Vec<Value>,
+    /// The background terminals are being followed; `relist` asks for another listing.
+    watching: bool,
+    relist: bool,
     /// A name is being asked for.
     naming: bool,
 }
@@ -354,6 +382,30 @@ fn apply_thread_config(params: &Value, request: &mut Value) {
     {
         map.insert("skills".into(), json!({ "config": off }));
     }
+    if let Some(mem) = params.pointer("/_meta/openidea/memory")
+        && let Some(map) = config.as_object_mut()
+    {
+        let use_m = mem.get("codexUseMemories").and_then(Value::as_bool);
+        let gen_m = mem.get("codexGenerateMemories").and_then(Value::as_bool);
+        let mut mem_cfg = serde_json::Map::new();
+        if let Some(v) = use_m {
+            mem_cfg.insert("use_memories".into(), json!(v));
+        }
+        if let Some(v) = gen_m {
+            mem_cfg.insert("generate_memories".into(), json!(v));
+        }
+        if !mem_cfg.is_empty() {
+            map.insert("memories".into(), Value::Object(mem_cfg));
+        }
+        // Codex's `memories` feature flag defaults to `false`; turn it on whenever the user
+        // explicitly asks to read or generate memories.
+        if use_m == Some(true) || gen_m == Some(true) {
+            let features = map.entry("features".to_owned()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(f) = features.as_object_mut() {
+                f.insert("memories".into(), json!(true));
+            }
+        }
+    }
     if !config.as_object().is_some_and(|m| m.is_empty()) {
         request["config"] = config;
     }
@@ -391,6 +443,7 @@ impl CodexShim {
             "session/prompt" => self.prompt(&params).await,
             "_openidea/steer" => self.steer(&params).await,
             "_openidea/rollback" => self.rollback(&params).await,
+            "_openidea/stop_task" => self.stop_task(&params).await,
             "session/close" => self.close(&params).await,
             _ => Err(error(codes::METHOD_NOT_FOUND, format!("unsupported method {method}"))),
         }
@@ -414,7 +467,7 @@ impl CodexShim {
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": false, "sse": false, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "additionalDirectories": {} },
-                "_meta": { "openidea": { "rollback": true, "steer": true } },
+                "_meta": { "openidea": { "rollback": true, "steer": true, "backgroundTasks": true } },
             },
             "agentInfo": { "name": "codex", "title": "Codex", "version": version },
             "authMethods": [],
@@ -492,8 +545,14 @@ impl CodexShim {
         self.prepare_project_trust(params).await;
         let mut request = json!({ "cwd": params.get("cwd") });
         apply_thread_config(params, &mut request);
+        // Not written to `~/.codex/sessions`, so it isn't listed among the past threads.
+        if params.pointer("/_meta/openidea/ephemeral").and_then(Value::as_bool) == Some(true) {
+            request["ephemeral"] = json!(true);
+        }
         let result = self.call("thread/start", request).await?;
-        let (id, options) = self.open_thread(&result, &models, None);
+        let mut settings = Settings::of(&result, &models);
+        settings.fast_override = params.pointer("/_meta/openidea/codexFast").and_then(Value::as_bool);
+        let (id, options) = self.open_thread(&result, &models, Some(settings));
         if id.is_empty() {
             return Err(error(codes::INTERNAL_ERROR, "codex started no thread"));
         }
@@ -510,7 +569,9 @@ impl CodexShim {
         let mut request = json!({ "threadId": id, "cwd": params.get("cwd") });
         apply_thread_config(params, &mut request);
         let result = self.call("thread/resume", request).await?;
-        let (_, options) = self.open_thread(&result, &models, None);
+        let mut settings = Settings::of(&result, &models);
+        settings.fast_override = params.pointer("/_meta/openidea/codexFast").and_then(Value::as_bool);
+        let (_, options) = self.open_thread(&result, &models, Some(settings));
         let cwd = self.state.lock().threads.get(id).and_then(|t| t.cwd.clone());
         let thread = result.get("thread").unwrap_or(&Value::Null);
         for update in translate::history(thread, cwd.as_deref()) {
@@ -535,9 +596,26 @@ impl CodexShim {
         }
         let result = self.call("thread/fork", request).await?;
         let (id, options) = self.open_thread(&result, &models, settings);
+        // Cut by what the fork holds: a turn the source runs now may or may not be in it.
+        let wanted = params.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64);
+        let held = result.pointer("/thread/turns").and_then(Value::as_array).map(|t| t.len() as u64);
+        let mut kept = None;
+        if let (Some(turns), Some(held)) = (wanted, held)
+            && turns <= held
+        {
+            let dropped = held - turns;
+            if dropped > 0 {
+                self.rollback(&json!({ "sessionId": id, "turns": dropped })).await?;
+            }
+            kept = Some(turns);
+        }
         self.apply_skill_roots(&id, params).await;
         self.publish_skills(&id).await;
-        Ok(json!({ "sessionId": id, "configOptions": options }))
+        let mut reply = json!({ "sessionId": id, "configOptions": options });
+        if let Some(turns) = kept {
+            reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+        }
+        Ok(reply)
     }
 
     async fn set_config(&self, params: &Value) -> Result<Value, ResponseError> {
@@ -612,6 +690,9 @@ impl CodexShim {
                     }
                     if let Some(effort) = &s.effort {
                         request["effort"] = json!(effort);
+                    }
+                    if let Some(tier) = s.service_tier_override(&models) {
+                        request["serviceTier"] = json!(tier);
                     }
                 }
                 self.call("turn/start", request).await
@@ -689,6 +770,7 @@ impl CodexShim {
                 let found = self.call("skills/list", json!({ "cwds": [cwd] })).await?;
                 self.say(session, skills_text(&found));
             }
+            BuiltinCommand::Memories => self.memories_command(session, &command.rest).await?,
             BuiltinCommand::Mcp => match command.rest.as_str() {
                 "" => self.say(session, self.mcp_text(session).await?),
                 rest if rest.eq_ignore_ascii_case("reconnect") => {
@@ -726,6 +808,36 @@ impl CodexShim {
             }
         }
         Ok(json!({ "stopReason": "end_turn" }))
+    }
+
+    async fn memories_command(&self, session: &str, rest: &str) -> Result<(), ResponseError> {
+        let arg = rest.trim().to_ascii_lowercase();
+        match arg.as_str() {
+            "" | "show" => {
+                let res = self.call("thread/memory/read", json!({ "threadId": session })).await?;
+                let summary = res
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("No consolidated memories for this thread yet.");
+                self.say(session, summary);
+            }
+            "on" => {
+                self.call("thread/memoryMode/set", json!({ "threadId": session, "mode": "enabled" })).await?;
+                self.say(session, "Memory generation enabled for this thread.");
+            }
+            "off" => {
+                self.call("thread/memoryMode/set", json!({ "threadId": session, "mode": "disabled" })).await?;
+                self.say(session, "Memory generation disabled for this thread.");
+            }
+            "reset" => {
+                self.call("memory/reset", Value::Null).await?;
+                self.say(session, "Reset local Codex memories.");
+            }
+            _ => self.say(session, command_usage(BuiltinCommand::Memories)),
+        }
+        Ok(())
     }
 
     async fn goal_command(&self, session: &str, rest: &str) -> Result<(), ResponseError> {
@@ -848,11 +960,144 @@ impl CodexShim {
     /// Stops following the session's thread (codex unloads it once nothing follows it).
     async fn close(&self, params: &Value) -> Result<Value, ResponseError> {
         let session = str_param(params, "sessionId")?;
+        let threads: Vec<String> = {
+            let state = self.state.lock();
+            state
+                .threads
+                .iter()
+                .filter(|(id, t)| *id == session || t.parent.as_deref() == Some(session))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        self.clean_terminals(&threads).await;
         let known = self.state.lock().threads.remove(session).is_some();
         if known && let Err(e) = self.call("thread/unsubscribe", json!({ "threadId": session })).await {
             tracing::debug!("codex: unsubscribing from {session}: {}", e.message);
         }
         Ok(json!({}))
+    }
+
+    /// Follows the background terminals of `session` and its subagents until none runs:
+    /// codex keeps them running after the turn that started them.
+    fn watch_terminals(self: &Arc<Self>, session: &str) {
+        {
+            let mut state = self.state.lock();
+            if state.gone {
+                return;
+            }
+            let Some(t) = state.threads.get_mut(session) else { return };
+            if t.watching {
+                t.relist = true;
+                return;
+            }
+            t.watching = true;
+        }
+        let (shim, session) = (self.clone(), session.to_owned());
+        self.runtime.spawn(async move {
+            loop {
+                let running = shim.list_terminals(&session).await;
+                let relist = {
+                    let mut state = shim.state.lock();
+                    let Some(t) = state.threads.get_mut(&session) else { return };
+                    let relist = std::mem::take(&mut t.relist);
+                    if !relist && !running {
+                        t.watching = false;
+                        return;
+                    }
+                    relist
+                };
+                if !relist {
+                    tokio::time::sleep(TERMINAL_POLL).await;
+                }
+            }
+        });
+    }
+
+    /// Reports the running background terminals of `session` and its subagents as the
+    /// session's background tasks; whether any runs. A codex without the (experimental)
+    /// listing has none to report.
+    async fn list_terminals(&self, session: &str) -> bool {
+        let threads: Vec<String> = {
+            let state = self.state.lock();
+            let children = state.threads.iter().filter(|(_, t)| t.parent.as_deref() == Some(session));
+            std::iter::once(session.to_owned()).chain(children.map(|(id, _)| id.clone())).collect()
+        };
+        let mut terminals = HashMap::new();
+        let mut tasks = Vec::new();
+        for thread in &threads {
+            let listed = match self.terminals_of(thread).await {
+                Ok(listed) => listed,
+                Err(e) => {
+                    tracing::debug!("codex: listing the background terminals of {thread}: {}", e.message);
+                    continue;
+                }
+            };
+            for (process, description) in listed {
+                let id = if thread == session { process.clone() } else { format!("{thread}:{process}") };
+                tasks.push(json!({ "task_id": id, "task_type": "local_bash", "description": description }));
+                terminals.insert(id, (thread.clone(), process));
+            }
+        }
+        let running = !tasks.is_empty();
+        let changed = {
+            let mut state = self.state.lock();
+            let Some(t) = state.threads.get_mut(session) else { return false };
+            t.terminals = terminals;
+            let changed = t.shown_tasks != tasks;
+            if changed {
+                t.shown_tasks = tasks.clone();
+            }
+            changed
+        };
+        if changed {
+            self.emit(session, json!({ "sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks }));
+        }
+        running
+    }
+
+    /// The running background terminals of `thread`, as `(processId, description)`.
+    async fn terminals_of(&self, thread: &str) -> Result<Vec<(String, String)>, ResponseError> {
+        let mut all = Vec::new();
+        let mut cursor = Value::Null;
+        let mut seen = HashSet::new();
+        loop {
+            let page =
+                self.call("thread/backgroundTerminals/list", json!({ "threadId": thread, "cursor": cursor })).await?;
+            all.extend(translate::background_terminals(&page));
+            match page.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() && seen.insert(next.to_owned()) => cursor = json!(next),
+                _ => return Ok(all),
+            }
+        }
+    }
+
+    /// `_openidea/stop_task`: stops one background terminal.
+    async fn stop_task(&self, params: &Value) -> Result<Value, ResponseError> {
+        let session = str_param(params, "sessionId")?;
+        let task = str_param(params, "taskId")?;
+        let known = self.state.lock().threads.get(session).and_then(|t| t.terminals.get(task).cloned());
+        let (thread, process) = known.unwrap_or_else(|| (session.to_owned(), task.to_owned()));
+        self.call("thread/backgroundTerminals/terminate", json!({ "threadId": thread, "processId": process })).await?;
+        self.list_terminals(session).await;
+        Ok(json!({}))
+    }
+
+    /// Stops the background terminals of `threads`; a codex without the (experimental)
+    /// method has none.
+    async fn clean_terminals(&self, threads: &[String]) {
+        if threads.is_empty() || self.state.lock().gone {
+            return;
+        }
+        let clean = async {
+            for thread in threads {
+                if let Err(e) = self.call("thread/backgroundTerminals/clean", json!({ "threadId": thread })).await {
+                    tracing::debug!("codex: stopping the background terminals of {thread}: {}", e.message);
+                }
+            }
+        };
+        if tokio::time::timeout(TERMINAL_CLEAN, clean).await.is_err() {
+            tracing::warn!("codex: stopping the background terminals timed out");
+        }
     }
 
     /// `session/cancel`: interrupts the session's turn, or the one about to start.
@@ -1194,6 +1439,19 @@ impl CodexShim {
                 t.turn = None;
             }
             t.completed = Some(id.to_owned());
+            // A command still open when its turn completed goes on in the background (a
+            // background terminal): its call returned, so it didn't fail with the turn. Its
+            // own completion reports how it ended. Sent before the prompt's answer settles the
+            // turn.
+            if completed {
+                let commands = t.items.values().filter(|i| i["type"] == "commandExecution");
+                for id in commands.filter_map(|i| i["id"].as_str()) {
+                    self.emit(
+                        thread,
+                        json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" }),
+                    );
+                }
+            }
             t.items.clear();
             t.last_chunk = None;
             let error = t.error.take();
@@ -1208,6 +1466,7 @@ impl CodexShim {
             t.naming |= name;
             (t.parent.clone(), (answer, error), name)
         };
+        self.watch_terminals(parent.as_deref().unwrap_or(thread));
         if name {
             let (shim, thread, turn) = (self.clone(), thread.to_owned(), id.to_owned());
             self.runtime.spawn(async move { shim.name_thread(&thread, &turn).await });
@@ -1470,14 +1729,13 @@ fn stop_reason(turn: &Value, last_error: Option<Value>, rate_limits: Option<&Val
             let e = turn.get("error").filter(|e| !e.is_null()).cloned().or(last_error).unwrap_or(json!({}));
             let message = translate::error_message(&e);
             return match translate::classify(&e, rate_limits) {
-                Failure::Refusal => Ok(json!({ "stopReason": "refusal" })),
                 Failure::UsageLimit(resets) => Err(ResponseError {
                     code: codes::INTERNAL_ERROR,
                     message,
                     data: Some(json!({ "openidea": { "usageLimit": { "resetsAtMs": resets } } })),
                 }),
                 Failure::Auth => Err(error(AUTH_REQUIRED, format!("Codex authentication failed: {message}"))),
-                Failure::Other => Err(error(codes::INTERNAL_ERROR, message)),
+                Failure::Refusal | Failure::Other => Err(error(codes::INTERNAL_ERROR, message)),
             };
         }
         _ => "end_turn",
@@ -1500,6 +1758,7 @@ fn command_usage(command: BuiltinCommand) -> String {
     match command {
         BuiltinCommand::Plan => "Command \"/plan\" accepts no arguments.".to_owned(),
         BuiltinCommand::Mcp => "Command \"/mcp\" accepts no arguments, or `reconnect`.".to_owned(),
+        BuiltinCommand::Memories => "Command \"/memories\" accepts `[show|on|off|reset]`.".to_owned(),
         BuiltinCommand::ReviewBranch => "Command \"/review-branch\" requires branch name.".to_owned(),
         BuiltinCommand::ReviewCommit => "Command \"/review-commit\" requires commit sha.".to_owned(),
         BuiltinCommand::Goal => "Command \"/goal\" requires [<objective>|clear|pause|resume].".to_owned(),
@@ -1595,3 +1854,6 @@ fn mcp_text(response: &Value) -> String {
         .collect::<Vec<_>>();
     format!("MCP servers:\n{}", lines.join("\n"))
 }
+
+#[cfg(test)]
+mod reconnect_tests;

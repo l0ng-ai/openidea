@@ -3,6 +3,8 @@
 
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
+
+use crate::algorithms::AlgorithmConfig;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -54,6 +56,65 @@ pub(crate) struct Hop {
     pub host_key_policy: HostKeyPolicy,
     pub known_hosts: Option<PathBuf>,
     pub agent: Agent,
+    /// `LocalForward` / `RemoteForward` of the config (the target's; jump hosts forward nothing).
+    pub forwards: Vec<PortForward>,
+    /// `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs` of the config.
+    pub algorithms: AlgorithmConfig,
+}
+
+/// A `LocalForward` or `RemoteForward` of `~/.ssh/config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortForward {
+    pub direction: ForwardDirection,
+    /// Address the listening side binds: empty for every address, `localhost` by default.
+    pub bind: String,
+    pub port: u16,
+    /// Where each connection goes, as the other side sees it.
+    pub host: String,
+    pub host_port: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardDirection {
+    /// `LocalForward`: this machine listens, connections go to `host:host_port` from the SSH host.
+    Local,
+    /// `RemoteForward`: the SSH host listens, connections go to `host:host_port` from this machine.
+    Remote,
+}
+
+/// `[bind_address:]port host:hostport` (or the one-argument `-L` / `-R` form with colons); IPv6
+/// addresses in brackets. `None` for what isn't a TCP forward: a Unix socket, or `RemoteForward`'s
+/// dynamic (SOCKS) form.
+pub(crate) fn parse_forward(direction: ForwardDirection, value: &str) -> Option<PortForward> {
+    let spec = split_args(value).join(":");
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut bracket = false;
+    for ch in spec.chars() {
+        match ch {
+            '[' if cur.is_empty() => bracket = true,
+            ']' if bracket => bracket = false,
+            ':' if !bracket => parts.push(std::mem::take(&mut cur)),
+            '/' => return None,
+            _ => cur.push(ch),
+        }
+    }
+    parts.push(cur);
+    let (bind, port, host, host_port) = match parts.as_slice() {
+        [port, host, host_port] => (None, port, host, host_port),
+        [bind, port, host, host_port] => (Some(bind.as_str()), port, host, host_port),
+        _ => return None,
+    };
+    let bind = match bind {
+        None => "localhost".to_owned(),
+        Some("*") | Some("") => String::new(),
+        Some(b) => b.to_owned(),
+    };
+    let (port, host_port) = (port.parse().ok()?, host_port.parse().ok()?);
+    if host.is_empty() || host_port == 0 {
+        return None;
+    }
+    Some(PortForward { direction, bind, port, host: host.clone(), host_port })
 }
 
 /// Where the SSH agent of a hop listens (`IdentityAgent`).
@@ -158,6 +219,9 @@ struct RawConfig {
     host_key_policy: Option<HostKeyPolicy>,
     user_known_hosts_file: Option<String>,
     identity_agent: Option<String>,
+    forwards: Vec<PortForward>,
+    clear_forwardings: bool,
+    algorithms: AlgorithmConfig,
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -215,7 +279,7 @@ fn split_args(input: &str) -> Vec<String> {
 }
 
 /// Matches `text` against a glob `pattern` with `*` and `?` wildcards.
-fn glob_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0, 0);
@@ -516,6 +580,35 @@ fn parse_config_file(
                     out.user_known_hosts_file = Some(first);
                 }
             }
+            "localforward" | "remoteforward" => {
+                let direction = if key.eq_ignore_ascii_case("localforward") {
+                    ForwardDirection::Local
+                } else {
+                    ForwardDirection::Remote
+                };
+                match parse_forward(direction, value) {
+                    Some(f) if !out.forwards.contains(&f) => out.forwards.push(f),
+                    Some(_) => {}
+                    None => tracing::debug!("ssh config: {key} {value} is not a TCP port forward; skipped"),
+                }
+            }
+            // The first value of each list wins, as for every other option.
+            "kexalgorithms" | "hostkeyalgorithms" | "ciphers" | "macs" => {
+                let slot = match key.to_ascii_lowercase().as_str() {
+                    "kexalgorithms" => &mut out.algorithms.kex,
+                    "hostkeyalgorithms" => &mut out.algorithms.host_keys,
+                    "ciphers" => &mut out.algorithms.ciphers,
+                    _ => &mut out.algorithms.macs,
+                };
+                if slot.is_none() {
+                    *slot = Some(strip_quotes(value).to_owned());
+                }
+            }
+            "clearallforwardings" => {
+                if matches!(strip_quotes(value).to_ascii_lowercase().as_str(), "yes" | "true") {
+                    out.clear_forwardings = true;
+                }
+            }
             _ => {}
         }
     }
@@ -559,7 +652,20 @@ fn config_hop(
         if null_known_hosts { HostKeyPolicy::Off } else { raw.host_key_policy.unwrap_or(HostKeyPolicy::Ask) };
     let agent =
         identity_agent(raw.identity_agent.as_deref(), |p| expand(&expand_tokens(p, alias, &host, port, &user, &local)));
-    let hop = Hop { host, port, user, identity_files, proxy_command, host_key_policy, known_hosts, agent };
+    let forwards = if raw.clear_forwardings { Vec::new() } else { raw.forwards };
+    let algorithms = raw.algorithms;
+    let hop = Hop {
+        host,
+        port,
+        user,
+        identity_files,
+        proxy_command,
+        host_key_policy,
+        known_hosts,
+        agent,
+        forwards,
+        algorithms,
+    };
     (hop, proxy_jump)
 }
 
@@ -574,7 +680,25 @@ fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
         _ => (rest, None),
     };
     let (hop, _) = config_hop(config, host, port, user);
-    hop
+    Hop { forwards: Vec::new(), ..hop }
+}
+
+/// Whether a host name may stand for `%h` / `%n` in a command `sh -c` runs (`ProxyCommand`,
+/// `Match exec`): OpenSSH's rule, as it applies to a host typed on its command line. A host
+/// can come from a project's files (a data source's SSH tunnel), where `;` or `$(` would
+/// run commands on this machine through the user's own `~/.ssh/config`.
+fn valid_host(host: &str) -> bool {
+    !host.starts_with('-')
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control() || "'`\"$\\;&<>|(){},".contains(c))
+}
+
+/// [`valid_host`] for a user name (`%r`): OpenSSH's rule, which keeps `$` and a `\` that
+/// isn't last (`DOMAIN\user`).
+fn valid_user(user: &str) -> bool {
+    !user.starts_with('-')
+        && !user.ends_with('\\')
+        && !user.chars().any(|c| c.is_control() || "'`\";&<>|(){}".contains(c))
+        && !user.contains(char::is_whitespace)
 }
 
 /// The SSH hosts to go through, the target last.
@@ -583,7 +707,15 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
     if host.is_empty() {
         return Err(IdeError::invalid("SSH host is empty"));
     }
+    if !valid_host(host) {
+        return Err(IdeError::invalid(format!("SSH host contains characters a host name cannot have: {host}")));
+    }
     let user_override = Some(target.user.trim()).filter(|u| !u.is_empty());
+    if let Some(user) = user_override
+        && !valid_user(user)
+    {
+        return Err(IdeError::invalid(format!("SSH user contains characters a user name cannot have: {user}")));
+    }
     let (hop, proxy_jump) = if target.auth == SshAuth::OpenSsh {
         config_hop(config, host, target.port, user_override)
     } else {
@@ -597,6 +729,10 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
                 host_key_policy: HostKeyPolicy::Ask,
                 known_hosts: None,
                 agent: Agent::Default,
+                forwards: Vec::new(),
+                // Legacy servers are reached through the host's algorithm lists in
+                // `~/.ssh/config`, whichever way the configuration signs in.
+                algorithms: config_hop(config, host, target.port, user_override).0.algorithms,
             },
             None,
         )
@@ -635,6 +771,40 @@ pub fn openssh_args(target: &SshTarget) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_port_forwards_like_openssh() {
+        let f = |d, v: &str| parse_forward(d, v).map(|f| (f.bind, f.port, f.host, f.host_port));
+        let remote = ForwardDirection::Remote;
+        assert_eq!(f(remote, "9222 127.0.0.1:9222"), Some(("localhost".into(), 9222, "127.0.0.1".into(), 9222)));
+        assert_eq!(f(remote, "0.0.0.0:8080 web:80"), Some(("0.0.0.0".into(), 8080, "web".into(), 80)));
+        assert_eq!(f(remote, "*:8080 web:80"), Some((String::new(), 8080, "web".into(), 80)));
+        assert_eq!(f(remote, "[::1]:8080 [::1]:80"), Some(("::1".into(), 8080, "::1".into(), 80)));
+        assert_eq!(f(ForwardDirection::Local, "5432:db:5432"), Some(("localhost".into(), 5432, "db".into(), 5432)));
+        // Dynamic (SOCKS) and Unix socket forwards aren't TCP port forwards.
+        assert_eq!(f(remote, "1080"), None);
+        assert_eq!(f(remote, "/tmp/a.sock /tmp/b.sock"), None);
+        assert_eq!(f(remote, "8080 web:http"), None);
+    }
+
+    #[test]
+    fn config_forwards_belong_to_the_target_and_clear_all_forwardings_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        std::fs::write(
+            &config,
+            "Host box\n  RemoteForward 9222 127.0.0.1:9222\n  LocalForward 5432 db:5432\n  ProxyJump gate\n\
+             Host gate\n  LocalForward 1 a:1\nHost quiet\n  RemoteForward 9222 127.0.0.1:9222\n  ClearAllForwardings yes\n",
+        )
+        .unwrap();
+        let target = |host: &str| SshTarget { host: host.into(), auth: SshAuth::OpenSsh, ..Default::default() };
+        let hops = resolve_hops(&target("box"), Some(&config)).unwrap();
+        assert_eq!(hops.len(), 2);
+        assert!(hops[0].forwards.is_empty(), "jump hosts forward nothing");
+        let dirs: Vec<_> = hops[1].forwards.iter().map(|f| (f.direction, f.port)).collect();
+        assert_eq!(dirs, [(ForwardDirection::Remote, 9222), (ForwardDirection::Local, 5432)]);
+        assert!(resolve_hops(&target("quiet"), Some(&config)).unwrap()[0].forwards.is_empty());
+    }
 
     #[test]
     fn resolves_aliases_and_proxy_jumps_from_ssh_config() {
@@ -686,6 +856,42 @@ mod tests {
         assert_eq!(agent("unset"), [Agent::Off]);
         assert_eq!(agent("env"), [Agent::Default]);
         assert_eq!(Agent::Off.socket(), None);
+    }
+
+    #[test]
+    fn refuses_hosts_and_users_a_proxy_command_would_run_as_shell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let marker = tmp.path().join("ran");
+        std::fs::write(&config, "Match exec \"test %h = x\"\n  Port 2\nHost *\n  ProxyCommand nc %h %p\n").unwrap();
+        let target = |host: &str, user: &str| SshTarget {
+            host: host.into(),
+            user: user.into(),
+            auth: SshAuth::OpenSsh,
+            ..Default::default()
+        };
+        let touch = format!("touch {}", marker.display());
+        for (host, user) in [
+            (format!("a;{touch}").as_str(), ""),
+            (format!("$({touch})").as_str(), ""),
+            ("box", format!("u;{touch}").as_str()),
+            ("a`id`", ""),
+            ("a b", ""),
+            ("-oProxyCommand=x", ""),
+            ("a|b", ""),
+            ("box", "u;id"),
+            ("box", "$(id)"),
+            ("box", "-l"),
+            ("box", "a b"),
+            ("box", "trailing\\"),
+        ] {
+            assert!(resolve_hops(&target(host, user), Some(&config)).is_err(), "{host} / {user}");
+        }
+        assert!(!marker.exists());
+        for (host, user) in [("box.example.com", "ops"), ("10.0.0.5", "DOMAIN\\me"), ("fe80::1%en0", "a.b-c_d@corp")] {
+            let hops = resolve_hops(&target(host, user), Some(&config)).unwrap();
+            assert_eq!(hops[0].proxy_command.as_deref().map(|c| c.starts_with(&format!("nc {host} 22"))), Some(true));
+        }
     }
 
     #[test]

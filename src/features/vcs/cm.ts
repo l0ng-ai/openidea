@@ -33,18 +33,20 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { getChunks, getOriginalDoc, mergeViewSiblings, type Chunk } from "@codemirror/merge";
-import { defaultKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
+import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
 import { occurrenceSearch } from "@/editor/core/cm/editing";
 import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
-import { caretExtension } from "@/editor/core/cm/prefs";
+import { caretExtension, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
+import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
@@ -315,10 +317,9 @@ class WorkingChunk extends WidgetType {
   toDOM(view: EditorView) {
     const block = document.createElement("div");
     block.className = "cm-unifiedWorkingChunk";
-    if (!this.text.length) {
-      block.appendChild(document.createElement("br"));
-      return block;
-    }
+    block.dataset.diffFirstLine = String(getOriginalDoc(view.state).lineAt(this.chunk.fromA).number);
+    const makeRow = () => block.appendChild(document.createElement("div"));
+    let row = makeRow();
     const tokens: Array<{ from: number; to: number; classes: string }> = [];
     const lang = view.state.facet(language);
     if (lang && this.text.length <= 3000)
@@ -345,16 +346,22 @@ class WorkingChunk extends WidgetType {
         (insideWord ? word.toA : word?.fromA) ?? this.text.length,
       );
       const text = this.text.slice(at, end);
-      if (insideToken || insideWord) {
-        const span = document.createElement("span");
-        span.className = [insideToken && token.classes, insideWord && "cm-unifiedWorkingWord"]
-          .filter(Boolean)
-          .join(" ");
-        span.textContent = text;
-        block.appendChild(span);
-      } else block.append(text);
+      const classes = [insideToken && token.classes, insideWord && "cm-unifiedWorkingWord"].filter(Boolean).join(" ");
+      for (const [index, part] of text.split("\n").entries()) {
+        if (index) {
+          if (!row.firstChild) row.appendChild(document.createElement("br"));
+          row = makeRow();
+        }
+        if (!part) continue;
+        if (classes) {
+          const span = row.appendChild(document.createElement("span"));
+          span.className = classes;
+          span.textContent = part;
+        } else row.append(part);
+      }
       at = end;
     }
+    if (!row.firstChild) row.appendChild(document.createElement("br"));
     return block;
   }
 }
@@ -396,25 +403,30 @@ export const viewerTheme = EditorView.theme(
     ...overviewStyles,
     "&.cm-editor": { height: "100%" },
     "&": {
-      backgroundColor: "var(--bg-app)",
-      color: "var(--fg)",
+      // The editor colour scheme's surface and text, as the regular editor (a scheme other than
+      // the theme's own changes these, not the UI's `--bg-app` / `--fg`).
+      backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
+      color: "var(--fg-editor, var(--fg))",
       fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
       ...findLocals,
     },
     ".cm-scroller": {
+      backgroundColor: "inherit",
       fontFamily: "var(--openidea-editor-font, var(--font-mono))",
       fontWeight: "var(--fw-code, 400)",
       lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-      fontVariantLigatures: "none",
     },
-    "&.cm-openidea-ligatures .cm-scroller": { fontVariantLigatures: "normal" },
     ".cm-content": {
       padding: "0 0 4px",
       caretColor: "var(--caret, var(--fg-strong))",
+      cursor: "text",
       WebkitUserSelect: "text",
       userSelect: "text",
     },
     ".cm-line": { padding: `0 2px 0 ${LINE_INSET}px` },
+    // The overview lane lies over the scrollbar and the right end of the text: the end of the
+    // longest line, or of the unified view's old lines, stays clear of it.
+    ".cm-line, .cm-deletedChunk": { paddingRight: "calc(2px + var(--cm-overview-width, 0px))" },
     ...caretStyles,
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection": {
       backgroundColor: "var(--bg-selected-strong)",
@@ -427,7 +439,7 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-activeLine": { backgroundColor: "var(--bg-current-line)" },
     ".cm-gutters": {
-      backgroundColor: "var(--bg-app)",
+      backgroundColor: "var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))))",
       color: "var(--fg-gutter)",
       border: "none",
     },
@@ -464,7 +476,7 @@ export const viewerTheme = EditorView.theme(
         },
         {
           [`.cm-diffGutter-fine.cm-diffGutter-${k}`]: {
-            backgroundColor: `color-mix(in srgb, var(--diff-${k}) 40%, var(--bg-app))`,
+            backgroundColor: `color-mix(in srgb, var(--diff-${k}) 40%, var(--bg-editor, var(--bg-app)))`,
           },
         },
       ]),
@@ -484,7 +496,9 @@ export const viewerTheme = EditorView.theme(
     },
     // The unified view: old lines deleted, new lines inserted. The old lines of a chunk whose words
     // were compared sit right above its first new line and take the lighter colour too.
-    ".cm-deletedChunk": { backgroundColor: diffTint("deleted", 70) },
+    // The library's own 6px `paddingLeft` on this block would start the old lines 3.5px right of
+    // the new ones (`.cm-line` insets `LINE_INSET`); keep both at the same column.
+    ".cm-deletedChunk": { backgroundColor: diffTint("deleted", 70), paddingLeft: `${LINE_INSET}px` },
     "&.cm-diffWords .cm-deletedChunk:has(+ .cm-diffLine-fine)": { backgroundColor: diffTint("deleted", 28) },
     // Full line height, as `.cm-diffWord`.
     ".cm-deletedChunk .cm-deletedText": { display: "inline-block", background: diffTint("deleted", 85) },
@@ -500,6 +514,7 @@ export const viewerTheme = EditorView.theme(
     ".cm-collapsedLines": {
       WebkitUserSelect: "none",
       userSelect: "none",
+      minHeight: "max(27px, var(--openidea-editor-line-height, var(--lh-code)))",
       padding: "0",
       background: "var(--bg-editor)",
     },
@@ -508,14 +523,13 @@ export const viewerTheme = EditorView.theme(
       alignItems: "center",
       gap: "var(--space-1)",
       width: "100%",
-      minHeight: "max(27px, var(--openidea-editor-line-height, var(--lh-code)))",
+      minHeight: "inherit",
       padding: "0 var(--space-3)",
       color: "var(--fg-secondary)",
       fontFamily: "var(--font-ui)",
       fontSize: "var(--fs-ui)",
       lineHeight: "1.4",
       textAlign: "start",
-      cursor: "pointer",
     },
     ".cm-collapsedLines > button:hover, .cm-collapsedLines > button:focus-visible": {
       backgroundColor: "var(--bg-hover)",
@@ -536,20 +550,8 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-collapsedLines:before": { content: "none" },
     ".cm-collapsedLines:after": { content: "none" },
-    // Clear of the overview lane over the scrollbar (12px wide).
-    "&.cm-openidea-withOverview .cm-deletedChunk .cm-chunkButtons": { insetInlineEnd: "17px" },
-    ".cm-chunkButtons button": {
-      font: "inherit",
-      fontFamily: "var(--font-ui)",
-      fontSize: "var(--fs-tiny)",
-      padding: "0 6px",
-      border: "1px solid var(--border-strong)",
-      borderRadius: "var(--radius-small)",
-      background: "var(--bg-elev)",
-      color: "var(--fg-secondary)",
-    },
     ".cm-panels": { backgroundColor: "var(--bg-elev)", color: "var(--fg)" },
-    ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--accent) 22%, transparent)" },
+    ".cm-searchMatch": inlineBackground("color-mix(in srgb, var(--accent) 22%, transparent)"),
     ...findStyles,
     ...markWidgetStyles,
   },
@@ -590,7 +592,7 @@ function viewerEditorLook(): Extension {
   ];
 }
 
-class LineNumber extends GutterMarker {
+export class LineNumber extends GutterMarker {
   constructor(readonly number: string) {
     super();
   }
@@ -602,7 +604,7 @@ class LineNumber extends GutterMarker {
   }
 }
 
-function maxLineNumber(lines: number): number {
+export function maxLineNumber(lines: number): number {
   let last = 9;
   while (last < lines) last = last * 10 + 9;
   return last;
@@ -638,19 +640,23 @@ const lineNumbersAfter: Extension = gutter({
  * Base extensions for a read-only (or editable) viewer pane. `findBar`: the
  * viewer shows the editor's find bar (FindPanel) instead of CodeMirror's panel.
  * `lineNumbers: "after"` puts them on the right, for the left pane of a side-by-side diff.
+ * `path`: the file shown, whose tab size the pane draws tabs with.
  */
 export function viewerBase(opts: {
   readOnly: boolean;
   lineNumbers?: boolean | "after";
   findBar?: boolean;
+  path?: string;
 }): Extension[] {
   return [
     opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
     viewerEditorLook(),
+    opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     highlightActiveLine(),
     opts.findBar
-      ? [findExtension(), keymap.of(defaultKeymap)]
-      : [search({ top: true }), keymap.of([...searchKeymap, ...defaultKeymap])],
+      ? [findExtension(), keymap.of(editorBaseKeymap)]
+      : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
+    embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
     viewerTheme,
     changedLines,
@@ -659,6 +665,7 @@ export function viewerBase(opts: {
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
+    richTextCopyExtension(false),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];

@@ -15,6 +15,7 @@ import { call, commands, type OutlineItem } from "@/platform/ipc";
 import { monoFontFamily } from "@/platform/fonts";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { materializedLibraryContainer, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import {
   Checkbox,
@@ -52,6 +53,7 @@ import {
   lineSegments,
   locationBreadcrumb,
   locationTime,
+  sharedFileNames,
   switcherItems,
   switcherPaths,
   switcherSelection,
@@ -100,6 +102,34 @@ const afterClose = (fn: () => void, takesFocus = false) => {
   fn();
 };
 
+export const RECENT_FILES_SIZE_KEY = "openidea.recentFiles.size";
+
+function readFilesSize(): { w: number; h: number } | null {
+  try {
+    const raw = localStorage.getItem(RECENT_FILES_SIZE_KEY);
+    if (!raw) return null;
+    const size = JSON.parse(raw) as { w?: unknown; h?: unknown };
+    return typeof size.w === "number" &&
+      Number.isFinite(size.w) &&
+      size.w > 0 &&
+      typeof size.h === "number" &&
+      Number.isFinite(size.h) &&
+      size.h > 0
+      ? { w: size.w, h: size.h }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberFilesSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(RECENT_FILES_SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // A read-only storage still leaves the window resizable for this session.
+  }
+}
+
 // ---------------------------------------------------------------------------
 // ⌘E — Recent Files; ⌃⇥ — Switcher (open editors only, no speed search)
 
@@ -128,6 +158,7 @@ function RecentFilesDialog() {
   const [column, setColumn] = useState<"files" | "tools">("files");
   const [fileIndex, setFileIndex] = useState<number | null>(null);
   const [toolIndex, setToolIndex] = useState(0);
+  const [initialSize] = useState(() => (switcher ? null : readFilesSize()));
   const opening = useRef(false);
   const [previousEditedOnly, setPreviousEditedOnly] = useState(editedOnly);
   const [fileSelection, setFileSelection] = useState<RowSelection>(SINGLE_FIRST);
@@ -158,17 +189,18 @@ function RecentFilesDialog() {
     };
   }, [switcher]);
 
-  const files = useMemo(
-    () =>
-      tabs
-        ? switcherItems(paths ?? [], tabs, query, root, labelled).filter((f) => !removed.has(f.path))
-        : filterRecentFiles(
-            (paths ?? []).filter((p) => !removed.has(p)),
-            query,
-            { root, labelled, edited, editedOnly },
-          ),
-    [paths, tabs, removed, query, root, labelled, edited, editedOnly],
-  );
+  const originVersion = useLibrarySourceOrigins((s) => s.version);
+  const files = useMemo(() => {
+    void originVersion;
+    return tabs
+      ? switcherItems(paths ?? [], tabs, query, root, labelled).filter((f) => !removed.has(f.path))
+      : filterRecentFiles(
+          (paths ?? []).filter((p) => !removed.has(p)),
+          query,
+          { root, labelled, edited, editedOnly },
+        );
+  }, [paths, tabs, removed, query, root, labelled, edited, editedOnly, originVersion]);
+  const sharedNames = useMemo(() => sharedFileNames(files), [files]);
   const fileRows = useMemo(() => files.map((f) => ({ ...f, key: f.path })), [files]);
   const tools = useMemo(() => switcherToolWindows(toolWindows.values(), !!root, query), [toolWindows, root, query]);
   const fIndex = files.length
@@ -327,10 +359,15 @@ function RecentFilesDialog() {
       onClose={hideRecentPopup}
       restoreFocus={keepFocus}
       width={switcher ? 560 : 720}
+      resizable={switcher ? undefined : "both"}
+      minWidth={switcher ? undefined : 560}
+      minHeight={switcher ? undefined : 260}
+      initialSize={initialSize}
+      onResized={switcher ? undefined : rememberFilesSize}
       aria-label={title}
       className={clsx(styles.dialog, switcher && styles.switcher)}
     >
-      <header className={styles.header}>
+      <header className={styles.header} data-dialog-drag="">
         <span className={styles.title}>
           <T>{title}</T>
         </span>
@@ -428,7 +465,9 @@ function RecentFilesDialog() {
                 </span>
               )
             }
-            renderItem={(f) => <RecentFileRow item={f} current={f.path === activePath} />}
+            renderItem={(f) => (
+              <RecentFileRow item={f} current={f.path === activePath} showDir={sharedNames.has(f.name)} />
+            )}
           />
         </div>
       </div>
@@ -452,19 +491,21 @@ function ToolRow({ tw, title, indices }: { tw: ToolWindowContribution; title: st
   );
 }
 
-function RecentFileRow({ item, current }: { item: RecentFileItem; current: boolean }) {
+function RecentFileRow({ item, current, showDir }: { item: RecentFileItem; current: boolean; showDir: boolean }) {
   const deco = useFileDecoration(item.editor ? "" : item.path);
   const { icon } = useFilePresentation(item.editor ? "" : item.path);
+  const title = item.editor ? item.name : (deco.tabTitle ?? item.name);
+  const indices = title === item.name ? item.indices : [];
   return (
     <>
-      <Icon name={item.editor?.icon ?? icon} size={16} className={styles.icon} />
+      <Icon name={item.editor?.icon ?? deco.tabIcon ?? icon} size={16} className={styles.icon} />
       <span
         className={clsx(styles.name, styles.fileName, current && styles.current)}
         style={deco.color ? { color: deco.color } : undefined}
       >
-        <HighlightedText text={item.name} indices={item.indices} tone="strong" />
+        <HighlightedText text={title} indices={indices} tone="strong" />
       </span>
-      {item.dir && <span className={styles.dir}>{item.dir}</span>}
+      {showDir && item.dir && <span className={styles.dir}>{item.dir}</span>}
     </>
   );
 }
@@ -560,15 +601,17 @@ function SnippetCode({
     };
   }, [key, language, text, tokens]);
   const segments = useMemo(() => lineSegments(lines, tokens ?? []), [lines, tokens]);
+  const rows = segments.map((segs, i) => ({ segs, no: first + i }));
   return (
     <pre className={styles.snippet} style={style}>
-      {segments.map((segs, i) => (
-        <div key={i} className={clsx(styles.snippetLine, first + i === caret && styles.caretLine)}>
-          <span className={styles.lineNo}>{first + i + 1}</span>
+      {rows.map(({ segs, no }) => (
+        <div key={no} className={clsx(styles.snippetLine, no === caret && styles.caretLine)}>
+          <span className={styles.lineNo}>{no + 1}</span>
           <span className={styles.code}>
             {segs.length
               ? segs.map((seg, j) =>
                   seg.cls ? (
+                    // oxlint-disable-next-line react/no-array-index-key -- highlighted segments repeat; position is the identity
                     <span key={j} className={seg.cls}>
                       {seg.text}
                     </span>
@@ -585,6 +628,7 @@ function SnippetCode({
 }
 
 function RecentLocationsDialog() {
+  useLibrarySourceOrigins((s) => s.version);
   const changedOnly = useRecentPopup((s) => s.changedOnly);
   const recorded = useTracking((s) => s.locations);
   const dismissed = useTracking((s) => s.dismissed);
@@ -692,7 +736,9 @@ function RecentLocationsDialog() {
           renderItem={(l) => {
             const name = basename(l.rel);
             const breadcrumb = breadcrumbOf(outlines.get(l.path), l);
-            const directory = isVirtualUri(l.path) ? virtualContainer(l.path) : relDir(l.rel);
+            const directory = isVirtualUri(l.path)
+              ? virtualContainer(l.path)
+              : (materializedLibraryContainer(l.path) ?? relDir(l.rel));
             const context = breadcrumb && breadcrumb !== name ? breadcrumb : directory;
             return (
               <div className={styles.location}>

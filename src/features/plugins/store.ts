@@ -15,9 +15,13 @@ import type {
 import { notifications } from "@/workbench/contributions";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
+import type { GitActionContext } from "@/workbench/gitActions";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
+import { translatorOf, usePluginCatalogs } from "./pluginText";
 
 export const SETTINGS_PAGE_ID = "plugins";
+/** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
+export const PERMISSIONS_FOCUS = "permissions:";
 
 interface PluginsState {
   plugins: PluginInfo[];
@@ -30,6 +34,8 @@ interface PluginsState {
   /** Plugin ids with an operation in flight. */
   busy: Readonly<Record<string, boolean>>;
   installing: boolean;
+  /** Marketplace plugin ids being downloaded or installed: several download at once. */
+  downloading: Readonly<Record<string, boolean>>;
   /** Locally available packages (Marketplace tab); `null` until loaded. */
   catalog: CatalogPlugin[] | null;
   catalogError: string | null;
@@ -49,6 +55,7 @@ export const usePlugins = create<PluginsState>(() => ({
   error: null,
   busy: {},
   installing: false,
+  downloading: {},
   catalog: null,
   catalogError: null,
   marketUrl: null,
@@ -102,25 +109,59 @@ function askConsent(req: ConsentRequest): Promise<Consent | null> {
 // --- loading ------------------------------------------------------------------
 
 let generation = 0;
+/** Bumped whenever the active theme arrives on its own (a theme event, a theme choice). */
+let themeStamp = 0;
+
+/**
+ * Sets the active plugin theme from a `themeChanged` event or a theme choice. A plugin list
+ * requested before it carries the older theme, so its snapshot no longer overrides this one.
+ */
+export function setActivePluginTheme(activeTheme: ActiveTheme | null) {
+  themeStamp++;
+  usePlugins.setState({ activeTheme });
+}
 
 export async function refreshPlugins(): Promise<void> {
   const gen = ++generation;
+  const stamp = themeStamp;
   usePlugins.setState({ loading: true });
   try {
     const snapshot = await pluginsBackend().list();
     if (gen !== generation) return;
-    usePlugins.setState({
+    usePlugins.setState((s) => ({
       plugins: snapshot.plugins,
       ui: snapshot.ui,
-      activeTheme: snapshot.activeTheme,
+      activeTheme: stamp === themeStamp ? snapshot.activeTheme : s.activeTheme,
       loaded: true,
       loading: false,
       error: null,
-    });
+    }));
   } catch (e) {
     if (gen !== generation) return;
     usePlugins.setState({ loading: false, loaded: true, error: errorText(e) });
   }
+}
+
+/** Written after a change to the installed plugins, so the other windows read them again. */
+const CHANGED_KEY = "openidea.plugins.changed.v1";
+
+function announcePluginsChanged() {
+  try {
+    localStorage.setItem(CHANGED_KEY, String(Date.now()));
+  } catch {
+    // Storage unavailable: other windows catch up on their next refresh.
+  }
+}
+
+/** Takes in plugins another window installed, updated, rolled back, removed or switched. */
+export function syncPluginsAcrossWindows(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== CHANGED_KEY) return;
+    void refreshPlugins();
+    if (usePlugins.getState().market) void refreshMarket(false);
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
 }
 
 async function withBusy(id: string, title: string, op: () => Promise<unknown>): Promise<boolean> {
@@ -138,6 +179,7 @@ async function withBusy(id: string, title: string, op: () => Promise<unknown>): 
       return { busy };
     });
     await refreshPlugins();
+    announcePluginsChanged();
   }
 }
 
@@ -199,6 +241,20 @@ export function revokePluginNetHost(id: string, host: string): Promise<boolean> 
   return withBusy(id, tx`Could not revoke ${host} for ${name}`, () => pluginsBackend().revokeNetHost(id, host));
 }
 
+export function approvePluginNetSetting(id: string, setting: string, http: boolean, host: string): Promise<boolean> {
+  const name = nameOf(id);
+  return withBusy(id, tx`Could not approve the host of the ${setting} setting for ${name}`, () =>
+    pluginsBackend().approveNetSetting(id, setting, http, host),
+  );
+}
+
+export function forgetPluginNetSetting(id: string, setting: string, http: boolean): Promise<boolean> {
+  const name = nameOf(id);
+  return withBusy(id, tx`Could not revoke the host of the ${setting} setting for ${name}`, () =>
+    pluginsBackend().forgetNetSetting(id, setting, http),
+  );
+}
+
 export async function refreshCatalog(): Promise<void> {
   try {
     usePlugins.setState({ catalog: await pluginsBackend().catalog(), catalogError: null });
@@ -230,25 +286,51 @@ export function isUpdate(entry: MarketPlugin): boolean {
   return entry.compatible && !!entry.installed && compareVersions(entry.version, entry.installed) > 0;
 }
 
-/** Downloads (and checks) a marketplace plugin, then the install page as from disk. */
+const setDownloading = (id: string, on: boolean) =>
+  usePlugins.setState((s) => {
+    const { [id]: _, ...rest } = s.downloading;
+    return { downloading: on ? { ...rest, [id]: true } : rest };
+  });
+
+/** Install pages of finished downloads, one after another. */
+let installQueue: Promise<unknown> = Promise.resolve();
+function nextInstall<T>(install: () => Promise<T>): Promise<T> {
+  const run = installQueue.then(install, install);
+  installQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Downloads (and checks) a marketplace plugin, then the install page as from disk. Several
+ * plugins download at once; their install pages follow one another.
+ */
 export async function installFromMarket(id: string, options: InstallOptions = {}): Promise<string | null> {
-  usePlugins.setState({ installing: true });
-  let dir: string;
+  if (usePlugins.getState().downloading[id]) return null;
+  setDownloading(id, true);
   try {
-    dir = await pluginsBackend().marketDownload(id);
-  } catch (e) {
-    usePlugins.setState({ installing: false });
-    notifications().notify({
-      group: "plugins",
-      level: "error",
-      title: "Could not download plugin",
-      body: errorText(e),
-    });
-    return null;
+    let dir: string;
+    try {
+      dir = await pluginsBackend().marketDownload(id);
+    } catch (e) {
+      notifications().notify({
+        group: "plugins",
+        level: "error",
+        title: "Could not download plugin",
+        body: errorText(e),
+      });
+      return null;
+    }
+    const installed = await nextInstall(() => installFromDisk(dir, false, options));
+    void refreshMarket(false);
+    return installed;
+  } finally {
+    setDownloading(id, false);
   }
-  const installed = await installFromDisk(dir, false, options);
-  void refreshMarket(false);
-  return installed;
+}
+
+/** `plugins.installFromMarket`: the id or ids in `ids`, one install page after another. */
+export async function installAllFromMarket(ids: unknown, install = installFromMarket): Promise<void> {
+  for (const id of Array.isArray(ids) ? ids : [ids]) if (typeof id === "string") await install(id);
 }
 
 /**
@@ -276,6 +358,7 @@ export async function rollBackPlugin(id: string): Promise<void> {
     notifications().notify({ group: "plugins", level: "error", title: "Could not roll back", body: errorText(e) });
   } finally {
     await refreshPlugins();
+    announcePluginsChanged();
   }
 }
 
@@ -377,26 +460,27 @@ export async function installFromDisk(
   } finally {
     usePlugins.setState({ installing: false });
     await refreshPlugins();
+    if (installed) announcePluginsChanged();
     if (installed) await adoptIconTheme(installed);
   }
 }
 
 export async function selectPluginTheme(pluginId: string | null, themeId: string | null): Promise<void> {
   try {
-    const activeTheme = await pluginsBackend().setTheme(pluginId, themeId);
-    usePlugins.setState({ activeTheme });
+    setActivePluginTheme(await pluginsBackend().setTheme(pluginId, themeId));
   } catch (e) {
     notifications().notify({ group: "plugins", level: "error", title: "Could not apply theme", body: errorText(e) });
   }
 }
 
-/** Title of a plugin command from its UI contribution. */
+/** Title of a plugin command from its UI contribution, in the plugin's translation for the UI language. */
 export function commandTitle(pluginId: string, commandId: string): string {
   const item = usePlugins
     .getState()
     .ui.find((c) => c.point === "commands" && c.pluginId === pluginId && c.key === commandId);
   const title = (item?.decl as { title?: unknown } | undefined)?.title;
-  return typeof title === "string" ? title : commandId;
+  if (typeof title !== "string") return commandId;
+  return translatorOf(usePluginCatalogs.getState().catalogs, pluginId)(title);
 }
 
 /** Runs a plugin command from an action; failures become notifications. */
@@ -405,9 +489,11 @@ export async function runPluginCommand(
   commandId: string,
   arg: string | null = null,
   paths: string[] = [],
+  gitAction?: GitActionContext,
 ) {
   const title = commandTitle(pluginId, commandId);
   try {
+    if (gitAction) return await pluginsBackend().runGitCommand(pluginId, commandId, gitAction, editorContext());
     return await pluginsBackend().runCommand(pluginId, commandId, arg, editorContext(), paths);
   } catch (e) {
     await refreshPlugins();

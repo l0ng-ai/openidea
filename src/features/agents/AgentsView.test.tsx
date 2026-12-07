@@ -3,15 +3,17 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import type { AgentTask } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { confirm, confirmChecked, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
-import { SESSION_KIND, TASK_DRAG } from "./model";
+import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
+import { EMPTY_AUTOMATION_SNAPSHOT, useAutomations } from "./automationsModel";
 import styles from "./Agents.module.css";
 
 const editor = vi.hoisted(() => ({
@@ -84,8 +86,11 @@ const row = (id: string) =>
   within(screen.getByRole("tree", { name: "Agent tasks" }))
     .getByText(id)
     .closest('[role="treeitem"]')!;
-const select = (id: string, modifiers: MouseEventInit = {}) =>
-  fireEvent.mouseDown(row(id), { button: 0, ...modifiers });
+const select = (id: string, modifiers: MouseEventInit = {}) => {
+  const el = row(id);
+  fireEvent.mouseDown(el, { button: 0, ...modifiers });
+  fireEvent.click(el, { button: 0, ...modifiers });
+};
 const selectedTasks = () =>
   screen
     .queryAllByRole("treeitem", { selected: true })
@@ -140,6 +145,21 @@ function setup() {
   );
 }
 
+it("removes the redundant Automations header button and opens Agent Settings from the gear", () => {
+  const settings = vi.fn();
+  const unregister = registerActions([{ id: "file.settings", title: "Settings…", run: settings }]);
+  try {
+    const { container } = render(<AgentsHeaderActions />);
+    expect(container.querySelectorAll("button")).toHaveLength(2);
+    const gear = screen.getByRole("button", { name: "Agent Settings" });
+    expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
+    fireEvent.click(gear);
+    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+  } finally {
+    unregister();
+  }
+});
+
 describe("Agents selection", () => {
   it.each([SESSION_KIND, "file"])("right-clicking a task keeps the current %s view open", (kind) => {
     editor.active = { kind, key: "current", data: { task: "one" } };
@@ -159,7 +179,7 @@ describe("Agents selection", () => {
     vi.mocked(openTask).mockClear();
     context("two");
     expect(selectedTasks()).toEqual(["one", "two", "three"]);
-    expect(screen.getByRole("menuitem", { name: "Delete (3)…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ })).toBeTruthy();
     expect(openTask).not.toHaveBeenCalled();
   });
 
@@ -262,6 +282,45 @@ describe("Agents docked view", () => {
     expect(screen.getByTestId("docked-session")).toBe(session);
   });
 
+  it("stops being the focused task list when a docked conversation takes its place", () => {
+    setup();
+    screen.getByRole("tree", { name: "Agent tasks" }).focus();
+    expect(getContext().agentTaskListFocus).toBe(true);
+    act(() => useAgents.setState({ docked: "one" }));
+    expect(screen.queryByRole("tree", { name: "Agent tasks" })).toBeNull();
+    expect(getContext().agentTaskListFocus).toBe(false);
+  });
+
+  it("stops being the focused task list when picking a session closes the history", () => {
+    useAgents.setState({ docked: "one" });
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    tree.focus();
+    expect(getContext().agentTaskListFocus).toBe(true);
+    fireEvent.click(within(tree).getByText("two"));
+    expect(screen.queryByRole("dialog", { name: "Agent sessions" })).toBeNull();
+    expect(getContext().agentTaskListFocus).toBe(false);
+  });
+
+  it.each([
+    ["row button", () => within(row("two") as HTMLElement).getByRole("button", { name: "Archive" }), ["one"]],
+    ["search field", () => screen.getByLabelText("Search tasks"), []],
+  ])(
+    "stops being the focused task list when its focused %s is removed and focus moves on",
+    (_, focused, left: string[]) => {
+      const { container } = render(<button type="button">Elsewhere</button>);
+      setup();
+      const element = focused();
+      act(() => element.focus());
+      expect(getContext().agentTaskListFocus).toBe(true);
+      act(() => useAgents.setState({ tasks: new Map(left.map((id) => [id, task(id)])) }));
+      expect(element).not.toBeInTheDocument();
+      act(() => container.querySelector("button")!.focus());
+      expect(getContext().agentTaskListFocus).toBe(false);
+    },
+  );
+
   it("gives the whole tool window to the conversation when the docked task is the only one", () => {
     useAgents.setState({ tasks: new Map([task("one")].map((t) => [t.id, t])), docked: "one" });
     setup();
@@ -276,13 +335,44 @@ describe("Agents docked view", () => {
       { kind: "action", action: "agents.useToolWindow", icon: "", checked: true },
       { kind: "action", action: "agents.useEditor", icon: "", checked: false },
       { kind: "separator" },
+      { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+      {
+        kind: "item",
+        id: "automated-runs-filter",
+        label: "Automated Runs",
+        submenu: [
+          {
+            kind: "action",
+            action: "agents.automatedRunsAttention",
+            label: "Latest & Active",
+            icon: "",
+            checked: true,
+          },
+          {
+            kind: "action",
+            action: "agents.automatedRunsAll",
+            label: "Show All",
+            icon: "",
+            checked: false,
+          },
+          {
+            kind: "action",
+            action: "agents.automatedRunsHidden",
+            label: "Hide All",
+            icon: "",
+            checked: false,
+          },
+        ],
+      },
+      { kind: "separator" },
       { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
       { kind: "action", action: "agents.importSessions", icon: "download" },
     ]);
   });
 
-  it("lists Import Sessions from Other Apps in Find Action", () => {
+  it("lists Import Sessions in Find Action", () => {
     const action = taskActions.find((a) => a.id === "agents.importSessions");
+    expect(action?.title).toBe("Import Sessions…");
     expect(action?.hidden).toBeFalsy();
     expect(action?.when).toBe("projectOpen");
     act(() => void action?.run({} as never));
@@ -294,8 +384,19 @@ describe("Agents docked view", () => {
     setup();
     expect(screen.queryByRole("button", { name: "Open in Editor" })).toBeNull();
     select("two");
-    expect(openTask).toHaveBeenCalledWith("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
     expect(dockTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps focus in the list when a click opens a task, so Delete deletes that task", async () => {
+    setup();
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    tree.focus();
+    select("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    // The shortcut runs the action without an argument: it takes the list's selection.
+    await taskActions.find((a) => a.id === "agents.deleteTasks")!.run({ ctx: {}, arg: undefined });
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false));
   });
 });
 
@@ -307,7 +408,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("three", { shiftKey: true });
     context("two");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete (3)…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledTimes(3));
     expect(confirmChecked).toHaveBeenCalledTimes(1);
     expect(confirmChecked).toHaveBeenCalledWith(
@@ -325,7 +426,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("two", { shiftKey: true });
     context("four");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false));
   });
 
@@ -337,7 +438,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("three", { shiftKey: true });
     context("two");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Archive (1)" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Archive \(1\)/ }));
     await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
   });
 
@@ -387,24 +488,39 @@ describe("Agents task menu", () => {
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.undockTask" }));
     // A click opens the task: the menu doesn't repeat it.
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.openTask" }));
-    expect(menu[0]).toMatchObject({ action: "agents.renameTask" });
+    expect(menu).toContainEqual(expect.objectContaining({ action: "agents.renameTask" }));
   });
 
-  it("offers Terminal for worktree or off-root tasks and hides it for local-checkout tasks at the project root", () => {
-    const localMenu = taskMenu([{ ...task("one", "ready", "local"), projectRoot: "/project", cwd: "/project" }]);
-    expect(localMenu).not.toContainEqual(expect.objectContaining({ action: "terminal.openAt" }));
-
-    const worktree = { ...task("two", "ready", "worktree"), cwd: "/worktrees/two" };
-    const worktreeMenu = taskMenu([worktree]);
-    expect(worktreeMenu).toContainEqual(
-      expect.objectContaining({ action: "terminal.openAt", label: "Terminal", arg: "/worktrees/two" }),
+  it("orders the single-task menu: pin, rename, unread; fork, group; archive, archive below, delete", () => {
+    const one = useAgents.getState().tasks.get("one")!;
+    const two = useAgents.getState().tasks.get("two")!;
+    const menu = taskMenu([{ ...one, capabilities: { fork: true } }], [two]);
+    const names = menu.map((item) =>
+      item.kind === "separator" ? "-" : "action" in item ? item.action : (item as { id?: string }).id,
     );
+    expect(names).toEqual([
+      "agents.pinTasks",
+      "agents.renameTask",
+      "agents.markTasksUnread",
+      "-",
+      "agents.forkTask",
+      "move-to-group",
+      "-",
+      "agents.archiveTasks",
+      "archive-below",
+      "agents.deleteTasks",
+    ]);
+    expect(menu).not.toContainEqual(expect.objectContaining({ action: "terminal.openAt" }));
+    expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.moveToNewWindow" }));
+  });
 
-    const subfolder = { ...task("three", "ready", "local"), projectRoot: "/project", cwd: "/project/packages/api" };
-    const subfolderMenu = taskMenu([subfolder]);
-    expect(subfolderMenu).toContainEqual(
-      expect.objectContaining({ action: "terminal.openAt", label: "Terminal", arg: "/project/packages/api" }),
-    );
+  it("marks tasks unread, then offers to mark them read", async () => {
+    await taskActions.find((action) => action.id === "agents.markTasksUnread")!.run({ ctx: {}, arg: ["one"] });
+    expect(useAgents.getState().unread.has("one")).toBe(true);
+    const menu = taskMenu([useAgents.getState().tasks.get("one")!]);
+    expect(menu).toContainEqual(expect.objectContaining({ action: "agents.markTasksRead", label: "Mark as Read" }));
+    await taskActions.find((action) => action.id === "agents.markTasksRead")!.run({ ctx: {}, arg: ["one"] });
+    expect(useAgents.getState().unread.has("one")).toBe(false);
   });
 });
 
@@ -465,6 +581,19 @@ describe("Agents pinned and grouped tasks", () => {
     expect(treeRows().some((text) => text.includes("Pinned"))).toBe(false);
   });
 
+  it("pins from the row's hover button without selecting or opening the task", async () => {
+    setup();
+    select("one");
+    vi.mocked(openTask).mockClear();
+    const pin = within(row("two") as HTMLElement).getByRole("button", { name: "Pin" });
+    fireEvent.mouseDown(pin, { button: 0 });
+    fireEvent.click(pin);
+    fireEvent.doubleClick(pin);
+    await waitFor(() => expect(useAgents.getState().organize.pinned).toEqual(["two"]));
+    expect(selectedTasks()).toEqual(["one"]);
+    expect(openTask).not.toHaveBeenCalled();
+  });
+
   it("filters every section by the search, archived ones included, and highlights the match", () => {
     const tasks = useAgents.getState().tasks;
     const rename = (id: string, title: string, status: AgentTask["status"] = "ready") =>
@@ -502,17 +631,17 @@ describe("Agents pinned and grouped tasks", () => {
     expect(rows.some((text) => text.includes("one"))).toBe(true);
   });
 
-  it("offers the groups, a new one and a way out in Move to Group", () => {
+  it("offers the groups, a new one and a way out in the Group submenu", () => {
     useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: [] } });
     const menu = taskMenu([useAgents.getState().tasks.get("two")!]);
-    const move = menu.find((item) => "label" in item && item.label === "Move to Group");
+    const move = menu.find((item) => "label" in item && item.label === "Group");
     expect(move).toBeDefined();
     const submenu = (move as { submenu: { label?: string; checked?: boolean }[] }).submenu;
     expect(submenu.map((item) => item.label ?? "separator")).toEqual([
       "Frontend",
       "separator",
       "New Group…",
-      "Remove from Group",
+      "No Group",
     ]);
     expect(submenu[0]).toMatchObject({ checked: true });
   });
@@ -520,7 +649,7 @@ describe("Agents pinned and grouped tasks", () => {
   it("moves a pinned task into a group, out of the pinned section", () => {
     useAgents.setState({ organize: { groups: [frontend], groupOf: {}, pinned: ["two"] } });
     const menu = taskMenu([useAgents.getState().tasks.get("two")!]);
-    const move = menu.find((item) => "label" in item && item.label === "Move to Group") as {
+    const move = menu.find((item) => "label" in item && item.label === "Group") as {
       submenu: { label?: string; run?: () => void }[];
     };
     act(() => move.submenu.find((item) => item.label === "Frontend")!.run!());
@@ -588,5 +717,336 @@ describe("Agents pinned and grouped tasks", () => {
     } finally {
       restore();
     }
+  });
+
+  const dropOnRow = (target: Element, type: string, payload: string, position: "before" | "after") => {
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+      top: 100,
+      bottom: 124,
+      left: 0,
+      right: 200,
+      width: 200,
+      height: 24,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+    const y = position === "before" ? 104 : 120;
+    const restore = pointAt(target);
+    try {
+      const session = dragSession({ type, payload });
+      act(() => session.move(10, y));
+      const indicator = target.className;
+      act(() => session.drop(10, y));
+      return indicator;
+    } finally {
+      restore();
+    }
+  };
+
+  it("keeps Pinned and active status groups stable when activity timestamps change", () => {
+    const tasks = new Map(
+      [
+        { ...task("pin-first"), createdMs: 10, updatedMs: 10 },
+        { ...task("pin-second"), createdMs: 20, updatedMs: 20 },
+        { ...task("ready-new"), createdMs: 40, updatedMs: 40 },
+        { ...task("ready-old"), createdMs: 30, updatedMs: 30 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({ tasks, organize: { groups: [], groupOf: {}, pinned: ["pin-first", "pin-second"] } });
+    setup();
+
+    const visibleIds = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-tree-key]"))
+        .map((el) => el.dataset.treeKey)
+        .filter((k) => k && !k.startsWith("g:") && k !== "pinned");
+
+    expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+
+    // Activity updates on older/later-pinned tasks do not reshuffle either section.
+    act(() => {
+      const next = new Map(useAgents.getState().tasks);
+      next.set("pin-second", { ...next.get("pin-second")!, updatedMs: 999 });
+      next.set("ready-old", { ...next.get("ready-old")!, updatedMs: 999 });
+      useAgents.setState({ tasks: next });
+    });
+
+    expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+  });
+
+  it("reorders tasks within a section by dragging before or after a sibling", () => {
+    const tasks = new Map(
+      [
+        { ...task("one"), updatedMs: 40 },
+        { ...task("two"), updatedMs: 30 },
+        { ...task("three"), updatedMs: 20 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({ tasks, organize: { groups: [], groupOf: {}, pinned: [] } });
+    setup();
+
+    const indicatorBefore = dropOnRow(row("one"), TASK_DRAG, "three", "before");
+    expect(indicatorBefore).toContain(styles.dropBefore);
+    expect(
+      treeRows()
+        .slice(1)
+        .map((t) => t.replace(/\d+[smhd]|now/g, "").trim()),
+    ).toEqual(["three", "one", "two"]);
+
+    // Updating activity later keeps the manual order intact.
+    act(() => {
+      const next = new Map(useAgents.getState().tasks);
+      next.set("two", { ...next.get("two")!, updatedMs: 999 });
+      useAgents.setState({ tasks: next });
+    });
+    expect(
+      treeRows()
+        .slice(1)
+        .map((t) => t.replace(/\d+[smhd]|now/g, "").trim()),
+    ).toEqual(["three", "one", "two"]);
+
+    const indicatorAfter = dropOnRow(row("two"), TASK_DRAG, "three", "after");
+    expect(indicatorAfter).toContain(styles.dropAfter);
+    expect(
+      treeRows()
+        .slice(1)
+        .map((t) => t.replace(/\d+[smhd]|now/g, "").trim()),
+    ).toEqual(["one", "two", "three"]);
+  });
+
+  it("places a task at the exact slot when dragged across Pinned, custom, and matching status groups", () => {
+    const tasks = new Map(
+      [
+        { ...task("one"), updatedMs: 40 },
+        { ...task("two"), updatedMs: 30 },
+        { ...task("three"), updatedMs: 20 },
+        { ...task("run", "running"), updatedMs: 50 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({ tasks, organize: { groups: [frontend], groupOf: {}, pinned: ["one"] } });
+    setup();
+
+    // Drag `three` before `one` in Pinned -> pins `three` above `one`.
+    dropOnRow(row("one"), TASK_DRAG, "three", "before");
+    expect(useAgents.getState().organize.pinned).toEqual(["one", "three"]);
+    expect(useAgents.getState().organize.order?.pinned).toEqual(["three", "one"]);
+
+    // Drag `three` back onto `Ready to Review` after `two` -> unpins `three` and places it after `two`.
+    dropOnRow(row("two"), TASK_DRAG, "three", "after");
+    expect(useAgents.getState().organize.pinned).toEqual(["one"]);
+    expect(useAgents.getState().organize.order?.["g:ready"]).toEqual(["two", "three"]);
+
+    // Dragging a `running` task onto a `ready` row is rejected.
+    const rejected = dropOnRow(row("two"), TASK_DRAG, "run", "before");
+    expect(rejected).not.toContain(styles.dropBefore);
+    expect(useAgents.getState().organize.order?.["g:ready"]).toEqual(["two", "three"]);
+
+    // Dropping a pinned `ready` task onto the `Ready to Review` header returns it to the status group.
+    const restore = pointAt(screen.getByText("Ready to Review"));
+    try {
+      const session = dragSession({ type: TASK_DRAG, payload: "one" });
+      act(() => session.move(10, 10));
+      act(() => session.drop(10, 10));
+      expect(useAgents.getState().organize.pinned).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("disables row reordering while searching", () => {
+    setup();
+    fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "o" } });
+    const oneRow = document.querySelector('[data-tree-key="one"]')!;
+    const indicator = dropOnRow(oneRow, TASK_DRAG, "two", "before");
+    expect(indicator).not.toContain(styles.dropBefore);
+    expect(useAgents.getState().organize.order).toBeUndefined();
+  });
+
+  it("reorders custom groups by dragging a group header before or after another", () => {
+    const backend = { id: "g2", name: "Backend" };
+    useAgents.setState({ organize: { groups: [frontend, backend], groupOf: {}, pinned: [] } });
+    setup();
+
+    const frontendRow = screen.getByText("Frontend").closest('[role="treeitem"]')!;
+    const indicator = dropOnRow(frontendRow, GROUP_DRAG, "g2", "before");
+    expect(indicator).toContain(styles.dropBefore);
+    expect(useAgents.getState().organize.groups.map((g) => g.id)).toEqual(["g2", "g1"]);
+  });
+
+  it("opens a task only on click release, not when starting a drag", () => {
+    setup();
+    const target = row("one");
+    const sourceSpan = within(row("two") as HTMLElement)
+      .getByText("two")
+      .closest(`.${styles.row}`)!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+      top: 100,
+      bottom: 124,
+      left: 0,
+      right: 200,
+      width: 200,
+      height: 24,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+    const restore = pointAt(target);
+    try {
+      // Pressing and dragging `two` onto `one` must not open `two`, even if the browser fires a click after drop.
+      fireEvent.pointerDown(sourceSpan, { button: 0, clientX: 10, clientY: 130 });
+      fireEvent.mouseDown(row("two"), { button: 0 });
+      expect(openTask).not.toHaveBeenCalled();
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 10, clientY: 104 });
+      fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 104 });
+      fireEvent.click(sourceSpan, { button: 0 });
+      expect(openTask).not.toHaveBeenCalled();
+      expect(useAgents.getState().organize.order?.["g:ready"]?.[0]).toBe("two");
+    } finally {
+      restore();
+    }
+
+    // A normal press + release without dragging opens the task on click.
+    fireEvent.pointerDown(sourceSpan, { button: 0, clientX: 10, clientY: 104 });
+    fireEvent.mouseDown(row("two"), { button: 0 });
+    expect(openTask).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 104 });
+    fireEvent.click(sourceSpan, { button: 0 });
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+  });
+});
+
+describe("Agents Automations group", () => {
+  afterEach(() => {
+    useAutomations.setState({
+      loaded: false,
+      automatedRunFilter: "attention",
+      snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+    });
+  });
+
+  it("separates automated tasks into Automations, escalates urgent runs with clock cue, normalizes titles, and tags detached sessions", () => {
+    const now = Date.now();
+    const manualRun = task("m-run", "running");
+    const manualReady = task("m-ready", "ready");
+    const autoAsk: AgentTask = {
+      ...task("a-ask", "needsInput"),
+      title: "PR Labeler (#1)",
+      automation: {
+        automationId: "auto-labeler",
+        automationName: "PR Labeler",
+        runId: "r-3",
+        runNumber: 3,
+        triggerSummary: "Weekdays 09:00",
+      },
+    };
+    const autoFarm: AgentTask = {
+      ...task("a-farm", "running"),
+      title: "Daily Farm (#1)",
+      updatedMs: now - 10_000,
+      automation: {
+        automationId: "auto-farm",
+        automationName: "Daily Farm",
+        runId: "r-4",
+        runNumber: 4,
+        triggerSummary: "One-shot",
+      },
+    };
+    const autoDetached: AgentTask = {
+      ...task("a-detached", "ready"),
+      title: "Old Canary (#2)",
+      updatedMs: now - 60_000,
+      automation: {
+        automationId: "auto-deleted",
+        automationName: "Old Canary",
+        runId: "r-2",
+        runNumber: 2,
+        triggerSummary: "One-shot",
+      },
+    };
+
+    useAgents.setState({
+      tasks: new Map([manualRun, manualReady, autoAsk, autoFarm, autoDetached].map((t) => [t.id, t])),
+    });
+    useAutomations.setState({
+      loaded: true,
+      automatedRunFilter: "attention",
+      snapshot: {
+        ...structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+        automations: [
+          {
+            id: "auto-farm",
+            name: "Daily Farm",
+            enabled: true,
+            prompt: { text: "farm", files: [], images: [] },
+            workspace: { kind: "chatOnly" },
+            continuity: "sameTask",
+            provider: "copilot",
+            config: [],
+            permissions: "allowAll",
+            trigger: { kind: "oneShot", runAtMs: now - 1000 },
+            allowAgentSchedule: true,
+            nextRunMs: now + 3_600_000,
+            nextRunOverrideMs: now + 3_600_000,
+            runCount: 4,
+            unreadRuns: 0,
+            createdMs: now - 10_000,
+            updatedMs: now - 5_000,
+          },
+          {
+            id: "auto-labeler",
+            name: "PR Labeler",
+            enabled: true,
+            prompt: { text: "label", files: [], images: [] },
+            workspace: { kind: "chatOnly" },
+            continuity: "sameTask",
+            provider: "claude",
+            config: [],
+            permissions: "assisted",
+            trigger: { kind: "weekdays", hour: 9, minute: 0, timeZone: "UTC" },
+            allowAgentSchedule: false,
+            runCount: 3,
+            unreadRuns: 1,
+            createdMs: now - 10_000,
+            updatedMs: now - 5_000,
+          },
+        ],
+      },
+    });
+    setup();
+
+    const rows = treeRows();
+    // Escalated automated task sits in Needs Input; manual tasks stay in Running / Ready to Review;
+    // running & ready automated tasks sit in dedicated Automations group.
+    expect(rows.findIndex((r) => r.startsWith("Needs Input"))).toBeLessThan(
+      rows.findIndex((r) => r.startsWith("Running")),
+    );
+    expect(rows.findIndex((r) => r.startsWith("Ready to Review"))).toBeLessThan(
+      rows.findIndex((r) => r.startsWith("Automations")),
+    );
+
+    // Normalized live #runNumber (no stale "(#1)") and Automated clock cue on escalated row.
+    const askRow = document.querySelector<HTMLElement>('[data-tree-key="a-ask"]')!;
+    expect(askRow.textContent).toContain("PR Labeler");
+    expect(askRow.textContent).toContain("#3");
+    expect(askRow.textContent).not.toContain("(#1)");
+    expect(within(askRow).getByLabelText("Automated")).toBeTruthy();
+
+    const farmRow = document.querySelector<HTMLElement>('[data-tree-key="a-farm"]')!;
+    expect(farmRow.textContent).toContain("Daily Farm");
+    expect(farmRow.textContent).toContain("#4");
+    expect(farmRow.textContent).not.toContain("(#1)");
+    expect(within(farmRow).queryByLabelText("Automated")).toBeNull();
+
+    // Detached tag appears only for orphaned automated tasks.
+    const detachedRow = document.querySelector<HTMLElement>('[data-tree-key="a-detached"]')!;
+    expect(detachedRow.textContent).toContain("Detached");
+    expect(farmRow.textContent).not.toContain("Detached");
+
+    // Live automated row menu offers Open Automation + Pause Schedule; detached row omits them.
+    const farmMenu = taskMenu([autoFarm]);
+    expect(farmMenu).toContainEqual(expect.objectContaining({ id: "automation:open", label: "Open Automation" }));
+    expect(farmMenu).toContainEqual(expect.objectContaining({ id: "automation:toggle", label: "Pause Schedule" }));
+    const detachedMenu = taskMenu([autoDetached]);
+    expect(detachedMenu).not.toContainEqual(expect.objectContaining({ id: "automation:open" }));
   });
 });

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { editorContributions, useShownLine, type EditorDocContext } from "@/editor/api";
+import { editorController, useTabErrors } from "@/editor/core/controller";
 
 const { registerMarkdownLiveSource, useLiveMarkdown } = await import("./live");
 const { MarkdownEditor } = await import("./MarkdownEditor");
@@ -46,6 +47,7 @@ describe("Markdown Preview only", () => {
     view.destroy();
     for (const dispose of disposers.splice(0).reverse()) dispose();
     useLiveMarkdown.setState({}, true);
+    useTabErrors.setState({}, true);
     vi.restoreAllMocks();
   });
 
@@ -62,6 +64,19 @@ describe("Markdown Preview only", () => {
   const shown = () => renderHook(() => useShownLine(path)).result.current;
   const goTo = (line: number) =>
     act(() => view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(line + 1).from) }));
+
+  it("reads the document path reported by the editor when a tab opens through a symlink", async () => {
+    const controller = editorController();
+    vi.spyOn(controller, "ensureSlot").mockResolvedValue({ ctx } as NonNullable<ReturnType<typeof controller.slotFor>>);
+
+    render(
+      <MarkdownEditor path="/p/CLAUDE.md" tabId="t">
+        <div />
+      </MarkdownEditor>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "H0" })).toBeInTheDocument();
+  });
 
   it("scrolls to where the hidden editor's caret is sent, again on the same place", () => {
     const el = preview();
@@ -118,5 +133,20 @@ describe("Markdown Preview only", () => {
     cleanup();
     expect(shown()).toBeNull();
     void el;
+  });
+
+  it("keeps the tab error visible instead of rendering a blank preview when the file failed to open", () => {
+    act(() => useTabErrors.setState({ t: "File not found: /outside/SKILL.md" }));
+    render(
+      <MarkdownEditor path="/outside/SKILL.md" tabId="t">
+        <div>Cannot open file</div>
+      </MarkdownEditor>,
+    );
+    expect(screen.getByText("Cannot open file")).toBeVisible();
+    expect(screen.queryByRole("document", { name: "Markdown preview" })).not.toBeInTheDocument();
+
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "split" } })));
+    expect(screen.getByText("Cannot open file")).toBeVisible();
+    expect(screen.queryByRole("document", { name: "Markdown preview" })).not.toBeInTheDocument();
   });
 });

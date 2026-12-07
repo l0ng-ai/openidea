@@ -15,6 +15,7 @@ mod mask;
 mod pattern;
 mod query;
 mod replace;
+mod template;
 mod words;
 
 pub use files::{ScopeFile, scope_files};
@@ -31,6 +32,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::Path;
+use template::Template;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +57,11 @@ pub struct SearchQuery {
     #[serde(default)]
     #[specta(optional)]
     pub include_excluded: bool,
+    /// Leave out files over [`MAX_CODE_INSIGHT_FILE_BYTES`], as IDEA's TODO and word indexes do:
+    /// a background scan never reads a log or a database dump.
+    #[serde(default)]
+    #[specta(optional)]
+    pub skip_large_files: bool,
 }
 
 /// IDEA's search context: matches anywhere, only in, or outside comments and
@@ -112,8 +119,23 @@ impl SearchContext {
     }
 }
 
+/// The largest file, in bytes, that a [`SearchQuery::skip_large_files`] search reads: IDEA's
+/// code insight limit (`idea.max.intellisense.filesize`, 2500 KB).
+pub const MAX_CODE_INSIGHT_FILE_BYTES: u64 = 2500 * 1024;
+
+/// The most a search holds of one file's text read from disk: IDEA's content-load limit
+/// (`idea.max.content.load.filesize`, 20 MB). A longer line, or in a multi-line search a longer
+/// file, is not searched any further, so a file without line breaks is never read whole.
+pub const MAX_SEARCH_BUFFER_BYTES: usize = 20 * 1024 * 1024;
+
+/// The longest file text, in bytes, that is searched for comments and string literals: the
+/// parser's limit (`ide_language::MAX_PARSE_BYTES`), above which a [`Literals`] finds none.
+/// The search leaves a longer text unread by it.
+pub const MAX_LITERALS_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Comments and string literals of a file's text (sorted, non-overlapping),
-/// or `None` when its language has no syntax tree.
+/// or `None` when its language has no syntax tree or the text is longer than
+/// [`MAX_LITERALS_TEXT_BYTES`].
 pub type Literals<'a> = &'a (dyn Fn(&Path, &str) -> Option<Vec<LiteralRange>> + Sync);
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -198,21 +220,23 @@ pub struct SearchSummary {
 /// Text of unsaved open documents takes precedence over disk content.
 pub type Overlay<'a> = &'a (dyn Fn(&Path) -> Option<String> + Sync);
 
-/// Text of a file whose bytes are not UTF-8 (GBK, UTF-16 …); `None` for binary content.
-pub type Decode<'a> = &'a (dyn Fn(&Path, &[u8]) -> Option<String> + Sync);
+/// The encoding to read a file with when it is not UTF-8 and the encoding detected for it is not
+/// trusted to be right (GBK, UTF-16 …): its label, or `None` to go by what is detected.
+pub type FallbackEncoding<'a> = &'a (dyn Fn(&Path) -> Option<String> + Sync);
 
 /// Where a search reads file text from: the open document when `overlay` has
-/// it, else the file on disk, decoded by `decode` when it is not UTF-8.
+/// it, else the file on disk, decoded as the editor opens it when it is not UTF-8
+/// (`fallback` picks the encoding that [`ide_vfs::decode_text`] takes).
 #[derive(Clone, Copy)]
 pub struct TextSource<'a> {
     pub overlay: Overlay<'a>,
-    pub decode: Decode<'a>,
+    pub fallback: FallbackEncoding<'a>,
 }
 
 impl<'a> TextSource<'a> {
     /// Non-UTF-8 files decode as detected, without a configured fallback encoding.
     pub fn detected(overlay: Overlay<'a>) -> Self {
-        Self { overlay, decode: &|_, bytes| ide_vfs::decode_text(bytes, None) }
+        Self { overlay, fallback: &|_| None }
     }
 }
 
@@ -268,6 +292,7 @@ pub fn search_in_context(
         literals,
         max_matches: query.max_matches,
         ignore_rules: !query.include_excluded,
+        max_file_bytes: query.skip_large_files.then_some(MAX_CODE_INSIGHT_FILE_BYTES),
         text,
         cancel,
         on_file,
@@ -281,6 +306,14 @@ pub fn validate_query(query: &SearchQuery) -> IdeResult<()> {
     query.scope.pattern()?;
     if !query.pattern.is_empty() {
         query::compile(query)?;
+    }
+    Ok(())
+}
+
+/// Checks the pattern and the groups `replacement` refers to without searching.
+pub fn validate_replacement(query: &SearchQuery, replacement: &str) -> IdeResult<()> {
+    if !query.pattern.is_empty() {
+        Template::new(replacement, query.is_regex, &query::compile(query)?)?;
     }
     Ok(())
 }
@@ -305,6 +338,8 @@ pub fn match_ranges(text: &str, query: &SearchQuery) -> IdeResult<Vec<(usize, us
 /// Matching is identical to [`search`] (same case, whole-word and multi-line
 /// rules). For regex queries the replacement supports `$1`, `${1}`, `$name`,
 /// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`.
+/// `$1` takes further digits only while the pattern has that group, `$name` every
+/// letter, digit and `_`; a group the pattern lacks is an invalid replacement.
 /// Literal queries insert `replacement` verbatim.
 pub fn replace_in_text(text: &str, query: &SearchQuery, replacement: &str) -> IdeResult<(String, u32)> {
     if query.pattern.is_empty() {
@@ -313,7 +348,7 @@ pub fn replace_in_text(text: &str, query: &SearchQuery, replacement: &str) -> Id
     let compiled = query::compile(query)?;
     let matcher = &compiled.matcher;
     let haystack = text.as_bytes();
-    let template = if query.is_regex { unescape_replacement(replacement) } else { replacement.to_owned() };
+    let template = Template::new(replacement, query.is_regex, &compiled)?;
     let mut caps = matcher.new_captures().map_err(|e| IdeError::internal(e.to_string()))?;
     let mut out = Vec::with_capacity(text.len());
     let mut count = 0u32;
@@ -323,39 +358,9 @@ pub fn replace_in_text(text: &str, query: &SearchQuery, replacement: &str) -> Id
         out.extend_from_slice(&haystack[last..m.start()]);
         last = m.end();
         count += 1;
-        if query.is_regex {
-            caps.interpolate(|name| matcher.capture_index(name), haystack, template.as_bytes(), &mut out);
-        } else {
-            out.extend_from_slice(template.as_bytes());
-        }
+        template.expand(caps, haystack, &mut out);
     });
     out.extend_from_slice(&haystack[last..]);
     let out = String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     Ok((out, count))
-}
-
-/// Translates IDEA-style escapes in a regex replacement template; `\$`
-/// becomes `$$` so the interpolator emits a literal dollar.
-pub(crate) fn unescape_replacement(replacement: &str) -> String {
-    let mut out = String::with_capacity(replacement.len());
-    let mut chars = replacement.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('\\') => out.push('\\'),
-            Some('$') => out.push_str("$$"),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
 }

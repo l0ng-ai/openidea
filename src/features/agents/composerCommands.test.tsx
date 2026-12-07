@@ -3,10 +3,14 @@ import { sendKeyAction } from "./Composer";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
-import type { AgentCommand, AgentProvider } from "@/bindings";
+import type { AgentCommand, AgentProvider, AgentSkillState } from "@/bindings";
 
 const agentCommands = vi.fn();
 const agentCreate = vi.fn();
+const agentMcpList = vi.fn();
+const agentMcpDiscoverSources = vi.fn();
+const agentSkillsList = vi.fn();
+const agentMemoryList = vi.fn();
 const vcsBranches = vi.fn();
 const vcsBranchInfo = vi.fn();
 const clipboardImage = vi.fn();
@@ -20,6 +24,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       agentCommands: (provider: string, task: string | null) => agentCommands(provider, task),
       agentCreate: (request: unknown) => agentCreate(request),
+      agentMcpList: () => agentMcpList(),
+      agentMcpDiscoverSources: () => agentMcpDiscoverSources(),
+      agentSkillsList: () => agentSkillsList(),
+      agentMemoryList: () => agentMemoryList(),
       agentRefreshModels: async (provider: string) => ({
         status: "ok",
         data: {
@@ -108,6 +116,17 @@ beforeEach(() => {
     }),
   );
   agentCommands.mockReset();
+  for (const request of [agentMcpList, agentMcpDiscoverSources, agentSkillsList]) {
+    request.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  }
+  agentMemoryList.mockReset().mockResolvedValue({
+    status: "ok",
+    data: {
+      entries: [],
+      providers: [],
+      workspaceTrusted: true,
+    },
+  });
   clipboardImage.mockReset().mockResolvedValue({
     status: "ok",
     data: "data:image/png;base64,iVBORw0KGgo=",
@@ -119,6 +138,7 @@ beforeEach(() => {
   useAgents.setState({
     providers: [claude],
     draft: { provider: "claude", config: {}, isolation: "local", base: null },
+    composers: new Map(),
   });
   updateComposer(HOME, emptyDraft());
 });
@@ -153,11 +173,17 @@ describe("New Task composer commands", () => {
       within(list)
         .getAllByRole("option")
         .map((o) => o.textContent),
-    ).toEqual(["/compact", "/triage", "/review"]);
-    expect(list.textContent).toBe("Commands/compactSkills/triage/review");
+    ).toEqual([
+      "/compact",
+      "/mcpConfigure MCP servers for this session",
+      "/skillsConfigure skills for this session",
+      "/memoryConfigure memory and instructions for this session",
+      "/triage",
+      "/review",
+    ]);
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/compact");
     fireEvent.keyDown(box, { key: "ArrowDown" });
-    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/triage");
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/mcp");
     fireEvent.keyDown(box, { key: "ArrowUp" });
     fireEvent.keyDown(box, { key: "ArrowUp" });
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/review");
@@ -174,6 +200,8 @@ describe("New Task composer commands", () => {
   it("opens the per-session MCP picker when /mcp is completed in the composer", async () => {
     agentCommands.mockResolvedValue({ status: "ok", data: [] });
     render(<HomeEditor />);
+    expect(agentMcpList).not.toHaveBeenCalled();
+    expect(agentMcpDiscoverSources).not.toHaveBeenCalled();
     const box = screen.getByRole("textbox");
     typeIn(box, "/mc");
     const list = await screen.findByRole("listbox", { name: "Commands" });
@@ -181,17 +209,32 @@ describe("New Task composer commands", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(textOf(box)).toBe("");
     expect(await screen.findByText("Session MCP Servers")).toBeInTheDocument();
+    expect(agentMcpList).toHaveBeenCalledOnce();
+    expect(agentMcpDiscoverSources).toHaveBeenCalledOnce();
   });
 
   it("opens the per-session skills picker when /skills is completed in the composer", async () => {
     agentCommands.mockResolvedValue({ status: "ok", data: [] });
     render(<HomeEditor />);
+    expect(agentSkillsList).not.toHaveBeenCalled();
     const box = screen.getByRole("textbox");
     typeIn(box, "/sk");
     const list = await screen.findByRole("listbox", { name: "Commands" });
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/skills");
     fireEvent.keyDown(box, { key: "Enter" });
     expect(textOf(box)).toBe("");
+    expect(await screen.findByText("Session Skills")).toBeInTheDocument();
+    expect(agentSkillsList).toHaveBeenCalledOnce();
+  });
+
+  it("uses a theme-coloured Skills icon in the Add Context menu", async () => {
+    agentCommands.mockResolvedValue({ status: "ok", data: [] });
+    render(<HomeEditor />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    const item = await screen.findByRole("menuitem", { name: "Skills…" });
+    expect(item.querySelector("svg path")).toHaveAttribute("stroke", "currentColor");
+    expect(item.querySelector("svg")!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    fireEvent.click(item);
     expect(await screen.findByText("Session Skills")).toBeInTheDocument();
   });
 
@@ -331,34 +374,32 @@ describe("New Task composer commands", () => {
     expect(agentCreate.mock.calls[0]![0]).toMatchObject({ idle: true, prompt: { text: "!gi" } });
   });
 
-  it("reflects per-session draft skillOverrides immediately in / completion", async () => {
+  it.each(["saved", "edited"])("reflects %s draft skill overrides in / completion", async (source) => {
     agentCommands.mockResolvedValue({
       status: "ok",
       data: [command("triage", "Triage issues", "skill"), command("compact", "Compact")],
     });
-    useSkillsCatalog.setState({
-      loaded: true,
-      skills: [
-        {
-          skill: {
-            name: "impeccable",
-            description: "Muted globally, enabled for this draft",
-            path: "/skills/impeccable",
-            source: "user",
-            valid: true,
-            warnings: [],
-          },
-          mode: "off",
-          origin: "user",
+    const skills: AgentSkillState[] = [
+      {
+        skill: {
+          name: "impeccable",
+          description: "Muted globally, enabled for this draft",
+          path: "/skills/impeccable",
+          source: "user",
+          valid: true,
+          warnings: [],
         },
-      ],
-    });
+        mode: "off",
+        origin: "user",
+      },
+    ];
+    const overrides = { triage: "off", impeccable: "auto" } as const;
+    agentSkillsList.mockResolvedValue({ status: "ok", data: skills });
+    useSkillsCatalog.setState({ loaded: source === "edited", skills: source === "edited" ? skills : [] });
+    if (source === "saved") setDraftSkillOverrides(overrides);
     render(<HomeEditor />);
     await waitFor(() => expect(agentCommands).toHaveBeenCalled());
-
-    act(() => {
-      setDraftSkillOverrides({ triage: "off", impeccable: "auto" });
-    });
+    if (source === "edited") act(() => setDraftSkillOverrides(overrides));
 
     const box = screen.getByRole("textbox");
     typeIn(box, "/");
@@ -372,6 +413,208 @@ describe("New Task composer commands", () => {
     });
     useSkillsCatalog.setState({ skills: [], loaded: false });
   });
+
+  it("autocompletes command choices after accepting or typing a slash command", async () => {
+    agentCommands.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name: "sandbox",
+          description: "Manage sandbox settings",
+          hint: "[config|status|enable]",
+          source: "command",
+          choices: [
+            { name: "config", description: "Open sandbox settings" },
+            { name: "status", description: "Show whether sandboxing is enabled" },
+            { name: "enable", description: "Enable sandboxing" },
+          ],
+        },
+        {
+          name: "remote",
+          description: "Toggle remote control",
+          hint: "[on|off|show]",
+          source: "command",
+        },
+      ],
+    });
+    render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    const box = screen.getByRole("textbox");
+
+    // Accepting a command with choices immediately opens its subcommand menu.
+    typeIn(box, "/san");
+    await screen.findByRole("listbox", { name: "Commands" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("/sandbox ");
+
+    const argList = await screen.findByRole("listbox", { name: "Commands" });
+    expect(
+      within(argList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual([
+      "/sandbox configOpen sandbox settings",
+      "/sandbox statusShow whether sandboxing is enabled",
+      "/sandbox enableEnable sandboxing",
+    ]);
+
+    // Filtering and accepting inserts the subcommand and closes the popup.
+    typeIn(box, "/sandbox st");
+    expect(
+      within(argList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["/sandbox statusShow whether sandboxing is enabled"]);
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("/sandbox status ");
+    await waitFor(() => expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull());
+
+    // Fallback bracketed pipe hints work without explicit backend choices.
+    typeIn(box, "/remote ");
+    const remoteList = await screen.findByRole("listbox", { name: "Commands" });
+    expect(
+      within(remoteList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["/remote on", "/remote off", "/remote show"]);
+  });
+
+  it("chains /skills subcommands into active skills while Enter on /skills keeps opening the picker", async () => {
+    agentCommands.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name: "skills",
+          description: "Manage skills",
+          hint: "[list|info|reload]",
+          source: "command",
+          choices: [
+            { name: "list", description: "List all available skills" },
+            { name: "info", description: "Show details for a skill" },
+            { name: "reload", description: "Reload skills from disk" },
+          ],
+        },
+        command("triage", "One pass over open issues", "skill"),
+      ],
+    });
+    render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    const box = screen.getByRole("textbox");
+
+    // Tab on `/skills` descends into subcommands instead of opening the picker.
+    typeIn(box, "/sk");
+    await screen.findByRole("listbox", { name: "Commands" });
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(textOf(box)).toBe("/skills ");
+    const subList = await screen.findByRole("listbox", { name: "Commands" });
+    expect(
+      within(subList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual([
+      "/skills listList all available skills",
+      "/skills infoShow details for a skill",
+      "/skills reloadReload skills from disk",
+    ]);
+
+    // Selecting `info` chains into the active skills list.
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("/skills info ");
+    const skillList = await screen.findByRole("listbox", { name: "Commands" });
+    expect(
+      within(skillList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["/skills info triageOne pass over open issues"]);
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("/skills info triage ");
+    await waitFor(() => expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull());
+
+    // Enter on `/skills` still opens the Session Skills picker.
+    typeIn(box, "/sk");
+    await screen.findByRole("listbox", { name: "Commands" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("");
+    expect(await screen.findByText("Session Skills")).toBeInTheDocument();
+  });
+
+  it("opens Session Memory on /memory or /memories across agents while Tab descends into native subcommands", async () => {
+    // 1. Agent without a native `/memory` command (e.g. Claude / Cursor ACP): `/mem` offers `/memory` and opens Session Memory.
+    agentCommands.mockResolvedValue({ status: "ok", data: [] });
+    const { unmount } = render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    let box = screen.getByRole("textbox");
+    typeIn(box, "/mem");
+    const list1 = await screen.findByRole("listbox", { name: "Commands" });
+    expect(within(list1).getByRole("option", { selected: true })).toHaveTextContent("/memory");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("");
+    expect(await screen.findByText("Session Memory")).toBeInTheDocument();
+    expect(agentMemoryList).toHaveBeenCalledOnce();
+    unmount();
+
+    // 2. Copilot / Codex with native subcommands (`/memory [on|off|show]`): Tab descends into choices while Enter opens Session Memory.
+    agentCommands.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name: "memory",
+          description: "Show memory status, or enable/disable memory across sessions",
+          hint: "[on|off|show]",
+          source: "command",
+          choices: [
+            { name: "on", description: "Enable cross-session memory" },
+            { name: "off", description: "Disable cross-session memory" },
+            { name: "show", description: "Show memory status" },
+          ],
+        },
+      ],
+    });
+    render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    box = screen.getByRole("textbox");
+    typeIn(box, "/mem");
+    await screen.findByRole("listbox", { name: "Commands" });
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(textOf(box)).toBe("/memory ");
+    const subList = await screen.findByRole("listbox", { name: "Commands" });
+    expect(
+      within(subList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual([
+      "/memory onEnable cross-session memory",
+      "/memory offDisable cross-session memory",
+      "/memory showShow memory status",
+    ]);
+
+    // Bare `/memories` submitted with Enter also opens Session Memory.
+    typeIn(box, "/memories");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("");
+    expect(await screen.findByText("Session Memory")).toBeInTheDocument();
+  });
+
+  it("shows an inline argument hint after /command space without altering the composer text", async () => {
+    agentCommands.mockResolvedValue({
+      status: "ok",
+      data: [{ name: "review", description: "Run code review", hint: "additional instructions", source: "command" }],
+    });
+    render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    const box = screen.getByRole("textbox");
+
+    typeIn(box, "/review ");
+    expect(textOf(box)).toBe("/review ");
+    await waitFor(() =>
+      expect(box.querySelector(`.${chipStyles.argHint!}`)?.textContent).toBe("additional instructions"),
+    );
+
+    typeIn(box, "/review check auth");
+    expect(textOf(box)).toBe("/review check auth");
+    expect(box.querySelector(`.${chipStyles.argHint!}`)).toBeNull();
+  });
 });
 
 describe("New Task composer paste", () => {
@@ -381,9 +624,11 @@ describe("New Task composer paste", () => {
       clipboardData: { types: [], files: [], getData: () => "" },
     });
     await waitFor(() =>
-      expect(composerDraft(HOME).images).toEqual([{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "image" }]),
+      expect(composerDraft(HOME).images).toEqual([
+        { mimeType: "image/png", data: "iVBORw0KGgo=", name: "image", inlineNumber: 1 },
+      ]),
     );
-    expect(textOf(screen.getByRole("textbox"))).toBe("");
+    expect(textOf(screen.getByRole("textbox"))).toBe("[Image #1]");
   });
 
   it.each([
@@ -404,8 +649,18 @@ describe("New Task composer paste", () => {
     expect(allowed).toBe(false);
     await waitFor(() => expect(composerDraft(HOME).images).toHaveLength(1));
     expect(clipboardImage).toHaveBeenCalledTimes(1);
-    expect(composerDraft(HOME).text).toBe(text);
-    expect(EditorView.findFromDOM(box)!.state.selection.main).toMatchObject({ anchor, head });
+    const marker = "[Image #1]";
+    expect(composerDraft(HOME).text).toBe(text.slice(0, head) + marker + text.slice(head));
+    const state = EditorView.findFromDOM(box)!.state;
+    const selection = state.selection.main;
+    if (anchor === head) {
+      expect(selection).toMatchObject({ anchor: head + marker.length, head: head + marker.length });
+    } else {
+      expect(state.sliceDoc(selection.from, selection.to)).toBe(
+        text.slice(Math.min(anchor, head), Math.max(anchor, head)),
+      );
+      expect(selection.anchor > selection.head).toBe(anchor > head);
+    }
   });
 
   it.each([
@@ -451,8 +706,8 @@ describe("New Task composer paste", () => {
     expect(textOf(box)).toBe("keep prompt");
     typeIn(box, "edited while reading");
     await act(async () => finish({ status: "ok", data: "data:image/png;base64,iVBORw0KGgo=" }));
-    expect(textOf(box)).toBe("edited while reading");
-    expect(composerDraft(HOME)).toMatchObject({ text: "edited while reading", images: [expect.anything()] });
+    expect(textOf(box)).toBe("[Image #1]edited while reading");
+    expect(composerDraft(HOME)).toMatchObject({ text: "[Image #1]edited while reading", images: [expect.anything()] });
   });
 
   it("attaches an image file without replacing selected text or reading the native clipboard", async () => {
@@ -468,8 +723,8 @@ describe("New Task composer paste", () => {
       },
     });
     await waitFor(() => expect(composerDraft(HOME).images).toHaveLength(1));
-    expect(composerDraft(HOME).images[0]).toMatchObject({ name: "shot.png", mimeType: "image/png" });
-    expect(textOf(box)).toBe("keep prompt");
+    expect(composerDraft(HOME).images[0]).toMatchObject({ name: "shot.png", mimeType: "image/png", inlineNumber: 1 });
+    expect(textOf(box)).toBe("keep[Image #1] prompt");
     expect(clipboardImage).not.toHaveBeenCalled();
   });
 
@@ -526,7 +781,7 @@ describe("New Task composer OS file drop", () => {
     drop(["/Users/me/Desktop/recording one.mov", "/Users/me/Desktop/shot.png", "/Users/me/Desktop/huge.png"]);
     await waitFor(() => expect(composerDraft(HOME).files).toHaveLength(2));
     expect(composerDraft(HOME)).toEqual({
-      text: "",
+      text: "[Image #1]",
       files: [
         {
           path: "/Users/me/Desktop/recording one.mov",
@@ -535,7 +790,8 @@ describe("New Task composer OS file drop", () => {
         },
         { path: "/Users/me/Desktop/huge.png", rel: "huge.png", attached: true },
       ],
-      images: [{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "shot.png" }],
+      images: [{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "shot.png", inlineNumber: 1 }],
+      imageSequence: 1,
     });
     expect(screen.getByTitle("/Users/me/Desktop/recording one.mov")).toHaveTextContent("recording one.mov");
     fireEvent.click(

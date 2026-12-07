@@ -207,11 +207,41 @@
 .projectSelected:hover {
   background: color-mix(in srgb, var(--bg-list-selected) 70%, var(--bg-island));
 }
+.tile:has(> img) {
+  background: none;
+}
 .tile.projectBadge {
   width: 32px;
   height: 32px;
   margin-top: var(--space-0-5);
   font-size: var(--fs-ui);
+  --remote-badge-ring: var(--bg-island);
+}
+.tileRemote {
+  position: relative;
+  overflow: visible;
+}
+.remoteCorner {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3.5px;
+  background: var(--accent);
+  color: var(--fg-on-accent);
+  --icon-color: currentColor;
+  border: 1.5px solid var(--remote-badge-ring, var(--bg-popup));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  pointer-events: none;
+}
+.projectBadge .remoteCorner {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
 }
 /* A project group: one line, folds its projects. */
 .group {
@@ -526,9 +556,34 @@
   align-items: center;
   gap: 10px;
 }
-.list {
+.recentScroll {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+.recentItem {
+  display: flex;
+  align-items: center;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-selection, 5px);
+  cursor: default;
+}
+.recentItem:hover {
+  background: var(--bg-tree-hover);
+}
+.recentSelected,
+.recentSelected:hover {
+  background: var(--bg-tree-selected);
+}
+.recentGroup {
+  gap: var(--space-1-5);
+  --icon-color: var(--fg-muted);
+}
+.recentNested {
+  padding-left: 28px;
 }
 .recent {
   flex: 1;
@@ -542,6 +597,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: var(--space-0-5);
 }
 .recentTop {
   display: flex;
@@ -588,7 +644,8 @@
   flex: none;
   opacity: 0;
 }
-.recent:hover .rowMore,
+.recentItem:hover .rowMore,
+.recentSelected .rowMore,
 .rowMore:focus-visible {
   opacity: 1;
 }

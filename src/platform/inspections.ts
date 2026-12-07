@@ -221,6 +221,8 @@ export interface BuiltinInspection {
   /** Each diagnostic code is an inspection of its own (`<id>:<code>`), as a language server's are. */
   byCode?: boolean;
   options?: readonly InspectionOptionSpec[];
+  /** Id a `# noinspection` comment names to suppress it (PyCharm's, where PyCharm has the inspection). */
+  suppressId?: string;
 }
 
 /** Turned on, the Java language server's compiler reports it (`ide-sdk` `SERIAL_VERSION_INSPECTION`). */
@@ -237,6 +239,9 @@ export const DEPENDENCY_PRODUCER = "dependency-versions";
 export const DEPENDENCY_INSPECTION = "builtin:dependency-versions";
 export const PYTHON_REQUIREMENTS_PRODUCER = "python-requirements";
 export const PYTHON_REQUIREMENTS_INSPECTION = "builtin:python-requirements";
+/** C / C++ prototypes clangd finds no definition for (`editor/lsp/semantic/cpp/unimplemented.ts`). */
+export const CPP_UNIMPLEMENTED_PRODUCER = "cpp-unimplemented";
+export const CPP_UNIMPLEMENTED_INSPECTION = "builtin:cpp-unimplemented";
 
 /** Conflict markers left in a file by a merge, rebase, cherry-pick or stash that stopped on conflicts. */
 export const CONFLICT_MARKERS_PRODUCER = "merge-conflict-markers";
@@ -255,6 +260,8 @@ export const PYTHON_ABSTRACT_METHOD_PRODUCER = "python-abstract-method";
 export const PYTHON_ABSTRACT_METHOD_INSPECTION = "builtin:python-abstract-method";
 export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
+export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
+export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -292,6 +299,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: CPP_UNIMPLEMENTED_INSPECTION,
+    producer: CPP_UNIMPLEMENTED_PRODUCER,
+    name: "Function declared but never defined",
+    group: "C/C++",
+    description:
+      "Reports C and C++ function declarations (in headers, namespaces and classes) that clangd finds no definition for, once it has indexed the project. Pure virtual, defaulted and deleted functions, operators and Qt signals are left out.",
+    defaultLevel: "weakWarning",
+  },
+  {
     id: "builtin:syntax",
     producer: SYNTAX_ERRORS_PRODUCER,
     name: "Syntax errors",
@@ -307,6 +323,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "General",
     description:
       "Reports paths in HTML attributes, CSS url() and @import that do not name an existing file, resolved relative to the file, the project root and its resource roots.",
+  },
+  {
+    id: "builtin:thymeleaf-references",
+    producer: "thymeleaf-references",
+    name: "Unresolved template and fragment references",
+    group: "Thymeleaf",
+    description:
+      "Reports Thymeleaf fragment expressions under src/main/resources/templates that name a missing template, or a fragment the template does not define. Off when application.properties or .yml sets spring.thymeleaf.prefix or suffix.",
+    defaultLevel: "warning",
   },
   {
     id: "builtin:build",
@@ -346,6 +371,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
   {
     id: PYTHON_CIRCULAR_BASES_INSPECTION,
+    suppressId: "PyCircularInheritance",
     producer: PYTHON_CIRCULAR_BASES_PRODUCER,
     name: "Circular inheritance",
     group: "Python",
@@ -355,6 +381,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
   {
     id: PYTHON_OVERRIDE_INSPECTION,
+    suppressId: "PyOverrideDecorator",
     producer: PYTHON_OVERRIDE_PRODUCER,
     name: "Inconsistent '@override'",
     group: "Python",
@@ -364,6 +391,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
   {
     id: PYTHON_ABSTRACT_METHOD_INSPECTION,
+    suppressId: "PyAbstractClass",
     producer: PYTHON_ABSTRACT_METHOD_PRODUCER,
     name: "Abstract method not implemented",
     group: "Python",
@@ -373,11 +401,22 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
   {
     id: PYTHON_REDUNDANT_OVERRIDE_INSPECTION,
+    suppressId: "PyRedundantOverride",
     producer: PYTHON_REDUNDANT_OVERRIDE_PRODUCER,
     name: "Redundant override",
     group: "Python",
     description:
       "Reports a method whose body only repeats the inherited one — 'pass' over a method that does nothing, or calling 'super()' with the same arguments — so the override can be removed.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_METHOD_MAY_BE_STATIC_INSPECTION,
+    suppressId: "PyMethodMayBeStatic",
+    producer: PYTHON_METHOD_MAY_BE_STATIC_PRODUCER,
+    name: "Method may be static",
+    group: "Python",
+    description:
+      "Reports a method that never uses 'self': it can be a @staticmethod. Methods with decorators, dunder methods, stubs (pass, '...', a docstring or one raise) and methods that use super() are left alone, as are methods that override a base class's and classes whose hierarchy the IDE's index does not know completely. Alt+Enter makes the method static.",
     defaultLevel: "weakWarning",
   },
   {
@@ -427,11 +466,19 @@ export interface InspectionRef {
 
 export function diagnosticInspection(producer: string, d: Pick<Diagnostic, "code">): InspectionRef | null {
   if (!producer) return null;
+  // Producers that publish several inspections (the Python inheritance checks) set each one's id as the code.
+  const own = d.code ? BUILTIN_BY_ID.get(d.code) : undefined;
+  if (own) return { id: own.id, name: own.name };
   const builtin = BUILTIN_BY_PRODUCER.get(producer);
   if (builtin && !(builtin.byCode && d.code)) return { id: builtin.id, name: builtin.name };
   const base = producerInspectionId(producer);
   const name = builtin?.name ?? producer;
   return d.code ? { id: codeInspectionId(base, d.code), name: `${name} ${d.code}` } : { id: base, name };
+}
+
+/** The `# noinspection` id of inspection `id`, if it can be suppressed that way. */
+export function suppressIdOf(id: string): string | undefined {
+  return BUILTIN_BY_ID.get(id)?.suppressId;
 }
 
 /** Inspection id of everything a producer reports. */

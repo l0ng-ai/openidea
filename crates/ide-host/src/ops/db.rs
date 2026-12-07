@@ -5,15 +5,37 @@
 use super::Channel;
 use crate::Host;
 use ide_command::command;
-use ide_core::{IdeError, IdeResult, IpcPath, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
 use ide_db::split::SqlStatement;
+use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
-    CompletionModel, DataSource, Databases, DbObjectKind, DbRowEdit, DbVisibilityChange, HistoryEntry, PlanNode,
-    QueryResult, SchemaObjects, SortKey, TableDetails, TableInfo, TablePage,
+    CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
+    HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::PathBuf;
+
+#[command(trust = trusted)]
+pub async fn db_workspace_join(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    driver: String,
+    plan: WorkspaceJoinPlan,
+) -> IdeResult<QueryResult> {
+    let cancel = host.begin_project_request(window, request);
+    let result = async {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let db = host.project(window)?.db.clone();
+        db.workspace_join(&driver, plan, &cancel).await
+    }
+    .await;
+    host.end_request(request);
+    result
+}
 
 /// One statement of a console run.
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -31,6 +53,11 @@ pub enum ExecutionEvent {
     Started { index: u32 },
     Completed { index: u32, outcome: StatementOutcome },
     Done { error: Option<IdeError> },
+}
+
+#[command(trust = trusted)]
+pub fn db_approve_ducklake_source(host: &Host, window: &str, source: DataSource) -> IdeResult<()> {
+    host.project(window)?.db.approve_ducklake_source(&source)
 }
 
 #[command(trust = trusted)]
@@ -72,6 +99,26 @@ pub async fn db_save_sources(host: &Host, window: &str, sources: Vec<DataSource>
     // Replaces the project's data sources with `sources`.
     let db = host.project(window)?.db.clone();
     db.save_sources(sources).await?;
+    sources_changed(host, window)
+}
+
+#[command(trust = trusted)]
+pub async fn db_create_ducklake(host: &Host, window: &str, jdbc_driver: String, directory: String) -> IdeResult<()> {
+    let db = host.project(window)?.db.clone();
+    db.create_ducklake(&jdbc_driver, &directory).await
+}
+
+#[command(trust = trusted)]
+pub fn db_source_folders(host: &Host, window: &str) -> IdeResult<Vec<DbSourceFolder>> {
+    // The project's user-created folders and their data source members.
+    ide_db::source::load_folders(&host.project(window)?.root)
+}
+
+#[command(trust = trusted)]
+pub fn db_save_source_folders(host: &Host, window: &str, folders: Vec<DbSourceFolder>) -> IdeResult<()> {
+    // Replaces the project's data source folders; only grouping changes, never a source.
+    let root = host.project(window)?.root.clone();
+    ide_db::source::save_folders(&root, &folders)?;
     sources_changed(host, window)
 }
 
@@ -188,10 +235,37 @@ pub async fn db_finish_transaction(host: &Host, window: &str, id: String, commit
 }
 
 #[command(trust = trusted)]
-pub async fn db_disconnect(host: &Host, window: &str, id: String) -> IdeResult<()> {
-    // Closes the connection of data source `id`.
+pub async fn db_set_console_manual_commit(
+    host: &Host,
+    window: &str,
+    id: String,
+    console: String,
+    manual: bool,
+) -> IdeResult<bool> {
+    host.project(window)?.db.set_postgres_console_manual(&id, ConsoleId::new(window, &console), manual).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_finish_console_transaction(
+    host: &Host,
+    window: &str,
+    id: String,
+    console: String,
+    commit: bool,
+) -> IdeResult<()> {
+    host.project(window)?.db.finish_postgres_console_transaction(&id, ConsoleId::new(window, &console), commit).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_disconnect(host: &Host, window: &str, id: String, whole_source: Option<bool>) -> IdeResult<()> {
+    // A source-level Deactivate includes databases still opening in the background.
     let db = host.project(window)?.db.clone();
-    db.disconnect(&id).await;
+    let (source, database) = ide_db::split_target(&id);
+    if whole_source == Some(true) && database.is_none() {
+        db.disconnect_source(source).await;
+    } else {
+        db.disconnect(&id).await;
+    }
     Ok(())
 }
 
@@ -289,6 +363,33 @@ pub async fn db_table_details(
 }
 
 #[command(trust = trusted)]
+pub async fn db_catalog_table_details(
+    host: &Host,
+    window: &str,
+    id: String,
+    catalog: String,
+    schema: String,
+    table: String,
+) -> IdeResult<TableDetails> {
+    // Columns and keys in an attached DuckDB catalog on the source session.
+    let db = host.project(window)?.db.clone();
+    db.catalog_table_details(&id, &catalog, &schema, &table).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_table_grants(
+    host: &Host,
+    window: &str,
+    id: String,
+    schema: String,
+    table: String,
+) -> IdeResult<Vec<TableGrant>> {
+    // Who may read or change `table` (PostgreSQL and MySQL; empty elsewhere).
+    let db = host.project(window)?.db.clone();
+    db.table_grants(&id, &schema, &table).await
+}
+
+#[command(trust = trusted)]
 pub async fn db_ddl(host: &Host, window: &str, id: String, schema: String, table: String) -> IdeResult<String> {
     // The DDL of table or view `table` (Go to DDL, Generate DDL).
     let db = host.project(window)?.db.clone();
@@ -316,6 +417,24 @@ pub async fn db_object_ddl(
     db.object_ddl(&id, &schema, kind, &name).await
 }
 
+fn console_request<'a>(
+    host: &Host,
+    window: &'a str,
+    request: RequestId,
+    path: Option<&'a str>,
+    manual: Option<bool>,
+) -> IdeResult<(CancellationToken, Option<ConsoleId<'a>>)> {
+    match path {
+        Some(path) => Ok((
+            host.begin_project_request(window, request),
+            Some(ConsoleId::new(window, path).expecting_manual(manual)),
+        )),
+        None if manual.is_some() => Err(IdeError::invalid("Console transaction mode requires a console")),
+        None => Ok((host.begin_request(request), None)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn db_explain(
     host: &Host,
@@ -324,11 +443,13 @@ pub async fn db_explain(
     id: String,
     statement: String,
     schema: Option<String>,
+    #[default] console: Option<String>,
+    #[default] console_manual: Option<bool>,
 ) -> IdeResult<Vec<PlanNode>> {
     // Explain Plan: the execution plan of `statement` on `id`, without running it.
     let db = host.project(window)?.db.clone();
-    let cancel = host.begin_request(request);
-    let result = db.explain(&id, &statement, &cancel, schema.as_deref()).await;
+    let (cancel, console) = console_request(host, window, request, console.as_deref(), console_manual)?;
+    let result = db.explain_in_console(&id, &statement, &cancel, schema.as_deref(), console).await;
     host.end_request(request);
     result
 }
@@ -384,16 +505,79 @@ pub async fn db_execute(
     #[default] skip: u32,
     max_rows: u32,
     schema: Option<String>,
+    // Cells longer than this many UTF-16 units come back cut (`truncated` lists them); none: whole.
+    #[default] cell_limit: Option<u32>,
+    #[default] console: Option<String>,
+    #[default] console_manual: Option<bool>,
 ) -> IdeResult<Vec<StatementOutcome>> {
     let mut outcomes = Vec::new();
-    execute_statements(host, window, request, &id, statements, skip, max_rows, schema.as_deref(), |event| {
-        if let ExecutionEvent::Completed { outcome, .. } = event {
-            outcomes.push(outcome);
-        }
-        Ok(())
-    })
+    let limits = Limits { skip, max_rows, cell_limit };
+    execute_statements(
+        host,
+        window,
+        request,
+        &id,
+        statements,
+        limits,
+        schema.as_deref(),
+        console.as_deref(),
+        console_manual,
+        |event| {
+            if let ExecutionEvent::Completed { outcome, .. } = event {
+                outcomes.push(outcome);
+            }
+            Ok(())
+        },
+    )
     .await?;
     Ok(outcomes)
+}
+
+/// Row `row` (from 0) of the result of `statement`, whole: what a page of a run with a
+/// `cell_limit` shows cut short.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn db_result_row(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    id: String,
+    statement: SqlStatement,
+    row: u32,
+    schema: Option<String>,
+    #[default] console: Option<String>,
+    #[default] console_manual: Option<bool>,
+) -> IdeResult<QueryResult> {
+    let db = host.project(window)?.db.clone();
+    let (cancel, console) = console_request(host, window, request, console.as_deref(), console_manual)?;
+    let result = db.read_console_row(&id, &statement.text, row as usize, &cancel, schema.as_deref(), console).await;
+    host.end_request(request);
+    result
+}
+
+/// Closes what the pages of a result keep open on the server (its result tab was closed).
+#[command(trust = trusted)]
+pub fn db_release_result(
+    host: &Host,
+    window: &str,
+    id: String,
+    statement: String,
+    schema: Option<String>,
+    #[default] console: Option<String>,
+) -> IdeResult<()> {
+    let console = console.as_deref().map(|path| ConsoleId::new(window, path));
+    host.project(window)?.db.release_console_result(&id, &statement, schema.as_deref(), console);
+    Ok(())
+}
+
+#[command(trust = trusted)]
+pub async fn db_release_console(
+    host: &Host,
+    window: &str,
+    console: String,
+    #[default] id: Option<String>,
+) -> IdeResult<()> {
+    host.project(window)?.db.release_target_console(ConsoleId::new(window, &console), id.as_deref()).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -406,14 +590,35 @@ pub async fn db_execute_stream(
     statements: Vec<SqlStatement>,
     max_rows: u32,
     schema: Option<String>,
+    #[default] cell_limit: Option<u32>,
     on_progress: Channel<ExecutionEvent>,
+    #[default] console: Option<String>,
+    #[default] console_manual: Option<bool>,
 ) -> IdeResult<()> {
-    let result = execute_statements(host, window, request, &id, statements, 0, max_rows, schema.as_deref(), |event| {
-        on_progress.send(event)
-    })
+    let limits = Limits { skip: 0, max_rows, cell_limit };
+    let result = execute_statements(
+        host,
+        window,
+        request,
+        &id,
+        statements,
+        limits,
+        schema.as_deref(),
+        console.as_deref(),
+        console_manual,
+        |event| on_progress.send(event),
+    )
     .await;
     // The invocation reply can reach the viewer before a large result frame.
     on_progress.send(ExecutionEvent::Done { error: result.err() })
+}
+
+/// What a run of statements returns of each result.
+#[derive(Clone, Copy)]
+struct Limits {
+    skip: u32,
+    max_rows: u32,
+    cell_limit: Option<u32>,
 }
 
 /// Runs in order on one request and stops on cancellation or the first error.
@@ -424,24 +629,43 @@ async fn execute_statements(
     request: RequestId,
     id: &str,
     statements: Vec<SqlStatement>,
-    skip: u32,
-    max_rows: u32,
+    Limits { skip, max_rows, cell_limit }: Limits,
     schema: Option<&str>,
+    console: Option<&str>,
+    console_manual: Option<bool>,
     mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let db = host.project(window)?.db.clone();
-    let cancel = host.begin_request(request);
+    let (cancel, console) = console_request(host, window, request, console, console_manual)?;
+    // Without a console, several statements still share one connection and its session: what one
+    // sets, locks or begins holds for the next, and none of it is left on the pool afterwards.
+    let run = format!("\0script {request}");
+    let script = (console.is_none() && statements.len() > 1).then(|| ConsoleId::script(window, &run));
     let result = async {
+        db.validate_console_script(id, &statements, console).await?;
         for (index, statement) in statements.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             emit(ExecutionEvent::Started { index: index as u32 })?;
             let outcome = match db
-                .execute_from(id, &statement.text, skip as usize, max_rows.max(1) as usize, &cancel, schema)
+                .execute_in_console(
+                    id,
+                    &statement.text,
+                    skip as usize,
+                    max_rows.max(1) as usize,
+                    &cancel,
+                    schema,
+                    console.or(script),
+                )
                 .await
             {
-                Ok(result) => StatementOutcome { statement, result: Some(result), error: None },
+                Ok(mut result) => {
+                    if let Some(limit) = cell_limit {
+                        result.cap_cells(limit as usize);
+                    }
+                    StatementOutcome { statement, result: Some(result), error: None }
+                }
                 Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
                 // The UI may retry a login failure only before any statement has completed.
                 Err(e) if e.kind == ide_core::error::ErrorKind::PermissionDenied && index == 0 => return Err(e),
@@ -456,6 +680,12 @@ async fn execute_statements(
         Ok(())
     }
     .await;
+    // Rolls back what the script left open and closes its connection.
+    if let Some(script) = script
+        && let Err(error) = db.release_target_console(script, Some(id)).await
+    {
+        tracing::warn!("closing the connection of a script on {id}: {}", error.message);
+    }
     host.end_request(request);
     result
 }
@@ -479,6 +709,41 @@ pub async fn db_table_page(
     let cancel = host.begin_request(request);
     let result = db
         .table_page(&id, &schema, &table, filter.as_deref(), &sort, offset.into(), limit.max(1).into(), &cancel)
+        .await;
+    host.end_request(request);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn db_catalog_table_page(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    id: String,
+    catalog: String,
+    schema: String,
+    table: String,
+    filter: Option<String>,
+    sort: Vec<SortKey>,
+    offset: u32,
+    limit: u32,
+) -> IdeResult<TablePage> {
+    // One read-only page from the explicit DuckDB catalog on the source session.
+    let db = host.project(window)?.db.clone();
+    let cancel = host.begin_request(request);
+    let result = db
+        .catalog_table_page(
+            &id,
+            &catalog,
+            &schema,
+            &table,
+            filter.as_deref(),
+            &sort,
+            offset.into(),
+            limit.max(1).into(),
+            &cancel,
+        )
         .await;
     host.end_request(request);
     result
@@ -544,7 +809,16 @@ pub fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPa
     Ok(out)
 }
 
-/// `<dataDir>/consoles/db/<id>`: `<id>` for the default database, `<id>.<database>` for the others.
+/// The project view root for every data source's query consoles (`<dataDir>/consoles/db`).
+#[command(trust = always)]
+pub fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
+    let dir = host.data_dir.join("consoles").join("db");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.into())
+}
+
+/// `<dataDir>/consoles/db/<id>`: `<id>` for the default database,
+/// `<id>.<database>` for the others.
 fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
     let (source, database) = ide_db::split_target(id);
     if source.is_empty() || !source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -598,13 +872,18 @@ pub async fn server_version(host: &Host, window: &str, id: &str) -> IdeResult<u3
 ide_command::domain!(
     db:
     db_apply_edits,
+    db_workspace_join,
     db_completion,
     db_connect,
     db_connected,
     db_console_path,
+    db_consoles_dir,
     db_consoles,
     db_create_database,
+    db_create_ducklake,
     db_database_catalog,
+    db_catalog_table_details,
+    db_catalog_table_page,
     db_databases,
     db_ddl,
     db_disconnect,
@@ -613,15 +892,21 @@ ide_command::domain!(
     db_execute_stream,
     db_explain,
     db_finish_transaction,
+    db_finish_console_transaction,
     db_history,
     db_jdbc_driver_classes,
     db_jdbc_drivers,
+    db_approve_ducklake_source,
     db_approve_jdbc_source,
     db_save_jdbc_driver,
     db_remove_jdbc_driver,
     db_object_ddl,
+    db_release_result,
+    db_release_console,
+    db_result_row,
     db_remove_history,
     db_retain_catalog,
+    db_save_source_folders,
     db_save_source_visibility,
     db_save_sources,
     db_saved_catalog,
@@ -629,11 +914,14 @@ ide_command::domain!(
     db_schemas,
     db_session_context,
     db_set_manual_commit,
+    db_set_console_manual_commit,
     db_set_password,
     db_set_ssh_secret,
+    db_source_folders,
     db_sources,
     db_statements,
     db_table_details,
+    db_table_grants,
     db_table_page,
     db_tables,
     db_test,
@@ -646,50 +934,240 @@ mod tests {
     use super::*;
     use crate::HostConfig;
     use ide_db::DbDriver;
-    use std::sync::Arc;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_reporting_error_stops_the_batch_and_releases_the_request() {
-        let temp = tempfile::tempdir().unwrap();
+    /// A trusted project with an empty SQLite data source `test`.
+    async fn host_with_sqlite(temp: &tempfile::TempDir) -> Host {
         let base = dunce::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
-        let host = Host::new(HostConfig {
-            config_dir: base.join("config"),
-            data_dir: base.join("data"),
-            local_data_dir: base.join("local"),
-            languages: Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
-            syntax: Arc::default(),
-            sink_for: Box::new(|_| Arc::new(|_| {})),
-            owner: |w| w,
-            runtime: tokio::runtime::Handle::current(),
-            project_environment: false,
-        });
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
         let window = "main";
         host.open_project(window, &root).unwrap();
         host.set_project_trust(&root, true, false).await.unwrap();
-        let id = "test";
         let file = root.join("test.sqlite");
         std::fs::File::create(&file).unwrap();
         db_save_sources(
             &host,
             window,
-            vec![DataSource { id: id.into(), name: id.into(), file: Some(file.into()), ..Default::default() }],
+            vec![DataSource { id: "test".into(), name: "test".into(), file: Some(file.into()), ..Default::default() }],
         )
         .await
         .unwrap();
 
+        host
+    }
+
+    fn workspace_test_plan() -> WorkspaceJoinPlan {
+        use ide_db::workspace::{WorkspaceJoinColumn, WorkspaceJoinCondition, WorkspaceJoinRelation};
+        let relation = |id: &str| WorkspaceJoinRelation {
+            source_id: id.into(),
+            database: "default".into(),
+            schema: "default".into(),
+            table: "items".into(),
+        };
+        WorkspaceJoinPlan {
+            tables: vec![relation("left"), relation("right")],
+            joins: vec![WorkspaceJoinCondition {
+                left: WorkspaceJoinColumn { relation: 0, column: "id".into() },
+                right_column: "id".into(),
+            }],
+            projection: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspace_join_respects_an_early_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let request = RequestId(1);
+        host.cancel_request(request);
+        let error = db_workspace_join(&host, "main", request, "no driver installed".into(), workspace_test_plan())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspace_join_cannot_resolve_a_project_after_its_requests_are_drained() {
+        use std::time::{Duration, Instant};
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let window = "main";
+        let active = host.begin_project_request(window, RequestId(1));
+        std::thread::scope(|threads| {
+            // Hold close at heap cleanup, which follows cancellation of registered requests.
+            let heap = host.heap_windows.lock();
+            let close = threads.spawn(|| host.close_project_detached(window));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !active.is_cancelled() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let drained = active.is_cancelled();
+            let detached = host.project(window).is_err();
+            drop(heap);
+            close.join().unwrap();
+
+            assert!(drained, "close did not reach the cancellation step");
+            assert!(detached, "close drained its requests while the old project was still available");
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires DUCKDB_JDBC_JAR and Java 17+"]
+    async fn workspace_join_stops_when_its_project_closes() {
+        use std::time::Duration;
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let window = "main";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sources = ["left", "right"].map(|id| DataSource {
+            id: id.into(),
+            name: format!("ClickHouse fixture {id}"),
+            driver: DbDriver::Clickhouse,
+            host: "127.0.0.1".into(),
+            port: Some(listener.local_addr().unwrap().port()),
+            ..Default::default()
+        });
+        db_save_sources(&host, window, sources.into()).await.unwrap();
+        host.project(window)
+            .unwrap()
+            .db
+            .save_jdbc_driver(ide_db::DbJdbcDriver {
+                id: "duck".into(),
+                name: "DuckDB".into(),
+                vendor: Some("duckdb".into()),
+                jars: vec![std::env::var("DUCKDB_JDBC_JAR").expect("official JDBC fixture")],
+                class_name: "org.duckdb.DuckDBDriver".into(),
+                url_template: "jdbc:duckdb:".into(),
+            })
+            .unwrap();
+
+        for (request, close_project) in [(RequestId(2), false), (RequestId(3), true)] {
+            let join = db_workspace_join(&host, window, request, "duck".into(), workspace_test_plan());
+            tokio::pin!(join);
+            // Accept the source connection and leave it open without replying.
+            let (socket, _) = tokio::select! {
+                result = &mut join => panic!("workspace ended before reaching the source: {result:?}"),
+                peer = tokio::time::timeout(Duration::from_secs(15), listener.accept()) => peer.unwrap().unwrap(),
+            };
+            if close_project {
+                host.close_project_detached(window);
+            } else {
+                host.cancel_request(request);
+            }
+            let stopped = tokio::time::timeout(Duration::from_secs(3), &mut join).await;
+            if stopped.is_err() {
+                host.cancel_request(request);
+                let _ = tokio::time::timeout(Duration::from_secs(5), &mut join).await;
+            }
+            let error = stopped.expect("workspace JOIN did not stop after cancellation").unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+            assert!(!host.project_requests.read().values().flatten().any(|entry| *entry == request));
+            drop(socket);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a disposable loopback PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT"]
+    async fn postgres_console_commands_keep_commit_result_reads_and_release_scoped() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let window = "main";
+        let id = "postgres";
+        db_save_sources(
+            &host,
+            window,
+            vec![DataSource {
+                id: id.into(),
+                name: "Local PostgreSQL".into(),
+                driver: DbDriver::Postgres,
+                host: "127.0.0.1".into(),
+                port: Some(std::env::var("OPENIDEA_PG_CONSOLE_PORT").unwrap().parse().unwrap()),
+                user: "console_fixture".into(),
+                database: "console_fixture".into(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let run = async |request, sql: &str, console: Option<&str>| {
+            let outcomes = db_execute(
+                &host,
+                window,
+                RequestId(request),
+                id.into(),
+                ide_db::split::split(sql, DbDriver::Postgres),
+                0,
+                10,
+                Some("public".into()),
+                None,
+                console.map(str::to_owned),
+                console.map(|_| true),
+            )
+            .await
+            .unwrap();
+            assert!(outcomes[0].error.is_none(), "{:?}", outcomes[0].error);
+            outcomes.into_iter().next().unwrap().result.unwrap()
+        };
+        run(1, "CREATE TABLE public.host_console_tx (id integer PRIMARY KEY)", None).await;
+        for console in ["/a.sql", "/b.sql"] {
+            assert!(db_set_console_manual_commit(&host, window, id.into(), console.into(), true).await.unwrap());
+        }
+        run(2, "INSERT INTO public.host_console_tx VALUES (1)", Some("/a.sql")).await;
+        run(3, "INSERT INTO public.host_console_tx VALUES (2)", Some("/b.sql")).await;
+        db_finish_console_transaction(&host, window, id.into(), "/b.sql".into(), true).await.unwrap();
+        let select = "SELECT id FROM public.host_console_tx ORDER BY id";
+        assert_eq!(run(4, select, None).await.rows, [[Some("2".into())]]);
+        let statement = ide_db::split::split(select, DbDriver::Postgres).pop().unwrap();
+        let retained = db_result_row(
+            &host,
+            window,
+            RequestId(5),
+            id.into(),
+            statement,
+            0,
+            Some("public".into()),
+            Some("/a.sql".into()),
+            Some(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retained.rows, [[Some("1".into())]]);
+        db_release_console(&host, window, "/a.sql".into(), Some(id.into())).await.unwrap();
+        assert_eq!(run(6, select, None).await.rows, [[Some("2".into())]]);
+        let error = db_finish_console_transaction(&host, window, id.into(), "/a.sql".into(), true).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::OutOfSync);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reporting_error_stops_the_batch_and_releases_the_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let (window, id) = ("main", "test");
         let statements =
             ide_db::split::split("CREATE TABLE items (n INTEGER); INSERT INTO items VALUES (1);", DbDriver::Sqlite);
         let request = RequestId(1);
-        let error = execute_statements(&host, window, request, id, statements, 0, 10, None, |event| match event {
-            ExecutionEvent::Started { index: 0 } => Ok(()),
-            ExecutionEvent::Completed { index: 0, outcome } => {
-                assert!(outcome.error.is_none(), "{:?}", outcome.error);
-                Err(IdeError::internal("cannot report result"))
-            }
-            _ => panic!("the failed callback must stop execution"),
-        })
+        let error = execute_statements(
+            &host,
+            window,
+            request,
+            id,
+            statements,
+            Limits { skip: 0, max_rows: 10, cell_limit: None },
+            None,
+            None,
+            None,
+            |event| match event {
+                ExecutionEvent::Started { index: 0 } => Ok(()),
+                ExecutionEvent::Completed { index: 0, outcome } => {
+                    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+                    Err(IdeError::internal("cannot report result"))
+                }
+                _ => panic!("the failed callback must stop execution"),
+            },
+        )
         .await
         .unwrap_err();
         assert_eq!(error.message, "cannot report result");
@@ -702,7 +1180,218 @@ mod tests {
             "SELECT 99 AS n UNION ALL SELECT count(*) FROM items ORDER BY n DESC",
             DbDriver::Sqlite,
         );
-        let outcomes = db_execute(&host, window, RequestId(2), id.into(), query, 1, 10, None).await.unwrap();
+        let outcomes =
+            db_execute(&host, window, RequestId(2), id.into(), query, 1, 10, None, None, None, None).await.unwrap();
         assert_eq!(outcomes[0].result.as_ref().unwrap().rows, vec![vec![Some("0".into())]]);
+    }
+
+    /// What Run SQL Script sends: every statement of `script` in one run, without a console.
+    async fn run_script(host: &Host, request: u32, id: &str, driver: DbDriver, script: &str) -> Vec<StatementOutcome> {
+        let statements = ide_db::split::split(script, driver);
+        db_execute(host, "main", RequestId(request), id.into(), statements, 0, 10, None, None, None, None)
+            .await
+            .unwrap()
+    }
+
+    fn errors(outcomes: &[StatementOutcome]) -> Vec<String> {
+        outcomes.iter().filter_map(|o| o.error.clone()).collect()
+    }
+
+    fn cell(outcome: &StatementOutcome) -> Option<String> {
+        outcome.result.as_ref().and_then(|r| r.rows.first()?.first()?.clone())
+    }
+
+    /// Leaves `n` idle connections in `id`'s pool, as the database tree's loading does.
+    async fn warm_pool(host: &Host, id: &str, n: usize) {
+        let pool = host.project("main").unwrap().db.pool(id).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..n {
+            held.push(ide_db::Held::acquire(&pool).await.unwrap());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_runs_its_statements_on_one_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let id = "test";
+        run_script(&host, 1, id, DbDriver::Sqlite, "CREATE TABLE items (n INTEGER)").await;
+        warm_pool(&host, id, 4).await;
+        // A temporary table, a transaction and a setting belong to their connection.
+        let outcomes = run_script(
+            &host,
+            2,
+            id,
+            DbDriver::Sqlite,
+            "CREATE TEMP TABLE scratch (n INTEGER); INSERT INTO scratch VALUES (7); BEGIN; \
+             INSERT INTO items SELECT n FROM scratch; COMMIT; PRAGMA cache_size = -1234; PRAGMA cache_size",
+        )
+        .await;
+        assert_eq!(errors(&outcomes), Vec::<String>::new());
+        assert_eq!(cell(outcomes.last().unwrap()).as_deref(), Some("-1234"));
+        let items = run_script(&host, 3, id, DbDriver::Sqlite, "SELECT n FROM items").await;
+        assert_eq!(cell(&items[0]).as_deref(), Some("7"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_leaves_no_session_state_on_the_pool() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let id = "test";
+        warm_pool(&host, id, 4).await;
+        let script = "PRAGMA cache_size = -1234; CREATE TEMP TABLE leftover (n INTEGER)";
+        assert_eq!(errors(&run_script(&host, 1, id, DbDriver::Sqlite, script).await), Vec::<String>::new());
+        // Each idle connection of the pool serves one of these in turn.
+        for request in 2..12 {
+            let probe = "PRAGMA cache_size; SELECT count(*) FROM sqlite_temp_master";
+            let outcomes = run_script(&host, request, id, DbDriver::Sqlite, probe).await;
+            assert_ne!(cell(&outcomes[0]).as_deref(), Some("-1234"), "request {request}");
+            assert_eq!(cell(&outcomes[1]).as_deref(), Some("0"), "request {request}");
+        }
+    }
+
+    /// A data source `id` on the server that `variable` (`host:port:user:password`) names.
+    async fn server_source(host: &Host, variable: &str, id: &str, driver: DbDriver, database: &str) -> bool {
+        let Ok(server) = std::env::var(variable) else { return false };
+        let mut parts = server.splitn(4, ':');
+        let source = DataSource {
+            id: id.into(),
+            name: id.into(),
+            driver,
+            host: parts.next().unwrap().into(),
+            port: Some(parts.next().unwrap().parse().unwrap()),
+            user: parts.next().unwrap().into(),
+            database: database.into(),
+            ..Default::default()
+        };
+        // The SQL Server test containers have no certificate the driver accepts.
+        let source = if driver == DbDriver::SqlServer {
+            DataSource { ssl: ide_db::DbSslMode::Disable, ..source }
+        } else {
+            source
+        };
+        let mut sources = host.project("main").unwrap().db.sources().unwrap();
+        sources.push(source);
+        db_save_sources(host, "main", sources).await.unwrap();
+        db_set_password(host, "main", id.into(), parts.next().map(str::to_owned), false).await.unwrap();
+        true
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn server_scripts_keep_their_settings_to_themselves() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let mut failures = Vec::new();
+        for (variable, driver, database, set, show, value) in [
+            ("OPENIDEA_TEST_POSTGRES", DbDriver::Postgres, "postgres", "SET work_mem = '7MB'", "SHOW work_mem", "7MB"),
+            (
+                "OPENIDEA_TEST_MYSQL",
+                DbDriver::Mysql,
+                "",
+                "SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'",
+                "SELECT @@SESSION.sql_mode",
+                "NO_ENGINE_SUBSTITUTION",
+            ),
+            ("OPENIDEA_TEST_SQLSERVER", DbDriver::SqlServer, "tempdb", "SET DATEFIRST 3", "SELECT @@DATEFIRST", "3"),
+        ] {
+            let id = format!("{driver:?}");
+            if !server_source(&host, variable, &id, driver, database).await {
+                continue;
+            }
+            warm_pool(&host, &id, 4).await;
+            let outcomes = run_script(&host, 1, &id, driver, &format!("{set};\n{show}")).await;
+            assert_eq!(errors(&outcomes), Vec::<String>::new(), "{driver:?}");
+            let next = cell(&outcomes[1]);
+            // Each idle connection of the pool serves one of these in turn.
+            let mut leaked = Vec::new();
+            for request in 2..12 {
+                if cell(&run_script(&host, request, &id, driver, show).await[0]).as_deref() == Some(value) {
+                    leaked.push(request);
+                }
+            }
+            if next.as_deref() != Some(value) || !leaked.is_empty() {
+                failures.push(format!(
+                    "{driver:?}: the script's next statement got {next:?}; requests {leaked:?} got {value}"
+                ));
+            }
+        }
+        assert_eq!(failures, Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mysql_script_inserts_into_the_table_it_locked() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        if !server_source(&host, "OPENIDEA_TEST_MYSQL", "my", DbDriver::Mysql, "").await {
+            return;
+        }
+        let setup = "DROP DATABASE IF EXISTS oi_script_lock; CREATE DATABASE oi_script_lock; \
+                     CREATE TABLE oi_script_lock.t (n INT)";
+        assert_eq!(errors(&run_script(&host, 1, "my", DbDriver::Mysql, setup).await), Vec::<String>::new());
+        warm_pool(&host, "my", 4).await;
+        // How mysqldump writes a table's rows.
+        let rows = "LOCK TABLES oi_script_lock.t WRITE; INSERT INTO oi_script_lock.t VALUES (1); UNLOCK TABLES";
+        let run = run_script(&host, 2, "my", DbDriver::Mysql, rows);
+        let outcomes = tokio::time::timeout(std::time::Duration::from_secs(15), run)
+            .await
+            .expect("the INSERT waited for the LOCK TABLES of its own script");
+        assert_eq!(errors(&outcomes), Vec::<String>::new());
+        let counted = run_script(&host, 3, "my", DbDriver::Mysql, "SELECT count(*) FROM oi_script_lock.t").await;
+        assert_eq!(cell(&counted[0]).as_deref(), Some("1"));
+        run_script(&host, 4, "my", DbDriver::Mysql, "DROP DATABASE oi_script_lock").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_with_a_cell_limit_carries_prefixes_and_each_whole_value_is_read_on_demand() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let (window, id) = ("main", "test");
+        let wide = "😀é".repeat(50_000);
+        let setup = ide_db::split::split(
+            &format!(
+                "CREATE TABLE docs (n INTEGER, body TEXT); INSERT INTO docs VALUES (1, 'tiny'), (2, '{wide}'), (3, '{wide}');"
+            ),
+            DbDriver::Sqlite,
+        );
+        db_execute(&host, window, RequestId(1), id.into(), setup, 0, 10, None, None, None, None).await.unwrap();
+
+        let query = || ide_db::split::split("SELECT n, body FROM docs ORDER BY n", DbDriver::Sqlite);
+        let capped = db_execute(&host, window, RequestId(2), id.into(), query(), 0, 10, None, Some(100), None, None)
+            .await
+            .unwrap();
+        let page = capped[0].result.as_ref().unwrap();
+        // The page no longer carries more than the limit of each cell.
+        let size: usize = page.rows.iter().flatten().flatten().map(String::len).sum();
+        assert!(size < 1_000, "{size} bytes");
+        assert_eq!(page.rows[0][1].as_deref(), Some("tiny"));
+        let whole = 150_000;
+        // What the client checks a value it reads again against: FNV-1a over its UTF-16 units.
+        let hash =
+            wide.encode_utf16().fold(0x811c_9dc5_u32, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193));
+        assert_eq!(
+            page.truncated,
+            [
+                ide_db::TruncatedCell { row: 1, column: 1, length: whole, hash },
+                ide_db::TruncatedCell { row: 2, column: 1, length: whole, hash }
+            ]
+        );
+
+        // The row of a cut cell, read alone and without a limit, is the whole value.
+        for row in [1, 2] {
+            let statement = query().remove(0);
+            let one =
+                db_result_row(&host, window, RequestId(3), id.into(), statement, row, None, None, None).await.unwrap();
+            assert!(one.truncated.is_empty());
+            let full = one.rows[0][1].clone().unwrap();
+            assert_eq!(full.encode_utf16().count(), whole as usize);
+            assert!(full.starts_with(page.rows[row as usize][1].as_deref().unwrap()));
+        }
+
+        // Without a limit nothing is cut or listed.
+        let all =
+            db_execute(&host, window, RequestId(4), id.into(), query(), 0, 10, None, None, None, None).await.unwrap();
+        let all = all[0].result.as_ref().unwrap();
+        assert!(all.truncated.is_empty());
+        assert_eq!(all.rows[2][1].as_deref(), Some(wide.as_str()));
     }
 }

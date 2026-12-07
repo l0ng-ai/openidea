@@ -7,7 +7,7 @@
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
-import { editorPrefs } from "@/platform/editorSettings";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -27,12 +27,12 @@ import { loadGoModules } from "./goModules";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { resolveCandidates, retryNegativeInheritedMain, unresolvedCandidates } from "./inheritedMain";
 import { fileTargets, OPTIMISTIC, produceContextChoices, type ContextInput } from "./producers";
-import { loadConfigs, useRun } from "./store";
+import { loadConfigs, snapshotFailuresAt, updateSnapshots, useRun } from "./store";
 import { targetLanguage, type RunTarget } from "./targets";
-import { onTestStatesChanged, testState, testStatesVersion, type TestState } from "./testing/states";
+import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
-const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig)$/.test(path);
+const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig|swift)$/.test(path);
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -87,6 +87,7 @@ async function launch(target: RunTarget, path: string, debug: boolean, content: 
 export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
+  if (t.doctest) return "Run doctests";
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }
@@ -108,6 +109,7 @@ export function targetMenuItems(target: RunTarget, path: string, content: string
       ? { submenu: choiceItems(choices, debug).filter((i) => i.kind !== "header") }
       : { run: () => void launch(target, path, debug, content) };
   const debuggable = !p || canDebugProduced(p);
+  const snapshots = gutterTestState(target, path) === "failed" ? snapshotFailuresAt(stateQuery(target, path)) : null;
   return [
     {
       label: tx`Run '${name}'`,
@@ -131,6 +133,15 @@ export function targetMenuItems(target: RunTarget, path: string, content: string
       .filter((e) => !!p?.config && e.supports(p.config))
       .map((e) => ({ label: e.label(name), icon: e.icon, run: () => void executeContext(e.id, context) })),
     ...fuzzItems(input, context),
+    ...(snapshots
+      ? [
+          {
+            label: "Update Snapshot",
+            icon: "rerun",
+            run: () => void updateSnapshots(snapshots.sessionId, snapshots.nodeIds),
+          },
+        ]
+      : []),
     { kind: "separator" },
     { label: "Modify Run Configuration…", icon: "edit", run: () => void modifyContext(context) },
   ];
@@ -144,9 +155,15 @@ function showTargetMenu(view: EditorView, target: RunTarget, path: string, at: {
 const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?|zig)$/.test(path);
 
 /** Last test result of a gutter target (IDEA: green / red run icons after a test run). */
+const stateQuery = (target: RunTarget, path: string): StateQuery => ({
+  path: target.path,
+  file: fileRootedResults(path) ? path : undefined,
+  jvm: targetLanguage(path) === "jvm",
+});
+
 export function gutterTestState(target: RunTarget, path: string): TestState | null {
   if (target.kind === "main" || target.kind === "generate") return null;
-  return testState({ path: target.path, file: fileRootedResults(path) ? path : undefined });
+  return testState(stateQuery(target, path));
 }
 
 export function markerIcon(kind: RunTarget["kind"], state: TestState | null): string {
@@ -184,9 +201,8 @@ class RunMarker extends GutterMarker {
 }
 
 /** Settings › Editor › General › Gutter Icons › Run icons (on with the gutter icons). */
-export function runIconsShown(): boolean {
-  const prefs = editorPrefs();
-  return prefs.showGutterIcons && !prefs.gutterIconsDisabled.includes("run");
+export function runIconsShown(state: EditorState): boolean {
+  return gutterIconsOn(state, "run");
 }
 
 /** The gutter asks for markers on every update: rebuild only when targets or test results changed. */
@@ -278,11 +294,11 @@ export function runGutter(ctx: EditorDocContext): Extension {
     // In the shared icon area, beside the inheritance icons and the rendered-doc toggle.
     iconAreaSource.of({
       order: 10,
-      markers: (view) => (runIconsShown() ? markers(view.state, path) : RangeSet.empty),
+      markers: (view) => (runIconsShown(view.state) ? markers(view.state, path) : RangeSet.empty),
       // One icon of width while the file has run targets, so icons don't shift the text as they load.
-      reserve: (state) => runIconsShown() && state.field(targetsField).length > 0,
+      reserve: (state) => runIconsShown(state) && state.field(targetsField).length > 0,
       mousedown: (view, block, event) => {
-        if (event.button !== 0 || !runIconsShown()) return false;
+        if (event.button !== 0 || !runIconsShown(view.state)) return false;
         const el = (event.target as HTMLElement).closest?.(`.${styles.runMarker}`) as HTMLElement | null;
         const target = el && view.state.field(targetsField).find((t) => t.pos === block.from);
         if (!el || !target) return false;

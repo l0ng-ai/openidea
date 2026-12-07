@@ -64,7 +64,9 @@ export function Section({
           <span className={styles.sectionRule} aria-hidden />
         </div>
       )}
-      <FormGroup className={clsx(styles.sectionBody, stackFields && styles.stackFields)}>{children}</FormGroup>
+      <FormGroup className={clsx(styles.sectionBody, !title && styles.untitled, stackFields && styles.stackFields)}>
+        {children}
+      </FormGroup>
     </section>
   );
 }
@@ -219,6 +221,7 @@ export interface SelectProps<V extends string> {
   onChange: (value: V) => void;
   disabled?: boolean;
   onPreview?: (value: V | null) => void;
+  alignDetails?: boolean;
   className?: string;
   "aria-label"?: string;
 }
@@ -229,6 +232,7 @@ export function Select<V extends string>({
   onChange,
   disabled,
   onPreview,
+  alignDetails,
   className,
   ...aria
 }: SelectProps<V>) {
@@ -239,6 +243,7 @@ export function Select<V extends string>({
       onChange={onChange}
       disabled={disabled}
       onPreview={onPreview}
+      alignDetails={alignDetails}
       className={clsx(styles.select, className)}
       aria-label={aria["aria-label"]}
     />
@@ -495,6 +500,7 @@ export function GlobListEditor({
         )}
         {rows.map((glob, i) => (
           <li
+            // oxlint-disable-next-line react/no-array-index-key -- globs can repeat; position is the identity
             key={i}
             id={`${listId}-${i}`}
             role="option"
@@ -576,17 +582,26 @@ export function SettingSelect<V extends string>({
   hint,
   options,
   disabled,
+  alignDetails,
 }: {
   k: string;
   label: string;
   hint?: ReactNode;
   options: readonly SelectOption<V>[];
   disabled?: boolean;
+  alignDetails?: boolean;
 }) {
   const [value, set] = useSetting<V>(k);
   return (
     <Row label={label} hint={hint} disabled={disabled}>
-      <Select<V> value={value} options={options} onChange={set} disabled={disabled} aria-label={label} />
+      <Select<V>
+        alignDetails={alignDetails}
+        value={value}
+        options={options}
+        onChange={set}
+        disabled={disabled}
+        aria-label={label}
+      />
     </Row>
   );
 }

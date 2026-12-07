@@ -23,25 +23,34 @@ on:
       - "Cargo.lock"
       - "src/features/run/**"
       - "src/features/debugger/**"
+      - "src/features/build/**"
       - "src/features/build-tools/**"
       - "src/platform/**"
+      - "!src/platform/locales/text/**"
+      - "!src/platform/locales/*.json"
+      - "src/platform/locales/en.json"
       - "src/workbench/**"
       - "src/ui/**"
       - "src/editor/api.ts"
       - "src/editor/navigationProviders.ts"
+      - "src/editor/refactorProviders.ts"
       - "src/editor/relatedProviders.ts"
       - "src/editor/core/cm/cornerInset.ts"
       - "src/editor/core/cm/iconArea.ts"
+      - "src/editor/core/cm/inlineBg.ts"
+      - "src/editor/core/cm/localAppearance.ts"
+      - "src/editor/core/cm/lineNumberOptions.ts"
       - "src/editor/lsp/availability.ts"
       - "src/editor/lsp/diagnostics.ts"
       - "src/editor/lsp/files.ts"
       - "src/editor/lsp/hint.ts"
       - "src/editor/lsp/lsp.ts"
       - "src/editor/lsp/positions.ts"
+      - "src/editor/lsp/snippet.ts"
       - "src/bindings.ts"
       - "src/styles/tokens.css"
       - "src/test/setup.ts"
-      - "src-tauri/icons/128x128.png"
+      - "src/assets/openidea-logo.png"
       - "smoke/**"
       - "vite.config.ts"
       - "tsconfig.json"
@@ -56,6 +65,9 @@ on:
     types: [opened, synchronize, reopened]
     paths: *paths
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: language-smoke-${{ github.ref }}
@@ -72,12 +84,15 @@ jobs:
   # run none; anything else runs them all. Pushes and manual runs always run them all.
   changes:
     name: Changes
-    runs-on: ubuntu-latest
+    # Self-hosted runners (scripts/selfhost-runner) only for trusted events, and only while the
+    # SELFHOSTED_RUNNERS repository variable is 'true': runs-on cannot fall back when none is online.
+    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       pull-requests: read
     outputs:
       languages: ${{ steps.classify.outputs.languages }}
+      groups: ${{ steps.classify.outputs.groups }}
     steps:
       - id: classify
         env:
@@ -87,8 +102,18 @@ jobs:
           set -euo pipefail
           all="typescript python rust go java kotlin php c cpp"
           emit() { tr ' ' '\n' <<< "$1" | { grep . || true; } | sort -u | jq -Rsc 'split("\n") | map(select(. != ""))'; }
+          emit_groups() {
+            jq -nc --argjson langs "$1" '
+              [
+                { name: "jvm", languages: ($langs | map(select(. == "java" or . == "kotlin"))) },
+                { name: "systems", languages: ($langs | map(select(. == "rust" or . == "go" or . == "c" or . == "cpp"))) },
+                { name: "scripting", languages: ($langs | map(select(. == "typescript" or . == "python" or . == "php"))) }
+              ] | map(select(.languages | length > 0))'
+          }
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "languages=$(emit "$all")" | tee -a "$GITHUB_OUTPUT"
+            langs_json=$(emit "$all")
+            echo "languages=$langs_json" | tee -a "$GITHUB_OUTPUT"
+            echo "groups=$(emit_groups "$langs_json")" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
@@ -97,15 +122,18 @@ jobs:
           # Crates outside what the smoke runs (language servers, debuggers, run configurations,
           # SDKs, build tools, the project model, Find Usages candidates, debug stream traces):
           # cargo metadata, ide-host's direct deps ide-search/ide-streams and the deps of
-          # ide-lsp/dap/run/sdk/tools.
-          unused='^crates/(ide-agent|ide-analysis|ide-android|ide-cli|ide-clipboard|ide-coverage|ide-db|ide-docker|ide-fonts|ide-github|ide-http|ide-mcp|ide-notebook|ide-profiler|ide-scaffold|ide-spell|ide-ssh|ide-vcs|ide-web)/'
+          # ide-lsp/dap/run/sdk/tools. Also skip non-English lazy locale catalogs (smoke always
+          # runs in the default English locale).
+          unused='^(crates/(ide-agent|ide-analysis|ide-android|ide-cli|ide-clipboard|ide-coverage|ide-db|ide-docker|ide-fonts|ide-github|ide-mcp|ide-notebook|ide-profiler|ide-scaffold|ide-spell|ide-ssh|ide-vcs|ide-web)/|src/platform/locales/text/)'
           # The workflow's paths, less those handled per language below.
-          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|navigationProviders|relatedProviders|core/cm/(cornerInset|iconArea)|lsp/(availability|diagnostics|files|hint|lsp|positions))\.ts$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src-tauri/icons/128x128\.png$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
+          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|navigationProviders|refactorProviders|relatedProviders|core/cm/(cornerInset|iconArea|inlineBg|lineNumberOptions|localAppearance)|lsp/(availability|diagnostics|files|hint|lsp|positions|snippet))\.ts$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.png$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
           langs=""
           while read -r f; do
             case "$f" in
               crates/ide-host/tests/language_smoke.rs | crates/ide-host/tests/project_smoke.rs) langs="$all"; break ;;
               crates/*/tests/* | crates/*/benches/*) ;;
+              src/platform/locales/en.json) langs="$all"; break ;;
+              src/platform/locales/*.json) ;;
               fixtures/ts-app/*) langs+=" typescript" ;;
               fixtures/python-app/*) langs+=" python" ;;
               fixtures/rust-app/*) langs+=" rust" ;;
@@ -130,71 +158,141 @@ jobs:
               *) if grep -Eq "$smoke" <<< "$f" && ! grep -Eq "$unused" <<< "$f"; then langs="$all"; break; fi ;;
             esac
           done < files.txt
-          echo "languages=$(emit "$langs")" | tee -a "$GITHUB_OUTPUT"
+          langs_json=$(emit "$langs")
+          echo "languages=$langs_json" | tee -a "$GITHUB_OUTPUT"
+          echo "groups=$(emit_groups "$langs_json")" | tee -a "$GITHUB_OUTPUT"
 
-  smoke:
-    name: Language smoke (${{ matrix.language }})
+  # Builds the smoke test binaries and openidea-server once for every language below.
+  build:
+    name: Build
     needs: changes
     if: needs.changes.outputs.languages != '[]'
+    # Self-hosted runners (scripts/selfhost-runner) only for trusted events, and only while the
+    # SELFHOSTED_RUNNERS repository variable is 'true': runs-on cannot fall back when none is online.
+    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      # Line tables keep test backtraces readable and the binaries handed on small without
+      # stripping local-variable debuginfo from fixtures debugged in the smoke job (CodeLLDB).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment != 'self-hosted'
+        with:
+          shared-key: language-smoke
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Persistent Cargo target dir
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
+          size=$(du -sm "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1 || true)
+          if [ "${size:-0}" -gt 40000 ]; then
+            echo "$CARGO_TARGET_DIR is ${size} MB; clearing it"
+            rm -rf "$CARGO_TARGET_DIR"
+          fi
+      - run: |
+          set -euo pipefail
+          mkdir -p smoke-bin
+          cargo test --locked -p ide-host --test language_smoke --test project_smoke --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["test"]) | "\(.target.name) \(.executable)"' \
+            | while read -r name exe; do cp "$exe" "smoke-bin/$name"; done
+          cargo build --locked -p ide-host --bin openidea-server
+          cp "${CARGO_TARGET_DIR:-target}/debug/openidea-server" smoke-bin/
+          ls -l smoke-bin
+          test -x smoke-bin/language_smoke && test -x smoke-bin/project_smoke
+          # A tar keeps the executable bits, which artifacts drop.
+          tar -cf smoke-bin.tar smoke-bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: smoke-bin, path: smoke-bin.tar, retention-days: 1 }
+
+  smoke:
+    name: Language smoke (${{ matrix.group.name }})
+    needs: [changes, build]
     strategy:
       fail-fast: false
       matrix:
-        language: ${{ fromJSON(needs.changes.outputs.languages) }}
-    # C/C++ debug with GDB, whose DAP interpreter needs 14+: 22.04 ships 12.1, 24.04 ships 15.
-    runs-on: ${{ (matrix.language == 'c' || matrix.language == 'cpp') && 'ubuntu-24.04' || 'ubuntu-22.04' }}
+        group: ${{ fromJSON(needs.changes.outputs.groups) }}
+    # Self-hosted runners (scripts/selfhost-runner) only for trusted events, and only while the
+    # SELFHOSTED_RUNNERS repository variable is 'true': runs-on cannot fall back when none is online.
+    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     timeout-minutes: 40
+    # Self-hosted runner slots have distinct checkout paths (/persist/slot-<N>/work/...); override
+    # the compiled-in CARGO_MANIFEST_DIR so binaries from the Build job find this slot's fixtures.
+    env:
+      CARGO_MANIFEST_DIR: ${{ github.workspace }}/crates/ide-host
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Tool versions, shared with the evals (pnpm eval).
       - run: grep -E '^[A-Z0-9_]+=' .github/tool-versions.env >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - if: contains(matrix.group.languages, 'rust')
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { components: "rust-analyzer, rustfmt" }
-      # One build cache for every language; main saves it.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: language-smoke
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.language == 'rust' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: smoke-bin }
+      - run: |
+          tar -xf smoke-bin.tar && rm smoke-bin.tar
+          mkdir -p target/debug && mv smoke-bin/openidea-server target/debug/
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 11 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
-      - if: matrix.language == 'typescript'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
+          package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      - if: contains(matrix.group.languages, 'typescript')
         run: npm install --global "@vtsls/language-server@$VTSLS" "typescript@$TYPESCRIPT"
 
-      # The smoke builds the c-app fixture and debugs it with GDB's own DAP interpreter.
-      - if: matrix.language == 'c' || matrix.language == 'cpp'
+      # The smoke checks C/C++ with clangd and debugs c-app with GDB's own DAP interpreter (GDB 14+).
+      - if: contains(matrix.group.languages, 'c') || contains(matrix.group.languages, 'cpp')
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdb
+          pkgs=()
+          command -v clangd >/dev/null || pkgs+=(clangd)
+          command -v gdb >/dev/null || pkgs+=(gdb)
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${pkgs[@]}"
+          fi
+          major=$(gdb --version | head -n1 | grep -Eo '[0-9]+\.[0-9]+' | head -n1 | cut -d. -f1)
+          if [ "${major:-0}" -lt 14 ]; then
+            echo "::error::GDB 14+ is required for its DAP interpreter; recreate the runner from scripts/selfhost-runner (Ubuntu 24.04)."
+            exit 1
+          fi
 
-      - if: matrix.language == 'python'
-        uses: actions/setup-python@v5
+      - if: contains(matrix.group.languages, 'python')
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - if: matrix.language == 'python'
+      - if: contains(matrix.group.languages, 'python')
         run: pip install "basedpyright==$BASEDPYRIGHT" "ruff==$RUFF"
 
-      - if: matrix.language == 'go'
-        uses: actions/setup-go@v5
+      - if: contains(matrix.group.languages, 'go')
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27", cache: false }
-      - if: matrix.language == 'go'
+      - if: contains(matrix.group.languages, 'go')
         run: go install "golang.org/x/tools/gopls@$GOPLS"
 
-      - if: matrix.language == 'java' || matrix.language == 'kotlin'
-        uses: actions/setup-java@v4
+      - if: contains(matrix.group.languages, 'java') || contains(matrix.group.languages, 'kotlin')
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: "${{ env.JAVA }}" }
-      - if: matrix.language == 'java'
+      - if: contains(matrix.group.languages, 'java')
         run: |
+          command -v mvn >/dev/null || { sudo apt-get update && sudo apt-get install -y maven; }
           mkdir -p "$RUNNER_TEMP/jdtls"
           curl -fsSL "https://download.eclipse.org/jdtls/milestones/${JDTLS%-*}/jdt-language-server-$JDTLS.tar.gz" \
             | tar xz -C "$RUNNER_TEMP/jdtls"
           echo "$RUNNER_TEMP/jdtls/bin" >> "$GITHUB_PATH"
 
       # The Kotlin fixture has no Gradle wrapper: the server imports it with the Gradle on PATH.
-      - if: matrix.language == 'kotlin'
-        uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "${{ env.GRADLE }}" }
-      - if: matrix.language == 'kotlin'
+      - if: contains(matrix.group.languages, 'kotlin')
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: "${{ env.GRADLE }}"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - if: contains(matrix.group.languages, 'kotlin')
         run: |
           mkdir -p "$RUNNER_TEMP/kotlin-lsp" "$RUNNER_TEMP/bin"
           curl -fsSL "https://download.jetbrains.com/language-server/kotlin-server/$KOTLIN_LSP/kotlin-server-$KOTLIN_LSP.tar.gz" \
@@ -203,24 +301,48 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Xdebug for the debug smoke; Composer installs the fixture's Pest for the run smoke.
-      - if: matrix.language == 'php'
-        uses: shivammathur/setup-php@v2
+      - if: contains(matrix.group.languages, 'php')
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with: { php-version: "8.5", coverage: xdebug, tools: composer }
-      - if: matrix.language == 'php'
+      - if: contains(matrix.group.languages, 'php')
         run: npm install --global "intelephense@$INTELEPHENSE"
 
-      - run: cargo test --locked -p ide-host --test language_smoke --no-run
-      - run: cargo test --locked -p ide-host --test language_smoke -- --ignored --exact ${{ matrix.language }}
-      - if: matrix.language == 'java'
-        run: cargo test --locked -p ide-host --test project_smoke -- --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier
-      - if: matrix.language == 'kotlin'
-        run: cargo test --locked -p ide-host --test project_smoke -- --ignored --exact gradle_sync
-      - if: matrix.language == 'python'
-        run: cargo test --locked -p ide-host --test project_smoke -- --ignored --exact python_venv
+      # The binaries from the build job, run from the crate directory as `cargo test` does.
+      - name: Code intelligence and project smoke
+        working-directory: crates/ide-host
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          for lang in ${{ join(matrix.group.languages, ' ') }}; do
+            echo "::group::language_smoke ($lang)"
+            ../../smoke-bin/language_smoke --ignored --exact "$lang" || status=1
+            # Problems › TypeScript Project Errors runs the project's own tsc: the global install stands in.
+            if [ "$lang" = typescript ]; then
+              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style || status=1
+            fi
+            if [ "$lang" = java ]; then
+              ../../smoke-bin/project_smoke --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
+            fi
+            if [ "$lang" = kotlin ]; then
+              ../../smoke-bin/project_smoke --ignored --exact gradle_sync || status=1
+            fi
+            if [ "$lang" = python ]; then
+              ../../smoke-bin/project_smoke --ignored --exact python_venv || status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
 
       - run: pnpm install --frozen-lockfile
-      - run: cargo build --locked -p ide-host --bin openidea-server
-      - run: pnpm smoke smoke/run.test.ts -t "^${{ matrix.language }}$"
-      - run: pnpm smoke smoke/debug.test.ts -t "^${{ matrix.language }}$"
+      - name: Run and debug smoke
+        shell: bash
         # The IDE installs the debugger from GitHub releases: authenticated, against rate limits.
         env: { GITHUB_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          pattern="^($(echo "${{ join(matrix.group.languages, '|') }}"))$"
+          status=0
+          pnpm smoke smoke/run.test.ts -t "$pattern" || status=1
+          pnpm smoke smoke/debug.test.ts -t "$pattern" || status=1
+          exit "$status"

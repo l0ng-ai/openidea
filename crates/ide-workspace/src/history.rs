@@ -30,7 +30,9 @@ pub struct HistoryEntry {
     pub size: u64,
     #[serde(default)]
     pub kind: HistoryKind,
-    /// Exact on-disk bytes for Undo when document text omits a BOM or line endings.
+    /// The file's bytes at this snapshot, when known: the BOM, line endings and encoding the
+    /// document text leaves out, for Undo and Revert of a deleted file. `id` itself when they are
+    /// the text's own UTF-8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(skip)]
     undo_blob: Option<UndoBlob>,
@@ -42,10 +44,14 @@ struct UndoBlob {
     size: u64,
 }
 
+fn blob_id(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
 impl HistoryEntry {
     fn snapshot(path: &Path, text: &str, label: &str, timestamp_ms: f64) -> Self {
         Self {
-            id: blake3::hash(text.as_bytes()).to_hex().to_string(),
+            id: blob_id(text.as_bytes()),
             path: path.into(),
             timestamp_ms,
             label: label.to_owned(),
@@ -59,6 +65,17 @@ impl HistoryEntry {
         std::iter::once((self.id.as_str(), self.size))
             .chain(self.undo_blob.iter().map(|blob| (blob.id.as_str(), blob.size)))
     }
+
+    /// The text's id and, when known, the bytes' id.
+    fn version(&self) -> (String, Option<String>) {
+        (self.id.clone(), self.undo_blob.as_ref().map(|blob| blob.id.clone()))
+    }
+}
+
+/// Whether a snapshot of `version` adds nothing to `last`: the same text, and the same bytes where
+/// both are known. A save that only changed the line endings is recorded.
+fn repeats(last: &(String, Option<String>), version: &(String, Option<String>)) -> bool {
+    last.0 == version.0 && (last.1.is_none() || version.1.is_none() || last.1 == version.1)
 }
 
 /// Changes under a folder (Show History on a directory).
@@ -79,6 +96,13 @@ pub struct DeletionUndo {
     directories: Vec<ide_core::IpcPath>,
     files: Vec<DeletedFile>,
     skipped: Vec<ide_core::IpcPath>,
+}
+
+impl DeletionUndo {
+    /// The folders and files an Undo restores.
+    pub fn paths(&self) -> Vec<std::path::PathBuf> {
+        self.directories.iter().map(|d| d.0.clone()).chain(self.files.iter().map(|f| f.path.0.clone())).collect()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -116,8 +140,8 @@ pub struct LocalHistory {
 #[derive(Default)]
 struct HistoryState {
     entries: Vec<HistoryEntry>,
-    /// Latest recorded content hash per path, for deduplication (absent after a deletion).
-    last: HashMap<PathBuf, String>,
+    /// Latest recorded [`HistoryEntry::version`] per path, for deduplication (absent after a deletion).
+    last: HashMap<PathBuf, (String, Option<String>)>,
 }
 
 impl HistoryState {
@@ -127,7 +151,7 @@ impl HistoryState {
             if e.label == DELETED {
                 last.remove(&*e.path);
             } else {
-                last.insert(e.path.to_path_buf(), e.id.clone());
+                last.insert(e.path.to_path_buf(), e.version());
             }
         }
         Self { entries, last }
@@ -159,19 +183,21 @@ fn valid_entry(e: &HistoryEntry) -> bool {
     }
 }
 
-/// Text of a file for an automatic snapshot: small, non-binary files only.
-fn read_snapshot_text(path: &Path) -> Option<String> {
-    read_snapshot_disk_text(path).map(|text| document_text(&text).into_owned())
-}
-
-fn read_snapshot_disk_text(path: &Path) -> Option<String> {
+/// The bytes of a file for a snapshot: small files only.
+fn read_snapshot_bytes(path: &Path) -> Option<Vec<u8>> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > AUTO_SNAPSHOT_LIMIT {
         return None;
     }
     let mut bytes = Vec::new();
     fs::File::open(path).ok()?.take(AUTO_SNAPSHOT_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > AUTO_SNAPSHOT_LIMIT || bytes.iter().take(8192).any(|b| *b == 0) {
+    (bytes.len() as u64 <= AUTO_SNAPSHOT_LIMIT).then_some(bytes)
+}
+
+/// Text of a file for an automatic snapshot, as it is on disk: small, non-binary UTF-8 files only.
+fn read_snapshot_disk_text(path: &Path) -> Option<String> {
+    let bytes = read_snapshot_bytes(path)?;
+    if bytes.iter().take(8192).any(|b| *b == 0) {
         return None;
     }
     String::from_utf8(bytes).ok()
@@ -208,7 +234,8 @@ fn restore_deleted_bytes(path: &Path, bytes: &[u8]) -> IdeResult<()> {
 
 /// `text` as a document holds it: without the UTF-8 BOM and with `\n` line endings. Saves
 /// record the document's text, so a file read from disk must match it to dedupe, and
-/// Revert writes it back through the document, which adds the file's BOM and line endings.
+/// Revert writes it back through the document, which adds the file's BOM and line endings
+/// (a deleted file gets its recorded bytes instead).
 fn document_text(text: &str) -> std::borrow::Cow<'_, str> {
     ide_text::normalize_line_endings(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
@@ -264,7 +291,7 @@ impl LocalHistory {
             if entry.label == DELETED {
                 state.last.remove(&*entry.path);
             } else {
-                state.last.insert(entry.path.to_path_buf(), entry.id.clone());
+                state.last.insert(entry.path.to_path_buf(), entry.version());
             }
         }
         state.entries.push(entry);
@@ -281,13 +308,15 @@ impl LocalHistory {
         Ok(())
     }
 
-    fn store(&self, path: &Path, content: &str, label: &str, force: bool, original: Option<&str>) -> IdeResult<String> {
+    /// `bytes`: the file's, when known.
+    fn store(&self, path: &Path, content: &str, label: &str, force: bool, bytes: Option<&[u8]>) -> IdeResult<String> {
         let mut state = self.state.lock();
         let entry = HistoryEntry::snapshot(path, content, label, now_ms());
-        if !force && state.last.get(path) == Some(&entry.id) {
+        let version = (entry.id.clone(), bytes.map(blob_id));
+        if !force && state.last.get(path).is_some_and(|last| repeats(last, &version)) {
             return Ok(entry.id);
         }
-        self.store_locked(&mut state, entry, content, original)
+        self.store_locked(&mut state, entry, content, bytes)
     }
 
     fn store_locked(
@@ -295,16 +324,14 @@ impl LocalHistory {
         state: &mut HistoryState,
         mut entry: HistoryEntry,
         content: &str,
-        original: Option<&str>,
+        bytes: Option<&[u8]>,
     ) -> IdeResult<String> {
         self.store_blob(&entry.id, content.as_bytes())?;
-        entry.undo_blob = if let Some(original) = original.filter(|text| *text != content) {
-            let id = blake3::hash(original.as_bytes()).to_hex().to_string();
-            self.store_blob(&id, original.as_bytes())?;
-            Some(UndoBlob { id, size: original.len() as u64 })
-        } else {
-            None
-        };
+        if let Some(bytes) = bytes {
+            let id = blob_id(bytes);
+            self.store_blob(&id, bytes)?;
+            entry.undo_blob = Some(UndoBlob { id, size: bytes.len() as u64 });
+        }
         let undo_id = entry.undo_blob.as_ref().map_or_else(|| entry.id.clone(), |blob| blob.id.clone());
         self.append(state, entry)?;
         Ok(undo_id)
@@ -315,6 +342,12 @@ impl LocalHistory {
         self.store(path, content, label, false, None).map(|_| ())
     }
 
+    /// [`record`](Self::record) for a document just saved to `path` as `content`, with the bytes
+    /// the save wrote, which Revert writes back if the file is deleted.
+    pub fn record_saved(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
+        self.store(path, content, label, false, read_snapshot_bytes(path).as_deref()).map(|_| ())
+    }
+
     /// Records a snapshot even when the content did not change, so the event
     /// ("Deleted", "Before refactoring: Move") shows in the history.
     pub fn record_event(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
@@ -323,8 +356,8 @@ impl LocalHistory {
 
     /// Snapshots the file on disk (small text files only); `force` as in [`record_event`](Self::record_event).
     pub fn record_file(&self, path: &Path, label: &str, force: bool) -> IdeResult<bool> {
-        match read_snapshot_text(path) {
-            Some(text) => self.store(path, &text, label, force, None).map(|_| true),
+        match read_snapshot_disk_text(path) {
+            Some(raw) => self.store(path, &document_text(&raw), label, force, Some(raw.as_bytes())).map(|_| true),
             None => Ok(false),
         }
     }
@@ -334,7 +367,8 @@ impl LocalHistory {
     /// has had that content from then on, but not before the oldest entry kept, so it neither
     /// adds a working day of its own nor falls to retention first. Returns whether one was recorded.
     pub fn record_original(&self, path: &Path) -> IdeResult<bool> {
-        let Some(text) = read_snapshot_text(path) else { return Ok(false) };
+        let Some(raw) = read_snapshot_disk_text(path) else { return Ok(false) };
+        let text = document_text(&raw);
         let modified = fs::metadata(path)
             .and_then(|m| m.modified())
             .ok()
@@ -351,7 +385,7 @@ impl LocalHistory {
             _ => now,
         };
         let entry = HistoryEntry::snapshot(path, &text, ORIGINAL, timestamp);
-        self.store_locked(&mut state, entry, &text, None).map(|_| true)
+        self.store_locked(&mut state, entry, &text, Some(raw.as_bytes())).map(|_| true)
     }
 
     /// Snapshots `path`, or every file below it when it is a folder (at most `limit`
@@ -423,7 +457,7 @@ impl LocalHistory {
                 }
             }
         } else if let Some(id) = read_snapshot_disk_text(path)
-            .and_then(|raw| self.store(path, &document_text(&raw), DELETED, true, Some(&raw)).ok())
+            .and_then(|raw| self.store(path, &document_text(&raw), DELETED, true, Some(raw.as_bytes())).ok())
         {
             undo.files.push(DeletedFile { path: path.into(), id });
         } else {
@@ -464,33 +498,36 @@ impl LocalHistory {
     /// The watcher saw `paths` disappear: files with history that are gone get a
     /// "Deleted" entry pointing at their last content (unless one was recorded already).
     pub fn note_removed(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
         let mut state = self.state.lock();
-        let gone: Vec<(PathBuf, String, u64)> = {
-            let mut latest: HashMap<&Path, &HistoryEntry> = HashMap::new();
-            for e in state.entries.iter().filter(|e| e.kind == HistoryKind::Snapshot) {
-                if paths.iter().any(|p| e.path.starts_with(p)) {
-                    latest.insert(&e.path, e);
-                }
-            }
-            latest
-                .into_values()
-                .filter(|e| e.label != DELETED && !e.path.exists())
-                .map(|e| (e.path.to_path_buf(), e.id.clone(), e.size))
-                .collect()
-        };
-        for (path, id, size) in gone {
-            let entry = HistoryEntry {
-                id,
-                path: path.into(),
-                timestamp_ms: now_ms(),
-                label: DELETED.into(),
-                size,
-                kind: HistoryKind::Snapshot,
-                undo_blob: None,
-            };
+        let gone: Vec<HistoryEntry> = latest_snapshots_under(&state.entries, paths)
+            .into_values()
+            .filter(|e| e.label != DELETED && !e.path.exists())
+            .map(|e| HistoryEntry { timestamp_ms: now_ms(), label: DELETED.into(), ..e.clone() })
+            .collect();
+        for entry in gone {
             self.append(&mut state, entry)?;
         }
         Ok(())
+    }
+
+    /// Recreates the deleted file `path` with the bytes it had at the newest snapshot of content
+    /// `id` that recorded them. `false` when none did, and nothing is written.
+    pub fn restore_deleted(&self, path: &Path, id: &str) -> IdeResult<bool> {
+        let blob = {
+            let state = self.state.lock();
+            state
+                .entries
+                .iter()
+                .rev()
+                .filter(|e| e.kind == HistoryKind::Snapshot && e.id == id && e.path == path)
+                .find_map(|e| e.undo_blob.as_ref().map(|blob| blob.id.clone()))
+        };
+        let Some(blob) = blob else { return Ok(false) };
+        restore_deleted_bytes(path, &self.read_blob(&blob)?)?;
+        Ok(true)
     }
 
     /// Adds a label (user "Put Label…" or a system event) for everything under `scope`.
@@ -700,9 +737,32 @@ fn collect_files(dir: &Path, limit: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The newest snapshot entry of every file at or below one of `roots`.
+/// Each entry is checked by looking up its own path and its ancestors in a set of the roots,
+/// so the cost does not grow with the number of roots (a batch can name tens of thousands).
+fn latest_snapshots_under<'a>(entries: &'a [HistoryEntry], roots: &[PathBuf]) -> HashMap<&'a Path, &'a HistoryEntry> {
+    let roots: HashSet<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    let mut latest = HashMap::new();
+    for e in entries.iter().filter(|e| e.kind == HistoryKind::Snapshot) {
+        if e.path.ancestors().any(|dir| {
+            #[cfg(test)]
+            tests::ROOT_LOOKUPS.with(|n| n.set(n.get() + 1));
+            roots.contains(dir)
+        }) {
+            latest.insert(&*e.path, e);
+        }
+    }
+    latest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static ROOT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[test]
     fn record_list_dedupe_prune() {
@@ -787,6 +847,38 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_file_comes_back_with_the_bytes_it_was_saved_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let a = root.join("a.txt");
+        fs::write(&a, b"\xEF\xBB\xBFone\r\n").unwrap();
+        h.record_saved(&a, "one\n", "Saved").unwrap();
+        // The same text saved with other line endings is a revision of its own; the watcher
+        // seeing that save adds none.
+        fs::write(&a, b"\xEF\xBB\xBFone\n").unwrap();
+        h.record_saved(&a, "one\n", "Saved").unwrap();
+        assert!(h.record_file(&a, "External change", false).unwrap());
+        assert_eq!(h.list(&a).unwrap().len(), 2);
+
+        fs::remove_file(&a).unwrap();
+        h.note_removed(std::slice::from_ref(&a)).unwrap();
+        let deleted = h.list(&a).unwrap()[0].clone();
+        assert_eq!(deleted.label, DELETED);
+        assert!(h.restore_deleted(&a, &deleted.id).unwrap());
+        assert_eq!(fs::read(&a).unwrap(), b"\xEF\xBB\xBFone\n");
+        // A file that is back is never replaced.
+        assert!(h.restore_deleted(&a, &deleted.id).is_err());
+
+        // History without the bytes (kept by an older version) leaves the file to the caller.
+        let b = root.join("b.txt");
+        h.record(&b, "text\n", "Saved").unwrap();
+        assert!(!h.restore_deleted(&b, &h.list(&b).unwrap()[0].id).unwrap());
+        assert!(!b.exists());
+    }
+
+    #[test]
     fn events_labels_and_deletions() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
@@ -844,6 +936,79 @@ mod tests {
         h.clear().unwrap();
         assert!(h.list(&a).unwrap().is_empty());
         assert_eq!(h.stored_bytes(), 0);
+    }
+
+    #[test]
+    fn note_removed_work_does_not_grow_with_the_number_of_removed_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let kept: Vec<PathBuf> =
+            (0..300).map(|i| root.join("keep").join(format!("g{}", i / 50)).join(format!("f{i}.rs"))).collect();
+        {
+            let mut state = h.state.lock();
+            for p in &kept {
+                state.entries.push(HistoryEntry::snapshot(p, "x", "External change", now_ms()));
+            }
+        }
+        let removed: Vec<PathBuf> =
+            (0..5_000).map(|i| root.join("gone").join(format!("g{}", i / 50)).join(format!("f{i}.rs"))).collect();
+
+        ROOT_LOOKUPS.with(|n| n.set(0));
+        h.note_removed(&removed).unwrap();
+
+        // At most one lookup per path component of each entry, however many paths were removed.
+        let bound: usize = kept.iter().map(|p| p.components().count()).sum();
+        let lookups = ROOT_LOOKUPS.with(Cell::get);
+        assert!(lookups > 0 && lookups <= bound, "{lookups} root lookups for {} entries (bound {bound})", kept.len());
+        assert_eq!(h.state.lock().entries.len(), kept.len(), "nothing was deleted, so nothing is appended");
+    }
+
+    #[test]
+    fn note_removed_marks_only_files_gone_under_a_removed_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(root.join("dir")).unwrap();
+        fs::create_dir_all(root.join("dir2")).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let (a, b) = (root.join("dir/a.txt"), root.join("dir/b.txt"));
+        let sibling = root.join("dir2/c.txt");
+        let (solo, multi, present, already) =
+            (root.join("solo.txt"), root.join("multi.txt"), root.join("present.txt"), root.join("already.txt"));
+        for (path, text) in [(&a, "a"), (&b, "b"), (&sibling, "c"), (&solo, "s"), (&present, "p"), (&already, "d")] {
+            h.record(path, text, "Saved").unwrap();
+        }
+        h.record(&multi, "v1", "Saved").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.record(&multi, "v2", "Saved").unwrap();
+        h.put_label(&root, "Before Git checkout").unwrap();
+        let snapshots = |path: &Path| -> Vec<HistoryEntry> {
+            h.list(path).unwrap().into_iter().filter(|e| e.kind == HistoryKind::Snapshot).collect()
+        };
+        fs::write(&present, "p").unwrap();
+        h.note_removed(std::slice::from_ref(&already)).unwrap();
+        let entries_before_removal = h.state.lock().entries.len();
+        assert_eq!(snapshots(&already)[0].label, DELETED, "recorded as deleted before the batch");
+        let already_entries = snapshots(&already).len();
+
+        // `dir2` shares the name prefix of `dir` but is not below it.
+        h.note_removed(&[]).unwrap();
+        assert_eq!(h.state.lock().entries.len(), entries_before_removal, "an empty batch changes nothing");
+        h.note_removed(&[root.join("dir"), solo.clone(), multi.clone(), present.clone(), already.clone()]).unwrap();
+
+        for (path, text) in [(&a, "a"), (&b, "b"), (&solo, "s"), (&multi, "v2")] {
+            let newest = &snapshots(path)[0];
+            assert_eq!((newest.label.as_str(), h.content(&newest.id).unwrap().as_str()), (DELETED, text));
+        }
+        assert_eq!(snapshots(&multi).len(), 3, "Saved v1, Saved v2, Deleted");
+        assert!(snapshots(&sibling).iter().all(|e| e.label != DELETED), "sibling with a shared name prefix");
+        assert!(snapshots(&present).iter().all(|e| e.label != DELETED), "still on disk");
+        assert_eq!(snapshots(&already).len(), already_entries, "already recorded as deleted");
+        assert_eq!(
+            h.state.lock().entries.len(),
+            entries_before_removal + 4,
+            "one Deleted entry each for a, b, solo and multi"
+        );
     }
 
     #[test]

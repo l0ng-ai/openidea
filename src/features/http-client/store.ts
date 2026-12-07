@@ -90,7 +90,7 @@ export async function loadEnvironments(path: string): Promise<string[]> {
 }
 
 /** The environment a run of `path` uses: the selected one if it still exists. */
-function effectiveEnvironment(path: string | null, selection?: string | null): string | null {
+export function effectiveEnvironment(path: string | null, selection?: string | null): string | null {
   if (!path) return null;
   const s = useHttpClient.getState();
   const chosen = selection === undefined ? s.envByFile[path] : selection;
@@ -236,6 +236,7 @@ export async function runAll(path: string | null, text: string): Promise<void> {
   if (path && !useHttpClient.getState().environments[path]) await loadEnvironments(path);
   const environment = effectiveEnvironment(path, selection);
   for (const b of blocks) {
+    // oxlint-disable-next-line no-await-in-loop -- requests run in order and stop at the first failure
     if (!(await runRequest(path, text, b.index, environment))) return;
   }
 }

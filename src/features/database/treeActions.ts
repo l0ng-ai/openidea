@@ -6,15 +6,17 @@
 import { introspectSource } from "./introspection";
 import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
+import { readDesktopText } from "@/platform/desktopFiles";
 import { registerActions, type Action } from "@/platform/actions";
 import { editorService, notifications, showServiceView, toolWindowService } from "@/workbench/contributions";
 import { splitTarget } from "./model";
 import { nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
-import { canDrop, canModifyTable, canRename, reference, scriptSql, type ScriptKind } from "./objects";
+import { canDrop, canModifyTable, canRename, quoteIdent, reference, scriptSql, type ScriptKind } from "./objects";
 import {
   DB_TOOL_WINDOW,
   OUTPUT_TAB,
   connect,
+  connectedTargets,
   createsDatabases,
   RESULTS_VIEW,
   detailsKey,
@@ -36,17 +38,20 @@ import {
   openSourceDialog,
   readableDdl,
   refresh,
+  removeSourceFolder,
   revealInTree,
   revealOpened,
   runSql,
   sourceById,
   tablesKey,
   toggleSeparateProceduresAndFunctions,
+  toggleShowTableComments,
   useDatabase,
   withConnection,
-  removeSource,
+  removeSources,
 } from "./store";
 import { tableInput } from "./tableInput";
+import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
 import { tx } from "@/platform/i18n";
 import { chooseItem } from "@/workbench/inputDialogs";
@@ -93,8 +98,8 @@ function rowAnchor(): { x: number; y: number } {
   return r ? { x: r.left + 24, y: r.bottom + 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 3 };
 }
 
-export function openTableData(id: string, schema: string, table: string) {
-  void editorService().openInput(tableInput(id, schema, table), { focus: true });
+export function openTableData(id: string, schema: string, table: string, catalog?: string) {
+  void editorService().openInput(tableInput(id, schema, table, catalog), { focus: true });
 }
 
 /** Tables of a schema, loading them if needed. */
@@ -102,6 +107,124 @@ async function tablesIn(id: string, schema: string): Promise<DbTableInfo[]> {
   if (useDatabase.getState().tables[tablesKey(id, schema)]?.status !== "ok") await loadTables(id, schema);
   const l = useDatabase.getState().tables[tablesKey(id, schema)];
   return l?.status === "ok" ? l.value : [];
+}
+
+/** The nodes an action on `arg` runs on: the tree's selection when `arg` is part of it. */
+function nodesFrom(arg: unknown): DbNode[] {
+  const { selectedNodes } = useDatabase.getState();
+  if (!isNode(arg)) return selectedNodes;
+  return selectedNodes.some((n) => n.key === arg.key) ? selectedNodes : [arg];
+}
+
+function sourceIdsFrom(arg: unknown): string[] {
+  return nodesFrom(arg).flatMap((node) => {
+    const id = node.kind === "source" ? node.source.id : null;
+    return id ? [id] : [];
+  });
+}
+
+/** Selected data source roots; nested schema/table rows in a range selection are ignored. */
+function sourcesFrom(arg: unknown): Extract<DbNode, { kind: "source" }>[] {
+  const seen = new Set<string>();
+  return nodesFrom(arg).flatMap((node) => {
+    if (node.kind !== "source") return [];
+    const id = node.source.id ?? "";
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    return [node];
+  });
+}
+
+function failureText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Refreshes every selected data source in parallel and reports failures once. */
+async function refreshSources(sources: Extract<DbNode, { kind: "source" }>[]): Promise<void> {
+  const failures: string[] = [];
+  await Promise.all(
+    sources.map(async (source) => {
+      try {
+        await refresh(source.source.id ?? "");
+      } catch (e) {
+        failures.push(`${source.source.name}: ${failureText(e)}`);
+      }
+    }),
+  );
+  if (failures.length) {
+    const failed = failures.length;
+    const total = sources.length;
+    notifications().notify({
+      level: "error",
+      title: tx`Failed to refresh ${failed} of ${total} data sources`,
+      body: failures.slice(0, 6).join("\n"),
+    });
+  }
+}
+
+/** Disconnects the connected data sources among `sources`, keeping successful deactivations. */
+async function deactivateSources(sources: Extract<DbNode, { kind: "source" }>[]): Promise<void> {
+  const connected = sources.filter((source) => connectedTargets(source.source.id ?? "").length > 0);
+  if (!connected.length) return;
+  const results = await Promise.allSettled(connected.map((source) => disconnect(source.source.id ?? "")));
+  const failures = results.flatMap((result, i) =>
+    result.status === "rejected" ? [`${connected[i]!.source.name}: ${failureText(result.reason)}`] : [],
+  );
+  if (failures.length) {
+    const failed = failures.length;
+    const total = connected.length;
+    notifications().notify({
+      level: "error",
+      title: tx`Failed to deactivate ${failed} of ${total} data sources`,
+      body: failures.slice(0, 6).join("\n"),
+    });
+  }
+}
+
+/**
+ * Diagrams › Show Diagram (in a tab) and Show Diagram Popup: the selected
+ * tables and views, and the tables of selected schemas and table folders.
+ */
+async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
+  const refs = new Map<string, { id: string; schema: string; name: string }>();
+  const add = (id: string, schema: string, name: string) =>
+    refs.set(detailsKey(id, schema, name), { id, schema, name });
+  for (const n of nodes) {
+    if ("catalog" in n && n.catalog !== undefined) continue;
+    if (n.kind === "table") add(n.id, n.schema, n.table.name);
+    else if (
+      n.kind === "schema" ||
+      (n.kind === "folder" && ["tables", "views", "materializedViews"].includes(n.folder))
+    )
+      // oxlint-disable-next-line no-await-in-loop -- one schema at a time: its tables load over the same connection
+      for (const t of await tablesIn(n.id, n.schema))
+        if (n.kind === "schema" ? t.kind === "table" : tableFolder(t.kind) === n.folder) add(n.id, n.schema, t.name);
+  }
+  const all = [...refs.values()];
+  if (!all.length) return;
+  const shown = all.slice(0, DIAGRAM_TABLE_LIMIT);
+  const missing = shown.filter(
+    (t) => useDatabase.getState().details[detailsKey(t.id, t.schema, t.name)]?.status !== "ok",
+  );
+  await Promise.all(missing.map((t) => loadDetails(t.id, t.schema, t.name)));
+  const { details } = useDatabase.getState();
+  const tables = shown.flatMap((t): DiagramTable[] => {
+    const d = details[detailsKey(t.id, t.schema, t.name)];
+    return d?.status === "ok" ? [{ ...t, details: d.value }] : [];
+  });
+  if (!tables.length) return;
+  const [limit, total] = [tables.length, all.length];
+  if (total > limit)
+    notifications().notify({
+      level: "info",
+      title: tx`Showing the first ${limit} of ${total} tables in the diagram`,
+      key: "db-diagram-limit",
+    });
+  const one = nodes.length === 1 ? nodes[0]! : null;
+  const title = one?.kind === "table" ? one.table.name : one && "schema" in one ? one.schema : tx("Diagram");
+  const data: DiagramData = { title, tables };
+  if (popup) openDialog({ kind: "diagram", data });
+  else void editorService().openInput(diagramInput(data), { focus: true });
 }
 
 /**
@@ -145,6 +268,7 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
     }
     const parts: string[] = [];
     for (const schema of schemas) {
+      // oxlint-disable-next-line no-await-in-loop -- schemas load in turn so cancellation is checked after each schema and DDL stays grouped by schema
       const tables = (await tablesIn(id, schema)).filter(
         (t) => n.kind !== "folder" || tableFolder(t.kind) === n.folder,
       );
@@ -152,6 +276,7 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
       // Tables before views: views select from them.
       tables.sort((a, b) => Number(a.kind !== "table") - Number(b.kind !== "table"));
       for (const t of tables) {
+        // oxlint-disable-next-line no-await-in-loop -- DDL text is appended in table order (tables before views) and stops when the request is superseded
         parts.push(await one(schema, t.name));
         if (!current()) return null;
       }
@@ -200,7 +325,7 @@ async function runScriptFile(id: string) {
   });
   if (typeof file !== "string") return;
   try {
-    const text = await call(commands.fsReadText(file));
+    const text = await readDesktopText(file);
     const statements = await call(commands.dbStatements(id, text, 0, text.length));
     useDatabase.setState({ activeResult: OUTPUT_TAB });
     showServiceView(RESULTS_VIEW, false);
@@ -229,12 +354,16 @@ function refreshNode(n: DbNode | null) {
     for (const c of useDatabase.getState().connected) void refresh(c);
     return;
   }
+  if (n.kind === "sourceFolder") {
+    for (const id of n.folder.sources) void refresh(id);
+    return;
+  }
   const id = nodeTarget(n);
   if (!id) return;
-  if (n.kind === "schema" || n.kind === "folder") void loadTables(id, n.schema);
+  if (n.kind === "schema" || n.kind === "folder") void loadTables(id, n.schema, n.catalog);
   else if (tableOf(n)) {
     const t = tableOf(n)!;
-    void loadDetails(t.id, t.schema, t.table);
+    void loadDetails(t.id, t.schema, t.table, t.catalog);
   } else void refresh(id);
 }
 
@@ -252,7 +381,9 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "db-properties",
       keywords: ["data sources", "connection settings"],
       run: ({ arg }) => {
-        const src = sourceOf(nodeFrom(arg));
+        const node = nodeFrom(arg);
+        if (node?.kind === "sourceFolder") return;
+        const src = sourceOf(node);
         const { sources } = useDatabase.getState();
         openSourceDialog(src ?? (sources.length === 1 ? sources[0]! : null));
       },
@@ -262,7 +393,11 @@ export function registerDatabaseTreeActions(): () => void {
       title: "Refresh",
       icon: "refresh",
       keywords: ["synchronize", "introspect"],
-      run: ({ arg }) => refreshNode(nodeFrom(arg)),
+      run: ({ arg }) => {
+        const sources = sourcesFrom(arg);
+        if (sources.length > 1) return void refreshSources(sources);
+        refreshNode(nodeFrom(arg));
+      },
     }),
     tree({
       id: "db.introspect",
@@ -281,6 +416,8 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "db-disconnect",
       keywords: ["disconnect", "close connection"],
       run: ({ arg }) => {
+        const sources = sourcesFrom(arg);
+        if (sources.length > 1) return void deactivateSources(sources);
         const n = nodeFrom(arg);
         const id = n ? nodeTarget(n) : null;
         if (!id) {
@@ -312,7 +449,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
-        if (t) openTableData(t.id, t.schema, t.table);
+        if (t) openTableData(t.id, t.schema, t.table, t.catalog);
       },
     }),
     tree({
@@ -325,7 +462,7 @@ export function registerDatabaseTreeActions(): () => void {
         const o = n && schemaObjectOf(n);
         if (o) return void openObjectDdl(o.id, o.schema, o.kind, o.name);
         const t = n && tableOf(n);
-        if (t) void openDdl(t.id, t.schema, t.table);
+        if (t && t.catalog === undefined) void openDdl(t.id, t.schema, t.table);
       },
     }),
     tree({
@@ -334,7 +471,8 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "info",
       run: ({ arg }) => {
         const n = nodeFrom(arg);
-        if (n && n.kind !== "message") openDialog({ kind: "quickDoc", node: n, anchor: rowAnchor() });
+        if (n && n.kind !== "message" && n.kind !== "sourceFolder")
+          openDialog({ kind: "quickDoc", node: n, anchor: rowAnchor() });
       },
     }),
     tree({
@@ -344,6 +482,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         if (!n) return;
+        if (n.kind === "sourceFolder") return openDialog({ kind: "sourceFolder", folder: n.folder });
         const id = nodeTarget(n);
         if (n.kind === "source" && id) return openDialog({ kind: "rename", id, object: null });
         const source = sourceById(id);
@@ -359,10 +498,13 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "trash",
       keywords: ["delete", "remove data source"],
       run: ({ arg }) => {
+        const sources = sourcesFrom(arg);
+        if (sources.length > 1) return void removeSources(sources.map((source) => source.source));
         const n = nodeFrom(arg);
         if (!n) return;
+        if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
-        if (n.kind === "source") return void removeSource(n.source);
+        if (n.kind === "source") return void removeSources([n.source]);
         const source = sourceById(id);
         if (n.kind === "database" && !n.current && !source?.readOnly && createsDatabases(source))
           return openDialog({ kind: "dropDatabase", id: splitTarget(n.id).id, database: n.name });
@@ -539,7 +681,13 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "source") return void copy(n.source.name ?? "", tx("Cannot copy the name"));
         if (n.kind === "database") return void copy(n.name, tx("Cannot copy the name"));
         const o = objectOf(n);
-        if (id && o) void copy(reference(driverOf(id), o), tx("Cannot copy the reference"));
+        if (!id || !o) return;
+        if ("catalog" in n && n.catalog !== undefined) {
+          const parts = n.kind === "schema" ? [n.catalog, n.schema] : [n.catalog, o.schema, o.name];
+          if (n.kind === "column") parts.push(n.column.name);
+          return void copy(parts.map((name) => quoteIdent("jdbc", name)).join("."), tx("Cannot copy the reference"));
+        }
+        void copy(reference(driverOf(id), o), tx("Cannot copy the reference"));
       },
     }),
     tree({
@@ -606,6 +754,22 @@ export function registerDatabaseTreeActions(): () => void {
       },
     }),
     tree({
+      id: "db.showDiagram",
+      title: "Show Diagram",
+      description: "Show the selected tables, or the tables of a schema, as an ER diagram linked by foreign keys",
+      icon: "db-table",
+      keywords: ["er diagram", "uml", "visualization", "foreign keys", "relationships"],
+      run: ({ arg }) => showDiagram(nodesFrom(arg), false),
+    }),
+    tree({
+      id: "db.showDiagramPopup",
+      title: "Show Diagram Popup",
+      description: "Show the ER diagram of the selected tables in a popup",
+      icon: "db-table",
+      keywords: ["er diagram", "uml", "visualization", "foreign keys", "relationships"],
+      run: ({ arg }) => showDiagram(nodesFrom(arg), true),
+    }),
+    tree({
       id: "db.new",
       title: "New…",
       icon: "plus",
@@ -616,9 +780,43 @@ export function registerDatabaseTreeActions(): () => void {
       },
     }),
     tree({
+      id: "db.newSourceFolder",
+      title: "New Data Source Folder…",
+      icon: "folder",
+      run: ({ arg }) =>
+        openDialog({
+          kind: "sourceFolder",
+          folder: null,
+          sources: sourceIdsFrom(arg),
+        }),
+    }),
+    tree({
+      id: "db.renameSourceFolder",
+      title: "Rename Data Source Folder…",
+      icon: "edit",
+      run: ({ arg }) => {
+        const node = nodeFrom(arg);
+        if (node?.kind === "sourceFolder") openDialog({ kind: "sourceFolder", folder: node.folder });
+      },
+    }),
+    tree({
+      id: "db.deleteSourceFolder",
+      title: "Delete Data Source Folder…",
+      icon: "trash",
+      run: ({ arg }) => {
+        const node = nodeFrom(arg);
+        if (node?.kind === "sourceFolder") void removeSourceFolder(node.folder);
+      },
+    }),
+    tree({
       id: "db.separateProceduresAndFunctions",
       title: "Separate Procedures and Functions",
       run: toggleSeparateProceduresAndFunctions,
+    }),
+    tree({
+      id: "db.showTableComments",
+      title: "Show Table Comments",
+      run: toggleShowTableComments,
     }),
     tree({
       id: "db.selectOpened",

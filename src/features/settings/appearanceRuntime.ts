@@ -49,8 +49,12 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   setCompactMode(a.compactMode);
   flag(root, "contrastScrollbars", a.contrastScrollbars);
   flag(root, "redGreen", a.redGreenVision);
+  flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
   flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
+    root.style.removeProperty("--project-gradient-strength");
+  else root.style.setProperty("--project-gradient-strength", `${a.projectColorStrength}%`);
   flag(root, "menuIcons", !a.menuIcons, "off");
   // "Use smaller indents in trees": `ui/Tree` reads the variable as its per-level indent.
   if (a.smallTreeIndents) root.style.setProperty("--tree-indent", SMALL_TREE_INDENT);
@@ -77,12 +81,36 @@ const BG_LAYOUT_VARS = ["--background-image-repeat", "--background-image-positio
 
 let bgPath = "";
 let bgLoad = 0;
+let bgObjectUrl: string | null = null;
+
+/**
+ * A `blob:` URL for the image in `dataUrl`. Chromium (WebView2) drops a custom property value
+ * over 2 MiB, so a data URL in `--background-image` fails silently for images over ~1.5 MiB.
+ */
+export function blobUrlOf(dataUrl: string): string {
+  const comma = dataUrl.indexOf(",");
+  const header = dataUrl.slice(5, comma);
+  const type = header.split(";")[0] ?? "";
+  const body = dataUrl.slice(comma + 1);
+  const bytes = header.endsWith(";base64")
+    ? Uint8Array.from(atob(body), (c) => c.charCodeAt(0))
+    : new TextEncoder().encode(decodeURIComponent(body));
+  return URL.createObjectURL(new Blob([bytes], { type }));
+}
+
+function setBackgroundUrl(root: HTMLElement, url: string | null) {
+  if (bgObjectUrl) URL.revokeObjectURL(bgObjectUrl);
+  bgObjectUrl = url;
+  if (url) root.style.setProperty("--background-image", `url("${url}")`);
+  else root.style.removeProperty("--background-image");
+}
 
 export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement = document.documentElement): void {
   if (!bg.path || bg.opacity === 0) {
     bgPath = "";
     bgLoad++;
     for (const name of [...BG_VARS, ...BG_LAYOUT_VARS]) root.style.removeProperty(name);
+    setBackgroundUrl(root, null);
     return;
   }
   const fill = FILLS[bg.fill];
@@ -93,10 +121,10 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
   if (bg.path === bgPath) return;
   bgPath = bg.path;
   const load = ++bgLoad;
-  root.style.removeProperty("--background-image");
+  setBackgroundUrl(root, null);
   call(commands.fsReadImage(bg.path))
     .then((url) => {
-      if (load === bgLoad) root.style.setProperty("--background-image", `url("${url}")`);
+      if (load === bgLoad) setBackgroundUrl(root, blobUrlOf(url));
     })
     .catch((e) => {
       if (load === bgLoad) console.warn("cannot load the background image", e);

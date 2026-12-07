@@ -4,6 +4,7 @@
  */
 import type { FileEntry } from "@/bindings";
 import { notifyFileOperation } from "@/platform/fileOps";
+import { toBase64 } from "@/platform/base64";
 import { call, commands, emitLocalIdeEvent, isTauri, IpcError, nextRequestId } from "@/platform/ipc";
 import { isRemoteWindow } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
@@ -21,6 +22,8 @@ export interface ProjectFs {
   /** Moves to the trash when possible and returns a restore function reporting skipped paths. */
   delete(path: string): Promise<() => Promise<string[]>>;
   copy(from: string, to: string): Promise<void>;
+  /** Whether both paths, on the project's machine, reach the same file; rejects when either is missing. */
+  sameFile(a: string, b: string): Promise<boolean>;
   importLocal(from: string, to: string, upload?: LocalImport): Promise<string[]>;
 }
 
@@ -31,7 +34,7 @@ export const tauriFs: ProjectFs = {
     notifyFileOperation({ kind: "created", paths: [path] });
   },
   createFileBytes: async (path, data) => {
-    await call(commands.fsCreateFileBytes(path, [...data]));
+    await call(commands.fsCreateFileBytes(path, toBase64(data)));
     notifyFileOperation({ kind: "created", paths: [path] });
   },
   createDir: async (path) => void (await call(commands.fsCreateDir(path))),
@@ -45,6 +48,7 @@ export const tauriFs: ProjectFs = {
     await call(commands.fsCopy(from, to));
     notifyFileOperation({ kind: "created", paths: [to] });
   },
+  sameFile: (a, b) => call(commands.fsSameFile(a, b)),
   importLocal: async (from, to, upload) => {
     if (!isRemoteWindow()) {
       await tauriFs.copy(from, to);
@@ -263,6 +267,13 @@ export class MemoryFs implements ProjectFs {
       this.nodes.set(to + p.slice(from.length), { ...this.nodes.get(p)! });
     }
     this.emit({ created: [to] });
+  }
+
+  async sameFile(a: string, b: string) {
+    const [x, y] = [this.resolve(a), this.resolve(b)];
+    if (!x.node) throw err("notFound", `${a} not found`);
+    if (!y.node) throw err("notFound", `${b} not found`);
+    return x.path === y.path;
   }
 
   async importLocal(from: string, to: string): Promise<string[]> {

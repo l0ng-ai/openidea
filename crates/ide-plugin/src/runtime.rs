@@ -4,26 +4,34 @@
 //! themselves are in `wit_host`.
 
 use crate::types::{
-    CodeAction, CommitDraft, CommitProblem, CompletionItem, FileOperation, InlineSuggestion, LineMarker, Location,
-    PluginHover, PluginInlayHint, ProviderDocument, SemanticToken,
+    CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
+    LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
+    PrepareRenameResult, ProviderDocument, SemanticToken, SymbolInfo,
 };
 use crate::types::{
-    EventKind, HostError, HttpRequest, HttpResponse, Invocation, Limits, NotificationLevel, ProcessChunk,
-    ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol, SyntaxToken,
-    WorkbenchEvent,
+    EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
+    ProcessChunk, ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol,
+    SyntaxToken, WorkbenchEvent,
 };
 use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
     ViewEvent, ViewField, ViewListItem, ViewTable, ViewTreeItem, Viewport,
 };
+use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
+use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
+use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
+use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
+use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
+use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
 use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::run_target_validation as wit_rtv;
 use crate::wit_host::search_bindings::exports::openidea::plugin::search_provider as wit_search;
 use crate::wit_host::{
     bindings, commit_checks_bindings, details_bindings, endpoints_bindings, file_actions_bindings, hover_bindings,
-    indexing_bindings, inlay_bindings, providers_bindings, semantic_bindings, syntax_bindings, views_bindings,
+    indexing_bindings, inlay_bindings, providers_bindings, semantic_bindings, syntax_bindings,
+    syntax_decoration_bindings, views_bindings,
 };
 use ide_core::CancellationToken;
 use ide_core::ipc_path::to_ipc;
@@ -33,15 +41,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
+use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
+use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
 use crate::wit_host::test_results_bindings::exports::openidea::plugin::test_results as wit_tests;
 use bindings::openidea::plugin::events as wit_events;
+use bindings::openidea::plugin::project_view_types as wit_pv;
+use bindings::openidea::plugin::run as wit_run;
 use bindings::openidea::plugin::types as wit_types;
 use commit_checks_bindings::exports::openidea::plugin::commit_checker as wit_cc;
 use details_bindings::exports::openidea::plugin::detail_provider as wit_detail;
@@ -54,11 +66,12 @@ use inlay_bindings::exports::openidea::plugin::inlay_hints_provider as wit_inlay
 use providers_bindings::exports::openidea::plugin::providers as wit_prov;
 use semantic_bindings::exports::openidea::plugin::semantic_tokens_provider as wit_sem;
 use syntax_bindings::exports::openidea::plugin::syntax_provider as wit_syntax;
+use syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider as wit_syn;
 use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.15";
+pub const API_VERSION: &str = "1.22";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -71,27 +84,100 @@ pub const CANCELLED: &str = "was cancelled";
 /// What plugin code may ask of the IDE, per plugin. Implemented by the host,
 /// which routes notifications and status items to windows and edits to open
 /// documents. Capabilities are already checked when these are called.
+/// Where `settings.open` / `settings.open-permissions` take the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsTarget {
+    /// The plugin's settings node, or the declared sub-page with this id.
+    Page(Option<String>),
+    /// Settings › Plugins with the plugin's permissions in view.
+    Permissions,
+}
+
 pub trait HostApi: Send + Sync {
+    /// Read only the schema of a connected project table; database.schema was checked.
+    fn database_table_schema(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _table: &crate::PluginDatabaseTableRef,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginDatabaseTableSchema, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists already-connected project sources; database.schema was checked (API 1.21).
+    fn database_connected_sources(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+    ) -> Result<Vec<crate::PluginConnectedDataSource>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists schemas of an already-connected project source; database.schema was checked (API 1.21).
+    fn database_list_schemas(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<String>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists tables and views in a schema of a connected project source; database.schema was checked (API 1.21).
+    fn database_list_tables(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _schema: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<crate::PluginDatabaseTableSummary>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Executes SQL against an already-connected project source; database.query was checked (API 1.21).
+    #[allow(clippy::too_many_arguments)]
+    fn database_execute_query(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _sql: &str,
+        _max_rows: Option<u32>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginDatabaseQueryResult, HostError> {
+        Err(HostError::Invalid("Database query execution is unavailable on this host".into()))
+    }
+    /// Opens the IDE's native Query Console for `source_id` in the invoking window (API 1.21).
+    fn database_open_console(
+        &self,
+        _root: &Path,
+        _client: &str,
+        _source_id: &str,
+        _sql: Option<&str>,
+        _schema: Option<&str>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("Database console opening is unavailable on this host".into()))
+    }
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    fn database_open_table_data(
+        &self,
+        _root: &Path,
+        _client: &str,
+        _table: &crate::PluginDatabaseTableRef,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("Database table grid opening is unavailable on this host".into()))
+    }
     /// Creates/replaces this plugin's non-secret project connection settings.
-    fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError> {
-        let _ = (root, source);
-        Err(HostError::Invalid("Database subsystem is unavailable on this host".into()))
-    }
+    fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.
-    fn database_remove(&self, root: &Path, id: &str) -> Result<(), HostError> {
-        let _ = (root, id);
-        Err(HostError::Invalid("Database subsystem is unavailable on this host".into()))
-    }
+    fn database_remove(&self, root: &Path, id: &str) -> Result<(), HostError>;
     /// Private ids of only this plugin's sources.
-    fn database_sources(&self, root: &Path) -> Result<Vec<String>, HostError> {
-        let _ = root;
-        Err(HostError::Invalid("Database subsystem is unavailable on this host".into()))
-    }
+    fn database_sources(&self, root: &Path) -> Result<Vec<String>, HostError>;
     /// Writes a password to the Database credential store, without a read path.
-    fn database_credential(&self, root: &Path, id: &str, password: String) -> Result<(), HostError> {
-        let _ = (root, id, password);
-        Err(HostError::Invalid("Database subsystem is unavailable on this host".into()))
-    }
+    fn database_credential(&self, root: &Path, id: &str, password: String) -> Result<(), HostError>;
     /// Requests normal connection/introspection in the invoking project's window.
     fn database_connect(
         &self,
@@ -100,10 +186,7 @@ pub trait HostApi: Send + Sync {
         id: &str,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<(), HostError> {
-        let _ = (root, client, id, cancel, timeout);
-        Err(HostError::Invalid("Database subsystem is unavailable on this host".into()))
-    }
+    ) -> Result<(), HostError>;
     /// Sends `method` to the running language server named `server` of the project at
     /// `root`: a request (the result as JSON), or with `notify` a notification (`null`).
     /// `params` is JSON. Never starts a server.
@@ -117,38 +200,96 @@ pub trait HostApi: Send + Sync {
         notify: bool,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<String, HostError> {
-        let _ = (root, method, params, notify, cancel, timeout);
-        Err(HostError::NotFound(format!("no language server `{server}` is running for this project")))
+    ) -> Result<String, HostError>;
+    /// Read-only semantic definition query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_definition(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only semantic type-definition query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_type_definition(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only semantic implementations query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_implementations(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only bounded references query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_references(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _limit: usize,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only hover/type signature Markdown via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_hover_info(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Option<String>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only document outline symbols via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_document_symbols(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<SymbolInfo>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
     }
     /// The flat dependency graph of the Maven / Gradle builds of the project at `root`
     /// (of the module `module` only, when given), as the IDE last resolved it; never runs
     /// a build tool.
-    fn build_dependencies(&self, root: &Path, module: Option<&str>) -> Result<Vec<crate::DependencyNode>, HostError> {
-        let _ = (root, module);
-        Err(HostError::Failed("build data is unavailable on this host".into()))
-    }
+    fn build_dependencies(&self, root: &Path, module: Option<&str>) -> Result<Vec<crate::DependencyNode>, HostError>;
+    /// Installed SDKs / toolchains relevant to `root`, optionally narrowed by `kind` (API 1.21).
+    fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<crate::SdkInfo>, HostError>;
+    /// Project Structure › Artifacts definitions of `root` (API 1.21).
+    fn build_artifacts(&self, root: &Path) -> Result<Vec<crate::ArtifactInfo>, HostError>;
     /// Stdio argv only; no URL or bearer token.
-    fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>> {
-        let _ = client;
-        None
-    }
+    fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>>;
     /// What other plugins contributed to `point`, as (plugin id, JSON). Only the
     /// plugin that declares the point may read it.
-    fn extension_contributions(&self, point: &str) -> Result<Vec<(String, String)>, HostError> {
-        let _ = point;
-        Err(HostError::NotFound("extension points are unavailable on this host".into()))
-    }
+    fn extension_contributions(&self, point: &str) -> Result<Vec<(String, String)>, HostError>;
 
     /// Registers a project-scoped wrapper after validating its process grant and pin.
-    fn register_run_target(&self, root: &Path, target: crate::PluginRunTarget) -> Result<(), HostError> {
-        let _ = (root, target);
-        Err(HostError::Failed("run targets unavailable".into()))
-    }
+    fn register_run_target(
+        &self,
+        root: &Path,
+        target: crate::PluginRunTarget,
+        generation: Option<u64>,
+    ) -> Result<(), HostError>;
     /// Withdraws this plugin's target, preserving the user's remembered prompt answer.
-    fn unregister_run_target(&self, root: &Path, id: &str) {
-        let _ = (root, id);
-    }
+    fn unregister_run_target(&self, root: &Path, id: &str);
 
     /// Starts one of this plugin's configurations in a window.
     fn start_run(
@@ -156,26 +297,53 @@ pub trait HostApi: Send + Sync {
         client: &str,
         config: &str,
         args: Vec<String>,
-        debug: bool,
+        options: crate::PluginRunStartOptions,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<String, HostError> {
-        let _ = (client, config, args, debug, cancel, timeout);
-        Err(HostError::Failed("runs unavailable".into()))
+    ) -> Result<String, HostError>;
+    /// Stops an active run started from one of this plugin's configurations (API 1.21).
+    fn stop_run(
+        &self,
+        _client: &str,
+        _id: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
     }
-    /// Opens/reuses a keyed terminal, retained across idle instance reclamation.
+    /// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
+    fn upsert_run_configuration(
+        &self,
+        _client: &str,
+        _draft: crate::RunConfigDraft,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<String, HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
+    /// Opens the Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+    fn open_edit_configurations(
+        &self,
+        _client: &str,
+        _config_id: Option<String>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
+    /// Opens/reuses a keyed terminal, retained across idle instance reclamation; `cwd`
+    /// (API 1.18) is a directory relative to the window's project root.
+    #[allow(clippy::too_many_arguments)]
     fn open_terminal_session(
         &self,
         client: &str,
         key: String,
         title: String,
         cmd: ProcessCommand,
+        cwd: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<String, HostError> {
-        let _ = (client, key, title, cmd, cancel, timeout);
-        Err(HostError::Failed("terminals unavailable".into()))
-    }
+    ) -> Result<String, HostError>;
     /// Writes only to an owned, live terminal.
     fn write_terminal(
         &self,
@@ -184,10 +352,7 @@ pub trait HostApi: Send + Sync {
         text: String,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<(), HostError> {
-        let _ = (client, key, text, cancel, timeout);
-        Err(HostError::Failed("terminals unavailable".into()))
-    }
+    ) -> Result<(), HostError>;
     /// Opens a content tab through the shared editor implementation.
     fn open_content_tab(
         &self,
@@ -195,30 +360,31 @@ pub trait HostApi: Send + Sync {
         tab: crate::ContentTab,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<(), HostError> {
-        let _ = (client, tab, cancel, timeout);
-        Err(HostError::Failed("content tabs unavailable".into()))
-    }
+    ) -> Result<(), HostError>;
     /// Opens a diff of two texts in the invoking window; a `None` side doesn't exist.
-    fn open_diff(&self, client: &str, diff: crate::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
-        let _ = (client, diff, file_name);
-        Err(HostError::Failed("diffs unavailable".into()))
+    fn open_diff(&self, client: &str, diff: crate::FileDiff, file_name: Option<String>) -> Result<(), HostError>;
+    /// Opens the native comparison of two commits in the invoking window.
+    fn open_revision_comparison(
+        &self,
+        _invocation: &Invocation,
+        _comparison: crate::RevisionComparison,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("revision comparison is unavailable on this host".into()))
     }
     /// Answers a content action in the invoking window.
-    fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError> {
-        let _ = (client, request, reply);
-        Err(HostError::Failed("content tabs unavailable".into()))
-    }
+    fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
-    fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError> {
-        let _ = client;
-        Ok(Vec::new())
-    }
-    /// Opens a validated file and optionally selects a range.
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError> {
-        let _ = (client, path, selection);
-        Err(HostError::Failed("editor unavailable".into()))
-    }
+    fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
+    /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError>;
     /// Changes the selections, or reveals a range, only in an editor of this window.
     fn editor_ranges(
         &self,
@@ -226,10 +392,7 @@ pub trait HostApi: Send + Sync {
         path: &Path,
         ranges: Vec<ide_core::Range>,
         reveal: bool,
-    ) -> Result<(), HostError> {
-        let _ = (client, path, ranges, reveal);
-        Err(HostError::Failed("editor unavailable".into()))
-    }
+    ) -> Result<(), HostError>;
     /// Find in Files with the project's document overlay.
     fn search_text(
         &self,
@@ -239,35 +402,33 @@ pub trait HostApi: Send + Sync {
         limit: u32,
         cancel: &CancellationToken,
         deadline: Instant,
-    ) -> Result<crate::TextSearch, HostError> {
-        let _ = (client, root, query, limit, cancel, deadline);
-        Err(HostError::Failed("search unavailable".into()))
-    }
+    ) -> Result<crate::TextSearch, HostError>;
     /// Window-reported Problems view snapshot.
-    fn problems(&self, client: &str, path: Option<&Path>) -> Result<Vec<crate::FileProblems>, HostError> {
-        let _ = (client, path);
-        Ok(Vec::new())
-    }
+    fn problems(&self, client: &str, path: Option<&Path>) -> Result<Vec<crate::FileProblems>, HostError>;
     /// Replace or clear an editor decoration set.
-    fn decorations(&self, path: Option<&Path>, set: &str, items: Vec<crate::Decoration>) -> Result<(), HostError> {
-        let _ = (path, set, items);
-        Err(HostError::Failed("decorations unavailable".into()))
-    }
+    fn decorations(&self, path: Option<&Path>, set: &str, items: Vec<crate::Decoration>) -> Result<(), HostError>;
     /// Replace or clear a tree decoration set.
     fn file_decorations(
         &self,
         path: Option<&Path>,
         set: &str,
         item: Option<crate::FileDecoration>,
-    ) -> Result<(), HostError> {
-        let _ = (path, set, item);
-        Err(HostError::Failed("decorations unavailable".into()))
-    }
+    ) -> Result<(), HostError>;
     /// Replace all `(path, icon)` entries of a tree decoration set at once (API 1.8).
-    fn file_icon_decorations(&self, set: &str, items: Vec<(PathBuf, String)>) -> Result<(), HostError> {
-        let _ = (set, items);
-        Err(HostError::Failed("decorations unavailable".into()))
-    }
+    fn file_icon_decorations(&self, set: &str, items: Vec<(PathBuf, String)>) -> Result<(), HostError>;
+    /// Fork a recorded native agent session into a new task in the invoking
+    /// window's project, returning the new task id (API 1.18).
+    fn fork_agent_session(&self, client: &str, agent: &str, session_id: &str, cwd: &Path) -> Result<String, HostError>;
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21). `fork` (session id,
+    /// cwd) continues a recorded native session exactly like `fork_agent_session`.
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError>;
     /// Trusted repository history.
     fn vcs_log(
         &self,
@@ -275,15 +436,9 @@ pub trait HostApi: Send + Sync {
         path: Option<&str>,
         limit: u32,
         cancel: &CancellationToken,
-    ) -> Result<Vec<crate::CommitInfo>, HostError> {
-        let _ = (root, path, limit, cancel);
-        Err(HostError::Failed("git unavailable".into()))
-    }
+    ) -> Result<Vec<crate::CommitInfo>, HostError>;
     /// Trusted repository attribution, including unsaved documents.
-    fn vcs_blame(&self, client: Option<&str>, root: &Path, path: &str) -> Result<Vec<crate::BlameLine>, HostError> {
-        let _ = (client, root, path);
-        Err(HostError::Failed("git unavailable".into()))
-    }
+    fn vcs_blame(&self, client: Option<&str>, root: &Path, path: &str) -> Result<Vec<crate::BlameLine>, HostError>;
     /// Trusted repository working-tree patch, bounded to 4 MiB.
     fn vcs_diff(
         &self,
@@ -291,10 +446,7 @@ pub trait HostApi: Send + Sync {
         path: Option<&str>,
         against: Option<&str>,
         cancel: &CancellationToken,
-    ) -> Result<Option<String>, HostError> {
-        let _ = (root, path, against, cancel);
-        Err(HostError::Failed("git unavailable".into()))
-    }
+    ) -> Result<Option<String>, HostError>;
 
     /// Shows a notification; `actions` name commands the plugin declares.
     fn notify(
@@ -314,28 +466,13 @@ pub trait HostApi: Send + Sync {
         title: String,
         body: String,
         actions: Vec<crate::NotificationAction>,
-    ) -> Result<(), HostError> {
-        let _ = (root, level, title, body, actions);
-        Err(HostError::NotFound("project notifications unavailable".into()))
-    }
-    fn copy_to_clipboard(&self, client: Option<&str>, text: String) -> Result<(), HostError> {
-        let _ = (client, text);
-        Ok(())
-    }
+    ) -> Result<(), HostError>;
+    fn copy_to_clipboard(&self, client: Option<&str>, text: String) -> Result<(), HostError>;
     /// The clipboard of the machine `client`'s window runs on, as that window reads it;
     /// waits for the window until `cancel` fires.
-    fn read_clipboard(&self, client: &str, cancel: &CancellationToken) -> Result<crate::ClipboardContent, HostError> {
-        let _ = (client, cancel);
-        Err(HostError::Failed("the clipboard is unavailable".into()))
-    }
-    fn open_url(&self, client: Option<&str>, url: String) -> Result<(), HostError> {
-        let _ = (client, url);
-        Ok(())
-    }
-    fn open_project(&self, client: Option<&str>, path: String, new_window: bool) -> Result<(), HostError> {
-        let _ = (client, path, new_window);
-        Err(HostError::Invalid("opening projects is unavailable".into()))
-    }
+    fn read_clipboard(&self, client: &str, cancel: &CancellationToken) -> Result<crate::ClipboardContent, HostError>;
+    fn open_url(&self, client: Option<&str>, url: String) -> Result<(), HostError>;
+    fn open_project(&self, client: Option<&str>, path: String, new_window: bool) -> Result<(), HostError>;
     /// Shows `prompt` in `client`'s window and waits for the answer until the
     /// user gives one or `cancel` fires: the chosen keys (`QuickPick`), the
     /// text (`Input`, one element) or any value (`Confirm`: OK); `None` when
@@ -345,20 +482,16 @@ pub trait HostApi: Send + Sync {
         client: Option<&str>,
         prompt: Prompt,
         cancel: &CancellationToken,
-    ) -> Result<Option<Vec<String>>, HostError> {
-        let _ = (client, prompt, cancel);
-        Ok(None)
-    }
+    ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
-    fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError> {
-        let _ = (client, view);
-        Ok(())
-    }
+    fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
+    /// Opens Settings in `client`'s window at one of the plugin's own pages
+    /// (`settings.open`, `settings.open-permissions`).
+    fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError>;
     /// Whether this stable id is a command declared by this plugin.
-    fn owns_command(&self, id: &str) -> bool {
-        let _ = id;
-        false
-    }
+    fn owns_command(&self, id: &str) -> bool;
     /// Executes a stable command in the invoking window and waits for its result.
     fn execute_command(
         &self,
@@ -367,57 +500,34 @@ pub trait HostApi: Send + Sync {
         arg: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<Option<String>, HostError> {
-        let _ = (invocation, id, arg, cancel, timeout);
-        Err(HostError::NotFound("command".into()))
-    }
+    ) -> Result<Option<String>, HostError>;
     /// Appends text, or clears (`None`), in a plugin-owned output channel.
-    fn output_write(&self, channel: &str, text: Option<&str>) -> Result<(), HostError> {
-        let _ = (channel, text);
-        Err(HostError::Failed("output unavailable".into()))
-    }
+    fn output_write(&self, channel: &str, text: Option<&str>) -> Result<(), HostError>;
     /// Reveals an output channel in the invoking window.
-    fn output_reveal(&self, client: &str, channel: &str) -> Result<(), HostError> {
-        let _ = (client, channel);
-        Err(HostError::Failed("output unavailable".into()))
-    }
+    fn output_reveal(&self, client: &str, channel: &str) -> Result<(), HostError>;
     /// Checks manifest minimum API requirements for new declarations or subscriptions.
-    fn require_api(&self, what: &str, minor: u64) -> Result<(), HostError> {
-        let _ = (what, minor);
-        Ok(())
-    }
+    fn require_api(&self, what: &str, minor: u64) -> Result<(), HostError>;
     /// Sets (`Some`) or removes the plugin's status bar item `id`.
     fn status_item(&self, id: &str, item: Option<StatusItem>);
     /// Checks a status item menu before it is set: its actions name commands the plugin declares.
-    fn check_status_menu(&self, menu: &[crate::StatusMenuEntry]) -> Result<(), HostError> {
-        let _ = menu;
-        Ok(())
-    }
+    fn check_status_menu(&self, menu: &[crate::StatusMenuEntry]) -> Result<(), HostError>;
     /// Sets or removes the status override in the invoking window.
-    fn window_status_item(&self, client: &str, id: &str, item: Option<StatusItem>) -> Result<(), HostError> {
-        let _ = (client, id, item);
-        Err(HostError::Invalid("window status unavailable".into()))
-    }
+    fn window_status_item(&self, client: &str, id: &str, item: Option<StatusItem>) -> Result<(), HostError>;
     /// Replaces the plugin's console highlight rules (API 1.12); empty removes them.
-    fn console_rules(&self, rules: Vec<crate::ConsoleRule>) -> Result<(), HostError> {
-        let _ = rules;
-        Err(HostError::Failed("console rules unavailable".into()))
+    fn console_rules(&self, rules: Vec<crate::ConsoleRule>) -> Result<(), HostError>;
+    /// Replaces the plugin's clickable console link rules (API 1.21); empty removes them.
+    fn console_links(&self, _rules: Vec<ConsoleLinkRule>) -> Result<(), HostError> {
+        Err(HostError::Invalid("Console link rules are unavailable on this host".into()))
     }
     /// Sets (`Some`, validated JSON text) or removes the plugin's context key,
     /// for window `client` (every window if `None`).
-    fn set_context(&self, client: Option<&str>, key: &str, value: Option<String>) -> Result<(), HostError> {
-        let _ = (client, key, value);
-        Ok(())
-    }
+    fn set_context(&self, client: Option<&str>, key: &str, value: Option<String>) -> Result<(), HostError>;
     /// Roots of the open projects.
     fn projects(&self) -> Vec<std::path::PathBuf>;
     /// Roots of the workspace members attached to the project at `root` (a
     /// project window group's folders, as the editor and LSP resolve them).
     /// Empty for a plain project.
-    fn member_roots(&self, root: &Path) -> Vec<std::path::PathBuf> {
-        let _ = root;
-        Vec::new()
-    }
+    fn member_roots(&self, root: &Path) -> Vec<std::path::PathBuf>;
     /// The most specific open project containing a document (including a new file).
     fn project_of(&self, path: &Path) -> Option<std::path::PathBuf> {
         crate::sandbox::innermost_root(self.projects(), path)
@@ -431,10 +541,7 @@ pub trait HostApi: Send + Sync {
         limit: usize,
         cancel: &CancellationToken,
         deadline: Instant,
-    ) -> Result<Vec<crate::SymbolInfo>, HostError> {
-        let _ = (root, query, limit, cancel, deadline);
-        Err(HostError::NotFound("no project index is available".into()))
-    }
+    ) -> Result<Vec<crate::SymbolInfo>, HostError>;
     /// Unsaved text of an open editor's file.
     fn buffer_text(&self, path: &Path) -> Option<String>;
     /// Version and text of the open document at `path`.
@@ -452,10 +559,9 @@ pub trait HostApi: Send + Sync {
     fn storage_set(&self, key: &str, value: Option<String>) -> Result<(), HostError>;
     fn storage_keys(&self, prefix: &str) -> Result<Vec<String>, HostError>;
     fn vcs_status(&self, root: &Path) -> Result<Option<RepositoryStatus>, HostError>;
-    fn vcs_remotes(&self, root: &Path) -> Result<Vec<(String, String)>, HostError> {
-        let _ = root;
-        Ok(Vec::new())
-    }
+    fn vcs_remotes(&self, root: &Path) -> Result<Vec<(String, String)>, HostError>;
+    fn vcs_roots(&self, root: &Path) -> Result<Vec<String>, HostError>;
+    fn vcs_repository_at(&self, root: &Path, path: &str) -> Result<Option<crate::RepositoryInfo>, HostError>;
     fn vcs_fetch(&self, root: &Path, cancel: &CancellationToken) -> Result<(), HostError>;
     /// The commit being prepared in `client`'s window (`None`: no repository),
     /// waiting for the window until `cancel` fires.
@@ -463,16 +569,10 @@ pub trait HostApi: Send + Sync {
         &self,
         client: Option<&str>,
         cancel: &CancellationToken,
-    ) -> Result<Option<CommitDraft>, HostError> {
-        let _ = (client, cancel);
-        Ok(None)
-    }
+    ) -> Result<Option<CommitDraft>, HostError>;
     /// Replaces the commit message of `client`'s window if its draft is still at
     /// `revision` (else [`HostError::Stale`]).
-    fn set_commit_message(&self, client: Option<&str>, revision: u64, message: String) -> Result<(), HostError> {
-        let _ = (client, revision, message);
-        Err(HostError::Invalid("no commit is being prepared".into()))
-    }
+    fn set_commit_message(&self, client: Option<&str>, revision: u64, message: String) -> Result<(), HostError>;
     /// Subscribes to (or unsubscribes from) a kind of workbench event.
     /// Project files matching `glob` (root-relative), at most `limit`.
     fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError>;
@@ -480,27 +580,30 @@ pub trait HostApi: Send + Sync {
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError>;
+    /// As [`HostApi::fetch`], returning once the headers arrive (`request.timeout`
+    /// bounds only that wait); the body is read with [`HostApi::http_stream_read`].
+    fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError>;
+    /// The next body bytes of an owned stream, at most `max`: empty and not done
+    /// when nothing arrived within `timeout`; `true` once the body has ended.
+    fn http_stream_read(
+        &self,
+        id: u64,
+        max: usize,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, bool), HostError>;
+    /// Closes an owned stream, including when its resource is dropped.
+    fn http_stream_close(&self, id: u64);
 
     fn websocket_connect(
         &self,
         root: &Path,
         request: crate::WebSocketRequest,
         timeout: Duration,
-    ) -> Result<u64, HostError> {
-        let _ = (root, request, timeout);
-        Err(HostError::Invalid("background WebSockets are unavailable on this host".into()))
-    }
-    fn websocket_send(&self, connection: u64, bytes: Vec<u8>) -> Result<(), HostError> {
-        let _ = (connection, bytes);
-        Err(HostError::Invalid("background WebSockets are unavailable on this host".into()))
-    }
-    fn websocket_drain(&self, connection: u64, limit: usize) -> Result<crate::WebSocketBatch, HostError> {
-        let _ = (connection, limit);
-        Err(HostError::Invalid("background WebSockets are unavailable on this host".into()))
-    }
-    fn websocket_close(&self, connection: u64) {
-        let _ = connection;
-    }
+    ) -> Result<u64, HostError>;
+    fn websocket_send(&self, connection: u64, bytes: Vec<u8>) -> Result<(), HostError>;
+    fn websocket_drain(&self, connection: u64, limit: usize) -> Result<crate::WebSocketBatch, HostError>;
+    fn websocket_close(&self, connection: u64);
     /// The `net:ask` answer for a request to HTTPS host `host` of this plugin
     /// (`subject`): `Some(true)` allowed and remembered (a host the user
     /// already allowed connects without asking again, also in the background),
@@ -512,41 +615,24 @@ pub trait HostApi: Send + Sync {
         client: Option<&str>,
         host: &str,
         cancel: &CancellationToken,
-    ) -> Result<Option<bool>, HostError> {
-        let _ = (subject, client, host, cancel);
-        Ok(None)
-    }
+    ) -> Result<Option<bool>, HostError>;
     fn secret_is_set(&self, name: &str) -> bool;
 
     /// Stores or deletes a secret declared by this plugin; never returns its value.
-    fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError> {
-        let _ = (name, value);
-        Err(HostError::NotFound("secret".into()))
-    }
+    fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError>;
     /// Creates a desktop loopback listener and returns its handle and redirect URI.
-    fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
-        let _ = (client, path);
-        Err(HostError::Failed("loopback unavailable".into()))
-    }
+    fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError>;
     /// Awaits a browser redirect, excluded from the caller's execution budget.
     fn wait_loopback(
         &self,
         id: u64,
         timeout: Duration,
         cancel: &CancellationToken,
-    ) -> Result<Option<String>, HostError> {
-        let _ = (id, timeout, cancel);
-        Err(HostError::NotFound("loopback".into()))
-    }
+    ) -> Result<Option<String>, HostError>;
     /// Releases a desktop listener when its resource or plugin stops.
-    fn close_loopback(&self, id: u64) {
-        let _ = id;
-    }
+    fn close_loopback(&self, id: u64);
     /// Connects to an approved host-local socket; owned by this plugin instance.
-    fn ipc_connect(&self, name: &str, cancel: &CancellationToken, timeout: Duration) -> Result<u64, HostError> {
-        let _ = (name, cancel, timeout);
-        Err(HostError::Failed("IPC unavailable".into()))
-    }
+    fn ipc_connect(&self, name: &str, cancel: &CancellationToken, timeout: Duration) -> Result<u64, HostError>;
     /// Writes to an owned IPC connection.
     fn ipc_write(
         &self,
@@ -554,10 +640,7 @@ pub trait HostApi: Send + Sync {
         bytes: Vec<u8>,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> Result<(), HostError> {
-        let _ = (id, bytes, cancel, timeout);
-        Err(HostError::NotFound("connection".into()))
-    }
+    ) -> Result<(), HostError>;
     /// Reads from an owned IPC connection, empty on timeout or EOF.
     fn ipc_read(
         &self,
@@ -565,14 +648,9 @@ pub trait HostApi: Send + Sync {
         max: usize,
         timeout: Duration,
         cancel: &CancellationToken,
-    ) -> Result<Vec<u8>, HostError> {
-        let _ = (id, max, timeout, cancel);
-        Err(HostError::NotFound("connection".into()))
-    }
+    ) -> Result<Vec<u8>, HostError>;
     /// Closes an owned IPC connection, including when its resource is dropped.
-    fn ipc_close(&self, id: u64) {
-        let _ = id;
-    }
+    fn ipc_close(&self, id: u64);
     /// Runs the approved file of `process:<program>` with `cmd.env` added to
     /// the inherited environment, and waits.
     fn run_process(
@@ -592,15 +670,36 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
-    ) -> Result<ProcessOutput, HostError> {
-        let _ = options;
-        self.run_process(cmd, cwd, stdin, cancel, timeout)
-    }
+    ) -> Result<ProcessOutput, HostError>;
     /// Delivers every event of `kind`, dropping its path filter.
     fn subscribe(&self, kind: EventKind);
     /// Delivers `kind` (`file-opened`, `file-saved`, `files-changed`) only for matching paths.
-    fn subscribe_paths(&self, kind: &str, globs: Vec<String>) -> Result<(), HostError>;
+    fn subscribe_paths(&self, kind: &str, globs: Vec<String>) -> Result<(), HostError> {
+        self.subscribe_paths_with_options(kind, globs, None)
+    }
+    /// Delivers `kind` with optional debounce window in milliseconds (API 1.18).
+    fn subscribe_paths_with_options(
+        &self,
+        kind: &str,
+        globs: Vec<String>,
+        debounce_ms: Option<u32>,
+    ) -> Result<(), HostError>;
+    /// Monotonically increasing project generation (API 1.18).
+    fn project_generation(&self, root: &Path) -> Result<u64, HostError>;
+    /// Replaces what this plugin watches outside `project` for the window `client`
+    /// (API 1.18): `paths` are real paths an `fs.read` grant covers, already checked.
+    /// Empty stops watching.
+    fn watch_paths(&self, _client: &str, _project: &Path, _paths: Vec<PathBuf>) -> Result<(), HostError> {
+        Err(HostError::Failed("watching paths is unavailable here".into()))
+    }
     fn unsubscribe(&self, kind: &str);
+    /// Wakes this plugin with a `timer` event `id` after `after`, in window `client`
+    /// (API 1.21); replaces a pending timer with the same id. `id` and `after` are checked.
+    fn schedule(&self, _client: Option<&str>, _id: &str, _after: std::time::Duration) -> Result<(), HostError> {
+        Err(HostError::Failed("timers are unavailable here".into()))
+    }
+    /// Cancels this plugin's pending timer `id`, if any (API 1.21).
+    fn cancel_schedule(&self, _id: &str) {}
     /// Starts `cmd` and returns the handle to it without waiting.
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError>;
     /// Starts `cmd` with streaming options (API 1.15).
@@ -610,10 +709,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<&Path>,
         client: Option<&str>,
         options: Option<crate::types::ProcessOptions>,
-    ) -> Result<u64, HostError> {
-        let _ = options;
-        self.start_process(cmd, cwd, client)
-    }
+    ) -> Result<u64, HostError>;
     /// What process `id` printed since the last call, each stream at most
     /// `max` bytes (the rest waits for the next call), and its status once it
     /// ended.
@@ -648,8 +744,17 @@ pub trait HostApi: Send + Sync {
     fn task_end(&self, id: u64);
     /// The plugin's view (or custom editors) `view` must be rendered again.
     fn refresh_view(&self, view: &str);
-    /// A message for the script of the `html` body of `view`.
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError>;
+    fn refresh_project_view(
+        &self,
+        client: Option<&str>,
+        root: Option<&Path>,
+        view: &str,
+        directory: Option<String>,
+    ) -> Result<(), HostError>;
+    fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError>;
+    /// A message for the script of the `html` body of `view`, delivered to
+    /// `client`'s window (a broadcast without one).
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError>;
     /// Opens a terminal in `client`'s window running the approved file of
     /// `process:<program>` in `cwd`.
     fn open_terminal(
@@ -673,13 +778,9 @@ pub trait HostApi: Send + Sync {
     /// `max` bounds the bytes read.
     fn read_text_file(&self, real: &Path, max: usize) -> Result<String, HostError>;
     /// The plugin's private directory, independent of the current invocation.
-    fn plugin_dir(&self) -> Result<PathBuf, HostError> {
-        Err(HostError::Failed("private plugin storage is unavailable".into()))
-    }
+    fn plugin_dir(&self) -> Result<PathBuf, HostError>;
     /// The plugin's install / package directory (read-only for the guest).
-    fn install_dir(&self) -> Result<PathBuf, HostError> {
-        Err(HostError::Failed("plugin install directory is unavailable".into()))
-    }
+    fn install_dir(&self) -> Result<PathBuf, HostError>;
     /// Replaces the text of a file whose real path the caller already checked:
     /// in one step, keeping its encoding and BOM (a new file is UTF-8). Refused
     /// while an editor holds unsaved changes for it.
@@ -737,11 +838,14 @@ impl PluginEngine {
     pub fn compile_cached(&self, wasm: &Path, cache_dir: &Path) -> Result<Component, String> {
         let bytes = std::fs::read(wasm).map_err(|e| format!("{}: {e}", wasm.display()))?;
         let file = cache_dir.join(format!("{}.cwasm", self.cache_key(&bytes)));
-        if file.is_file() {
+        // Read into memory rather than `deserialize_file`: that maps the file and makes its pages
+        // executable, which the hardened runtime of the signed macOS app refuses ("failed to make
+        // memory executable"), so the cache never hit and every activation compiled again.
+        if let Ok(precompiled) = std::fs::read(&file) {
             // SAFETY: the cache directory belongs to the IDE (inside its plugins
             // directory) and is written only by `store_precompiled` below from
             // components this engine compiled; a corrupt file fails validation.
-            match unsafe { Component::deserialize_file(&self.engine, &file) } {
+            match unsafe { Component::deserialize(&self.engine, &precompiled) } {
                 Ok(component) => return Ok(component),
                 Err(e) => {
                     tracing::info!("discarding precompiled {}: {e}", file.display());
@@ -1067,6 +1171,8 @@ pub struct Runtime {
 /// What the component exports: the `plugin` world, plus optional interfaces.
 struct Exports {
     run_target_validation: Option<wit_rtv::Guest>,
+    run_anything: Option<wit_ra::Guest>,
+    run_config_completion: Option<wit_rcc::Guest>,
     language_features: Option<wit_lf::Guest>,
     injections: Option<wit_inj::Guest>,
     plugin: bindings::Plugin,
@@ -1075,17 +1181,23 @@ struct Exports {
     indexer: Option<wit_index::Guest>,
     file_actions: Option<wit_fa::Guest>,
     views: Option<wit_view::Guest>,
+    project_view: Option<wit_pvp::Guest>,
     semantic: Option<wit_sem::Guest>,
     details: Option<wit_detail::Guest>,
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
+    syntax_decorations: Option<wit_syn::Guest>,
     endpoints: Option<wit_endpoints::Guest>,
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
+    completion_list: Option<wit_cl::Guest>,
+    completion_resolve: Option<wit_cr::Guest>,
+    rename: Option<wit_rename::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
+    execution_configurations: Option<wit_exec::Guest>,
     test_results: Option<wit_tests::Guest>,
     mcp: Option<crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest>,
 }
@@ -1104,6 +1216,14 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::WebsocketReady(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "websocket-ready".into(),
             data: serde_json::to_string(&value).expect("WebSocket ready event serializes"),
+        }),
+        WorkbenchEvent::RunStarted(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "run-started".into(),
+            data: serde_json::to_string(&value).unwrap(),
+        }),
+        WorkbenchEvent::RunOutput(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "run-output".into(),
+            data: serde_json::to_string(&value).unwrap(),
         }),
         WorkbenchEvent::RunExited(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "run-exited".into(),
@@ -1149,12 +1269,28 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "files-changed".into(),
             data: serde_json::to_string(&batch).expect("file paths serialize"),
         }),
+        WorkbenchEvent::WatchedFilesChanged(batch) => wit_events::Event::Other(wit_types::Extension {
+            kind: "watched-files-changed".into(),
+            data: serde_json::to_string(&batch).expect("file paths serialize"),
+        }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
         WorkbenchEvent::ProblemsChanged => {
             wit_events::Event::Other(wit_types::Extension { kind: "problems-changed".into(), data: "{}".into() })
         }
+        WorkbenchEvent::ProjectClosed(p) => wit_events::Event::Other(wit_types::Extension {
+            kind: "project-closed".into(),
+            data: serde_json::to_string(&p).expect("path serializes"),
+        }),
+        WorkbenchEvent::ProjectTreeExpanded(paths) => wit_events::Event::Other(wit_types::Extension {
+            kind: "project-tree-expanded".into(),
+            data: serde_json::to_string(&paths).expect("paths serialize"),
+        }),
         WorkbenchEvent::Scheduled => wit_events::Event::Scheduled,
+        WorkbenchEvent::Timer(id) => wit_events::Event::Other(wit_types::Extension {
+            kind: "timer".into(),
+            data: serde_json::to_string(&id).expect("id serializes"),
+        }),
         WorkbenchEvent::ActionPerformed(a) => wit_events::Event::ActionPerformed(wit_events::ActionPerformed {
             action: a.action,
             title: a.title,
@@ -1233,13 +1369,21 @@ impl Runtime {
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
         let inlay_indices = wit_inlay::GuestIndices::new(&pre).ok();
+        let syntax_decoration_indices = wit_syn::GuestIndices::new(&pre).ok();
         let endpoint_indices = wit_endpoints::GuestIndices::new(&pre).ok();
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
+        let project_view_indices = wit_pvp::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
+        let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
+        let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
+        let exec_indices = wit_exec::GuestIndices::new(&pre).ok();
         let tests_indices = wit_tests::GuestIndices::new(&pre).ok();
         let validation_indices = wit_rtv::GuestIndices::new(&pre).ok();
+        let run_anything_indices = wit_ra::GuestIndices::new(&pre).ok();
+        let run_config_completion_indices = wit_rcc::GuestIndices::new(&pre).ok();
         let lf_indices = wit_lf::GuestIndices::new(&pre).ok();
         let inj_indices = wit_inj::GuestIndices::new(&pre).ok();
         let mcp_indices =
@@ -1250,11 +1394,16 @@ impl Runtime {
             configs_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let launch_configurations =
             launch_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let execution_configurations =
+            exec_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let test_results = tests_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let language_features = lf_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let injections = inj_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let run_target_validation =
             validation_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let run_anything = run_anything_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let run_config_completion =
+            run_config_completion_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let plugin = plugin_indices.load(&mut store, &instance).map_err(api_hint)?;
         let syntax = match syntax_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
@@ -1300,9 +1449,19 @@ impl Runtime {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
         };
+        let syntax_decorations = match syntax_decoration_indices {
+            Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
+            None => None,
+        };
         let search = search_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let project_view = project_view_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover_actions =
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let completion_list =
+            completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let completion_resolve =
+            completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1311,12 +1470,15 @@ impl Runtime {
             store,
             exports: Exports {
                 run_target_validation,
+                run_anything,
+                run_config_completion,
                 language_features,
                 injections,
                 plugin,
                 syntax,
                 providers,
                 views,
+                project_view,
                 indexer,
                 semantic,
                 details,
@@ -1324,11 +1486,16 @@ impl Runtime {
                 hover,
                 commit_checks,
                 inlay,
+                syntax_decorations,
                 endpoints,
                 search,
                 hover_actions,
+                completion_list,
+                completion_resolve,
+                rename,
                 run_configurations,
                 launch_configurations,
+                execution_configurations,
                 test_results,
                 mcp,
                 file_actions,
@@ -1336,6 +1503,84 @@ impl Runtime {
             limits: setup.limits,
             version: setup.version,
         })
+    }
+
+    pub fn has_run_anything(&self) -> bool {
+        self.exports.run_anything.is_some()
+    }
+
+    /// Run Anything entries for `text` (API 1.18); none without the export.
+    pub fn run_anything_suggest(
+        &mut self,
+        prefix: &str,
+        text: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Vec<crate::RunAnythingItem>, CallError> {
+        if self.exports.run_anything.is_none() {
+            return Ok(Vec::new());
+        }
+        let root = invocation.workspace_root.as_deref().map(to_ipc).unwrap_or_default();
+        let items = self.call(invocation, timeout, |e, store| {
+            e.run_anything.as_ref().unwrap().call_suggest(store, &root, prefix, text)
+        })?;
+        Ok(items
+            .into_iter()
+            .take(crate::MAX_RUN_ANYTHING_ITEMS)
+            .map(|i| crate::RunAnythingItem {
+                label: clip(i.label, MAX_TITLE),
+                detail: i.detail.map(|d| clip(d, MAX_TITLE)),
+                line: i.line.map(|l| clip(l, 4096)),
+            })
+            .collect())
+    }
+
+    /// Runs a Run Anything line (API 1.18): whether the plugin claimed it.
+    pub fn run_anything_run(
+        &mut self,
+        prefix: &str,
+        line: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<bool, CallError> {
+        if self.exports.run_anything.is_none() {
+            return Ok(false);
+        }
+        let root = invocation.workspace_root.as_deref().map(to_ipc).unwrap_or_default();
+        self.call(invocation, timeout, |e, store| e.run_anything.as_ref().unwrap().call_run(store, &root, prefix, line))
+    }
+
+    /// Completions for `field` of this plugin's configuration `config` (API 1.18); none
+    /// without the export. Items whose range falls outside `text` are dropped.
+    pub fn run_configuration_complete(
+        &mut self,
+        config: &str,
+        field: &str,
+        text: &str,
+        caret: u32,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Vec<crate::RunConfigCompletion>, CallError> {
+        if self.exports.run_config_completion.is_none() {
+            return Ok(Vec::new());
+        }
+        let root = invocation.workspace_root.as_deref().map(to_ipc).unwrap_or_default();
+        let items = self.call(invocation, timeout, |e, store| {
+            e.run_config_completion.as_ref().unwrap().call_complete(store, &root, config, field, text, caret)
+        })?;
+        let len = text.encode_utf16().count() as u32;
+        Ok(items
+            .into_iter()
+            .filter(|i| i.replace_start <= i.replace_end && i.replace_end <= len)
+            .take(crate::MAX_RUN_CONFIG_COMPLETIONS)
+            .map(|i| crate::RunConfigCompletion {
+                insert: clip(i.insert.unwrap_or_else(|| i.label.clone()), 4096),
+                label: clip(i.label, MAX_TITLE),
+                detail: i.detail.map(|d| clip(d, MAX_TITLE)),
+                replace_start: i.replace_start,
+                replace_end: i.replace_end,
+            })
+            .collect())
     }
 
     pub fn has_run_target_validation(&self) -> bool {
@@ -1368,14 +1613,48 @@ impl Runtime {
         .map(|r| r.map_err(|message| clip(message, 4096)))
     }
 
-    /// Complete configurations from the optional API 1.9 export, else the API 1.4 one.
+    /// Complete configurations from the optional API 1.18 export, else API 1.9, else API 1.4.
     pub fn run_configurations(
         &mut self,
         root: String,
         timeout: Duration,
     ) -> Result<Vec<crate::PluginRunConfiguration>, CallError> {
         let invocation = Invocation { workspace_root: Some(root.clone().into()), ..Default::default() };
-        let items: Vec<crate::PluginRunConfiguration> = if self.exports.launch_configurations.is_some() {
+        let items: Vec<crate::PluginRunConfiguration> = if self.exports.execution_configurations.is_some() {
+            let items = self.call(invocation, timeout, |e, store| {
+                e.execution_configurations.as_ref().unwrap().call_configurations(store, &root)
+            })?;
+            if items.len() > 1000 {
+                return Err(CallError::Guest(GuestError::Invalid("too many run configurations".into())));
+            }
+            items
+                .into_iter()
+                .map(|c| crate::PluginRunConfiguration {
+                    id: c.id,
+                    name: c.name,
+                    program: c.program,
+                    args: c.args,
+                    cwd: c.cwd,
+                    test: c.test,
+                    framework: c.framework,
+                    env: c.env,
+                    debugger: match c.debugger {
+                        Some(wit_exec_launch::Debugger::Launch(language)) => {
+                            Some(crate::PluginDebugger::Launch { language })
+                        }
+                        Some(wit_exec_launch::Debugger::AttachChild(a)) => Some(crate::PluginDebugger::AttachChild {
+                            kind: a.kind,
+                            command_contains: a.command_contains,
+                        }),
+                        Some(wit_exec_launch::Debugger::Other(_)) | None => None,
+                    },
+                    output_mode: match c.output_mode {
+                        wit_run::OutputMode::Pipes => crate::PluginOutputMode::Pipes,
+                        wit_run::OutputMode::Pty => crate::PluginOutputMode::Pty,
+                    },
+                })
+                .collect()
+        } else if self.exports.launch_configurations.is_some() {
             let items = self.call(invocation, timeout, |e, store| {
                 e.launch_configurations.as_ref().unwrap().call_configurations(store, &root)
             })?;
@@ -1403,6 +1682,7 @@ impl Runtime {
                         }),
                         Some(wit_launch::Debugger::Other(_)) | None => None,
                     },
+                    output_mode: crate::PluginOutputMode::Pipes,
                 })
                 .collect()
         } else if self.exports.run_configurations.is_some() {
@@ -1574,11 +1854,6 @@ impl Runtime {
         })
     }
 
-    /// The component exports `providers`.
-    pub fn has_providers(&self) -> bool {
-        self.exports.providers.is_some()
-    }
-
     fn provider_call<R>(
         &mut self,
         timeout: Duration,
@@ -1597,11 +1872,159 @@ impl Runtime {
         trigger: Option<&str>,
         timeout: Duration,
     ) -> Result<Vec<CompletionItem>, CallError> {
+        Ok(self.provide_completion_list(doc, at, trigger, timeout)?.0)
+    }
+
+    /// Completion items and whether the plugin marked them incomplete: from the
+    /// `completion-list-provider` export (API 1.16) when the plugin has it, else
+    /// from `providers.completion`, which is never incomplete.
+    pub fn provide_completion_list(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        trigger: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(Vec<CompletionItem>, bool), CallError> {
+        macro_rules! item {
+            ($i:expr) => {{
+                let i = $i;
+                CompletionItem {
+                    label: clip(i.label, MAX_TITLE),
+                    detail: i.detail.map(|d| clip(d, MAX_TITLE)),
+                    kind: i.kind.map(|k| clip(k, 32)),
+                    insert_text: clip(i.insert_text, 64 << 10),
+                    snippet: i.snippet,
+                    replace: i.replace.map(range_from_wit),
+                    sort_text: i.sort_text.map(|t| clip(t, 64)),
+                    filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
+                    documentation: i.documentation.map(|d| clip(d, 16 << 10)),
+                    additional_edits: i
+                        .additional_edits
+                        .into_iter()
+                        .take(MAX_ADDITIONAL_EDITS)
+                        .map(edit_from_wit)
+                        .collect(),
+                }
+            }};
+        }
+        if self.exports.completion_list.is_some() {
+            let d = wit_cl::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let list = self.call(Invocation::default(), timeout, |exports, store| {
+                exports.completion_list.as_ref().expect("checked").call_completion(store, &d, pos_to_wit(at), trigger)
+            })?;
+            let items = list.items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect();
+            return Ok((items, list.incomplete));
+        }
         let d = doc_to_wit(doc);
         let items = self.provider_call(timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
-        Ok(items
-            .into_iter()
-            .take(MAX_PROVIDER_ITEMS)
+        Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
+    }
+
+    /// Completion items carrying opaque `resolve` tokens (`completion-resolve-provider`, API 1.21),
+    /// falling back to `provide_completion_list` with `data: None`.
+    pub fn provide_completion_resolve_list(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        trigger: Option<&str>,
+        timeout: Duration,
+    ) -> Result<PluginResolvableCompletionList, CallError> {
+        if self.exports.completion_resolve.is_some() {
+            let d = wit_cr::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let list = self.call(Invocation::default(), timeout, |exports, store| {
+                exports.completion_resolve.as_ref().expect("checked").call_completion(
+                    store,
+                    &d,
+                    pos_to_wit(at),
+                    trigger,
+                )
+            })?;
+            let items = list
+                .items
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .map(|r| PluginCompletionItemRef {
+                    item: CompletionItem {
+                        label: clip(r.item.label, MAX_TITLE),
+                        detail: r.item.detail.map(|d| clip(d, MAX_TITLE)),
+                        kind: r.item.kind.map(|k| clip(k, 32)),
+                        insert_text: clip(r.item.insert_text, 64 << 10),
+                        snippet: r.item.snippet,
+                        replace: r.item.replace.map(range_from_wit),
+                        sort_text: r.item.sort_text.map(|t| clip(t, 64)),
+                        filter_text: r.item.filter_text.map(|t| clip(t, MAX_TITLE)),
+                        documentation: r.item.documentation.map(|d| clip(d, 16 << 10)),
+                        additional_edits: r
+                            .item
+                            .additional_edits
+                            .into_iter()
+                            .take(MAX_ADDITIONAL_EDITS)
+                            .map(edit_from_wit)
+                            .collect(),
+                    },
+                    data: r.data.map(|d| clip(d, 64 << 10)),
+                })
+                .collect();
+            return Ok(PluginResolvableCompletionList { items, incomplete: list.incomplete });
+        }
+        let (items, incomplete) = self.provide_completion_list(doc, at, trigger, timeout)?;
+        Ok(PluginResolvableCompletionList {
+            items: items.into_iter().map(|item| PluginCompletionItemRef { item, data: None }).collect(),
+            incomplete,
+        })
+    }
+
+    /// Resolves details/edits of a completion item previously listed with `data` (API 1.21).
+    pub fn resolve_completion_item(
+        &mut self,
+        doc: &ProviderDocument,
+        item_ref: &PluginCompletionItemRef,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<CompletionItem, CallError> {
+        if self.exports.completion_resolve.is_none() {
+            return Err(CallError::missing_export("completion-resolve-provider"));
+        }
+        let d = wit_cr::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let req = wit_cr::CompletionItemRef {
+            item: wit_cr::CompletionItem {
+                label: item_ref.item.label.clone(),
+                detail: item_ref.item.detail.clone(),
+                kind: item_ref.item.kind.clone(),
+                insert_text: item_ref.item.insert_text.clone(),
+                snippet: item_ref.item.snippet,
+                replace: item_ref.item.replace.map(range_to_wit),
+                sort_text: item_ref.item.sort_text.clone(),
+                filter_text: item_ref.item.filter_text.clone(),
+                documentation: item_ref.item.documentation.clone(),
+                additional_edits: item_ref
+                    .item
+                    .additional_edits
+                    .iter()
+                    .map(|e| wit_types::TextEdit { range: range_to_wit(e.range), text: e.new_text.clone() })
+                    .collect(),
+            },
+            data: item_ref.data.clone(),
+        };
+        let resolved = self.call(invocation, timeout, |exports, store| {
+            exports.completion_resolve.as_ref().expect("checked").call_resolve(store, &d, &req)
+        })?;
+        resolved
             .map(|i| CompletionItem {
                 label: clip(i.label, MAX_TITLE),
                 detail: i.detail.map(|d| clip(d, MAX_TITLE)),
@@ -1619,7 +2042,7 @@ impl Runtime {
                     .map(edit_from_wit)
                     .collect(),
             })
-            .collect())
+            .map_err(|e| CallError::Guest(e.into()))
     }
 
     pub fn provide_inline_completion(
@@ -1751,6 +2174,63 @@ impl Runtime {
             .collect())
     }
 
+    /// Checks whether `at` can be renamed by this plugin (`rename-provider`, API 1.21).
+    pub fn provide_prepare_rename(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<PrepareRenameResult>, CallError> {
+        if self.exports.rename.is_none() {
+            return Err(CallError::missing_export("rename-provider"));
+        }
+        let d = wit_rename::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let res = self.call(invocation, timeout, |exports, store| {
+            exports.rename.as_ref().expect("checked").call_prepare_rename(store, &d, pos_to_wit(at))
+        })?;
+        Ok(res.map(|r| PrepareRenameResult {
+            range: range_from_wit(r.range),
+            placeholder: r.placeholder.map(|p| clip(p, MAX_TITLE)),
+        }))
+    }
+
+    /// Computes workspace rename edits for the symbol at `at` (`rename-provider`, API 1.21).
+    pub fn provide_rename(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Vec<(PathBuf, Vec<ide_core::TextEdit>)>, CallError> {
+        if self.exports.rename.is_none() {
+            return Err(CallError::missing_export("rename-provider"));
+        }
+        let d = wit_rename::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let res = self.call(invocation, timeout, |exports, store| {
+            exports.rename.as_ref().expect("checked").call_rename(store, &d, pos_to_wit(at), new_name)
+        })?;
+        res.map(|files| {
+            files
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .map(|f| (PathBuf::from(f.path), f.edits.into_iter().map(edit_from_wit).collect()))
+                .collect()
+        })
+        .map_err(|e| CallError::Guest(e.into()))
+    }
+
     pub fn provide_diagnostics(
         &mut self,
         doc: &ProviderDocument,
@@ -1829,6 +2309,80 @@ impl Runtime {
             .collect())
     }
 
+    pub fn provide_syntax_decorations(
+        &mut self,
+        doc: &ProviderDocument,
+        ranges: &[ide_core::Range],
+        nodes: &[crate::SyntaxNodeSnapshot],
+        timeout: Duration,
+    ) -> Result<Vec<crate::PluginSyntaxMark>, CallError> {
+        if self.exports.syntax_decorations.is_none() {
+            return Err(CallError::missing_export("syntax-decorations-provider"));
+        }
+        let request = wit_syn::DecorationRequest {
+            document: wit_syn::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+            },
+            ranges: ranges.iter().copied().map(range_to_wit).collect(),
+            nodes: nodes
+                .iter()
+                .map(|n| wit_syn::SyntaxNode { name: n.name.clone(), range: range_to_wit(n.range), parent: n.parent })
+                .collect(),
+        };
+        let marks = self.call(Invocation::default(), timeout, |e, store| {
+            e.syntax_decorations.as_ref().expect("checked").call_syntax_decorations(store, &request)
+        })?;
+        Ok(marks
+            .into_iter()
+            .filter_map(|m| {
+                let foreground = match &m.foreground {
+                    Some(f) => Some(crate::syntax_foreground(&f.dark, &f.light)?),
+                    None if crate::syntax_token_allowed(&m.token) => None,
+                    None => return None,
+                };
+                Some(crate::PluginSyntaxMark { range: range_from_wit(m.range), token: m.token, foreground })
+            })
+            .take(MAX_PROVIDER_ITEMS)
+            .collect())
+    }
+
+    /// Project pane providers reuse native model ids and have no interactive host context.
+    pub fn modify_project_view_children(
+        &mut self,
+        view: &str,
+        parent: &crate::ProjectViewNativeNode,
+        children: &[crate::ProjectViewNativeNode],
+        settings: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<Vec<crate::ProjectViewProjectionNode>>, CallError> {
+        if !self.store.data().granted.iter().any(|grant| grant.covers(&Capability::ProjectRead)) {
+            return Ok(None);
+        }
+        if self.exports.project_view.is_none() {
+            return Err(CallError::missing_export("project-view-provider"));
+        }
+        let parent = project_view_node_to_wit(parent);
+        let children: Vec<_> = children.iter().map(project_view_node_to_wit).collect();
+        let result = self.call(invocation, timeout, |exports, store| {
+            let ctx = store.data_mut().new_invocation()?;
+            let result = exports.project_view.as_ref().expect("checked").call_modify_children(
+                &mut *store,
+                view,
+                &parent,
+                &children,
+                settings,
+                Resource::new_borrow(ctx.rep()),
+            );
+            store.data_mut().drop_invocation(ctx);
+            result
+        })?;
+        let Some(nodes) = result.filter(|nodes| nodes.len() <= MAX_PROVIDER_ITEMS) else { return Ok(None) };
+        Ok(Some(nodes.into_iter().map(project_view_node_from_wit).collect()))
+    }
+
     pub fn activate(&mut self) -> Result<(), CallError> {
         let data = self.store.data();
         let ctx = wit_types::Context {
@@ -1863,11 +2417,6 @@ impl Runtime {
             r
         })?;
         result.map_err(|e| CallError::Guest(e.into()))
-    }
-
-    /// The component exports `view-provider`.
-    pub fn has_views(&self) -> bool {
-        self.exports.views.is_some()
     }
 
     /// Content of a view or custom editor (`invocation.editor`: its document).
@@ -2139,6 +2688,29 @@ fn location_from_wit(l: wit_types::Location) -> Location {
 
 fn doc_to_wit(d: &ProviderDocument) -> wit_prov::Document {
     wit_prov::Document { path: to_ipc(&d.path), language: d.language.clone(), version: d.version, text: d.text.clone() }
+}
+
+fn project_view_node_to_wit(node: &crate::ProjectViewNativeNode) -> wit_pv::NativeNode {
+    wit_pv::NativeNode {
+        id: node.id.clone(),
+        path: node.path.clone(),
+        label: node.label.clone(),
+        kind: match node.kind {
+            crate::ProjectViewNodeKind::File => wit_pv::NodeKind::File,
+            crate::ProjectViewNodeKind::Directory => wit_pv::NodeKind::Directory,
+        },
+    }
+}
+
+fn project_view_node_from_wit(node: wit_pv::ProjectionNode) -> crate::ProjectViewProjectionNode {
+    use crate::ProjectViewProjectionNode::{ExistingNode, VirtualFolder};
+    let wit_pv::ProjectionNode { id, parent, kind } = node;
+    match kind {
+        wit_pv::ProjectionKind::ExistingNode => ExistingNode { id, parent },
+        wit_pv::ProjectionKind::VirtualFolder(folder) => {
+            VirtualFolder { id, parent, label: folder.label, icon: folder.icon }
+        }
+    }
 }
 
 /// Resets the budgets for the next call: fuel, deadline, cancellation.
@@ -2557,6 +3129,7 @@ fn event_to_wit_view(e: ViewEvent) -> wit_vt::ViewEvent {
             kind: "sort".into(),
             data: format!(r#"{{"column":{column},"descending":{descending}}}"#),
         }),
+        ViewEvent::Closed => W::Other(wit_types::Extension { kind: "closed".into(), data: "{}".into() }),
     }
 }
 
@@ -2691,10 +3264,21 @@ impl Runtime {
         timeout: Duration,
         f: impl FnOnce(&wit_lf::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
+        self.language_feature_call_in(None, timeout, f)
+    }
+    /// [`Self::language_feature_call`] for an editor of the project at `project`, which the
+    /// call has as its invocation's project (`workspace.project-of` prefers it).
+    fn language_feature_call_in<R>(
+        &mut self,
+        project: Option<&Path>,
+        timeout: Duration,
+        f: impl FnOnce(&wit_lf::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
+    ) -> Result<R, CallError> {
         if self.exports.language_features.is_none() {
             return Err(CallError::missing_export("language-features"));
         }
-        self.call(Invocation::default(), timeout, |e, s| f(e.language_features.as_ref().expect("checked"), s))
+        let invocation = Invocation { workspace_root: project.map(Path::to_path_buf), ..Default::default() };
+        self.call(invocation, timeout, |e, s| f(e.language_features.as_ref().expect("checked"), s))
     }
     pub fn language_format(
         &mut self,
@@ -2892,9 +3476,11 @@ impl Runtime {
         let result = self.language_feature_call(timeout, |p, s| p.call_type_definition(s, &d, pos_to_wit(at)))?;
         Ok(result.into_iter().take(10000).map(location_from_wit).collect())
     }
+    /// Gutter actions of `doc`, open in an editor of the project at `project`.
     pub fn language_gutter_actions(
         &mut self,
         doc: &ProviderDocument,
+        project: Option<&Path>,
         timeout: Duration,
     ) -> Result<Vec<crate::language_features::GutterAction>, CallError> {
         let d = wit_lf::Document {
@@ -2903,16 +3489,15 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_gutter_actions(s, &d))?;
+        let result = self.language_feature_call_in(project, timeout, |p, s| p.call_gutter_actions(s, &d))?;
         Ok(result.into_iter().take(10000).map(gutter_action_from).collect())
     }
-    pub fn has_hover_actions(&self) -> bool {
-        self.exports.hover_actions.is_some()
-    }
 
+    /// Hover actions of `doc`, open in an editor of the project at `project`.
     pub fn language_hover_actions(
         &mut self,
         doc: &ProviderDocument,
+        project: Option<&Path>,
         timeout: Duration,
     ) -> Result<Vec<crate::language_features::HoverAction>, CallError> {
         if self.exports.hover_actions.is_none() {
@@ -2924,7 +3509,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.call(Invocation::default(), timeout, |exports, store| {
+        let invocation = Invocation { workspace_root: project.map(Path::to_path_buf), ..Default::default() };
+        let result = self.call(invocation, timeout, |exports, store| {
             exports.hover_actions.as_ref().expect("checked").call_hover_actions(store, &d)
         })?;
         Ok(result.into_iter().take(10_000).map(hover_action_from).collect())
@@ -2988,6 +3574,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_revision_comparison_import_links() {
+        let engine = PluginEngine::new().unwrap();
+        let fixture = r#"(component
+            (import "openidea:plugin/types@1.22.0" (instance $types
+                (type $error (variant (case "denied" string) (case "stale")
+                    (case "not-found" string) (case "invalid" string)
+                    (case "cancelled") (case "failed" string)))
+                (export "error" (type (eq $error)))))
+            (alias export $types "error" (type $error))
+            (import "openidea:plugin/views@1.22.0" (instance
+                (export "error" (type $view-error (eq $error)))
+                (type $comparison (record (field "repository" string)
+                    (field "left" string) (field "right" string)
+                    (field "left-label" (option string)) (field "right-label" (option string))))
+                (export "revision-comparison" (type $view-comparison (eq $comparison)))
+                (export "open-revision-comparison" (func (param "comparison" $view-comparison)
+                    (result (result (error $view-error))))))))"#;
+        let component = engine.compile_bytes(&wat::parse_str(fixture).unwrap()).unwrap();
+        engine.linker.instantiate_pre(&component).unwrap();
+    }
+
+    /// The second compile of the same component loads the cached one instead of compiling and
+    /// writing it again (a failed load deletes and rewrites the file).
+    #[test]
+    fn a_precompiled_component_is_loaded_from_the_cache() {
+        let engine = PluginEngine::new().unwrap();
+        let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello/dist/plugin.wasm");
+        let cache = tempfile::tempdir().unwrap();
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        let cached = || {
+            let entries: Vec<_> = std::fs::read_dir(cache.path()).unwrap().flatten().map(|e| e.path()).collect();
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            let file = entries[0].clone();
+            (std::fs::metadata(&file).unwrap().modified().unwrap(), file)
+        };
+        let before = cached();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        assert_eq!(cached(), before, "loaded, not compiled and stored again");
+    }
+
+    #[test]
     fn readonly_field_extensions_are_parsed_and_unknown_or_malformed_fields_are_skipped() {
         let fields = [
             ("label", r#""Title \"quoted\"""#),
@@ -3011,6 +3639,12 @@ mod tests {
         assert_eq!(fields[0].value, FieldValue::Label("Title \"quoted\"".into()));
         assert_eq!(fields[1].value, FieldValue::ReadonlyText { text: "one\ntwo".into(), multiline: true });
         assert_eq!(fields[2].value, FieldValue::ReadonlyText { text: "author".into(), multiline: false });
+    }
+
+    #[test]
+    fn a_closed_dialog_leaves_as_an_other_event() {
+        let wit_vt::ViewEvent::Other(extension) = event_to_wit_view(ViewEvent::Closed) else { panic!("other") };
+        assert_eq!((extension.kind.as_str(), extension.data.as_str()), ("closed", "{}"));
     }
 
     #[test]

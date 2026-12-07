@@ -15,8 +15,10 @@ use ide_core::{IdeError, IdeResult, RunId, Severity};
 use ide_run::{OutputChunk, RunConfig};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT_MS: usize = 10_000;
@@ -27,14 +29,14 @@ const MAX_PROCESS_OUTPUT_LENGTH: usize = 20_000;
 /// A before-launch build gets this long.
 const BEFORE_LAUNCH_BUILD_TIMEOUT: Duration = Duration::from_secs(3600);
 
-async fn load_configs(call: &Call) -> IdeResult<Vec<RunConfig>> {
+pub(crate) async fn load_configs(call: &Call) -> IdeResult<Vec<RunConfig>> {
     let host = call.host();
     let window = call.window().to_owned();
     let h = host.clone();
     host.blocking(move || crate::ops::run::configs(&h, &window)).await
 }
 
-fn supports_overrides(config: &RunConfig) -> bool {
+pub(crate) fn supports_overrides(config: &RunConfig) -> bool {
     config.extras.compound.is_empty() && !config.command.trim().is_empty()
 }
 
@@ -176,13 +178,17 @@ in the file instead of project-wide run configurations.",
     .param(Param::optional("offset", ParamType::Integer, OFFSET))
 }
 
-/// What `execute_run_configuration` runs.
-enum ExecutionTarget {
+/// What `execute_run_configuration` and `xdebug_start_debugger_session` run.
+pub(crate) enum ExecutionTarget {
     ByName(String),
     ByContext(String, i64),
 }
 
-fn execution_target(name: Option<String>, file: Option<String>, line: Option<i64>) -> IdeResult<ExecutionTarget> {
+pub(crate) fn execution_target(
+    name: Option<String>,
+    file: Option<String>,
+    line: Option<i64>,
+) -> IdeResult<ExecutionTarget> {
     let name = name.filter(|n| !n.trim().is_empty());
     let file = file.filter(|f| !f.trim().is_empty());
     match (name, file, line) {
@@ -201,7 +207,7 @@ fn execution_target(name: Option<String>, file: Option<String>, line: Option<i64
 /// The temporary configuration of the run point at `file:line` (1-based): the innermost target
 /// enclosing that line (as JetBrains walks up to the enclosing test), else the whole file's
 /// (its tests, its main function).
-async fn config_from_code_location(
+pub(crate) async fn config_from_code_location(
     call: &Call,
     configs: Vec<RunConfig>,
     file: &str,
@@ -232,7 +238,7 @@ filePath to find valid run locations."
 
 /// Applies the one-off overrides (JetBrains' `prepareRunConfigurationForExecution`): a missing or
 /// empty string keeps the value, a whitespace-only one clears it; `envs` merge over the configuration's.
-fn apply_overrides(
+pub(crate) fn apply_overrides(
     config: &mut RunConfig,
     root: &Path,
     args: Option<String>,
@@ -281,7 +287,92 @@ workingDirectory, envs).",
 }
 
 /// Polls how run `id` ended: `None` while running, else its exit code (if known).
-fn run_exit(host: &crate::Host, id: RunId) -> Option<Option<i32>> {
+/// The runs `execute_run_configuration` started: `stop_run` takes their `runId`, and only theirs,
+/// not the user's own runs.
+static STARTED: LazyLock<Mutex<HashSet<RunId>>> = LazyLock::new(Default::default);
+
+/// Run configuration parameter naming the `execute_run_configuration` call a start belongs to.
+pub const CONFIG_RUN_PARAM: &str = "mcp.configRun";
+
+/// The `execute_run_configuration` calls waiting for the Run tool window to start their run.
+struct ConfigLaunch {
+    output: Arc<Mutex<OutputCollector>>,
+    started: Option<Result<ide_run::RunInfo, String>>,
+}
+static LAUNCHES: LazyLock<Mutex<HashMap<u64, ConfigLaunch>>> = LazyLock::new(Default::default);
+static NEXT_LAUNCH: AtomicU64 = AtomicU64::new(1);
+
+/// The Run tool window's start of an `execute_run_configuration` run: its output also goes to
+/// the call's output file, and the call learns the run it started.
+pub(crate) struct ConfigRunLaunch {
+    token: u64,
+    output: Arc<Mutex<OutputCollector>>,
+}
+
+/// The call `config` was started for (its first start only; a rerun from the tab is the user's).
+pub(crate) fn config_run_launch(config: &RunConfig) -> Option<ConfigRunLaunch> {
+    let token = config.extras.params.get(CONFIG_RUN_PARAM)?.parse().ok()?;
+    let launches = LAUNCHES.lock();
+    let launch = launches.get(&token).filter(|l| l.started.is_none())?;
+    Some(ConfigRunLaunch { token, output: launch.output.clone() })
+}
+
+impl ConfigRunLaunch {
+    pub(crate) fn wrap_output(&self, on_output: crate::ops::Emit<OutputChunk>) -> crate::ops::Emit<OutputChunk> {
+        let output = self.output.clone();
+        Arc::new(move |chunk: OutputChunk| {
+            // As JetBrains skips `ProcessOutputType.SYSTEM` (`Process finished…`).
+            if let OutputChunk::Stdout { text } | OutputChunk::Stderr { text } = &chunk {
+                output.lock().append(text);
+            }
+            on_output(chunk);
+        })
+    }
+
+    pub(crate) fn started(&self, result: &IdeResult<ide_run::RunInfo>) {
+        if let Some(launch) = LAUNCHES.lock().get_mut(&self.token) {
+            launch.started = Some(result.clone().map_err(|e| e.message));
+        }
+    }
+}
+
+/// Starts `config` in the Run tool window, as the user's Run would: a tab with its console and
+/// Stop. Its before launch tasks already ran.
+async fn start_in_run_window(
+    call: &Call,
+    mut config: RunConfig,
+    output: Arc<Mutex<OutputCollector>>,
+) -> IdeResult<ide_run::RunInfo> {
+    struct Forget(u64);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            LAUNCHES.lock().remove(&self.0);
+        }
+    }
+    let token = NEXT_LAUNCH.fetch_add(1, Ordering::Relaxed);
+    LAUNCHES.lock().insert(token, ConfigLaunch { output, started: None });
+    let _forget = Forget(token);
+    config.extras.params.insert(CONFIG_RUN_PARAM.into(), token.to_string());
+    let config = serde_json::to_value(&config).map_err(|e| IdeError::invalid(e.to_string()))?;
+    let asked = call.ask(ide_core::event::McpUiRequest::RunConfiguration { config }).await;
+    let started = LAUNCHES.lock().get_mut(&token).and_then(|l| l.started.take());
+    match (asked, started) {
+        (_, Some(Ok(info))) => Ok(info),
+        (_, Some(Err(message))) => Err(IdeError::invalid(message)),
+        (Err(e), None) => Err(e),
+        (Ok(()), None) => Err(IdeError::invalid("the run did not start")),
+    }
+}
+
+pub(super) fn started_by_mcp(id: RunId) -> bool {
+    STARTED.lock().contains(&id)
+}
+
+pub(super) fn forget_started(id: RunId) {
+    STARTED.lock().remove(&id);
+}
+
+pub(super) fn run_exit(host: &crate::Host, id: RunId) -> Option<Option<i32>> {
     match host.processes.exit_code(id) {
         Ok(exit) => exit,
         // Remote (SSH) runs, or a finished run already forgotten: the run list knows whether it runs.
@@ -294,7 +385,7 @@ fn run_exit(host: &crate::Host, id: RunId) -> Option<Option<i32>> {
 
 /// Waits for run `id` to exit, until `deadline`: `None` when it is still running. Cancelling
 /// the call stops the run.
-async fn wait_exit(call: &Call, id: RunId, deadline: Option<Instant>) -> IdeResult<Option<Option<i32>>> {
+pub(super) async fn wait_exit(call: &Call, id: RunId, deadline: Option<Instant>) -> IdeResult<Option<Option<i32>>> {
     let host = call.host();
     loop {
         if let Some(exit) = run_exit(&host, id) {
@@ -326,13 +417,13 @@ fn process_output(mut f: impl FnMut(&str) + Send + 'static) -> crate::ops::Chann
 /// What failed before launch (JetBrains' `RunConfigurationBuildErrors`): build errors as
 /// `path:line: message`, else the output of before-launch processes that failed.
 #[derive(Default)]
-struct BuildErrors {
-    errors: Vec<String>,
-    process_outputs: Vec<String>,
+pub(crate) struct BuildErrors {
+    pub(crate) errors: Vec<String>,
+    pub(crate) process_outputs: Vec<String>,
 }
 
 impl BuildErrors {
-    fn text(&self) -> Option<String> {
+    pub(crate) fn text(&self) -> Option<String> {
         let mut seen = std::collections::HashSet::new();
         let errors: Vec<&String> = self.errors.iter().filter(|e| seen.insert(*e)).collect();
         if !errors.is_empty() {
@@ -486,9 +577,9 @@ async fn find_java_module(call: &Call, main: &str) -> IdeResult<Option<String>> 
 /// built per its before-launch build policy, with `${classpath}` / `${testClasspath}`, the
 /// module path and the module's `java` resolved through jdtls. `Err` says why it cannot start
 /// (compile errors are added to `errors`). Other configurations are returned as they are.
-async fn resolve_jvm_application(
+pub(crate) async fn resolve_jvm_application(
     call: &Call,
-    config: RunConfig,
+    mut config: RunConfig,
     errors: &mut BuildErrors,
 ) -> IdeResult<Result<RunConfig, String>> {
     if !JVM_APPLICATION_KINDS.contains(&config.kind.as_str()) {
@@ -513,8 +604,10 @@ async fn resolve_jvm_application(
         call.window(),
         std::path::PathBuf::from(&module),
         test == Some(true),
+        false,
         policy,
         &cancel,
+        None,
     )
     .await?;
     use ide_lsp::jdtls::JavaBuildStatus;
@@ -544,12 +637,13 @@ async fn resolve_jvm_application(
         (Some(exec), "java") => exec.clone(),
         _ => config.command.clone(),
     };
+    config.extras.module = Some(module);
     Ok(Ok(RunConfig { command, args, ..config }))
 }
 
 /// The configuration's before-launch tasks, as the Run tool window runs them; returns why
 /// the launch is aborted, if it is. Tool windows are not activated.
-async fn before_launch(
+pub(crate) async fn before_launch(
     call: &Call,
     config: &RunConfig,
     configs: &[RunConfig],
@@ -664,7 +758,7 @@ fn describe_before_launch(
 /// or applies — before-launch tasks, the stored environment (for a configuration made from
 /// code, the one of the configuration it derives from), `.env` files, the `envs` overrides
 /// (`NODE_OPTIONS`, `PATH`, ...), the stop command and a remote run target.
-fn confirmation_detail(
+pub(crate) fn confirmation_detail(
     config: &RunConfig,
     cwd: &str,
     stored_env: &std::collections::BTreeMap<String, String>,
@@ -707,7 +801,7 @@ fn confirmation_detail(
     detail
 }
 
-fn execution_failed(details: &[Option<String>]) -> IdeError {
+pub(crate) fn execution_failed(details: &[Option<String>]) -> IdeError {
     let details: Vec<&str> = details.iter().flatten().map(String::as_str).collect();
     IdeError::invalid(format!("Execution failed: {}", details.join("\n")))
 }
@@ -737,8 +831,9 @@ Behavior:
 
 Returns the execution result including current output snapshot, optional exit code, and optional `fullOutputPath`.
 In OpenIDEA the user is asked first for every call; `programArguments` replace the configuration's \
-arguments (appended to a command that is one shell line, such as `npm run dev`); the run does not appear in the Run \
-tool window; output files are private and deleted after a day.",
+arguments (appended to a command that is one shell line, such as `npm run dev`); the run appears in the Run tool \
+window like a run the user started, with its console and Stop; while it is still running, the result carries `runId`, \
+which `stop_run` stops; output files are private and deleted after a day.",
         |call| async move {
             let target = execution_target(
                 call.opt_str("configurationName")?,
@@ -794,9 +889,15 @@ one by one",
             };
             let collector = Arc::new(Mutex::new(OutputCollector::create(&config.name)?));
             let output_path = collector.lock().path.clone();
-            let sink = collector.clone();
-            let emit = process_output(move |text| sink.lock().append(text));
-            let info = match crate::ops::run::run_start(&call.host(), call.window(), config, emit, None).await {
+            let started = if call.has_window() {
+                start_in_run_window(&call, config, collector.clone()).await
+            } else {
+                // A project loaded for MCP alone has no Run tool window to show it in.
+                let sink = collector.clone();
+                let emit = process_output(move |text| sink.lock().append(text));
+                crate::ops::run::run_start(&call.host(), call.window(), config, emit, None).await
+            };
+            let info = match started {
                 Ok(info) => info,
                 Err(e) => {
                     let _ = std::fs::remove_file(&output_path);
@@ -804,14 +905,24 @@ one by one",
                 }
             };
 
+            STARTED.lock().insert(info.id);
             let exit = match limit {
                 Some(limit) if !limit.is_zero() => wait_exit(&call, info.id, Some(Instant::now() + limit)).await?,
                 _ => None,
             };
+            if exit.is_some() {
+                STARTED.lock().remove(&info.id);
+            }
             let c = collector.lock();
             let mut result = Map::new();
-            if let Some(Some(code)) = exit {
-                result.insert("exitCode".into(), code.into());
+            match exit {
+                Some(Some(code)) => {
+                    result.insert("exitCode".into(), code.into());
+                }
+                Some(None) => {}
+                None => {
+                    result.insert("runId".into(), info.id.0.into());
+                }
             }
             result.insert("output".into(), c.preview().into());
             // An exited run whose whole output is in `output` needs no file.

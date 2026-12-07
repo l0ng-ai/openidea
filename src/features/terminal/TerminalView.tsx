@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { useProject } from "@/platform/project";
-import { toolWindowService } from "@/workbench/contributions";
+import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
+import { EDITOR_TAB_MIME, toolWindowService } from "@/workbench/contributions";
 import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
+import { workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
   dropZoneAt,
@@ -39,24 +41,22 @@ import {
   syncTerminalProject,
   renameTab,
   requestCloseSession,
-  requestCloseTab,
+  requestCloseTabs,
   selectTab,
   tabFullTitle,
   tabTitle,
   topRightGroup,
   useTerminals,
+  waitForTerminalRestore,
   type GroupLayout,
   type TerminalTab,
 } from "./store";
+import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
 import { openTerminalFind, TerminalFindBar } from "./FindBar";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
-/**
- * Drag type of terminal tabs: dragging one reorders its group's strip or moves
- * it to another group's, like IDEA's terminal tabs.
- */
-const TAB_MIME = "application/x-openidea-terminal-tab";
+const TAB_MIME = TERMINAL_TAB_MIME;
 
 /** Session title and working directory, even when available space trims the label. */
 function tabTooltip(tab: TerminalTab, sessions: Parameters<typeof tabTitle>[1]): string | undefined {
@@ -103,6 +103,10 @@ function paneMenu(e: MouseEvent, key: string) {
   // Right-clicking focuses the terminal, like IDEA; otherwise the menu closing
   // restores focus to whatever was focused before it, often the editor.
   session.focus();
+  if (rightClickPastes(e, workflowSettings().terminal.rightClickPaste)) {
+    void session.pasteClipboard();
+    return;
+  }
   const exited = session.state.status === "exited" || session.state.status === "error";
   const mac = usePlatform.getState().os === "macos";
   const items: MenuItem[] = [
@@ -140,6 +144,11 @@ function paneMenu(e: MouseEvent, key: string) {
     { kind: "action", action: "terminal.splitDown" },
   ];
   showContextMenu(e, items);
+}
+
+/** With Paste on right click on, a plain right-click pastes; Ctrl or Shift + right-click still opens the menu. */
+export function rightClickPastes(e: { ctrlKey: boolean; shiftKey: boolean }, enabled: boolean): boolean {
+  return enabled && !e.ctrlKey && !e.shiftKey;
 }
 
 /** The groups of a split window whose headers show its title and its buttons. */
@@ -193,12 +202,26 @@ function TabGroup({ group, corners }: { group: string; corners: Corners | null }
       const tab = tabs.find((t) => t.id === id);
       return tab && (tab.group !== group || groupTabs(tabs, group).length > 1) ? zone : null;
     };
+    const editorZoneAt = (x: number, y: number): DropEdge | "center" => {
+      const rect = panelsRef.current?.getBoundingClientRect();
+      const zone = rect && y >= rect.top ? dropZoneAt(x, y, rect) : "center";
+      return zone !== "center" && groupTabs(useTerminals.getState().tabs, group).length === 0 ? "center" : zone;
+    };
     return registerDropTarget(el, {
-      accepts: (type) => type === TAB_MIME,
-      over: (data, x, y) => setDropZone(zoneAt(data.payload, x, y)),
+      accepts: (type, data) =>
+        type === TAB_MIME || (type === EDITOR_TAB_MIME && cliEditorPayload(data.payload) !== null),
+      over: (data, x, y) =>
+        setDropZone(data.type === EDITOR_TAB_MIME ? editorZoneAt(x, y) : zoneAt(data.payload, x, y)),
       leave: () => setDropZone(null),
       drop: (data, x, y) => {
         setDropZone(null);
+        if (data.type === EDITOR_TAB_MIME) {
+          const input = cliEditorPayload(data.payload);
+          if (!input) return;
+          const zone = editorZoneAt(x, y);
+          void moveEditorToTerminal(input, zone === "center" ? { group } : { group, edge: zone });
+          return;
+        }
         const zone = zoneAt(data.payload, x, y);
         if (!zone) return;
         if (zone === "center") moveTab(data.payload, group, groupTabs(useTerminals.getState().tabs, group).length);
@@ -264,6 +287,8 @@ function RenamePopup({ tab, anchor, onClose }: { tab: TerminalTab; anchor: Eleme
 export function TerminalView() {
   const layout = useTerminals((s) => s.layout);
   const root = useProject((s) => s.project?.root);
+  const remoteSession = useRemote((s) => s.session);
+  const scope = projectLocation(root);
   const rootRef = useRef<HTMLDivElement>(null);
   const split = typeof layout !== "string";
   // Split, each group shows a header of its own, as in IDEA.
@@ -275,12 +300,23 @@ export function TerminalView() {
   useEffect(() => {
     const el = rootRef.current;
     if (!root || !el) return;
+    let alive = true;
     const ensureTab = () => {
-      if (el.clientHeight <= 0) return;
+      if (!alive || el.clientHeight <= 0) return;
       // Restore this project's tabs once the pane is actually visible. A project
       // switch while the runtime is loaded restores from the project subscription.
-      syncTerminalProject(root);
-      if (useTerminals.getState().tabs.length === 0) newTab(root);
+      syncTerminalProject(root, scope);
+      if (useTerminals.getState().tabs.length === 0) {
+        if (isRemoteWindow()) {
+          void waitForTerminalRestore().then(() => {
+            if (!alive || el.clientHeight <= 0 || useProject.getState().project?.root !== root) return;
+            if (useTerminals.getState().tabs.length === 0) newTab(root);
+            refitSessions();
+          });
+          return;
+        }
+        newTab(root);
+      }
       // Sessions created while this window was hidden open once it actually has a box.
       refitSessions();
     };
@@ -288,8 +324,11 @@ export function TerminalView() {
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(ensureTab);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [root]);
+    return () => {
+      alive = false;
+      ro.disconnect();
+    };
+  }, [root, scope, remoteSession]);
 
   return (
     <div
@@ -330,6 +369,7 @@ export function shellItems(paths: string[]): MenuItem[] {
     action: "terminal.newPredefinedSession",
     arg: p,
     label: paths.filter((q) => name(q) === name(p)).length > 1 ? `${name(p)} (${p})` : name(p),
+    verbatim: true,
     icon: "",
   }));
 }
@@ -385,6 +425,8 @@ function GroupTabs({ group }: { group: string }) {
     return {
       id: t.id,
       label: tabTitle(t, sessions),
+      // A renamed tab or the running program's title; the default name stays localized.
+      verbatim: tabTitle(t, sessions) !== t.name,
       closable: true,
       italic: dead,
       color: dead ? "var(--fg-subtle)" : undefined,
@@ -393,11 +435,12 @@ function GroupTabs({ group }: { group: string }) {
     };
   });
 
-  const onClose = async (id: string) => {
-    if (!(await requestCloseTab(id))) return;
+  const closeTabs = async (ids: string[]) => {
+    if (!(await requestCloseTabs(ids))) return;
     if (useTerminals.getState().tabs.length === 0) toolWindowService().hide("terminal");
     else focusActiveTab(focusRaf);
   };
+  const onClose = (id: string) => closeTabs([id]);
 
   const tabMenu = (id: string, e: MouseEvent) => {
     e.preventDefault();
@@ -407,14 +450,13 @@ function GroupTabs({ group }: { group: string }) {
       { label: "Rename Session…", icon: "edit", run: () => setRenaming({ id, anchor }) },
       { kind: "action", action: "terminal.moveToEditor", arg: id },
       { kind: "separator" },
+      // IDEA's content tab menu: Close Tab, Close All Tabs, Close Other Tabs.
       { label: "Close Tab", icon: "close", run: () => void onClose(id) },
+      { label: "Close All Tabs", run: () => void closeTabs(tabs.map((t) => t.id)) },
       {
         label: "Close Other Tabs",
         disabled: !others,
-        run: async () => {
-          for (const t of tabs.filter((x) => x.id !== id)) if (!(await requestCloseTab(t.id))) return;
-          focusActiveTab(focusRaf);
-        },
+        run: () => void closeTabs(tabs.filter((x) => x.id !== id).map((t) => t.id)),
       },
       { kind: "separator" },
       // IDEA's tool window splits: each part gets its own tabs.
@@ -466,6 +508,11 @@ function GroupTabs({ group }: { group: string }) {
           onDrop: (id, index) => {
             moveTab(id, group, index);
             focusActiveTab(focusRaf);
+          },
+          accepts: (data) => data.type === EDITOR_TAB_MIME && cliEditorPayload(data.payload) !== null,
+          onExternalDrop: (data, index) => {
+            const input = cliEditorPayload(data.payload);
+            if (input) void moveEditorToTerminal(input, { group, index });
           },
         }}
         trailing={

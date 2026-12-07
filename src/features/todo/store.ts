@@ -90,6 +90,8 @@ function run(
 }
 
 let scanSeq = 0;
+/** Bumped when the project changes: scans started before belong to the old project. */
+let projectGen = 0;
 
 /** Rescans the whole project. */
 export async function scanProject(): Promise<void> {
@@ -147,12 +149,14 @@ export async function rescanFiles(paths: string[], removed: string[] = []): Prom
   if (removed.length) dropPaths(removed);
   const query = buildTodoQuery(useTodoSettings.getState(), { kind: "files", paths });
   if (!query || !paths.length) return;
+  const gen = projectGen;
   const found = new Map<string, TodoItem[]>();
   try {
     await run(query, (path, items) => found.set(path, items));
   } catch {
     return;
   }
+  if (gen !== projectGen) return;
   useTodos.setState((s) => {
     const scanned = new Map(s.scanned);
     for (const p of paths) {
@@ -253,13 +257,21 @@ export function installTodoIndex(): () => void {
     const r = s.project?.root ?? null;
     if (r === root) return;
     root = r;
+    // The old project's scans and queued refreshes must not fill the new project's index.
+    projectGen++;
+    scanSeq++;
+    scopeSeq++;
+    pending.clear();
+    pendingRemoved.clear();
     useTodos.setState({
       scanned: new Map(),
       live: new Map(),
+      scanning: false,
       scannedOnce: false,
       error: null,
       scoped: new Map(),
       scopedKey: null,
+      scopedScanning: false,
     });
     if (r) start();
   });

@@ -1,8 +1,25 @@
 .root {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* Absolute in both states, so hiding and showing the log doesn't lay it out again. */
+.logHost {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.logHidden {
+  content-visibility: hidden;
+  z-index: -1;
+}
+/* WebKit leaves a stale selection highlight on a subtree whose rendering was skipped when the selection cleared. */
+.logHidden[data-selection] {
+  content-visibility: visible;
+  opacity: 0;
 }
 .headerTabs {
   min-width: 0;
@@ -597,6 +614,17 @@
 .lineRemoved {
   color: var(--vcs-deleted);
 }
+.messageDialog {
+  max-height: min(68vh, 640px);
+  overflow: auto;
+  padding: 12px 16px;
+  line-height: 1.5;
+}
+.messageDialogEntry + .messageDialogEntry {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
 .messageBox {
   height: 100%;
   overflow: auto;
@@ -871,7 +899,7 @@
 }
 
 .colRepository {
-  flex: 0 1 100px;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

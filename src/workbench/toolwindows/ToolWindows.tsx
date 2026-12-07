@@ -25,6 +25,7 @@ import {
   IconButton,
   lockDragCursor,
   Menu,
+  registerDropTarget,
   showContextMenu,
   tooltipAttrs,
   type MenuItem,
@@ -286,7 +287,7 @@ let dragEnded = false;
 
 /**
  * Stripe groups (IDEA New UI): each stripe's upper group holds its side,
- * primary windows then split ones (a separator marks the boundary while dragging); the lower group of the
+ * primary windows then split ones (a separator marks the boundary between them and while dragging); the lower group of the
  * left stripe holds Bottom Left, that of the right stripe Bottom Right.
  */
 function lowerSlot(side: StripeSide): ToolWindowSlot {
@@ -400,14 +401,32 @@ function StripeButton({
   const iconSize = useChromeIconSize();
   const shortcut = shortcutLabel(`toolwindow.${tw.id}`);
   const dragged = useStripeDrag((s) => s.id === tw.id);
+  const ref = useRef<HTMLButtonElement>(null);
+  const [dropOver, setDropOver] = useState(false);
+  const stripeDrop = tw.onStripeDrop;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !stripeDrop) return;
+    return registerDropTarget(el, {
+      accepts: (type, data) => stripeDrop.accepts(type, data),
+      over: () => setDropOver(true),
+      leave: () => setDropOver(false),
+      drop: (data) => {
+        setDropOver(false);
+        stripeDrop.drop(data);
+      },
+    });
+  }, [stripeDrop]);
   return (
     <button
+      ref={ref}
       type="button"
       className={clsx(
         styles.stripeButton,
         showName && styles.stripeNamed,
         active && styles.stripeActive,
         active && focused && styles.stripeFocused,
+        dropOver && styles.stripeDropOver,
         dragged && styles.stripeDragged,
       )}
       aria-label={toolWindowTitle(tw)}
@@ -532,8 +551,9 @@ export function ToolWindowStripe({
   const moreWindows = windows.filter((w) => !onStripe.includes(w) && toolWindowApplies(w, unavailable));
   const focused = useToolWindowLayout((s) => s.focused);
   const drop = useStripeDrag((s) => s.drop);
-  // The separator between primary and split windows only shows while a button is dragged, as a drop target.
+  // Show the separator between primary and split windows whenever both have buttons, and while dragging as a drop target.
   const dragging = useStripeDrag((s) => !!s.id);
+  const showSeparator = dragging || (primary.length > 0 && split.length > 0);
 
   const indicator = (slot: ToolWindowSlot, before: string | null) =>
     drop && drop.slot === slot && drop.before === before ? (
@@ -566,7 +586,7 @@ export function ToolWindowStripe({
       onKeyDown={onStripeKeyDown}
     >
       {renderGroup(side, primary)}
-      {dragging && <div className={styles.stripeSeparator} data-stripe-separator="" role="separator" />}
+      {showSeparator && <div className={styles.stripeSeparator} data-stripe-separator="" role="separator" />}
       {(split.length > 0 || dragging) && renderGroup(`${side}-split`, split)}
       {side === moreSide && <StripeMore side={side} windows={moreWindows} />}
       <div className={styles.stripeSpacer} data-stripe-spacer="" />
@@ -587,7 +607,7 @@ function staticHeaderMenu(items: MenuItem[] | undefined): (id: string) => MenuIt
   return f;
 }
 
-const noTitleMenu = (): { label: string; items: MenuItem[] } | null => null;
+const noTitleMenu = () => null;
 
 /** The tool window around its content, for `ToolWindowHeader` and `useOwnToolWindowHeader`. */
 const ToolWindowFrame = createContext<{ tw: ToolWindowContribution; setOwnHeader: (own: boolean) => void } | null>(
@@ -627,12 +647,11 @@ export function ToolWindowHeader({
   children,
 }: ToolWindowHeaderProps) {
   const tw = useContext(ToolWindowFrame)?.tw;
+  const registry = useMemo(() => (tw && closeTarget ? contentTabRegistry(tw.id) : null), [tw, closeTarget]);
   if (!tw) return null;
   return (
     <HeaderRow tw={tw} title={title} actions={actions}>
-      <TabStripRegistry.Provider value={closeTarget ? contentTabRegistry(tw.id) : null}>
-        {children}
-      </TabStripRegistry.Provider>
+      <TabStripRegistry.Provider value={registry}>{children}</TabStripRegistry.Provider>
     </HeaderRow>
   );
 }
@@ -640,9 +659,8 @@ export function ToolWindowHeader({
 /** Makes the tab strips in `children`, rendered in a tool window's content, the ones Close Tab (⌘W) acts on. */
 export function ToolWindowContentTabs({ children }: { children: ReactNode }) {
   const tw = useContext(ToolWindowFrame)?.tw;
-  return (
-    <TabStripRegistry.Provider value={tw ? contentTabRegistry(tw.id) : null}>{children}</TabStripRegistry.Provider>
-  );
+  const registry = useMemo(() => (tw ? contentTabRegistry(tw.id) : null), [tw]);
+  return <TabStripRegistry.Provider value={registry}>{children}</TabStripRegistry.Provider>;
 }
 
 /** A sub-page a tool window shows as a phone page: the shell's top bar leads back from it. */
@@ -786,7 +804,7 @@ function HeaderRow({
   const titleMenu = useTitleMenu(tw.id);
   const titleItems = titleMenu?.items ?? (tw.plainTitle ? [] : own);
   const windowTitle = toolWindowTitle(tw);
-  const titleLabel = titleMenu ? tx(titleMenu.label) : windowTitle;
+  const titleLabel = titleMenu ? (titleMenu.verbatim ? titleMenu.label : tx(titleMenu.label)) : windowTitle;
 
   return (
     <header
@@ -846,7 +864,9 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
   const focusRequest = useToolWindowLayout((s) => s.focusRequest);
   const [ownHeader, setOwnHeader] = useState(false);
   const frame = useMemo(() => ({ tw, setOwnHeader }), [tw]);
+  const tabRegistry = useMemo(() => contentTabRegistry(tw.id), [tw.id]);
   const Content = tw.component;
+  const content = useMemo(() => <Content id={tw.id} />, [Content, tw.id]);
   const Tabs = tw.headerContent;
 
   useEffect(() => {
@@ -862,18 +882,29 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       const root = ref.current;
       if (!root) return;
       const body = root.querySelector<HTMLElement>("[data-toolwindow-body]");
-      // Like IDEA, activation focuses the content (a field, list or tree), never a button or
-      // link: a scripted focus on one draws its focus ring (an empty view's "New…" link).
+      // Like IDEA, activation focuses visible content (a field, list or tree), never a button,
+      // link, or hidden / inert target: a scripted focus on a button draws its focus ring, and
+      // focusing a hidden element (e.g. a file input or inactive tab panel) is a silent no-op
+      // that leaves focus stranded in the previous window.
+      const isVisibleTarget = (el: HTMLElement) => {
+        if (el.matches('input[type="hidden"]') || el.closest("[hidden], [inert]")) return false;
+        for (let cur: HTMLElement | null = el; cur && cur !== body; cur = cur.parentElement) {
+          const style = getComputedStyle(cur);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+        }
+        return true;
+      };
       const contentTarget = () =>
-        body?.querySelector<HTMLElement>("[data-autofocus]") ??
+        [...(body?.querySelectorAll<HTMLElement>("[data-autofocus]") ?? [])].find(isVisibleTarget) ??
         [...(body?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].find(
-          (el) => !el.matches('button, a[href], [role="button"], [role="link"]'),
+          (el) => !el.matches('button, a[href], [role="button"], [role="link"]') && isVisibleTarget(el),
         );
       const target = contentTarget();
       if (target || !body) {
         (target ?? root).focus({ preventScroll: true });
-        return;
+        if (root.contains(document.activeElement)) return;
       }
+      if (!body) return;
       if (!body.hasAttribute("tabindex")) body.tabIndex = -1;
       body.focus({ preventScroll: true });
       // Lazily loaded views (the Terminal) render their field after this: focus it when it
@@ -913,7 +944,7 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       {!ownHeader && (
         <HeaderRow tw={tw} title actions>
           {Tabs && (
-            <TabStripRegistry.Provider value={contentTabRegistry(tw.id)}>
+            <TabStripRegistry.Provider value={tabRegistry}>
               <Tabs id={tw.id} />
             </TabStripRegistry.Provider>
           )}
@@ -921,9 +952,7 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       )}
       <div className={styles.body} data-toolwindow-body="">
         <ToolWindowFrame.Provider value={frame}>
-          <ToolWindowShownProvider value={!hidden}>
-            <Content id={tw.id} />
-          </ToolWindowShownProvider>
+          <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
         </ToolWindowFrame.Provider>
       </div>
     </section>

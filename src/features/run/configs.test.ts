@@ -6,6 +6,7 @@ import {
   categoryOf,
   kindLabel,
   commandLine,
+  createdConfigs,
   duplicateConfig,
   formatArgs,
   groupConfigs,
@@ -106,6 +107,19 @@ describe("config merge / override", () => {
       cfg({ id: "application:demo.App", kind: "spring-boot" }),
     ];
     expect(defaultSelection(spring)?.id).toBe("application:demo.App");
+  });
+
+  it("prefers the root Xcode project's first scheme over scripts in subfolders", () => {
+    const list = [
+      cfg({ id: "npm:Scripts/slack_ios/worker:dev", kind: "npm", cwd: "Scripts/slack_ios/worker" }),
+      cfg({ id: "xcode:run:Tools/Tools.xcodeproj:Tool", kind: "xcode", cwd: "Tools" }),
+      cfg({ id: "xcode:run:wasai.xcworkspace:wasai", name: "wasai", kind: "xcode" }),
+      cfg({ id: "xcode:run:wasai.xcworkspace:WasaiKit", name: "WasaiKit", kind: "xcode" }),
+      cfg({ id: "xcode:test:wasai.xcworkspace:wasai", kind: "xcode-test", isTest: true }),
+    ];
+    expect(defaultSelection(list)?.id).toBe("xcode:run:wasai.xcworkspace:wasai");
+    // An Xcode project in a subfolder leaves the root's own run script first.
+    expect(defaultSelection([cfg({ id: "npm:dev", kind: "npm" }), list[1]!])?.id).toBe("npm:dev");
   });
 });
 
@@ -324,7 +338,12 @@ describe("context configuration", () => {
       command: ".venv/bin/python",
       args: ["tools/gen.py"],
     });
-    expect(contextConfig("scripts/build.sh", configs)).toMatchObject({ command: "sh", args: ["scripts/build.sh"] });
+    // Run in a terminal, as IDEA's Shell Script "Execute in the terminal": interactive scripts work.
+    expect(contextConfig("scripts/build.sh", configs)).toMatchObject({
+      command: "sh",
+      args: ["scripts/build.sh"],
+      emulateTerminal: true,
+    });
     expect(contextConfig("scripts/build.bat", configs, undefined, true)).toMatchObject({
       command: "cmd.exe",
       args: ["/c", "build.bat"],
@@ -577,5 +596,24 @@ describe("categoryOf", () => {
     });
     expect(categoryOf("fake-server")).toBe("Servers");
     dispose();
+  });
+});
+
+describe("createdConfigs", () => {
+  const gutter = cfg({ id: "docker:dockerfile:Dockerfile", detected: false, params: { tag: "app" } });
+
+  it("saves a new configuration after the saved ones, leaving out detected and temporary ones", () => {
+    const configs = [cfg({ id: "d" }), cfg({ id: "u", detected: false }), cfg({ id: "t", detected: false })];
+    expect(createdConfigs(configs, ["t"], gutter)?.map((c) => c.id)).toEqual(["u", gutter.id]);
+  });
+
+  it("keeps a saved configuration with the same id as the user edited it (#6047)", () => {
+    const saved = { ...gutter, params: { tag: "app", ports: "8080:80" } };
+    expect(createdConfigs([saved], [], gutter)).toBeNull();
+  });
+
+  it("saves over a detected or temporary configuration with the same id", () => {
+    expect(createdConfigs([cfg({ id: gutter.id })], [], gutter)).toEqual([gutter]);
+    expect(createdConfigs([{ ...gutter, detected: false }], [gutter.id], gutter)).toEqual([gutter]);
   });
 });

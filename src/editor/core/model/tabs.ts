@@ -197,7 +197,7 @@ export function openTab(
   } else {
     const pins = pinnedCount(pane);
     let index: number;
-    if (tab.pinned) index = pins;
+    if (tab.pinned) index = opts.index !== undefined ? Math.max(0, Math.min(opts.index, pins)) : pins;
     else if (opts.index !== undefined) index = Math.max(pins, Math.min(opts.index, tabs.length));
     else {
       const activeIdx = tabs.findIndex((t) => t.id === pane.active);
@@ -505,6 +505,22 @@ export function changeSplitOrientation(s: TabsState, paneId: string): TabsState 
   })!;
   // The parent flattens a flipped split that now runs its way; the flipped one absorbs its children.
   return changed ? { ...s, layout: flipped } : s;
+}
+
+/** A layout node's id: the pane id or the split id (the panel id in the editor area). */
+export const nodeId = (n: LayoutNode): string => (n.kind === "pane" ? n.paneId : n.id);
+
+/** The splits around `paneId`, outermost first, each with its child on the way to the pane. */
+export function splitPath(
+  layout: LayoutNode,
+  paneId: string,
+): { split: Extract<LayoutNode, { kind: "split" }>; child: string }[] | null {
+  if (layout.kind === "pane") return layout.paneId === paneId ? [] : null;
+  for (const c of layout.children) {
+    const rest = splitPath(c, paneId);
+    if (rest) return [{ split: layout, child: nodeId(c) }, ...rest];
+  }
+  return null;
 }
 
 /** Removes every pane except `keepPane`. */

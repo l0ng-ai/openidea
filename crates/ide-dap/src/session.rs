@@ -8,7 +8,7 @@ use crate::{Breakpoint, BreakpointState, DataBreakpoint, DebugManager, FunctionB
 use ide_core::event::DebugEvent;
 #[cfg(unix)]
 use ide_core::process::process_tree;
-use ide_core::{DebugSessionId, IdeEvent, TaskId};
+use ide_core::{DebugSessionId, IdeEvent, RunId, TaskId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -75,6 +75,8 @@ pub(crate) struct Session {
     pub jdwp_port: std::sync::OnceLock<u16>,
     /// The attach goes through the listen-mode relay of [`crate::jdwp::listen_for_jvm`].
     pub listen_relay: AtomicBool,
+    /// A Python Debug Server session whose program's debugpy version is checked on its first stop.
+    pub(crate) debugpy_version_unchecked: AtomicBool,
     pub suspended: Suspension,
     /// Pids signalled for the current stop: the reported pid and everything it started (an
     /// adapter may report the launcher shell, whose child is the program).
@@ -116,10 +118,16 @@ pub(crate) struct Session {
     /// Kotlin link), just before the `launch`/`attach` request goes out.
     pub jvm_located: watch::Sender<bool>,
     pub kotlin_mirror: Mutex<Option<crate::kotlin::SourceMirror>>,
+    pub(crate) dotnet: Mutex<crate::dotnet_symbols::DotnetState>,
     pub jvm_memory: tokio::sync::Mutex<crate::JvmMemoryState>,
+    /// The run whose JVM this session attached to (Debug of a build tool's run, Attach to
+    /// Process on a run): that run's thread dumps go through this session.
+    pub run: Option<RunId>,
     pub stream_tracer: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::StreamTracer>>>,
     /// Given at start: the class breakpoints must be armed before `configurationDone`.
     pub(crate) exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+    /// A notebook kernel's session: the prefix of its notebook's cell URIs (`…/a.ipynb#`).
+    pub(crate) notebook_cells: Option<String>,
     /// Held from `setExceptionBreakpoints`, which drops the class breakpoints, until they are
     /// armed again, so that the last list armed is the manager's.
     pub(crate) exception_turn: tokio::sync::Mutex<()>,
@@ -129,6 +137,16 @@ pub(crate) struct Session {
     /// Used only by a kotlin-lsp session: see [`Session::kotlin_lsp_quirks`].
     pub(crate) quirks: kotlin_lsp::Quirks,
     pub(crate) unity_startup_activity: Mutex<Instant>,
+    /// Temporary pathing jars / argfiles created for this session; removed on stop/drop.
+    temp_files: Mutex<Vec<TempFile>>,
+}
+
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Which threads of the program are suspended: each from its `stopped` event until a
@@ -160,18 +178,35 @@ impl Stops {
     }
 
     /// Ends the stops taken by ticket `upto` of `thread`, or of every thread.
-    fn release(&mut self, thread: Option<i64>, every: bool, upto: u64) {
+    /// Returns whether any stop was removed.
+    fn release(&mut self, thread: Option<i64>, every: bool, upto: u64) -> bool {
         let latest = self.latest();
+        let before = (self.all, self.threads.len());
         if every || thread.is_none() || self.all.is_some_and(|t| t <= upto) {
             self.all = self.all.filter(|&t| t > upto);
             self.threads.retain(|&(_, t)| t > upto);
         } else {
             self.threads.retain(|&(id, t)| Some(id) != thread || t > upto);
         }
+        let changed = (self.all, self.threads.len()) != before;
         // Back on an earlier thread's stop, as the JDWP link moves to it with a new generation.
         let now = self.latest();
         if now.is_some() && now != latest {
             self.ticket += 1;
+        }
+        changed
+    }
+
+    /// Whether a stop taken after `after` would be undone by a synthetic `continued` event for
+    /// `thread` (or for every thread when `every` is set).
+    fn superseded(&self, thread: i64, every: bool, after: u64) -> bool {
+        if self.all.is_some_and(|t| t > after) {
+            return true;
+        }
+        if every {
+            self.threads.iter().any(|&(_, t)| t > after)
+        } else {
+            self.threads.iter().any(|&(id, t)| id == thread && t > after)
         }
     }
 }
@@ -181,6 +216,14 @@ impl Suspension {
     pub fn get(&self) -> bool {
         let stops = self.0.lock();
         stops.all.is_some() || !stops.threads.is_empty()
+    }
+
+    /// The most recently stopped individual thread, when the stop named one. A stop of every
+    /// thread (`allThreadsStopped`) names none, so callers fall back to the adapter's first thread.
+    pub fn stopped_thread(&self) -> Option<i64> {
+        let stops = self.0.lock();
+        let latest = stops.latest()?;
+        stops.threads.iter().find(|&&(_, ticket)| ticket == latest).map(|&(id, _)| id)
     }
 
     /// A `stopped` event; `all`: its `allThreadsStopped`.
@@ -197,12 +240,27 @@ impl Suspension {
         }
     }
 
-    /// A `continued` event; `all`: its `allThreadsContinued`.
-    pub fn continued(&self, thread: Option<i64>, all: bool) {
-        self.0.lock().release(thread, all, u64::MAX);
+    /// Runs `emit` under the suspension lock so a synthetic `continued` from a resume reply cannot
+    /// be emitted after a `stopped` event once that stop has been recorded.
+    pub fn emit_synced(&self, emit: impl FnOnce()) {
+        let _stops = self.0.lock();
+        emit();
     }
 
-    /// Take before sending a resume-like request and pass to [`Self::resumed`].
+    /// A `continued` event; `all`: its `allThreadsContinued`. Runs `emit` under the same lock so
+    /// synthetic `continued` events from resume replies stay ordered against it.
+    pub fn continued_and_emit(&self, thread: Option<i64>, all: bool, emit: impl FnOnce()) {
+        let mut stops = self.0.lock();
+        stops.release(thread, all, u64::MAX);
+        emit();
+    }
+
+    #[cfg(test)]
+    pub fn continued(&self, thread: Option<i64>, all: bool) {
+        self.continued_and_emit(thread, all, || {});
+    }
+
+    /// Take before sending a resume-like request and pass to [`Self::resumed_and_emit`].
     pub fn ticket(&self) -> u64 {
         self.0.lock().ticket
     }
@@ -215,8 +273,19 @@ impl Suspension {
     }
 
     /// After a successful resume-like request for `thread`; `all`: every thread ran.
+    /// Runs `emit` under the lock only when a prior stop was ended and no newer stop superseded it.
+    pub fn resumed_and_emit(&self, ticket: u64, thread: i64, all: bool, emit: impl FnOnce()) {
+        let mut stops = self.0.lock();
+        let superseded = stops.superseded(thread, all, ticket);
+        let released = stops.release(Some(thread), all, ticket);
+        if released && !superseded {
+            emit();
+        }
+    }
+
+    #[cfg(test)]
     pub fn resumed(&self, ticket: u64, thread: i64, all: bool) {
-        self.0.lock().release(Some(thread), all, ticket);
+        self.resumed_and_emit(ticket, thread, all, || {});
     }
 }
 
@@ -224,6 +293,11 @@ impl Suspension {
 /// `res://` by prefix and silently never stops at a breakpoint set through a
 /// symlinked path (`/tmp/game` while the editor has `/private/tmp/game`).
 const RESOLVES_PATHS: &[&str] = &["godot"];
+
+/// LLDB answers a breakpoint it can't bind yet with no reason: the code may simply not be loaded.
+const NATIVE_ADAPTERS: &[&str] = &["lldb-dap", "codelldb"];
+/// One literal: the UI looks it up in the text catalogs to translate it.
+pub(crate) const UNBOUND_NATIVE: &str = "No loaded code at this line yet. If it stays unbound after its module loads, the debug info may record this file under another path (through a symlink, or /tmp for /private/tmp): set a source map from that path to this one";
 
 impl Session {
     #[allow(clippy::too_many_arguments)]
@@ -270,6 +344,7 @@ impl Session {
             jvm_pid: AtomicI64::new(0),
             jdwp_port: std::sync::OnceLock::new(),
             listen_relay: AtomicBool::new(false),
+            debugpy_version_unchecked: AtomicBool::new(false),
             suspended: Suspension::default(),
             stop_pids: parking_lot::Mutex::new(Vec::new()),
             #[cfg(windows)]
@@ -289,14 +364,18 @@ impl Session {
             attach_target: std::sync::OnceLock::new(),
             jvm_located: watch::channel(false).0,
             kotlin_mirror: Mutex::new(None),
+            dotnet: Mutex::default(),
             jvm_memory: tokio::sync::Mutex::default(),
+            run: None,
             stream_tracer: parking_lot::Mutex::new(None),
             exception_classes: None,
+            notebook_cells: None,
             exception_turn: tokio::sync::Mutex::default(),
             stream_trace: parking_lot::Mutex::new(None),
             stream_trace_done: parking_lot::Mutex::new(None),
             quirks: kotlin_lsp::Quirks::default(),
             unity_startup_activity: Mutex::new(Instant::now()),
+            temp_files: Mutex::new(Vec::new()),
         }
     }
 
@@ -314,6 +393,16 @@ impl Session {
 
     pub fn emit(&self, event: DebugEvent) {
         self.owner.sink.emit(IdeEvent::Debug { session: self.id, event });
+    }
+
+    /// Completes a successful resume or step reply (`ticket` taken before the request): ends the
+    /// prior stops and emits a synthetic `continued` event unless an adapter event already ended
+    /// them or a newer `stopped` event superseded it.
+    pub(crate) fn finish_resume(&self, ticket: u64, thread_id: i64, all: bool) {
+        self.suspended.resumed_and_emit(ticket, thread_id, all, || {
+            self.emit(DebugEvent::Continued { thread_id, all_threads_continued: all });
+        });
+        crate::stream_trace::release_done(self);
     }
 
     /// `path` as sent to the adapter (resolved for [`RESOLVES_PATHS`] adapters).
@@ -365,6 +454,14 @@ impl Session {
 
     /// Sends the breakpoints of one file (disabled ones omitted, plus an optional
     /// temporary line) and returns verification states aligned with `breakpoints`.
+    /// Whether this session gets the breakpoints of `path`: a notebook cell's go only to the
+    /// session of that notebook's kernel, which knows the cell's code.
+    pub(crate) fn takes(&self, path: &Path) -> bool {
+        let path = path.to_string_lossy();
+        !path.starts_with(crate::NOTEBOOK_CELL_SCHEME)
+            || self.notebook_cells.as_deref().is_some_and(|cells| path.starts_with(cells))
+    }
+
     pub async fn send_breakpoints(
         &self,
         path: &Path,
@@ -424,6 +521,9 @@ impl Session {
                 ids.insert(id, (path.to_path_buf(), i));
             }
             states[i] = state_from(r, breakpoints[i].line);
+            if !states[i].verified && states[i].message.is_none() && NATIVE_ADAPTERS.contains(&self.adapter.as_str()) {
+                states[i].message = Some(UNBOUND_NATIVE.to_owned());
+            }
         }
         Ok(states)
     }
@@ -510,6 +610,7 @@ impl Session {
         if let Some(mut program) = self.program.lock().take() {
             program.kill();
         }
+        self.temp_files.lock().clear();
     }
 }
 
@@ -789,23 +890,31 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 reason = quirks.stop_reason(reason);
             }
             mgr.restore_breakpoints(s).await;
-            s.emit(DebugEvent::Stopped {
-                thread_id: int("threadId").unwrap_or(0),
-                reason,
-                description: str_("description").or_else(|| str_("text")),
-                all_threads_stopped: all,
+            s.suspended.emit_synced(|| {
+                s.emit(DebugEvent::Stopped {
+                    thread_id: int("threadId").unwrap_or(0),
+                    reason,
+                    description: str_("description").or_else(|| str_("text")),
+                    all_threads_stopped: all,
+                });
             });
+            if let Some(thread) = int("threadId")
+                && s.debugpy_version_unchecked.swap(false, Ordering::AcqRel)
+            {
+                tokio::spawn(crate::debugpy::check_version(s.clone(), thread));
+            }
         }
         "continued" => {
             let all = body.get("allThreadsContinued").and_then(Value::as_bool);
             // DAP: an event without the flag continues its thread alone. The UI keeps treating
             // it as all threads; the suspension, which holds only threads that stopped, need not.
-            s.suspended.continued(int("threadId"), all.unwrap_or(false));
-            crate::stream_trace::release_done(s);
-            s.emit(DebugEvent::Continued {
-                thread_id: int("threadId").unwrap_or(0),
-                all_threads_continued: all.unwrap_or(true),
+            s.suspended.continued_and_emit(int("threadId"), all.unwrap_or(false), || {
+                s.emit(DebugEvent::Continued {
+                    thread_id: int("threadId").unwrap_or(0),
+                    all_threads_continued: all.unwrap_or(true),
+                });
             });
+            crate::stream_trace::release_done(s);
         }
         "output" => {
             let category = str_("category").unwrap_or_else(|| "console".into());
@@ -825,6 +934,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 s.debuggee_pid.store(pid, Ordering::Release);
             }
         }
+        "module" if s.adapter == crate::dotnet_symbols::ADAPTER => crate::dotnet_symbols::on_module_event(s, &body),
         "thread" => s.emit(DebugEvent::Thread {
             thread_id: int("threadId").unwrap_or(0),
             started: body.get("reason").and_then(Value::as_str) != Some("exited"),
@@ -957,6 +1067,13 @@ fn on_reverse_request(mgr: &Arc<DebugManager>, s: &Arc<Session>, seq: i64, comma
     }
 }
 
+/// `text` as a terminal sends it when typed: Enter is CR. A Unix terminal turns CR into the
+/// newline a line read waits for, but Windows' ConPTY reads LF as Ctrl+J, so a program blocked
+/// in `input()` never sees its line end (#6041).
+fn as_typed(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\n') { text.replace("\r\n", "\r").replace('\n', "\r").into() } else { text.into() }
+}
+
 /// A `runInTerminal` program and the pseudo-terminal it runs in.
 pub(crate) struct ProgramTerminal {
     writer: Arc<ide_core::input::InputWriter>,
@@ -970,7 +1087,7 @@ pub(crate) struct ProgramTerminal {
 
 impl ProgramTerminal {
     pub(crate) fn write(&mut self, text: &str) -> std::io::Result<()> {
-        self.writer.write(text.as_bytes())
+        self.writer.write(as_typed(text).as_bytes())
     }
 
     /// The program's process id while it runs.
@@ -1001,7 +1118,8 @@ fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exited: A
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
 pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, String> {
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use ide_core::pty::native_pty_system;
+    use portable_pty::{CommandBuilder, PtySize};
     let argv: Vec<String> = args
         .get("args")
         .and_then(Value::as_array)
@@ -1027,21 +1145,27 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
     cmd.args(rest.iter().filter(|a| *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
-    for (k, v) in ide_core::process::host_env_fixes_in(cwd) {
-        match v {
-            Some(v) => cmd.env(k, v),
-            None => cmd.env_remove(k),
-        }
+    // See #6806: do not inherit portable-pty's registry-built Windows env block.
+    cmd.env_clear();
+    for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+        cmd.env(k, v);
     }
     for (k, v) in ide_core::process::shell_env_in(cwd) {
-        cmd.env(k, v);
+        if ide_core::process::is_spawnable_env_pair(&k, &v) {
+            cmd.env(k, v);
+        }
     }
     cmd.env("TERM", "xterm-256color");
     cmd.cwd(cwd);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
             match v.as_str() {
-                Some(v) => cmd.env(k, v),
+                Some(v)
+                    if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(k), std::ffi::OsStr::new(v)) =>
+                {
+                    cmd.env(k, v)
+                }
+                Some(_) => {}
                 None => cmd.env_remove(k),
             };
         }
@@ -1231,43 +1355,112 @@ fn kotlin_jvm_args(user: Vec<String>, windows: bool) -> Vec<String> {
     args
 }
 
+fn json_string_list(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn json_args_len(args: &Value, key: &str) -> usize {
+    match args.get(key) {
+        Some(Value::String(s)) => s.len() + 3,
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|s| s.len() + 3).sum(),
+        _ => 0,
+    }
+}
+
+/// Shortens `classPaths` for `java-analyzer dap` into a temporary manifest-only pathing jar when
+/// the command line would exceed the OS limit (e.g. Windows `CreateProcessW` `os error 206` on
+/// JDK 8 Spring Boot projects).
+pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
+    let cwd = args.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| s.spec.cwd.clone());
+    if let Some(jar) =
+        shorten_java_analyzer_classpath_with(args, &cwd, cfg!(windows), &ide_run::java_cmdline::default_temp_dir()?)?
+    {
+        s.temp_files.lock().push(TempFile(jar));
+    }
+    Ok(())
+}
+
+fn shorten_java_analyzer_classpath_with(
+    args: &mut Value,
+    cwd: &Path,
+    windows: bool,
+    temp_dir: &Path,
+) -> ide_core::IdeResult<Option<PathBuf>> {
+    let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
+    let class_paths = json_string_list(args, "classPaths");
+    let module_paths = json_string_list(args, "modulePaths");
+    let extra_len = json_args_len(args, "vmArgs")
+        + json_args_len(args, "args")
+        + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
+    let Some(jar) = ide_run::java_cmdline::shorten_classpath_to_jar(
+        Path::new(java),
+        &class_paths,
+        &module_paths,
+        extra_len,
+        cwd,
+        windows,
+        temp_dir,
+    )?
+    else {
+        return Ok(None);
+    };
+    args["classPaths"] = json!([jar.to_string_lossy()]);
+    Ok(Some(jar))
+}
+
 /// Launch with the IDE's resolved runtime and classpath; the adapter only attaches.
 pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
-    let strings = |key: &str| -> Vec<String> {
-        args.get(key)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default()
-    };
-    let classpath =
-        std::env::join_paths(strings("classPaths")).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    let classpath = std::env::join_paths(json_string_list(args, "classPaths"))
+        .map_err(|e| ide_core::IdeError::invalid(e.to_string()))?
+        .to_string_lossy()
+        .into_owned();
+    let mut java_args = kotlin_jvm_args(json_string_list(args, "vmArguments"), cfg!(windows));
+    // Let the JVM pick its own port (`:0`) and report it below: pre-picking a free
+    // port here races with other processes that may take it before the JVM binds.
+    java_args.push("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0".to_owned());
+    java_args.push("-cp".to_owned());
+    java_args.push(classpath);
+    let modules = json_string_list(args, "modulePaths");
+    if !modules.is_empty() {
+        java_args.push("--module-path".to_owned());
+        java_args.push(
+            std::env::join_paths(modules)
+                .map_err(|e| ide_core::IdeError::invalid(e.to_string()))?
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    java_args.push(
+        args.get("mainClass")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ide_core::IdeError::invalid("Missing Kotlin main class"))?
+            .to_owned(),
+    );
+    java_args.extend(json_string_list(args, "programArgs"));
+    if let Some(shortened) = ide_run::java_cmdline::shorten(
+        Path::new(java),
+        &java_args,
+        &s.spec.cwd,
+        cfg!(windows),
+        &ide_run::java_cmdline::default_temp_dir()?,
+    )? {
+        java_args = shortened.args;
+        s.temp_files.lock().push(TempFile(shortened.file));
+    }
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
     ide_core::process::prepare(cmd.as_std_mut());
-    cmd.args(kotlin_jvm_args(strings("vmArguments"), cfg!(windows)))
-        // Let the JVM pick its own port (`:0`) and report it below: pre-picking a free
-        // port here races with other processes that may take it before the JVM binds.
-        .arg("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0")
-        .arg("-cp")
-        .arg(classpath);
-    let modules = strings("modulePaths");
-    if !modules.is_empty() {
-        cmd.arg("--module-path")
-            .arg(std::env::join_paths(modules).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?);
-    }
-    cmd.arg(
-        args.get("mainClass")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ide_core::IdeError::invalid("Missing Kotlin main class"))?,
-    )
-    .args(strings("programArgs"))
-    .envs(ide_core::process::shell_env_in(&s.spec.cwd))
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    cmd.args(&java_args)
+        .envs(ide_core::process::shell_env_in(&s.spec.cwd))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
             if let Some(v) = v.as_str() {
@@ -1325,6 +1518,13 @@ fn parse_jdwp_port(line: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_input_ends_lines_with_enter() {
+        assert_eq!(super::as_typed("42\n"), "42\r");
+        assert_eq!(super::as_typed("a\r\nb\n"), "a\rb\r");
+        assert_eq!(super::as_typed("no newline"), "no newline");
+    }
+
     use super::{Suspension, kotlin_jvm_args, parse_jdwp_port};
 
     #[test]
@@ -1466,6 +1666,71 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_continued_is_suppressed_when_a_newer_stop_or_continued_already_landed() {
+        let emit_if_resumed = |s: &Suspension, ticket, thread, all| {
+            let mut emitted = false;
+            s.resumed_and_emit(ticket, thread, all, || emitted = true);
+            emitted
+        };
+
+        // Normal step without an adapter `continued` event emits a synthetic one.
+        let s = Suspension::default();
+        s.stopped(Some(1), true);
+        assert!(emit_if_resumed(&s, s.ticket(), 1, false));
+
+        // Next `stopped` (all-threads or single-thread) overtakes the reply: no synthetic `continued`.
+        for next_all in [true, false] {
+            let s = Suspension::default();
+            s.stopped(Some(1), true);
+            let ticket = s.ticket();
+            s.stopped(Some(1), next_all);
+            assert!(!emit_if_resumed(&s, ticket, 1, false), "next_all={next_all}");
+            assert!(s.get());
+        }
+
+        // Adapter's own `continued` event already ended the stop: no duplicate synthetic `continued`.
+        let s = Suspension::default();
+        s.stopped(Some(1), true);
+        let ticket = s.ticket();
+        s.continued(Some(1), true);
+        assert!(!emit_if_resumed(&s, ticket, 1, true));
+
+        // Multi-thread: thread 7 steps while thread 9 stops alone -> thread 7 still emits `continued(all=false)`.
+        let s = two_threads_stopped();
+        let ticket = s.ticket();
+        s.stopped(Some(9), false);
+        assert!(emit_if_resumed(&s, ticket, 7, false));
+        assert!(s.get());
+
+        // Multi-thread: `continue(all=true)` while thread 9 stops alone -> suppressed so thread 9 stays paused.
+        let s = two_threads_stopped();
+        let ticket = s.ticket();
+        s.stopped(Some(9), false);
+        assert!(!emit_if_resumed(&s, ticket, 7, true));
+        assert!(s.get());
+    }
+
+    #[test]
+    fn concurrent_stop_and_resume_never_emit_continued_after_the_new_stop() {
+        for _ in 0..200 {
+            let s = std::sync::Arc::new(Suspension::default());
+            let log = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<&'static str>::new()));
+            s.stopped(Some(1), true);
+            let ticket = s.ticket();
+            let s2 = s.clone();
+            let log2 = log.clone();
+            let stop = std::thread::spawn(move || {
+                s2.stopped(Some(1), false);
+                s2.emit_synced(|| log2.lock().push("stopped"));
+            });
+            s.resumed_and_emit(ticket, 1, false, || log.lock().push("continued"));
+            stop.join().unwrap();
+            let events = log.lock().clone();
+            assert!(events == ["continued", "stopped"] || events == ["stopped"], "unexpected order: {events:?}");
+        }
+    }
+
+    #[test]
     fn kotlin_launch_starts_attach_listener_first() {
         assert_eq!(
             kotlin_jvm_args(vec!["-Xmx1g".into()], false),
@@ -1513,5 +1778,42 @@ mod tests {
         }
         // SAFETY: signal 0 only checks whether the process exists.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[test]
+    fn java_analyzer_long_windows_classpath_is_shortened_to_pathing_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let short_cp = vec![r"C:\app\target\classes".to_owned()];
+        let mut short_args = serde_json::json!({
+            "javaExec": r"E:\software\Java\jdk1.8.0_431\bin\java.exe",
+            "mainClass": "com.example.App",
+            "classPaths": short_cp,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": [],
+        });
+        assert!(
+            super::shorten_java_analyzer_classpath_with(&mut short_args, dir.path(), true, dir.path())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(short_args["classPaths"].as_array().unwrap().len(), 1);
+
+        let many: Vec<String> = (0..500)
+            .map(|i| format!(r"C:\Users\dev\.m2\repository\org\springframework\boot\dep-{i:04}\dep-{i:04}.jar"))
+            .collect();
+        let mut long_args = serde_json::json!({
+            "javaExec": r"E:\software\Java\jdk1.8.0_431\bin\java.exe",
+            "mainClass": "com.example.App",
+            "classPaths": many,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": [],
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut long_args, dir.path(), true, dir.path())
+            .unwrap()
+            .expect("long Windows classpath must be shortened into a pathing jar");
+        assert!(jar.is_file());
+        let replaced = long_args["classPaths"].as_array().unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].as_str().unwrap(), jar.to_string_lossy());
     }
 }

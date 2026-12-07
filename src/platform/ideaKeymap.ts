@@ -24,18 +24,23 @@ export interface ImportedIdeaKeymap {
   applied: number;
   /** IDEA action ids without an OpenIDEA counterpart. */
   unknownActions: string[];
-  /** Shortcuts that cannot be expressed here (wheel, double click, unknown keys). */
+  /** Shortcuts that cannot be expressed here (double click, unknown keys). */
   skippedShortcuts: number;
 }
 
 /** IDEA's bundled keymap names (`<keymap name=…>`) → our presets. */
 function presetOf(parent: string | null): string {
   const p = parent ?? "";
-  const mac = /mac/i.test(p);
+  // "Mac OS X 10.5+", "Eclipse (Mac OS X)", "VSCode (macOS)", "Visual Studio OSX"; not the "mac" inside "Emacs".
+  const mac = /\bmac(?: ?os)?\b|\bosx\b/i.test(p);
   if (/^eclipse/i.test(p)) return mac ? "eclipse-macos" : "eclipse-windows";
   if (/^vs ?code/i.test(p)) return mac ? "vscode-macos" : "vscode-windows";
+  if (/^netbeans/i.test(p)) return mac ? "netbeans-macos" : "netbeans-windows";
+  if (/^visual studio/i.test(p)) return mac ? "visualstudio-macos" : "visualstudio-windows";
+  if (/^resharper/i.test(p)) return mac ? "resharper-macos" : "resharper-windows";
   if (mac) return "intellij-macos";
-  if (p === "$default" || /^default for/i.test(p)) return "intellij-windows";
+  // IDEA's Emacs keymap (and copies of it) inherits $default.
+  if (p === "$default" || /^default for/i.test(p) || /^emacs\b/i.test(p)) return "intellij-windows";
   return defaultPreset();
 }
 
@@ -90,12 +95,13 @@ export function fromSwingStroke(stroke: string): string | null {
   return name ? [...words.map((w) => SWING_MODS[w.toLowerCase()]), name].join("+") : null;
 }
 
-/** `"meta alt button1"` → `"Meta+Alt+Button1"`; wheel and multi-click gestures → null. */
+/** Converts Swing mouse buttons and wheel directions. */
 function fromMouseStroke(stroke: string): string | null {
   const words = stroke.trim().split(/\s+/);
-  const button = words.pop();
-  if (!button || !/^button\d$/i.test(button) || words.some((w) => !SWING_MODS[w.toLowerCase()])) return null;
-  return [...words.map((w) => SWING_MODS[w.toLowerCase()]), `Button${button.slice(6)}`].join("+");
+  const button = words.pop()?.toLowerCase();
+  if (!button || !/^button(?:\d|14[23])$/.test(button) || words.some((w) => !SWING_MODS[w.toLowerCase()])) return null;
+  const key = button === "button143" ? "WheelUp" : button === "button142" ? "WheelDown" : button;
+  return [...words.map((w) => SWING_MODS[w.toLowerCase()]), key].join("+");
 }
 
 /** Parses an IDEA keymap XML; throws when the file is not a keymap. */

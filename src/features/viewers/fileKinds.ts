@@ -4,12 +4,17 @@ import { hasFileType, wildcardMatch } from "@/platform/fileTypes";
 import type { FileProbe } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
+import { gitRevisionOf } from "@/platform/virtualDocs";
+import { repositoryPath } from "@/features/vcs/repositoryPaths";
 
 export const IMAGE_KIND = "image";
 export const BINARY_KIND = "binary";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]);
+const MDX_EXTENSIONS = new Set(["mdx"]);
+const RST_EXTENSIONS = new Set(["rst"]);
+const MARKDOWN_SOURCE_EXTENSIONS = new Set([...MARKDOWN_EXTENSIONS, "mdx", "ronn", "workbook"]);
 
 function extension(path: string): string {
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -20,13 +25,31 @@ function extension(path: string): string {
 export const isImagePath = (path: string) => IMAGE_EXTENSIONS.has(extension(path));
 export const isSvgPath = (path: string) => extension(path) === "svg";
 
-/**
- * Whether `path` gets the Markdown preview, decided synchronously so a tab never opens
- * without it first: Markdown by Settings › File Types.
- */
-export function isMarkdownPath(path: string): boolean {
+/** Whether `path` is an MDX file under Settings › File Types. */
+export function isMdxPath(path: string): boolean {
   const { settings, project } = useProject.getState();
-  return hasFileType(path, ["markdown"], MARKDOWN_EXTENSIONS, settings?.files, project?.root ?? null);
+  return hasFileType(path, ["mdx"], MDX_EXTENSIONS, settings?.files, project?.root ?? null);
+}
+
+/**
+ * Whether `path` gets the Markdown / MDX preview under Settings › File Types.
+ * The source check also includes Markdown extensions that open in the editor alone.
+ */
+export function isMarkdownPath(path: string, mode: "preview" | "source" = "preview"): boolean {
+  const { settings, project } = useProject.getState();
+  const extensions = mode === "source" ? MARKDOWN_SOURCE_EXTENSIONS : MARKDOWN_EXTENSIONS;
+  return hasFileType(path, ["markdown"], extensions, settings?.files, project?.root ?? null) || isMdxPath(path);
+}
+
+export function isMarkdownRevision(uri: string): boolean {
+  const revision = gitRevisionOf(uri);
+  return !!revision && isMarkdownPath(repositoryPath(revision.repo, revision.path));
+}
+
+/** Whether `path` gets the reStructuredText preview under Settings › File Types. */
+export function isRstPath(path: string): boolean {
+  const { settings, project } = useProject.getState();
+  return hasFileType(path, ["restructuredtext"], RST_EXTENSIONS, settings?.files, project?.root ?? null);
 }
 
 /** Whether the file's name matches one of `patterns` (`*.xlsx`); Windows/macOS match case-insensitively. */

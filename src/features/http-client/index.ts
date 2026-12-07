@@ -8,14 +8,16 @@
 import { activeEditor, registerEditorContribution, registerLanguageMode } from "@/editor/api";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { call, commands, emitLocalIdeEvent, IpcError, isTauri } from "@/platform/ipc";
-import { appDataDir } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
+import { scratchesDir } from "@/platform/scratchesDir";
 import {
   editorService,
   notifications,
   registerMenuGroup,
   registerServiceView,
+  registerToolWindow,
   showServiceView,
+  toolWindowService,
 } from "@/workbench/contributions";
 import { registerFileNavigation } from "./fileNavigation";
 import { registerUrlNavigation } from "./urlNavigation";
@@ -32,7 +34,17 @@ import {
   springEditorExtension,
 } from "./spring/editor";
 import { endpointEditorExtension, OPEN_ENDPOINT, openEndpoint } from "./endpoints";
+import {
+  ENDPOINTS_WINDOW,
+  EndpointsHeaderActions,
+  EndpointsView,
+  resetEndpointsView,
+  useEndpointsHeaderMenu,
+} from "./endpointsWindow/EndpointsView";
+import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
+import { registerPhpEndpointProvider } from "./php/routeIndex";
+import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
 import {
   feignEditorExtension,
@@ -116,11 +128,13 @@ function directoryArg(arg: unknown): string | null {
 /** New HTTP Request: `requests[_n].http` in `directory`, else a scratch, with an example request. */
 async function newRequest(directory?: string) {
   try {
-    const dir = directory ?? `${await appDataDir()}/scratches`;
-    try {
-      await call(commands.fsCreateDir(dir));
-    } catch (e) {
-      if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
+    const dir = directory ?? (await scratchesDir());
+    if (directory) {
+      try {
+        await call(commands.fsCreateDir(dir));
+      } catch (e) {
+        if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
+      }
     }
     const names = new Set((await call(commands.fsReadDir(dir))).map((e) => e.name.toLowerCase()));
     let name = "requests.http";
@@ -142,7 +156,21 @@ async function newRequest(directory?: string) {
 
 export function activate(): () => void {
   const disposers = [
+    installEndpointsStore(resetEndpointsView),
+    registerToolWindow({
+      id: ENDPOINTS_WINDOW,
+      title: "Endpoints",
+      icon: "toolwindow-endpoints",
+      anchor: "right",
+      order: 45,
+      stripe: "shown",
+      component: EndpointsView,
+      headerActions: EndpointsHeaderActions,
+      headerMenu: useEndpointsHeaderMenu,
+    }),
     registerSpringEndpointProvider(),
+    registerPythonEndpointProvider(),
+    registerPhpEndpointProvider(),
     registerFeignNavigation(),
     registerVariableNavigation(),
     registerUrlNavigation(),
@@ -250,6 +278,23 @@ export function activate(): () => void {
           const e = activeHttpEditor();
           if (e) await runAll(filePath(e.ctx.path, e.ctx.virtual), e.view.state.doc.toString());
         },
+      },
+      {
+        id: "endpoints.show",
+        title: "Endpoints",
+        category: "Tools",
+        icon: "toolwindow-endpoints",
+        keywords: ["routes", "rest", "url", "api"],
+        when: "projectOpen",
+        run: () => toolWindowService().show(ENDPOINTS_WINDOW, true),
+      },
+      {
+        id: "endpoints.refresh",
+        title: "Refresh Endpoints",
+        category: "Tools",
+        icon: "refresh",
+        when: "projectOpen",
+        run: () => refreshEndpoints(),
       },
       {
         id: "http.newRequest",

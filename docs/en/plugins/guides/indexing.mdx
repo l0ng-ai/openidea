@@ -152,11 +152,12 @@ excluded, since their ranges may cover an annotation or a whole line.
 Limits: 2 MiB per document, 20,000 files per graph, 4,096 definitions and references and
 4,096 markers per document, 256 aliases, 200,000 entries per graph, 16 project/window
 graphs and 256 candidates per lookup. A document over a limit is not indexed; editing is
-never blocked.
+never blocked. In a larger project the graph covers the first 20,000 matching files by path,
+and the others are skipped.
 
 To try the fixture, build it with `plugins/build.sh crates/ide-plugin/tests/fixtures/indexer`
 and load the folder as a development plugin in a trusted project with `.idx` files; its
-README lists the steps. `cargo test -p ide-host --test plugin_indexing` runs the real
+README lists the steps. `cargo test -p ide-host --test integration plugin_indexing::` runs the real
 component contract checks.
 
 ## Project HTTP endpoints (API 1.3)

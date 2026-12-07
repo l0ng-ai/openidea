@@ -53,6 +53,24 @@ pub(crate) fn auth_required(code: i64, message: &str) -> bool {
             .any(|w| w == ["logged", "out"] || w == ["sign", "in"] || w == ["log", "in"] || w == ["login", "required"])
 }
 
+/// Whether a failed request only means the agent hasn't finished starting up: OpenCode
+/// rejects session opens until the location's plugins and MCP servers finish activating
+/// (`ServiceUnavailableError`, "Location plugins did not finish activating") and reports
+/// an unavailable server as `ServerUnavailable`. Both arrive as internal errors naming
+/// the cause in `data.errorName`; retrying them once activation completes succeeds.
+pub(crate) fn service_warming_up(error: &RpcError) -> bool {
+    let RpcError::Server { code: codes::INTERNAL_ERROR, message, data } = error else {
+        return false;
+    };
+    if let Some(name) = data.as_ref().and_then(|d| d.get("errorName")).and_then(Value::as_str)
+        && matches!(name, "ServiceUnavailableError" | "ServerUnavailable")
+    {
+        return true;
+    }
+    let lower = message.to_lowercase();
+    lower.contains("did not finish activating") || lower.contains("opencode server is unavailable")
+}
+
 /// The capabilities this client offers, in v1 form.
 fn client_capabilities() -> Value {
     json!({
@@ -62,6 +80,8 @@ fn client_capabilities() -> Value {
         "subagents": {},
         // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
         "elicitation": { "form": {} },
+        // Ghost-text next-prompt suggestions (`prompt_suggestions_update`).
+        "session": { "promptSuggestions": {} },
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
         "_meta": { "parameterizedModelPicker": true },
@@ -76,7 +96,7 @@ pub(crate) fn initialize_params(client_info: &Value) -> Value {
     json!({
         "protocolVersion": 2,
         "info": client_info,
-        "capabilities": {},
+        "capabilities": { "session": { "promptSuggestions": {} } },
         "clientCapabilities": client_capabilities(),
         "clientInfo": client_info,
     })
@@ -341,7 +361,7 @@ impl Handler for Dialect {
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
         if self.v2() && method == "session/request_permission" {
-            return self.on_request_with_data(method, params);
+            return self.inner.on_request_raw(method, v1_permission_request(params), raw);
         }
         self.inner.on_request_raw(method, params, raw)
     }

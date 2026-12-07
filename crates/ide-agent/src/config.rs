@@ -2,8 +2,8 @@
 //! the agent reports them over ACP.
 
 use crate::model::{
-    AgentCommand, AgentCommandSource, AgentConfigOption, AgentConfigValue, AgentConfigVia, AgentCost, AgentLimit,
-    AgentModelPricing, AgentTokens, AgentUsage,
+    AgentCommand, AgentCommandChoice, AgentCommandSource, AgentConfigOption, AgentConfigValue, AgentConfigVia,
+    AgentCost, AgentLimit, AgentModelPricing, AgentTokens, AgentUsage,
 };
 use serde_json::{Value, json};
 
@@ -54,6 +54,21 @@ pub(crate) fn bypass_approvals(config: &[AgentConfigOption]) -> bool {
         .any(|category| selected(category).zip(bypass_value(category)).is_some_and(|(value, bypass)| bypass(value)))
 }
 
+/// Canonical snapshot of approval-bearing config options (`mode`, `permissions`, `approval`)
+/// so auto-resume can refuse to run silently if permission policy drifted while closed.
+pub(crate) fn approval_fingerprint(config: &[AgentConfigOption]) -> Option<String> {
+    let mut parts: Vec<String> = config
+        .iter()
+        .filter(|o| matches!(o.category.as_deref(), Some("mode" | "permissions" | "approval")))
+        .filter_map(|o| Some(format!("{}={}", o.id, o.current.as_deref()?)))
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.sort();
+    Some(parts.join(";"))
+}
+
 /// For an option of `category` that can approve everything, what tells its approving values.
 fn bypass_value(category: &str) -> Option<fn(&str) -> bool> {
     match category {
@@ -65,7 +80,7 @@ fn bypass_value(category: &str) -> Option<fn(&str) -> bool> {
 }
 
 /// Moves options that approve everything without asking to a value that asks: the agent's
-/// default or ask mode, else its first one that asks.
+/// own default (when it asks), else `default` or `ask`, else its first one that asks.
 pub(crate) fn ask_for_approvals(config: &mut [AgentConfigOption]) {
     for option in config {
         let Some(bypass) = option.category.as_deref().and_then(bypass_value) else { continue };
@@ -73,9 +88,15 @@ pub(crate) fn ask_for_approvals(config: &mut [AgentConfigOption]) {
             continue;
         }
         let asks = |v: &&AgentConfigValue| !bypass(&v.value);
-        let value = ["default", "ask"]
-            .iter()
-            .find_map(|preferred| option.values.iter().filter(asks).find(|v| v.value == *preferred))
+        let value = option
+            .default_value
+            .as_deref()
+            .and_then(|def| option.values.iter().filter(asks).find(|v| v.value == def))
+            .or_else(|| {
+                ["default", "ask"]
+                    .iter()
+                    .find_map(|preferred| option.values.iter().filter(asks).find(|v| v.value == *preferred))
+            })
             .or_else(|| option.values.iter().find(asks));
         if let Some(value) = value {
             option.current = Some(value.value.clone());
@@ -83,11 +104,26 @@ pub(crate) fn ask_for_approvals(config: &mut [AgentConfigOption]) {
     }
 }
 
-/// The mode that approves everything without asking (`bypassPermissions`, `yolo`, `full-access`…), if the agent has one.
-pub(crate) fn bypass_mode(options: &[AgentConfigOption]) -> Option<(&AgentConfigOption, &AgentConfigValue)> {
-    let option = options.iter().find(|o| o.category.as_deref() == Some("mode"))?;
-    let value = option.values.iter().find(|v| is_bypass_mode(&v.value))?;
-    Some((option, value))
+/// Moves approval-bearing options (`mode`, `permissions`, `approval`) to their approving value.
+pub(crate) fn apply_bypass_approvals(config: &mut [AgentConfigOption]) {
+    for option in config {
+        let Some(bypass) = option.category.as_deref().and_then(bypass_value) else { continue };
+        if let Some(value) = option.values.iter().find(|v| bypass(&v.value)) {
+            option.current = Some(value.value.clone());
+        }
+    }
+}
+
+/// Applies provider-specific defaults to per-model options for new tasks without altering `default_value`.
+pub(crate) fn apply_model_defaults(provider: &str, options: &mut [AgentConfigOption]) {
+    if provider != "cursor" {
+        return;
+    }
+    if let Some(fast) = options.iter_mut().find(|o| is_fast_option(&o.id))
+        && fast.values.iter().any(|v| v.value == "false")
+    {
+        fast.current = Some("false".into());
+    }
 }
 
 fn is_bypass_mode(mode: &str) -> bool {
@@ -95,7 +131,267 @@ fn is_bypass_mode(mode: &str) -> bool {
     let lower = mode.to_lowercase();
     let m: String =
         lower.rsplit(['#', '/']).next().unwrap_or_default().chars().filter(char::is_ascii_lowercase).collect();
-    m.contains("bypass") || m == "yolo" || m.contains("fullaccess") || m == "dangerous"
+    m.contains("bypass") || m == "yolo" || m.contains("fullaccess") || m == "dangerous" || m == "autopilot"
+}
+
+fn upsert_choice(wanted: &mut Vec<crate::model::AgentConfigChoice>, id: &str, value: &str) {
+    if let Some(existing) = wanted.iter_mut().find(|c| c.id == id) {
+        existing.value = value.to_owned();
+    } else {
+        wanted.push(crate::model::AgentConfigChoice { id: id.to_owned(), value: value.to_owned() });
+    }
+}
+
+pub(crate) fn is_approval_option(opt: &AgentConfigOption) -> bool {
+    opt.id == CURSOR_APPROVAL || matches!(opt.category.as_deref(), Some("mode" | "permissions" | "approval"))
+}
+
+pub(crate) fn is_approval_option_id(id: &str) -> bool {
+    id == CURSOR_APPROVAL || matches!(id, "mode" | "allow_all" | "permissions" | "approval" | "approval_policy")
+}
+
+fn wanted_val(wanted: &[crate::model::AgentConfigChoice], id: &str) -> Option<String> {
+    wanted.iter().find(|c| c.id == id).map(|c| c.value.clone())
+}
+
+/// Applies an automation's permission policy (`mode`) to `config` and `wanted`, enforcing the
+/// user's interactive approval setting (`interactive`) as a strict ceiling. When `mode` is `None`
+/// (an in-session `/loop` or `Send Later` turn), clamps any bypass options down when `interactive`
+/// is [`ide_core::settings::NewTaskApprovals::Ask`].
+pub(crate) fn clamp_automation_permissions(
+    provider: &str,
+    mode: Option<crate::automation::AutomationPermissionMode>,
+    interactive: ide_core::settings::NewTaskApprovals,
+    config: &mut [AgentConfigOption],
+    wanted: &mut Vec<crate::model::AgentConfigChoice>,
+) {
+    use crate::automation::AutomationPermissionMode;
+    use ide_core::settings::NewTaskApprovals;
+
+    if mode.is_none() && interactive == NewTaskApprovals::Bypass {
+        return;
+    }
+
+    let allow_bypass = interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::AllowAll);
+
+    if !allow_bypass {
+        // Strip any explicit bypass choices from `wanted` first so they cannot re-elevate later.
+        wanted.retain(|c| match c.id.as_str() {
+            "mode" => !is_bypass_mode(&c.value),
+            "allow_all" | "permissions" => !matches!(c.value.to_ascii_lowercase().as_str(), "on" | "true"),
+            "approval" | CURSOR_APPROVAL => !c.value.eq_ignore_ascii_case("bypass"),
+            "approval_policy" => !c.value.eq_ignore_ascii_case("never"),
+            _ => true,
+        });
+        ask_for_approvals(config);
+    }
+
+    match provider {
+        "claude" | "claude-acp" => {
+            let cur_wanted = wanted_val(wanted, "mode");
+            let target = if allow_bypass {
+                match cur_wanted.as_deref() {
+                    Some("default" | "plan" | "acceptEdits") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "bypassPermissions".to_owned(),
+                }
+            } else if interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::Assisted) {
+                match cur_wanted.as_deref() {
+                    Some("default" | "plan") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "acceptEdits".to_owned(),
+                }
+            } else {
+                // Either Default mode or interactive policy is Ask (where interactive Claude starts in `default`).
+                match cur_wanted.as_deref() {
+                    Some("plan") => "plan".to_owned(),
+                    _ => "default".to_owned(),
+                }
+            };
+            if let Some(opt) = config.iter_mut().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+                && opt.values.iter().any(|v| v.value == target)
+            {
+                let id = opt.id.clone();
+                opt.current = Some(target.clone());
+                upsert_choice(wanted, &id, &target);
+            } else if mode.is_some() || cur_wanted.is_some() {
+                upsert_choice(wanted, "mode", &target);
+            }
+        }
+        "codex" | "codex-acp" => {
+            let cur_wanted = wanted_val(wanted, "mode");
+            let target = if allow_bypass {
+                match cur_wanted.as_deref() {
+                    Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "full-access".to_owned(),
+                }
+            } else if mode == Some(AutomationPermissionMode::Default) {
+                "read-only".to_owned()
+            } else if mode.is_some() {
+                // Assisted, or AllowAll clamped by interactive Ask (`ask_for_approvals` maps full-access -> ask).
+                match cur_wanted.as_deref() {
+                    Some("read-only") => "read-only".to_owned(),
+                    _ => "ask".to_owned(),
+                }
+            } else {
+                // Scheduled /loop or Send Later under interactive Ask: never full-access.
+                match cur_wanted.as_deref() {
+                    Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    _ => "ask".to_owned(),
+                }
+            };
+            if let Some(opt) = config.iter_mut().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+                && opt.values.iter().any(|v| v.value == target)
+            {
+                let id = opt.id.clone();
+                opt.current = Some(target.clone());
+                upsert_choice(wanted, &id, &target);
+            } else if mode.is_some() || cur_wanted.is_some() {
+                upsert_choice(wanted, "mode", &target);
+            }
+        }
+        "copilot" => {
+            if allow_bypass {
+                if !matches!(wanted_val(wanted, "allow_all").as_deref(), Some("off" | "false")) {
+                    upsert_choice(wanted, "allow_all", "on");
+                    if let Some(opt) = config.iter_mut().find(|o| o.id == "allow_all") {
+                        opt.current = Some("on".into());
+                    }
+                }
+            } else {
+                upsert_choice(wanted, "allow_all", "off");
+                if let Some(opt) = config.iter_mut().find(|o| o.id == "allow_all") {
+                    opt.current = Some("off".into());
+                }
+                let non_auto = match wanted_val(wanted, "mode").as_deref() {
+                    Some("plan") => "plan",
+                    _ => "agent",
+                };
+                if mode.is_some() || config.iter().any(|o| o.id == "mode" && o.current.as_deref() == Some("autopilot"))
+                {
+                    upsert_choice(wanted, "mode", non_auto);
+                }
+                if let Some(opt) = config.iter_mut().find(|o| o.id == "mode")
+                    && (mode.is_some() || opt.current.as_deref() == Some("autopilot"))
+                    && opt.values.iter().any(|v| v.value == non_auto)
+                {
+                    opt.current = Some(non_auto.into());
+                }
+            }
+        }
+        "cursor" => {
+            let target = if allow_bypass && wanted_val(wanted, CURSOR_APPROVAL).as_deref() != Some("ask") {
+                "bypass"
+            } else {
+                "ask"
+            };
+            upsert_choice(wanted, CURSOR_APPROVAL, target);
+            if let Some(opt) = config.iter_mut().find(|o| o.id == CURSOR_APPROVAL) {
+                opt.current = Some(target.into());
+            }
+        }
+        _ => {
+            if allow_bypass {
+                let user_chose_non_bypass = config.iter().any(|o| {
+                    is_approval_option(o)
+                        && wanted.iter().any(|c| {
+                            c.id == o.id && o.category.as_deref().and_then(bypass_value).is_some_and(|b| !b(&c.value))
+                        })
+                });
+                if !user_chose_non_bypass {
+                    apply_bypass_approvals(config);
+                }
+            }
+        }
+    }
+
+    // Ensure every approval-bearing option in `config` has its enforced value mirrored in `wanted`
+    // so `open_session` actively configures the live session even if the CLI's own config differs.
+    for opt in config.iter().filter(|o| is_approval_option(o)) {
+        if let Some(cur) = opt.current.as_deref() {
+            upsert_choice(wanted, &opt.id, cur);
+        }
+    }
+}
+
+/// Verifies that the session's reported `config` options do not exceed the required automation
+/// permission ceiling (`min(mode, interactive)`). Returns `Err(reason)` if the provider remained
+/// in a more permissive mode than allowed.
+pub(crate) fn verify_automation_ceiling(
+    provider: &str,
+    mode: Option<crate::automation::AutomationPermissionMode>,
+    interactive: ide_core::settings::NewTaskApprovals,
+    config: &[AgentConfigOption],
+) -> Result<(), String> {
+    use crate::automation::AutomationPermissionMode;
+    use ide_core::settings::NewTaskApprovals;
+
+    if mode.is_none() && interactive == NewTaskApprovals::Bypass {
+        return Ok(());
+    }
+
+    let allow_bypass = interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::AllowAll);
+    if !allow_bypass && bypass_approvals(config) {
+        return Err("Agent did not confirm the required approval ceiling (session remained in bypass mode).".into());
+    }
+
+    let cur_of = |id: &str| config.iter().find(|o| o.id == id).and_then(|o| o.current.as_deref());
+    let mode_cur = config
+        .iter()
+        .find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+        .and_then(|o| o.current.as_deref());
+
+    if !allow_bypass {
+        match provider {
+            "claude" | "claude-acp" => {
+                if let Some(cur) = mode_cur {
+                    let allowed = if interactive == NewTaskApprovals::Bypass
+                        && mode == Some(AutomationPermissionMode::Assisted)
+                    {
+                        matches!(cur, "default" | "plan" | "acceptEdits")
+                    } else {
+                        matches!(cur, "default" | "plan")
+                    };
+                    if !allowed {
+                        return Err(format!(
+                            "Claude session remained in mode '{cur}', exceeding the required approval ceiling."
+                        ));
+                    }
+                }
+            }
+            "codex" | "codex-acp" => {
+                if let Some(cur) = mode_cur {
+                    let allowed = if mode == Some(AutomationPermissionMode::Default) {
+                        cur == "read-only"
+                    } else if mode.is_some() {
+                        matches!(cur, "read-only" | "ask")
+                    } else {
+                        matches!(cur, "read-only" | "ask" | "auto")
+                    };
+                    if !allowed {
+                        return Err(format!(
+                            "Codex session remained in mode '{cur}', exceeding the required approval ceiling."
+                        ));
+                    }
+                }
+            }
+            "copilot" => {
+                if let Some(cur) = cur_of("allow_all")
+                    && matches!(cur.to_ascii_lowercase().as_str(), "on" | "true")
+                {
+                    return Err("Copilot session kept allow_all enabled above the approval ceiling.".into());
+                }
+                if let Some(cur) = mode_cur
+                    && cur.eq_ignore_ascii_case("autopilot")
+                {
+                    return Err("Copilot session remained in autopilot mode above the approval ceiling.".into());
+                }
+            }
+            "cursor" if cur_of(CURSOR_APPROVAL).is_some_and(|cur| cur.eq_ignore_ascii_case("bypass")) => {
+                return Err("Cursor session remained in bypass mode above the approval ceiling.".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The settings in a `session/new` or `session/load` result: its select `configOptions`,
@@ -126,15 +422,26 @@ pub(crate) fn options_of(result: &Value) -> Vec<AgentConfigOption> {
 }
 
 pub(crate) fn is_context_option(id: &str) -> bool {
-    matches!(id, "context_tier" | "contextTier")
+    matches!(id, "context" | "context_tier" | "contextTier")
+}
+
+pub(crate) fn is_fast_option(id: &str) -> bool {
+    id == "fast"
+}
+
+/// Whether a raw config option id belongs to the selected model rather than the provider.
+pub(crate) fn is_per_model_option_id(id: &str) -> bool {
+    matches!(id, "effort" | "reasoning_effort" | "thinking" | "reasoning" | "service_tier")
+        || is_fast_option(id)
+        || is_context_option(id)
 }
 
 /// Whether an option's available values and default belong to the selected model
-/// (`thought_level` and model context-tier options) rather than the provider as a whole.
+/// (`thought_level`, `context_tier`, and `model_config` options like `context`, `fast` and `service_tier`)
+/// rather than the provider as a whole.
 pub(crate) fn is_per_model_option(o: &AgentConfigOption) -> bool {
-    matches!(o.category.as_deref(), Some("thought_level" | "context_tier"))
-        || matches!(o.id.as_str(), "effort" | "reasoning_effort" | "thinking" | "reasoning")
-        || is_context_option(&o.id)
+    matches!(o.category.as_deref(), Some("thought_level" | "context_tier" | "model_config"))
+        || is_per_model_option_id(&o.id)
 }
 
 /// A `configOptions` array; only select options are kept (the UI shows them as dropdowns).
@@ -164,7 +471,7 @@ pub(crate) fn parse_options(options: &Value) -> Vec<AgentConfigOption> {
                             matches!(id.as_str(), "effort" | "reasoning_effort" | "thinking" | "reasoning")
                                 .then(|| "thought_level".into())
                         })
-                        .or_else(|| (id == "fast" || is_context_option(&id)).then(|| "model_config".into()))
+                        .or_else(|| (is_fast_option(&id) || is_context_option(&id)).then(|| "model_config".into()))
                 }),
                 current,
                 default_value,
@@ -250,11 +557,30 @@ pub(crate) fn commands_of(update: &Value, provider: &str) -> Vec<AgentCommand> {
             } else {
                 c.get("source").and_then(|s| serde_json::from_value(s.clone()).ok()).unwrap_or_default()
             };
+            let mut seen_choices = std::collections::HashSet::new();
+            let choices = c
+                .pointer("/input/choices")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|ch| {
+                    let choice_name =
+                        ch.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty())?;
+                    if !seen_choices.insert(choice_name.to_ascii_lowercase()) {
+                        return None;
+                    }
+                    Some(AgentCommandChoice {
+                        name: choice_name.to_owned(),
+                        description: str_of(ch, "description").unwrap_or_default(),
+                    })
+                })
+                .collect();
             Some(AgentCommand {
                 name: name.to_owned(),
                 source,
                 description: str_of(c, "description").unwrap_or_default(),
                 hint: c.pointer("/input/hint").and_then(Value::as_str).filter(|h| !h.is_empty()).map(str::to_owned),
+                choices,
             })
         })
         .collect()
@@ -337,6 +663,11 @@ fn legacy(
     }
 }
 
+fn clean_label(s: String, fallback: &str) -> String {
+    let trimmed = s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}'));
+    if trimmed.is_empty() { fallback.to_owned() } else { trimmed.to_owned() }
+}
+
 fn value_of(v: &Value) -> Option<AgentConfigValue> {
     let value = v.get("value")?.as_str()?.to_owned();
     let meta = v.get("_meta");
@@ -352,7 +683,7 @@ fn value_of(v: &Value) -> Option<AgentConfigValue> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     Some(AgentConfigValue {
-        name: str_of(v, "name").unwrap_or_else(|| value.clone()),
+        name: str_of(v, "name").map(|n| clean_label(n, &value)).unwrap_or_else(|| value.clone()),
         description: str_of(v, "description"),
         cost_category,
         usage_multiplier,
@@ -434,19 +765,16 @@ mod tests {
             ]}
         }));
         assert!(bypass_approvals(&full_access));
-        assert_eq!(bypass_mode(&full_access).map(|(_, v)| v.value.as_str()), Some("full-access"));
 
-        let asking = options_of(&json!({
+        let mut asking = options_of(&json!({
             "modes": {"currentModeId": "ask", "availableModes": [
                 {"id": "ask", "name": "Ask"}, {"id": "full-access", "name": "Full Access"}
             ]}
         }));
         assert!(!bypass_approvals(&asking));
-        assert_eq!(
-            bypass_mode(&asking).map(|(_, v)| v.value.as_str()),
-            Some("full-access"),
-            "the offered bypass mode stays available"
-        );
+        apply_bypass_approvals(&mut asking);
+        assert_eq!(asking[0].current.as_deref(), Some("full-access"));
+        assert!(bypass_approvals(&asking));
 
         let permissions = |current: &str| {
             options_of(&json!({"configOptions": [{
@@ -503,7 +831,16 @@ mod tests {
     }
 
     #[test]
-    fn effort_and_fast_categories_are_inferred_from_ids() {
+    fn service_tier_is_per_model() {
+        let options = options_of(&json!({ "configOptions": [
+            { "id": "service_tier", "type": "select", "currentValue": "false",
+              "options": [{ "value": "false" }, { "value": "true" }] }
+        ] }));
+        assert!(is_per_model_option(&options[0]));
+    }
+
+    #[test]
+    fn effort_context_and_fast_are_per_model_options() {
         let mut c = options_of(&json!({
             "configOptions": [
                 {"id": "model", "type": "select", "currentValue": "gemini-4-carbon",
@@ -512,19 +849,39 @@ mod tests {
                               "_meta": {"copilotPriceCategory": "Medium", "copilotUsage": "1x"}}]},
                 {"id": "effort", "type": "select", "currentValue": "medium",
                  "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]},
+                {"id": "context", "type": "select", "currentValue": "256k",
+                 "options": [{"value": "256k", "name": "256K"}, {"value": "500k", "name": "500K"}]},
                 {"id": "contextTier", "type": "select", "currentValue": "default",
                  "options": [{"value": "default", "name": "200K"}, {"value": "long_context", "name": "1M"}]},
-                {"id": "fast", "type": "select", "currentValue": "false",
-                 "options": [{"value": "false", "name": "Off"}, {"value": "true", "name": "On"}]}
+                {"id": "fast", "type": "select", "currentValue": "true",
+                 "options": [{"value": "false", "name": "Off"}, {"value": "true", "name": "Fast\u{200b}\u{200b}"}]}
             ]
         }));
-        assert_eq!(c.len(), 4);
+        assert_eq!(c.len(), 5);
         assert_eq!(c[0].values[0].cost_category.as_deref(), Some("medium"));
         assert_eq!(c[0].values[0].usage_multiplier.as_deref(), Some("1x"));
         assert_eq!(c[1].category.as_deref(), Some("thought_level"));
         assert_eq!(c[1].default_value.as_deref(), Some("medium"));
         assert_eq!(c[2].category.as_deref(), Some("model_config"));
-        assert!(is_per_model_option(&c[1]) && is_per_model_option(&c[2]) && !is_per_model_option(&c[3]));
+        assert_eq!(c[3].category.as_deref(), Some("model_config"));
+        assert_eq!(c[4].category.as_deref(), Some("model_config"));
+        assert_eq!(c[4].values[1].name, "Fast");
+        assert!(
+            is_per_model_option(&c[1])
+                && is_per_model_option(&c[2])
+                && is_per_model_option(&c[3])
+                && is_per_model_option(&c[4])
+        );
+        assert!(!is_per_model_option(&c[0]));
+
+        // Cursor defaults fast off for new tasks while preserving the agent's own default_value.
+        let mut cursor_opts = c.clone();
+        apply_model_defaults("cursor", &mut cursor_opts);
+        let fast = cursor_opts.iter().find(|o| o.id == "fast").unwrap();
+        assert_eq!((fast.current.as_deref(), fast.default_value.as_deref()), (Some("false"), Some("true")));
+        let mut other_opts = c.clone();
+        apply_model_defaults("claude", &mut other_opts);
+        assert_eq!(other_opts.iter().find(|o| o.id == "fast").unwrap().current.as_deref(), Some("true"));
 
         // Editing effort on the same model preserves its initial `default_value` for Reset.
         merge_update(
@@ -546,11 +903,115 @@ mod tests {
                 {"id": "model", "type": "select", "currentValue": "gpt-6-sol",
                  "options": [{"value": "gemini-4-carbon"}, {"value": "gpt-6-sol"}]},
                 {"id": "effort", "type": "select", "currentValue": "low",
-                 "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]}
+                 "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]},
+                {"id": "context", "type": "select", "currentValue": "1m",
+                 "options": [{"value": "300k", "name": "300K"}, {"value": "1m", "name": "1M"}]}
             ]),
         );
         let effort = c.iter().find(|o| o.id == "effort").unwrap();
         assert_eq!((effort.current.as_deref(), effort.default_value.as_deref()), (Some("low"), Some("low")));
+        let context = c.iter().find(|o| o.id == "context").unwrap();
+        assert_eq!((context.current.as_deref(), context.default_value.as_deref()), (Some("1m"), Some("1m")));
+    }
+
+    #[test]
+    fn apply_bypass_approvals_covers_mode_permissions_and_approval() {
+        let mut c = options_of(&json!({"configOptions": [
+            {"id": "mode", "category": "mode", "type": "select", "currentValue": "ask",
+             "options": [{"value": "ask"}, {"value": "full-access"}]},
+            {"id": "allow_all", "category": "permissions", "type": "select", "currentValue": "off",
+             "options": [{"value": "off"}, {"value": "on"}]},
+            {"id": "approval", "category": "approval", "type": "select", "currentValue": "ask",
+             "options": [{"value": "ask"}, {"value": "bypass"}]}
+        ]}));
+        apply_bypass_approvals(&mut c);
+        assert_eq!(ids(&c), [("mode", Some("full-access")), ("allow_all", Some("on")), ("approval", Some("bypass"))]);
+        // Original agent default_values stay intact.
+        assert_eq!(
+            c.iter().map(|o| o.default_value.as_deref()).collect::<Vec<_>>(),
+            [Some("ask"), Some("off"), Some("ask")]
+        );
+    }
+
+    #[test]
+    fn automation_permissions_respect_interactive_approval_ceiling() {
+        use crate::automation::AutomationPermissionMode;
+        use crate::model::AgentConfigChoice;
+        use ide_core::settings::NewTaskApprovals;
+
+        let claude_opts = || {
+            options_of(&json!({"configOptions": [{
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "bypassPermissions",
+                "defaultValue": "default",
+                "options": [
+                    {"value": "default"}, {"value": "acceptEdits"}, {"value": "plan"}, {"value": "bypassPermissions"}
+                ]
+            }]}))
+        };
+
+        // Claude Assisted under interactive Bypass -> acceptEdits; under interactive Ask -> default!
+        let mut c = claude_opts();
+        let mut wanted = Vec::new();
+        clamp_automation_permissions(
+            "claude",
+            Some(AutomationPermissionMode::Assisted),
+            NewTaskApprovals::Bypass,
+            &mut c,
+            &mut wanted,
+        );
+        assert_eq!(c[0].current.as_deref(), Some("acceptEdits"));
+        assert!(wanted.iter().any(|w| w.id == "mode" && w.value == "acceptEdits"));
+
+        let mut c_ask = claude_opts();
+        let mut wanted_ask = vec![AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() }];
+        clamp_automation_permissions(
+            "claude",
+            Some(AutomationPermissionMode::AllowAll),
+            NewTaskApprovals::Ask,
+            &mut c_ask,
+            &mut wanted_ask,
+        );
+        assert_eq!(c_ask[0].current.as_deref(), Some("default"));
+        assert_eq!(wanted_ask, vec![AgentConfigChoice { id: "mode".into(), value: "default".into() }]);
+
+        // Copilot AllowAll under interactive Ask clamps allow_all -> off and autopilot -> agent.
+        let mut copilot = options_of(&json!({"configOptions": [
+            {"id": "mode", "category": "mode", "type": "select", "currentValue": "autopilot",
+             "options": [{"value": "agent"}, {"value": "plan"}, {"value": "autopilot"}]},
+            {"id": "allow_all", "category": "permissions", "type": "select", "currentValue": "on",
+             "options": [{"value": "off"}, {"value": "on"}]}
+        ]}));
+        let mut copilot_wanted = vec![AgentConfigChoice { id: "allow_all".into(), value: "on".into() }];
+        clamp_automation_permissions(
+            "copilot",
+            Some(AutomationPermissionMode::AllowAll),
+            NewTaskApprovals::Ask,
+            &mut copilot,
+            &mut copilot_wanted,
+        );
+        assert_eq!(ids(&copilot), [("mode", Some("agent")), ("allow_all", Some("off"))]);
+        assert!(!bypass_approvals(&copilot));
+
+        // Codex Default -> read-only, Assisted -> ask, AllowAll + Ask -> ask, AllowAll + Bypass -> full-access.
+        let codex_opts = || {
+            options_of(&json!({"configOptions": [{
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "full-access",
+                "defaultValue": "ask",
+                "options": [{"value": "read-only"}, {"value": "ask"}, {"value": "auto"}, {"value": "full-access"}]
+            }]}))
+        };
+        for (perm, interactive, expected) in [
+            (AutomationPermissionMode::Default, NewTaskApprovals::Bypass, "read-only"),
+            (AutomationPermissionMode::Assisted, NewTaskApprovals::Bypass, "ask"),
+            (AutomationPermissionMode::AllowAll, NewTaskApprovals::Ask, "ask"),
+            (AutomationPermissionMode::AllowAll, NewTaskApprovals::Bypass, "full-access"),
+        ] {
+            let mut opts = codex_opts();
+            let mut w = Vec::new();
+            clamp_automation_permissions("codex", Some(perm), interactive, &mut opts, &mut w);
+            assert_eq!(opts[0].current.as_deref(), Some(expected), "{perm:?} + {interactive:?}");
+            assert!(w.iter().any(|c| c.id == "mode" && c.value == expected));
+        }
     }
 
     #[test]
@@ -572,6 +1033,7 @@ mod tests {
         let old: AgentCommand =
             serde_json::from_value(json!({"name": "review", "description": "Review", "hint": null})).unwrap();
         assert_eq!(old.source, AgentCommandSource::Command);
+        assert!(old.choices.is_empty());
         let skill = AgentCommand { source: AgentCommandSource::Skill, ..old };
         assert_eq!(serde_json::from_value::<AgentCommand>(serde_json::to_value(&skill).unwrap()).unwrap(), skill);
     }
@@ -581,13 +1043,30 @@ mod tests {
         let cmds = commands_of(
             &json!({"availableCommands": [
                 {"name": "review", "description": "Review changes", "input": {"hint": "what to review"}},
-                {"name": "/init", "description": "Write CLAUDE.md", "input": null}
+                {"name": "/init", "description": "Write CLAUDE.md", "input": null},
+                {"name": "skills", "description": "Manage skills", "input": {
+                    "hint": "[list|info]",
+                    "choices": [
+                        {"name": "list", "description": "List all available skills"},
+                        {"name": "LIST", "description": "Duplicate ignored"},
+                        {"name": " ", "description": "Blank ignored"},
+                        {"name": "info", "description": "Show details for a skill"}
+                    ]
+                }}
             ]}),
             "claude",
         );
         assert_eq!(cmds[0].source, AgentCommandSource::Command);
         assert_eq!(cmds[0].hint.as_deref(), Some("what to review"));
+        assert!(cmds[0].choices.is_empty());
         assert_eq!((cmds[1].name.as_str(), cmds[1].hint.as_ref()), ("init", None));
+        assert_eq!(
+            cmds[2].choices,
+            vec![
+                AgentCommandChoice { name: "list".into(), description: "List all available skills".into() },
+                AgentCommandChoice { name: "info".into(), description: "Show details for a skill".into() },
+            ]
+        );
         let u = usage_of(&json!({"used": 1200, "size": 200000, "cost": {"amount": 0.42, "currency": "USD"}})).unwrap();
         assert_eq!((u.used, u.size), (1200, 200000));
         assert!(usage_of(&json!({"used": 1, "size": 0})).is_none());

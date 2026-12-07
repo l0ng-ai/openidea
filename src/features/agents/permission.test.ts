@@ -101,4 +101,52 @@ describe("permission choices", () => {
       allowed,
     });
   });
+
+  it("marks answered questions and forms as accepted while keeping dismissals rejected", () => {
+    const questionEntry: PermissionEntry = {
+      type: "permission",
+      id: 3,
+      title: "Where should new worktrees be placed?",
+      options: [
+        { id: "submit", name: "Submit", kind: "allow_once" },
+        { id: "cancel", name: "Cancel", kind: "reject_once" },
+      ],
+      questions: [
+        {
+          header: "Location",
+          question: "Where should new worktrees be placed?",
+          multiSelect: false,
+          options: [],
+        },
+      ],
+      chosen: "Keep current default location; rely on auto-exclusion (Recommended)",
+    };
+    expect(permissionResult(questionEntry)).toEqual({
+      label: "Keep current default location; rely on auto-exclusion (Recommended)",
+      allowed: true,
+    });
+    expect(permissionResult({ ...questionEntry, chosen: "Submit" })).toEqual({
+      label: "Submit",
+      allowed: true,
+    });
+    expect(permissionResult({ ...questionEntry, chosen: "Cancelled" })).toEqual({
+      label: "Cancelled",
+      allowed: false,
+    });
+    expect(permissionResult({ ...questionEntry, chosen: "Skipped" })).toEqual({
+      label: "Skipped",
+      allowed: false,
+    });
+
+    const formEntry: PermissionEntry = {
+      type: "permission",
+      id: 4,
+      title: "Project details",
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      form: { fields: [{ name: "name", title: "Name", kind: "text" }] },
+      chosen: "Name: acme-api",
+    };
+    expect(permissionResult(formEntry)).toEqual({ label: "Name: acme-api", allowed: true });
+    expect(permissionResult({ ...formEntry, chosen: "Decline" })).toEqual({ label: "Declined", allowed: false });
+  });
 });

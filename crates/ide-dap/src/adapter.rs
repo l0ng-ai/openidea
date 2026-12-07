@@ -51,6 +51,8 @@ pub struct AdapterSpec {
     pub pinned: Option<ProgramPin>,
     /// See [`DebuggerConfig::resolve_lazy_variables`].
     pub resolve_lazy_variables: bool,
+    /// Connect to the one lldb-dap server every such session shares ([`crate::lldb_server`]).
+    pub shared: bool,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -193,6 +195,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
+        shared: false,
     }
 }
 
@@ -298,7 +301,7 @@ fn managed_dirs(root: &Path) -> Vec<PathBuf> {
 /// The `PATH` an adapter runs with, unless its launch sets one: the search path language servers
 /// get, so what it starts in turn (js-debug's wrapper runs `node`, Delve runs `go build`) is
 /// found like Run finds it, even when the login shell's `PATH` didn't reach the app.
-fn adapter_path(env: &[(String, String)], cwd: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn adapter_path(env: &[(String, String)], cwd: &Path) -> Option<std::ffi::OsString> {
     let own = env.iter().any(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k == "PATH" });
     (!own).then(|| ide_core::tool_path::search_path_in(cwd))
 }
@@ -360,23 +363,63 @@ fn find_binary_in(
 }
 
 /// [`find_binary`], plus Xcode's toolchain on macOS (`xcrun -f lldb-dap`): Xcode ships
-/// lldb-dap without putting it on `PATH`.
+/// lldb-dap without putting it on `PATH`. Elsewhere lldb-dap may carry its LLVM version.
 pub fn resolve_binary(command: &str, cwd: &Path) -> Option<PathBuf> {
-    find_binary(command, cwd).or_else(|| xcrun_tool(command))
+    find_binary(command, cwd).or_else(|| xcrun_tool(command, cwd)).or_else(|| {
+        (command == "lldb-dap" && !cfg!(windows))
+            .then(|| versioned_lldb_dap(&search_dirs(cwd), Path::new("/usr/lib")))
+            .flatten()
+    })
 }
 
+/// Debian and Ubuntu install LLVM's lldb-dap as `lldb-dap-18` (`lldb-vscode-14` before
+/// LLVM 18 renamed it; same protocol) on `PATH`, or only as `/usr/lib/llvm-18/bin/lldb-dap`.
+/// The newest LLVM wins.
+fn versioned_lldb_dap(dirs: &[PathBuf], lib: &Path) -> Option<PathBuf> {
+    let version = |name: &str| -> Option<u32> {
+        let v = name.strip_prefix("lldb-dap-").or_else(|| name.strip_prefix("lldb-vscode-"))?;
+        v.parse().ok()
+    };
+    let mut found: Vec<(u32, PathBuf)> = Vec::new();
+    for dir in dirs {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if let Some(v) = path.file_name().and_then(|n| n.to_str()).and_then(version)
+                && is_executable(&path, false)
+            {
+                found.push((v, path));
+            }
+        }
+    }
+    for entry in std::fs::read_dir(lib).into_iter().flatten().flatten() {
+        let Some(v) = entry.file_name().to_str().and_then(|n| n.strip_prefix("llvm-")?.parse::<u32>().ok()) else {
+            continue;
+        };
+        for name in ["lldb-dap", "lldb-vscode"] {
+            let path = entry.path().join("bin").join(name);
+            if is_executable(&path, false) {
+                found.push((v, path));
+            }
+        }
+    }
+    found.into_iter().max_by_key(|(v, _)| *v).map(|(_, p)| p)
+}
+
+/// `cwd`, inside a project, picks the project's Xcode (`DEVELOPER_DIR`).
 #[cfg(target_os = "macos")]
-fn xcrun_tool(command: &str) -> Option<PathBuf> {
+fn xcrun_tool(command: &str, cwd: &Path) -> Option<PathBuf> {
     if command != "lldb-dap" {
         return None;
     }
-    let out = std::process::Command::new("/usr/bin/xcrun").args(["-f", command]).stderr(Stdio::null()).output().ok()?;
+    let mut cmd = std::process::Command::new("/usr/bin/xcrun");
+    cmd.current_dir(cwd);
+    let out = ide_core::process::prepare(&mut cmd).args(["-f", command]).stderr(Stdio::null()).output().ok()?;
     let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     (out.status.success() && is_executable(&path, false)).then_some(path)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn xcrun_tool(_command: &str) -> Option<PathBuf> {
+fn xcrun_tool(_command: &str, _cwd: &Path) -> Option<PathBuf> {
     None
 }
 
@@ -391,9 +434,10 @@ pub const DEBUGPY_MISSING: &str = "debugpy is not installed";
 /// `PYTHONPATH`. Neither: an `unavailable` error naming the interpreter.
 pub async fn prepare_debugpy(spec: &mut AdapterSpec) -> IdeResult<()> {
     let (command, cwd) = (spec.command.clone(), spec.cwd.clone());
-    let Some(python) = tokio::task::spawn_blocking(move || resolve_binary(&command, &cwd)).await.ok().flatten() else {
+    let Some(python) = tokio::task::spawn_blocking(move || debugpy_python(&command, &cwd)).await.ok().flatten() else {
         return Ok(()); // Reported as a missing adapter when it is started.
     };
+    spec.command = python.to_string_lossy().into_owned();
     let mut probe = Command::new(&python);
     probe.current_dir(&spec.cwd);
     ide_core::process::prepare(probe.as_std_mut());
@@ -426,9 +470,49 @@ pub async fn prepare_debugpy(spec: &mut AdapterSpec) -> IdeResult<()> {
     )))
 }
 
+/// The interpreter `<python> -m debugpy.adapter` runs with. On Windows a bare `python3` (the
+/// built-in `python.toml`'s) or `python` may name an App Execution Alias in `WindowsApps`,
+/// which only opens the Store unless the Store's Python is installed: every match on `PATH`
+/// of the command, then `python`, then the `py` launcher, the first that is no alias or runs.
+fn debugpy_python(command: &str, cwd: &Path) -> Option<PathBuf> {
+    let found = resolve_binary(command, cwd);
+    if !cfg!(windows) || !matches!(command, "python3" | "python") {
+        return found;
+    }
+    let pathext = std::env::var("PATHEXT").ok();
+    let dirs = search_dirs(cwd);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for name in [command, "python", "py"] {
+        for dir in &dirs {
+            if let Some(p) = find_binary_in(name, cwd, std::slice::from_ref(dir), true, pathext.as_deref())
+                && !candidates.contains(&p)
+            {
+                candidates.push(p);
+            }
+        }
+    }
+    let runs = |p: &Path| {
+        let mut c = std::process::Command::new(p);
+        ide_core::process::prepare(&mut c);
+        c.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.status().is_ok_and(|s| s.success())
+    };
+    pick_python(candidates, runs).or(found)
+}
+
+/// The first candidate that is no App Execution Alias, or is one that `runs`.
+fn pick_python(candidates: Vec<PathBuf>, runs: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    candidates.into_iter().find(|p| !is_app_execution_alias(p) || runs(p))
+}
+
+/// A Windows App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\python3.exe`).
+fn is_app_execution_alias(path: &Path) -> bool {
+    path.parent().and_then(Path::file_name).is_some_and(|d| d.eq_ignore_ascii_case("WindowsApps"))
+}
+
 /// GDB's DAP interpreter (`-i dap`) shipped in GDB 14; older ones exit with
 /// "Interpreter `dap' unrecognized".
-const GDB_MIN_MAJOR: u32 = 14;
+pub(crate) const GDB_MIN_MAJOR: u32 = 14;
 
 /// `(major, minor)` of the first version number in the output of `gdb --version`
 /// (`GNU gdb (GDB) 14.2`, `GNU gdb (Ubuntu 12.1-0ubuntu1~22.04.2) 12.1`, `GNU gdb
@@ -469,24 +553,29 @@ pub fn parse_gdb_version(output: &str) -> Option<(u32, u32)> {
 
 /// Probe the already resolved and verified executable with its launch environment.
 async fn gdb_version(binary: &Path, spec: &AdapterSpec) -> IdeResult<Option<(u32, u32)>> {
+    Ok(probe_gdb_version(binary, &spec.cwd, &spec.env).await)
+}
+
+/// `(major, minor)` of `binary --version`, run in `cwd` with `env`; `None` when it doesn't say.
+pub(crate) async fn probe_gdb_version(binary: &Path, cwd: &Path, env: &[(String, String)]) -> Option<(u32, u32)> {
     let mut probe = Command::new(binary);
-    if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
+    if let Some(path) = adapter_path(env, cwd) {
         probe.env("PATH", path);
     }
-    probe.current_dir(&spec.cwd);
+    probe.current_dir(cwd);
     ide_core::process::prepare(probe.as_std_mut());
     let probe = probe
         .arg("--version")
-        .envs(spec.env.iter().cloned())
+        .envs(env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(15), probe).await else {
-        return Ok(None);
+        return None;
     };
-    Ok(parse_gdb_version(&String::from_utf8_lossy(&out.stdout)))
+    parse_gdb_version(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Refuse old GDB versions and report whether launch must follow configurationDone.
@@ -499,8 +588,9 @@ async fn prepare_gdb(spec: &AdapterSpec, binary: &Path) -> IdeResult<bool> {
         return Ok(major == 15);
     }
     let mut msg = format!(
-        "debugging with GDB needs GDB {GDB_MIN_MAJOR} or newer (found {major}.{minor}): \
-         this one has no DAP interpreter (`gdb -i dap`)"
+        "debugging with GDB needs GDB {GDB_MIN_MAJOR} or newer (found {major}.{minor} at {}): \
+         this one has no DAP interpreter (`gdb -i dap`)",
+        binary.display(),
     );
     if let Some(hint) = &spec.install_hint {
         msg.push_str(". ");
@@ -526,11 +616,20 @@ pub fn not_standalone(spec: &AdapterSpec) -> IdeError {
 }
 
 pub fn missing(spec: &AdapterSpec) -> IdeError {
+    let no_prebuilt = ide_core::tool_path::netcoredbg_no_prebuilt(
+        cfg!(all(target_os = "macos", target_arch = "x86_64")),
+        cfg!(all(windows, target_arch = "aarch64")),
+    )
+    .filter(|_| spec.adapter == "netcoredbg");
+    missing_with(spec, no_prebuilt.as_deref().or(spec.install_hint.as_deref()))
+}
+
+fn missing_with(spec: &AdapterSpec, hint: Option<&str>) -> IdeError {
     let mut msg = format!(
         "debug adapter `{}` not found (`{}` is neither installed by OpenIDEA nor on PATH)",
         spec.adapter, spec.command
     );
-    if let Some(hint) = &spec.install_hint {
+    if let Some(hint) = hint {
         msg.push_str(". ");
         msg.push_str(hint);
     }
@@ -648,6 +747,18 @@ impl AdapterLauncher for ProcessLauncher {
                         .ok_or_else(|| missing(&spec))?
                 }
             };
+            #[cfg(target_os = "macos")]
+            if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
+                match crate::lldb_server::connect(&spec, &binary).await {
+                    Ok(Some(io)) => return Ok(io),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(
+                        target: "ide_dap::adapter",
+                        "no shared lldb-dap server ({}); starting one for this session",
+                        e.message
+                    ),
+                }
+            }
             let launch_after_configuration =
                 if spec.adapter == "gdb" { prepare_gdb(&spec, &binary).await? } else { false };
             let base_args = substitute_root(&spec.args, &spec.cwd);
@@ -795,7 +906,7 @@ fn is_port_race(err: &IdeError) -> bool {
         || message.contains("exited before accepting connections")
 }
 
-fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
+pub(crate) fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
     stream: R,
     name: String,
     sink: Arc<parking_lot::Mutex<Vec<String>>>,
@@ -858,6 +969,34 @@ async fn connect_with_retries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows: a Store alias on `PATH` before the real interpreter is skipped unless it runs
+    /// (the Store's Python is installed), so the Python Debug Server starts the real one.
+    #[test]
+    fn debugpy_skips_store_aliases_that_do_not_run() {
+        let alias = PathBuf::from("C:/Users/me/AppData/Local/Microsoft/WindowsApps/python3.exe");
+        let real = PathBuf::from("C:/Program Files/Python313/python.exe");
+        assert!(is_app_execution_alias(&alias) && !is_app_execution_alias(&real));
+        let both = vec![alias.clone(), real.clone()];
+        assert_eq!(pick_python(both.clone(), |_| false), Some(real.clone()));
+        assert_eq!(pick_python(both, |_| true), Some(alias.clone()));
+        assert_eq!(pick_python(vec![alias], |_| false), None);
+    }
+
+    /// A user's `languages/python.toml` `[debugger]` is the one debugpy runs with: no other
+    /// language (a template one) declares debugpy before Python.
+    #[test]
+    fn debugpy_comes_from_the_python_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = include_str!("../../../languages/python.toml").replace(
+            "args = [\"-m\", \"debugpy.adapter\"]",
+            "args = [\"-X\", \"frozen_modules=off\", \"-m\", \"debugpy.adapter\"]",
+        );
+        assert!(python.contains("frozen_modules"));
+        std::fs::write(dir.path().join("python.toml"), python).unwrap();
+        let languages = LanguageRegistry::load(Some(dir.path())).unwrap();
+        assert_eq!(find_config(&languages, "debugpy").unwrap().args[0], "-X");
+    }
 
     #[test]
     fn adapters_run_on_the_tool_search_path() {
@@ -954,6 +1093,48 @@ mod tests {
         assert!(builtin("nope").is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gdb_version_check_probes_the_adapter_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("custom gdb");
+        std::fs::write(&binary, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'GNU gdb (GDB) 13.2'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spec = resolve(&builtin("gdb").unwrap(), dir.path().to_path_buf());
+        spec.command = binary.to_str().unwrap().to_owned();
+
+        let Err(error) = ProcessLauncher.launch(spec, None).await else {
+            panic!("GDB 13 was started as a DAP adapter");
+        };
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert!(error.message.contains("needs GDB 14 or newer (found 13.2 at "), "{}", error.message);
+        assert!(error.message.contains(binary.to_str().unwrap()), "{}", error.message);
+    }
+
+    /// Debian/Ubuntu's versioned lldb-dap (and lldb-vscode before LLVM 18): the newest LLVM wins.
+    #[cfg(unix)]
+    #[test]
+    fn finds_versioned_lldb_dap() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (bin, lib) = (tmp.path().join("bin"), tmp.path().join("lib"));
+        exe(&bin.join("lldb-vscode-14"));
+        std::fs::write(bin.join("lldb-dap-99"), "").unwrap(); // not executable
+        assert_eq!(versioned_lldb_dap(std::slice::from_ref(&bin), &lib), Some(bin.join("lldb-vscode-14")));
+        exe(&lib.join("llvm-18/bin/lldb-dap"));
+        assert_eq!(versioned_lldb_dap(std::slice::from_ref(&bin), &lib), Some(lib.join("llvm-18/bin/lldb-dap")));
+        exe(&bin.join("lldb-dap-19"));
+        assert_eq!(versioned_lldb_dap(std::slice::from_ref(&bin), &lib), Some(bin.join("lldb-dap-19")));
+        assert_eq!(versioned_lldb_dap(&[], &tmp.path().join("none")), None);
+    }
+
     /// The first version number of `gdb --version`'s first line, however the distro decorates it.
     #[test]
     fn parses_gdb_versions() {
@@ -1046,6 +1227,17 @@ mod tests {
         let err = missing(&spec);
         assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
         assert!(err.message.contains("Settings › Languages & Frameworks › Language Servers"));
+    }
+
+    #[test]
+    fn missing_netcoredbg_without_a_build_says_how_to_get_one() {
+        let spec = resolve(&builtin("netcoredbg").unwrap(), std::env::temp_dir());
+        let hint = ide_core::tool_path::netcoredbg_no_prebuilt(true, false).unwrap();
+        let message = missing_with(&spec, Some(&hint)).message;
+        assert!(message.starts_with("debug adapter `netcoredbg` not found"), "{message}");
+        assert!(message.contains("no prebuilt netcoredbg for Intel Macs"), "{message}");
+        assert!(message.contains("on PATH"), "{message}");
+        assert_eq!(ide_core::tool_path::netcoredbg_no_prebuilt(false, false), None);
     }
 
     #[tokio::test]

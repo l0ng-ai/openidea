@@ -64,6 +64,34 @@
   content-visibility: hidden;
   z-index: -1;
 }
+/* WebKit leaves a stale selection highlight on a subtree whose rendering was skipped when the selection cleared. */
+.keptHidden[data-selection] {
+  content-visibility: visible;
+  opacity: 0;
+}
+/* Keep the typeset page on its own layer. Hiding every glyph invalidates WebKit's text layout. */
+.keptText {
+  background: var(--bg-editor, var(--bg-island));
+  will-change: transform;
+  transform: translateZ(0);
+}
+.keptText.keptHidden {
+  content-visibility: visible;
+  transform: translate3d(-100vw, 0, 0);
+}
+.keptText.keptHidden
+  :is(
+    :any-link,
+    :enabled,
+    summary,
+    iframe,
+    audio[controls],
+    video[controls],
+    [tabindex]:not([tabindex="-1"]),
+    [contenteditable]:not([contenteditable="false"])
+  ) {
+  visibility: hidden;
+}
 .host {
   flex: 1;
   min-height: 0;
@@ -372,6 +400,10 @@
   min-width: 0;
   overflow: hidden;
 }
+.statusCrumbs {
+  margin-block-end: var(--statusbar-crumbs-lift);
+  color: var(--fg-secondary);
+}
 .crumbStrip {
   display: flex;
   align-items: center;
@@ -422,7 +454,8 @@
 }
 .statusSep {
   flex: none;
-  color: var(--fg-faint);
+  margin-top: 1px;
+  color: var(--fg-subtle);
 }
 .lock {
   display: inline-flex;

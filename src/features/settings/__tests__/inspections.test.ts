@@ -103,6 +103,7 @@ describe("inspections tree", () => {
 
   it("groups servers by language with seen and configured codes, built-ins by category", () => {
     expect(tree.map((g) => g.name)).toEqual([
+      "C/C++",
       "Cargo",
       "General",
       "Gherkin",
@@ -113,6 +114,7 @@ describe("inspections tree", () => {
       "Proofreading",
       "Python",
       "SQL",
+      "Thymeleaf",
       "TypeScript",
       "Version control",
     ]);
@@ -126,6 +128,7 @@ describe("inspections tree", () => {
       "builtin:python-override",
       "builtin:python-abstract-method",
       "builtin:python-redundant-override",
+      "builtin:python-method-may-be-static",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");

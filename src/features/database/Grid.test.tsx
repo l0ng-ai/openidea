@@ -42,6 +42,27 @@ describe("database grid", () => {
       .reverse()
       .forEach((dispose) => dispose());
   });
+  it("keeps result columns with identical SQL aliases distinct", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      render(
+        <Grid
+          columns={[
+            { name: "alias", type: "integer" },
+            { name: "alias", type: "text" },
+          ]}
+          rowCount={1}
+          value={(_, column) => (column === 0 ? "1" : "one")}
+        />,
+      );
+      expect(screen.getAllByRole("columnheader", { name: "alias" })).toHaveLength(2);
+      expect(screen.getAllByRole("gridcell").map((cell) => cell.textContent)).toEqual(["1", "one"]);
+      expect(errors.mock.calls.some(([message]) => String(message).includes("same key"))).toBe(false);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("drags a rectangle and copies it as TSV through the Windows dispatcher", () => {
     useKeymap.setState({ preset: "intellij-windows", overrides: {} });
     const globalCopy = vi.fn();
@@ -70,6 +91,48 @@ describe("database grid", () => {
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", code: "KeyC", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one\ttwo\nthree\tfour");
     expect(globalCopy).not.toHaveBeenCalled();
+  });
+  it("adds and removes separate rows with ⌘-click on their numbers, and drags across numbers for a range", () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const data = [
+      ["1", "a"],
+      ["2", "b"],
+      ["3", "c"],
+      ["4", "d"],
+    ];
+    render(
+      <Grid
+        columns={[
+          { name: "id", type: "INTEGER" },
+          { name: "name", type: "TEXT" },
+        ]}
+        rowCount={4}
+        value={(r, c) => data[r]![c]!}
+      />,
+    );
+    const number = (r: number) => screen.getAllByRole("row")[r + 1]!.firstElementChild!;
+    const copied = () => {
+      writeText.mockClear();
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+      return writeText.mock.calls[0]?.[0];
+    };
+    fireEvent.mouseDown(number(0), { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(number(2), { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(number(3), { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    expect(copied()).toBe("1\ta\n3\tc\n4\td");
+    // ⌘-click on a selected row takes it out again.
+    fireEvent.mouseDown(number(2), { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    expect(copied()).toBe("1\ta\n4\td");
+    // A plain click starts over; dragging down the numbers selects whole rows.
+    fireEvent.mouseDown(number(1), { button: 0 });
+    fireEvent.mouseEnter(number(2));
+    fireEvent.mouseUp(window);
+    expect(copied()).toBe("2\tb\n3\tc");
   });
   it("copies the selection in the extractor's format for plain ⌘C", () => {
     const writeText = vi.fn();
@@ -799,6 +862,70 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
   });
 });
 
+describe("Copy Aggregation Result", () => {
+  const amounts = [["10"], ["2.5"], [null]];
+  const renderAmounts = () =>
+    render(
+      <>
+        <Grid columns={[{ name: "amount", type: "numeric" }]} rowCount={3} value={(r, c) => amounts[r]![c]!} />
+        <ContextMenuHost />
+      </>,
+    );
+  const selectAll = () => {
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[2]!);
+    fireEvent.mouseUp(window);
+  };
+
+  it.each([
+    ["intellij-macos", { metaKey: true }],
+    ["intellij-windows", { ctrlKey: true }],
+  ] as const)("copies the selection's Sum with %s's Copy Paths shortcut", (preset, modifiers) => {
+    useKeymap.setState({ preset, overrides: {} });
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderAmounts();
+    selectAll();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "C", code: "KeyC", shiftKey: true, ...modifiers });
+    expect(writeText).toHaveBeenCalledWith("12.5");
+  });
+
+  it("copies the Count of text, and offers only the aggregates the selection has", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(
+      <>
+        <Grid columns={[{ name: "city", type: "text" }]} rowCount={2} value={(r) => ["Oslo", "Lima"][r]!} />
+        <ContextMenuHost />
+      </>,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[1]!);
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "C", code: "KeyC", shiftKey: true, metaKey: true });
+    expect(writeText).toHaveBeenLastCalledWith("2");
+
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: /Copy Aggregation Result/ })));
+    const names = screen.getAllByRole("menuitem").map((m) => m.textContent ?? "");
+    expect(names.some((n) => n.startsWith("Min: Lima"))).toBe(true);
+    expect(names.some((n) => n.startsWith("Sum"))).toBe(false);
+  });
+
+  it("copies the aggregate picked in the context menu as the Aggregates panel shows it", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderAmounts();
+    selectAll();
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: /Copy Aggregation Result/ })));
+    await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: /^Avg: / })));
+    expect(writeText).toHaveBeenCalledWith("6.25");
+  });
+});
+
 describe("cell action routing", () => {
   it.each(["intellij-macos", "vscode-macos", "intellij-windows"] as const)(
     "uses %s bindings and leaves text editing alone",
@@ -905,4 +1032,246 @@ it.each(["Escape", "Enter"])("%s closes the inline text editor without a second 
   expect(screen.queryByRole("textbox")).toBeNull();
   if (key === "Escape") expect(onEdit).not.toHaveBeenCalled();
   else expect(onEdit).toHaveBeenCalledExactlyOnceWith(0, 0, "changed");
+});
+
+describe("local filter (#6022)", () => {
+  const columns = [
+    { name: "city", type: "text" },
+    { name: "type", type: "int" },
+  ];
+  const data = [
+    ["Shanghai", "1"],
+    ["Beijing", "2"],
+    ["Shenzhen", "2"],
+    ["Hangzhou", "3"],
+  ];
+  const value = (r: number, c: number) => data[r]?.[c] ?? null;
+  const cities = () =>
+    screen
+      .getAllByRole("gridcell")
+      .map((c) => c.textContent)
+      .filter((t) => /^[A-Z]/.test(t ?? ""));
+
+  it("starts with no value checked and keeps only the rows of the checked values (DataGrip)", () => {
+    render(<DataView columns={columns} rowCount={4} value={value} panel={null} onPanelChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Filter type" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of type" });
+    const box = (name: string) => within(popup).getByRole("checkbox", { name });
+    expect(
+      within(popup)
+        .getAllByRole("checkbox")
+        .every((b) => !(b as HTMLInputElement).checked),
+    ).toBe(true);
+
+    fireEvent.change(within(popup).getByRole("textbox", { name: "Search values" }), { target: { value: "2" } });
+    fireEvent.click(box("2"));
+    expect(cities()).toEqual(["Beijing", "Shenzhen"]);
+
+    fireEvent.change(within(popup).getByRole("textbox", { name: "Search values" }), { target: { value: "" } });
+    fireEvent.click(box("3"));
+    expect(cities()).toEqual(["Beijing", "Shenzhen", "Hangzhou"]);
+
+    // Unchecking every value removes the filter.
+    fireEvent.click(box("2"));
+    fireEvent.click(box("3"));
+    expect(cities()).toEqual(["Shanghai", "Beijing", "Shenzhen", "Hangzhou"]);
+  });
+});
+
+describe("the data view's context menu (DataGrip)", () => {
+  const columns = [
+    { name: "id", type: "int" },
+    { name: "city", type: "text" },
+  ];
+  const data = [
+    ["1", "Shanghai"],
+    ["2", "Beijing"],
+  ];
+  const value = (r: number, c: number) => data[r]?.[c] ?? null;
+
+  it("toggles the side panels, switches the extractor and exports the whole table to the clipboard", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onPanelChange = vi.fn();
+    const onExtractor = vi.fn();
+    const table = () => ({ columns, rows: data, table: "cities", driver: "postgres" as const });
+    const { rerender } = render(
+      <>
+        <DataView
+          columns={columns}
+          rowCount={2}
+          value={value}
+          panel="value"
+          onPanelChange={onPanelChange}
+          extractor={{ value: "csv", onChange: onExtractor, table }}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    const open = () => {
+      fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+      fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    };
+    open();
+    expect(screen.getByRole("menuitemcheckbox", { name: /Open in Value Editor/ })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Show Record View/ }));
+    expect(onPanelChange).toHaveBeenLastCalledWith("record");
+    open();
+    // The shown panel's entry hides it.
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Open in Value Editor/ }));
+    expect(onPanelChange).toHaveBeenLastCalledWith(null);
+
+    open();
+    await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: /Export Table to Clipboard/ })));
+    expect(writeText).toHaveBeenCalledWith(exportData("csv", table()));
+
+    open();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Data Extractor/ }));
+    expect(screen.getByRole("menuitemcheckbox", { name: /^CSV/ })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /SQL Inserts/ }));
+    expect(onExtractor).toHaveBeenCalledWith("sql");
+
+    // Without an extractor (a view with no toolbar one) only the panels are offered.
+    rerender(
+      <>
+        <DataView columns={columns} rowCount={2} value={value} panel={null} onPanelChange={onPanelChange} />
+        <ContextMenuHost />
+      </>,
+    );
+    open();
+    expect(screen.queryByRole("menuitem", { name: /Export Table to Clipboard/ })).toBeNull();
+    expect(screen.getByRole("menuitemcheckbox", { name: /Show Aggregate View/ })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+  });
+
+  it("copies the selected whole rows as SQL INSERT / UPDATE / DELETE (#6143)", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <>
+        <DataView
+          columns={keyed}
+          rowCount={2}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          extractor={{ value: "csv", onChange: () => {}, table }}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    // Only the second row's city cell: the statements still cover its whole row.
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    const copyAs = async (entry: string) => {
+      fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Copy as/ }));
+      await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: new RegExp(`^${entry}`) })));
+      return writeText.mock.lastCall?.[0];
+    };
+    expect(await copyAs("SQL INSERT")).toBe("INSERT INTO cities (id, city) VALUES (2, 'Beijing');");
+    expect(await copyAs("SQL UPDATE")).toBe("UPDATE cities SET city = 'Beijing' WHERE id = 2;");
+    expect(await copyAs("SQL DELETE")).toBe("DELETE FROM cities WHERE id = 2;");
+  });
+
+  it.each([
+    ["sql", "INSERT INTO cities (id, city) VALUES (2, 'Beijing');"],
+    ["sqlUpdates", "UPDATE cities SET city = 'Beijing' WHERE id = 2;"],
+    ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+  ] as const)("copies selected rows with the %s extractor on plain ⌘C", async (format, expected) => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={keyed}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: format, onChange: () => {}, table }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+  });
+
+  it("writes WHERE from selected column values on plain ⌘C", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={keyed}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: "where", onChange: () => {}, table }}
+      />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+    });
+    expect(writeText).toHaveBeenLastCalledWith("WHERE city IN ('Shanghai', 'Beijing')");
+
+    writeText.mockClear();
+    fireEvent.mouseDown(cells[3]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city = 'Beijing'");
+  });
+});
+
+describe("revealing a cell", () => {
+  it("selects the cell a navigation asks for, each request once", () => {
+    const rows = [
+      ["Alice", "London"],
+      ["Bob", "Tokyo"],
+      ["Charlie", "Paris"],
+    ];
+    const props = {
+      columns: [
+        { name: "name", type: "" },
+        { name: "city", type: "" },
+      ],
+      rowCount: rows.length,
+      value: (r: number, c: number) => rows[r]![c]!,
+      panel: null,
+      onPanelChange: () => {},
+    };
+    const selected = () =>
+      screen
+        .getAllByRole("gridcell")
+        .filter((c) => c.getAttribute("aria-selected") === "true")
+        .map((c) => c.textContent);
+    const { rerender } = render(<DataView {...props} revealCell={null} />);
+    expect(selected()).toEqual([]);
+    rerender(<DataView {...props} revealCell={{ row: 1, col: 1 }} />);
+    expect(selected()).toEqual(["Tokyo"]);
+    fireEvent.mouseDown(
+      screen.getAllByRole("gridcell").find((c) => c.textContent === "Alice")!,
+      { button: 0 },
+    );
+    expect(selected()).toEqual(["Alice"]);
+    rerender(<DataView {...props} revealCell={{ row: 2, col: 1 }} />);
+    expect(selected()).toEqual(["Paris"]);
+  });
 });

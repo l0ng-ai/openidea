@@ -1,8 +1,11 @@
 import type { Commit } from "@/bindings";
+import { getAction, isActionEnabled } from "@/platform/actions";
 import { describe, expect, it } from "vitest";
 import { operationActions } from "../BranchWidget";
+import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
 import { extendCommitSelection, selectCommit, selectedCommits, toggleCommitSelection, useGitLog } from "../logStore";
+import { commitKey } from "../multiRoot";
 import { controlLabel, inProgress, operationControls, operationTitle, validateTagName } from "../operations";
 import { suggestedPatchName } from "../patches";
 import { useVcs } from "../store";
@@ -64,6 +67,7 @@ describe("Git Log commit actions", () => {
     const items = commitMenu(c);
     expect(menuOrder(items)).toEqual([
       "vcs.log.copyRevision",
+      "vcs.log.maximizeCommitMessage",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -108,10 +112,11 @@ describe("Git Log commit actions", () => {
     expect(icons).not.toHaveProperty("vcs.log.openInBrowser");
   });
 
-  it("keeps read-only commits to copying, the revision and navigation", () => {
+  it("keeps read-only commits to copying, the message popup, the revision and navigation", () => {
     const c = { ...commit("Read-only"), readOnly: true };
     expect(menuOrder(commitMenu(c, [c], "/repo/file.ts"))).toEqual([
       "vcs.log.copyRevision",
+      "vcs.log.maximizeCommitMessage",
       "-",
       "Show Repository at Revision",
       "vcs.log.showFileAtRevision",
@@ -130,6 +135,17 @@ describe("Git Log commit actions", () => {
     expect(show).toMatchObject({ arg: scoped });
     expect(compare).toMatchObject({ arg: scoped });
     expect(commitMenu(c).some((i) => "action" in i && i.action === "vcs.log.showFileAtRevision")).toBe(false);
+  });
+
+  it("offers Show in Git Log in a File History commit menu, after Compare with Local (IDEA)", () => {
+    const c = commit("Rename file");
+    const order = menuOrder(commitMenu(c, [c], "/repo/new.txt"));
+    expect(
+      order.slice(order.indexOf("vcs.log.compareWithLocal"), order.indexOf("vcs.log.compareWithLocal") + 2),
+    ).toEqual(["vcs.log.compareWithLocal", "vcs.showCommit"]);
+    const item = commitMenu(c, [c], "/repo/new.txt").find((i) => "action" in i && i.action === "vcs.showCommit");
+    expect(item).toMatchObject({ label: "Show in Git Log", arg: c, disabled: false });
+    expect(commitMenu(c).some((i) => "action" in i && i.action === "vcs.showCommit")).toBe(false);
   });
 
   it("offers history rewriting for pushed commits too (IDEA allows it; the run confirms)", () => {
@@ -179,6 +195,7 @@ describe("Git Log commit actions", () => {
     const order = (selection: Commit[]) => menuOrder(commitMenu(a, selection));
     const multi = (compare: string[]) => [
       "vcs.log.copyRevision",
+      "vcs.log.maximizeCommitMessage",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -208,6 +225,7 @@ describe("Git Log commit actions", () => {
       .map((i) => (i.kind === "action" ? i.action : ""));
     expect(enabled).toEqual([
       "vcs.log.copyRevision",
+      "vcs.log.maximizeCommitMessage",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "vcs.log.compareVersions",
@@ -232,6 +250,31 @@ describe("Git Log commit actions", () => {
     expect(history).toMatchObject({
       arg: { kind: "file-history-commits", commits: [newer, older], target },
     });
+  });
+
+  it("enables Cherry-Pick (toolbar and context menu) only for a selection it can apply", () => {
+    const dispose = registerHistoryActions();
+    const enabled = (ctx = { vcsAvailable: true }) => isActionEnabled(getAction("vcs.log.cherryPick")!, ctx);
+    const [a, b] = [commit("A", "a".repeat(40)), commit("B", "b".repeat(40))];
+    const select = (cs: Commit[]) => useGitLog.setState({ commits: cs, selection: cs.map(commitKey) });
+    try {
+      expect(enabled()).toBe(false);
+      select([a]);
+      expect(enabled()).toBe(true);
+      select([a, b]);
+      expect(enabled()).toBe(true);
+      select([Object.assign({ repo: "/r1" }, a), Object.assign({ repo: "/r2" }, b)]);
+      expect(enabled()).toBe(true);
+      select([a, { ...b, parents: ["1".repeat(40), "2".repeat(40)] }]);
+      expect(enabled()).toBe(false);
+      select([Object.assign({ readOnly: true }, a)]);
+      expect(enabled()).toBe(false);
+      select([a]);
+      expect(enabled({ vcsAvailable: false })).toBe(false);
+    } finally {
+      useGitLog.setState({ commits: [], selection: [], selected: null });
+      dispose();
+    }
   });
 
   it("extends and toggles the log selection", () => {
@@ -265,6 +308,13 @@ describe("Git Log commit actions", () => {
       "Fix_crash_on_start.patch",
     );
     expect(suggestedPatchName({ kind: "commits", commits: [commit("a"), commit("b")] }, "x")).toBe("2_commits.patch");
+    expect(
+      suggestedPatchName({ kind: "logChanges", changes: [], commits: [commit("Fix: historical file!")] }, "x"),
+    ).toBe("Fix_historical_file.patch");
+    expect(suggestedPatchName({ kind: "logChanges", changes: [], commits: [commit("a"), commit("b")] }, "x")).toBe(
+      "2_commits.patch",
+    );
+    expect(suggestedPatchName({ kind: "logChanges", changes: [], commits: [] }, "Changes")).toBe("0_files.patch");
     expect(suggestedPatchName({ kind: "changes", files: [] }, "///")).toBe("changes.patch");
   });
 });

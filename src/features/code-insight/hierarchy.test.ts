@@ -103,7 +103,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       ...real.commands,
       docOutline: async () => OUTLINE,
       cancelRequest,
-      lspTypeHierarchy: async (_doc: number, pos: { line: number; col: number }) => {
+      lspTypeHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         if (serverUnavailable) throw new real.IpcError({ kind: "unavailable", message: "no type hierarchy" });
         return servedOverride ?? typeHierarchy(pos);
       },
@@ -186,6 +186,21 @@ describe("hierarchy", () => {
     resetHierarchy();
     expect(cancelRequest).toHaveBeenCalledTimes(1);
     answer({ items: [item("stale")], incomplete: null });
+  });
+
+  it("cancels the type hierarchy requests of a tree that is replaced", async () => {
+    useHierarchy.setState({ mode: "type", direction: "outgoing" });
+    await showHierarchy("type");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    cancelRequest.mockClear();
+    let answer: (v: HierarchyItem[]) => void = () => {};
+    typeHierarchy.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)) as never);
+    refreshHierarchy();
+    await vi.waitFor(() => expect(typeHierarchy).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve));
+    resetHierarchy();
+    expect(cancelRequest).toHaveBeenCalled();
+    answer([]);
   });
 
   it("keeps a caller that repeats an ancestor a recursion leaf", async () => {

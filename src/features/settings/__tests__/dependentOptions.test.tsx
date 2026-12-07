@@ -5,11 +5,14 @@ import { PageContext } from "../components/context";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { openSettings } from "../model/staging";
 import { MCP_SERVER_PAGE } from "../pages/mcpServer";
+import { BEHAVIOR_PAGES } from "../pages/behavior";
 import { OptionsPage } from "../pages/OptionsPage";
 import { optionLabels, pageLabels } from "../pages/registry";
 import type { PageSpec } from "../pages/spec";
 
 afterEach(cleanup);
+
+const APPEARANCE_CONTEXT = { pageId: "appearance", scope: "global" } as const;
 
 const PAGE: PageSpec = {
   id: "test.dependentOptions",
@@ -48,6 +51,8 @@ const PAGE: PageSpec = {
   ],
 };
 
+const TEST_PAGE_CONTEXT = { pageId: PAGE.id, scope: "global" } as const;
+
 function renderPage(parent: boolean) {
   const settings = structuredClone(DEFAULT_SETTINGS);
   settings.editor.inlayHints = parent;
@@ -55,7 +60,7 @@ function renderPage(parent: boolean) {
   useProject.setState({ settings, project: null });
   openSettings(PAGE.id);
   render(
-    <PageContext.Provider value={{ pageId: PAGE.id, scope: "global" }}>
+    <PageContext.Provider value={TEST_PAGE_CONTEXT}>
       <OptionsPage spec={PAGE} />
     </PageContext.Provider>,
   );
@@ -84,9 +89,36 @@ describe("dependent options of a checkbox", () => {
   });
 
   it("put the fixed MCP port under its checkbox and keep it in both search indexes", () => {
-    const fixedPort = MCP_SERVER_PAGE.sections![0]!.options.find((o) => o.label === "Use a fixed port");
+    const fixedPort = MCP_SERVER_PAGE.sections!.flatMap((s) => s.options).find((o) => o.label === "Use a fixed port");
     expect(fixedPort).toMatchObject({ kind: "toggle", children: [{ key: "mcpServer.port", label: "Port" }] });
     expect(pageLabels(MCP_SERVER_PAGE.id)).toContain("Port");
     expect(optionLabels(MCP_SERVER_PAGE.id)).toContain("Port");
+  });
+
+  it("adjusts project color strength via slider and disables it when toolbar project colors are off", () => {
+    const appearance = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!;
+    expect(pageLabels(appearance.id)).toContain("Project color strength");
+
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    useProject.setState({ settings, project: null });
+    openSettings(appearance.id);
+    render(
+      <PageContext.Provider value={APPEARANCE_CONTEXT}>
+        <OptionsPage spec={appearance} />
+      </PageContext.Provider>,
+    );
+
+    const slider = screen.getByRole("slider", { name: "Project color strength" });
+    const input = screen.getByRole("textbox", { name: "Project color strength" });
+    expect(slider).toBeEnabled();
+    expect(slider).toHaveValue("22");
+    expect(input).toHaveValue("22");
+
+    fireEvent.change(slider, { target: { value: "40" } });
+    expect(input).toHaveValue("40");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Use project colors in main toolbar" }));
+    expect(slider).toBeDisabled();
+    expect(input).toBeDisabled();
   });
 });

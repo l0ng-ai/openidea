@@ -2,12 +2,19 @@ import { clearContext, setContext } from "@/platform/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { resolveMenuItems, type MenuItem } from "@/ui";
 import { registerMenuGroup } from "@/workbench/contributions";
 import { contextMenuItems, keyLabel, revealLabel } from "./contextMenu";
 import type { ProjectNode } from "./model";
 import { useProjectTree } from "./store";
+import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
+import { _provideCopyPathChooser } from "@/editor/api";
+import { openCopyPathChooser } from "@/editor/core/copyPathChooser";
+
+_provideCopyPathChooser(openCopyPathChooser);
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
@@ -48,6 +55,7 @@ const OTHER_ACTIONS = [
   "diff.compareWith",
   "diff.compareFiles",
   "diff.compareDirectories",
+  "diff.compareFileWithEditor",
   "vcs.commit",
   "vcs.addToVcs",
   "vcs.annotate",
@@ -79,19 +87,61 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePopup();
   disposers.forEach((d) => d());
   useProject.setState({ project: null, settings: null });
   useProjectTree.setState({ root: null });
+  useProjectRoots.setState({ root: null, detected: [] });
   useRemote.setState({ session: null });
 });
 
 describe("project view context menu", () => {
+  it("offers virtual folders only to context contributors that accept them", () => {
+    const ordinary = vi.fn(() => [{ label: "Filesystem command", run: () => undefined }]);
+    const virtual = vi.fn(() => [{ label: "Group command", run: () => undefined }]);
+    disposers.push(
+      registerMenuGroup({ id: "test.paths", menus: ["projectView"], items: ordinary }),
+      registerMenuGroup({ id: "test.groups", menus: ["projectView"], virtualProjectFolders: true, items: virtual }),
+    );
+    const previousMode = useProjectTree.getState().mode;
+    useProjectTree.setState({ mode: "plugin:p:groups" });
+    try {
+      const group = { ...node("project-group:mod/A", true), virtualFolder: true, virtualFolderId: "mod/A" } as const;
+      expect(labels(contextMenuItems([group])).filter((label) => label !== "-")).toEqual(["Group command"]);
+      expect(ordinary).not.toHaveBeenCalled();
+      expect(virtual).toHaveBeenCalledWith("projectView", {
+        paths: [],
+        dirs: [],
+        projectView: { viewId: "plugin:p:groups", nodes: [{ id: "mod/A", kind: "virtualFolder" }] },
+      });
+    } finally {
+      useProjectTree.setState({ mode: previousMode });
+    }
+  });
+
   it("offers directory comparison only for two folders and Compare With for a single folder", () => {
     expect(labels(contextMenuItems([node("/p/left", true), node("/p/right", true)]))).toContain("Compare Directories");
     expect(labels(contextMenuItems([node("/p/left", true)]))).toContain("Compare With…");
     const mixed = labels(contextMenuItems([node("/p/left", true), node("/p/a.txt")]));
     for (const label of ["Compare Directories", "Compare Files", "Compare With…"]) expect(mixed).not.toContain(label);
     expect(labels(contextMenuItems([node("/p/a.txt"), node("/p/b.txt")]))).toContain("Compare Files");
+  });
+
+  it("offers Compare File with Editor for a single file other than the editor's", () => {
+    const label = "Compare File with Editor";
+    expect(labels(contextMenuItems([node("/p/a.txt")]))).not.toContain(label);
+    setContext("editorPath", "/p/b.txt");
+    try {
+      const items = labels(contextMenuItems([node("/p/a.txt")]));
+      expect(items.indexOf(label)).toBe(items.indexOf("Compare With…") + 1);
+      expect(labels(contextMenuItems([node("/p/b.txt")]))).not.toContain(label);
+      expect(labels(contextMenuItems([node("/p/left", true)]))).not.toContain(label);
+      expect(labels(contextMenuItems([node("/p/a.txt"), node("/p/c.txt")]))).not.toContain(label);
+      setContext("editorPath", "git-revision:7b22/a.txt");
+      expect(labels(contextMenuItems([node("/p/a.txt")]))).not.toContain(label);
+    } finally {
+      clearContext("editorPath");
+    }
   });
 
   it("shows Compare With…'s shortcut on every comparison it runs (#3806)", () => {
@@ -102,6 +152,79 @@ describe("project view context menu", () => {
     expect(shortcut([node("/p/a.txt"), node("/p/b.txt")], "Compare Files")).toBe(expected);
     expect(shortcut([node("/p/left", true), node("/p/right", true)], "Compare Directories")).toBe(expected);
     expect(shortcut([node("/p/left", true)], "Compare With…")).toBe(expected);
+  });
+
+  it("offers Open Module Settings on modules and source roots, above Mark Directory as, with F4 / ⌘↓ on a module", () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "project.openModuleSettings", title: "Open Module Settings", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    useProjectRoots.setState({ root: ROOT, detected: [{ path: "app/src", kind: "source", detectedFrom: "maven" }] });
+    useBuildPresentation.setState({ modules: new Map([["app", "maven"]]) });
+    try {
+      const find = (n: ProjectNode) =>
+        resolveMenuItems(contextMenuItems([n])).find((r) => r.label === "Open Module Settings");
+      // The project folder and a module folder: F4 / ⌘↓ opens it there.
+      expect(find(node("/p", true, true))?.shortcut).toBe(keyLabel("project.open"));
+      expect(find(node("/p/app", true))?.shortcut).toBe(keyLabel("project.open"));
+      // A sources root: listed, without the shortcut, above Mark Directory as.
+      const srcItems = labels(contextMenuItems([node("/p/app/src", true)]));
+      expect(srcItems.indexOf("Open Module Settings")).toBeGreaterThan(-1);
+      expect(srcItems.indexOf("Open Module Settings")).toBeLessThan(srcItems.indexOf("Mark Directory as"));
+      expect(find(node("/p/app/src", true))?.shortcut).toBeUndefined();
+      find(node("/p/app/src", true))?.run?.();
+      expect(opened).toEqual(["/p/app/src"]);
+      // Not for plain folders, files, several nodes or outside the project.
+      expect(find(node("/p/docs", true))).toBeUndefined();
+      expect(find(node("/p/app/src/A.java"))).toBeUndefined();
+      expect(labels(contextMenuItems([node("/p", true, true), node("/p/app", true)]))).not.toContain(
+        "Open Module Settings",
+      );
+      expect(labels(contextMenuItems([node(`${SCRATCHES}/s.txt`)]))).not.toContain("Open Module Settings");
+    } finally {
+      useBuildPresentation.setState({ modules: new Map() });
+      dispose();
+    }
+  });
+
+  it("offers Add as Library… on WEB-INF/lib and JAR files, and Open Library Settings once added", () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "file.projectStructure", title: "Project Structure…", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    try {
+      const webLib = node(`${ROOT}/WebContent/WEB-INF/lib`, true);
+      const libItems = labels(contextMenuItems([webLib]));
+      expect(libItems).toContain("Add as Library…");
+      expect(libItems.indexOf("Add as Library…")).toBeGreaterThan(libItems.indexOf("Mark Directory as"));
+      expect(libItems.indexOf("Add as Library…")).toBeLessThan(libItems.indexOf("File Color"));
+
+      const jar = node(`${ROOT}/ext/spring-core.jar`);
+      expect(labels(contextMenuItems([jar]))).toContain("Add as Library…");
+
+      // Plain non-library folder does not offer Add as Library….
+      expect(labels(contextMenuItems([node(`${ROOT}/docs`, true)]))).not.toContain("Add as Library…");
+
+      // Once configured in projectStructure.libraries, Add as Library… disappears and Open Library Settings is offered.
+      useProject.setState({
+        project: { name: "p", root: ROOT, trusted: true, isGit: true, settings: {} } as never,
+        settings: {
+          projectStructure: {
+            libraries: [
+              { name: "lib", classes: ["WebContent/WEB-INF/lib"], sources: [], javadocs: [], scope: "compile" },
+            ],
+          },
+        } as never,
+      });
+      const configured = contextMenuItems([webLib]);
+      expect(labels(configured)).not.toContain("Add as Library…");
+      const openSettings = resolveMenuItems(configured).find((r) => r.label === "Open Library Settings");
+      expect(openSettings).toBeDefined();
+      openSettings!.run!();
+      expect(opened).toEqual(["libraries"]);
+    } finally {
+      dispose();
+    }
   });
 
   it("offers Git for repositories found below a non-Git project root", () => {
@@ -115,22 +238,119 @@ describe("project view context menu", () => {
     }
   });
 
-  it("lists contributed links in Copy Path/Reference…", () => {
+  it("passes the selected Project view directory to Commit…", () => {
+    const items = contextMenuItems([node("/p/module", true)]);
+    const git = items.find((item) => item.kind !== "separator" && item.kind !== "header" && item.label === "Git");
+    const commit =
+      git && "submenu" in git
+        ? git.submenu?.find((item) => item.kind !== "separator" && item.kind !== "header" && item.label === "Commit…")
+        : undefined;
+
+    expect(commit).toMatchObject({ kind: "action", action: "vcs.commit", arg: "/p/module" });
+  });
+
+  it("offers the GitHub group in the Git menu, like the editor menus do", () => {
+    const dispose = registerActions(
+      ["github.pullRequests", "github.createPullRequest", "github.checkoutPullRequest", "github.openInBrowser"].map(
+        (id) => ({ id, title: id, when: "projectOpen", run: () => undefined }),
+      ),
+    );
+    try {
+      const git = resolveMenuItems(contextMenuItems([node(`${ROOT}/a.py`)])).find((r) => r.label === "Git")!;
+      const isLabelled = (i: MenuItem): i is Extract<MenuItem, { kind?: "item" }> => "label" in i;
+      const subs = git.submenu!.filter(isLabelled).find((i) => i.label === "GitHub")?.submenu;
+      expect(subs && resolveMenuItems(subs).map((i) => i.key)).toEqual([
+        "github.pullRequests",
+        "github.createPullRequest",
+        "github.checkoutPullRequest",
+        "github.openInBrowser",
+      ]);
+    } finally {
+      dispose();
+    }
+  });
+
+  /** Runs Copy Path/Reference… and returns the chooser's rows as `label: preview`. */
+  const chooser = (items: MenuItem[]) => {
+    const item = resolveMenuItems(items).find((r) => r.label === "Copy Path/Reference…");
+    expect(item?.submenu).toBeUndefined();
+    item!.run!();
+    const popup = useLspPopup.getState().popup;
+    return popup?.kind === "list" ? popup.items.map((i) => `${i.label}: ${i.preview}`) : undefined;
+  };
+
+  it("previews each way Copy Path/Reference… copies the selection, contributed links included", () => {
     disposers.push(
       registerMenuGroup({
         id: "test.link",
         menus: ["copyPath"],
         items: (_menu, ctx) => [
-          { label: `Link ${ctx.paths.join()} ${ctx.dirs?.join()}`, verbatim: true, run: () => undefined },
+          {
+            id: "test.link",
+            label: "Link",
+            verbatim: true,
+            preview: `${ctx.paths.join()} ${ctx.dirs?.join()}`,
+            run: () => undefined,
+          },
+          // Without a preview a contribution has nothing to show in the chooser.
+          { id: "test.bare", label: "Bare", run: () => undefined },
         ],
       }),
     );
-    expect(sub(contextMenuItems([node("/p/src", true)]), "Copy Path/Reference…")).toEqual([
-      "Absolute Path",
-      "File Name",
-      "Path From Content Root",
-      "-",
-      "Link /p/src true",
+    expect(chooser(contextMenuItems([node("/p/src", true), node("/p/src/a.ts")], { x: 10, y: 20 }))).toEqual([
+      "Absolute Path: /p/src\n/p/src/a.ts",
+      "File Name: src\na.ts",
+      "Path From Content Root: src\nsrc/a.ts",
+      "Link: /p/src,/p/src/a.ts true,false",
+    ]);
+    expect(useLspPopup.getState().popup).toMatchObject({ layout: "copyPath", anchor: { x: 10, y: 20 } });
+  });
+
+  it("offers the fully qualified name of Java classes and packages in Copy Path/Reference…", () => {
+    useProjectRoots.setState({
+      root: ROOT,
+      detected: [
+        { path: "src/main/java", kind: "source", detectedFrom: "pom.xml" },
+        { path: "src/test/java", kind: "test", detectedFrom: "pom.xml" },
+        { path: "web/src", kind: "source", detectedFrom: "web/package.json" },
+      ],
+    });
+    const reference = (nodes: ProjectNode[]) =>
+      chooser(contextMenuItems(nodes))?.filter((r) => r.startsWith("Reference:"));
+    expect(
+      reference([node("/p/src/main/java/com/example/App.java"), node("/p/src/main/java/com/example", true)]),
+    ).toEqual(["Reference: com.example.App\ncom.example"]);
+    expect(reference([node("/p/src/main/java/Main.java")])).toEqual(["Reference: Main"]);
+    expect(reference([node("/p/src/test/java/com/example/AppTest.java")])).toEqual(["Reference: com.example.AppTest"]);
+    // Not a Java class or package: the source root itself, other files, non-JVM roots, a mixed selection.
+    for (const nodes of [
+      [node("/p/src/main/java", true)],
+      [node("/p/src/main/java/com/example/app.properties")],
+      [node("/p/src/main/java/com/example/package-info.java")],
+      [node("/p/src/main/java/module-info.java")],
+      [node("/p/src/main/java/com/my-app", true)],
+      [node("/p/src/main/java/com/my-app/App.java")],
+      [node("/p/web/src/App.java")],
+      [node("/p/web/src/lib", true)],
+      [node("/p/src/main/java/com/example/App.java"), node("/p/README.md")],
+    ])
+      expect(reference(nodes)).toEqual([]);
+  });
+
+  it("offers no content root paths for library files in Copy Path/Reference…", () => {
+    disposers.push(
+      registerMenuGroup({
+        id: "test.link",
+        menus: ["copyPath"],
+        items: (_menu, ctx) => [
+          { id: "test.link", label: "Link", verbatim: true, preview: ctx.paths.join(), run: () => undefined },
+        ],
+      }),
+    );
+    expect(chooser(contextMenuItems([{ ...node("/root/.m2/lib.jar"), readOnly: true }]))).toEqual([
+      "Absolute Path: /root/.m2/lib.jar",
+      "File Name: lib.jar",
+      "Link: /root/.m2/lib.jar",
     ]);
   });
 

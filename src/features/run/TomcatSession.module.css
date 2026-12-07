@@ -1,0 +1,338 @@
+.root {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.lifecycleToolbar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-2);
+}
+
+.toolbarGroup {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+.subTabs {
+  flex: none;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+}
+
+.tabBody {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.paneShell {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.verticalToolbar {
+  flex: none;
+  width: 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 4px 0;
+  border-right: 1px solid var(--border);
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.verticalToolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.verticalGroup {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+.verticalGroup + .verticalGroup::before {
+  content: "";
+  width: 16px;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border-strong);
+}
+
+.mainColumn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.statusBar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: var(--fs-small);
+  min-width: 0;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.statusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--fg-muted);
+}
+
+.statusDot[data-state="ready"] {
+  background: var(--success);
+}
+
+.statusDot[data-state="starting"] {
+  background: var(--warning);
+}
+
+.statusDot[data-state="failed"] {
+  background: var(--danger);
+}
+
+.statusMeta {
+  color: var(--fg-muted);
+}
+
+.urlButton {
+  color: var(--link);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.urlButton:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+
+.deployPill {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: var(--radius-small);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  background: var(--bg-hover);
+  cursor: pointer;
+}
+
+.deployPill:hover {
+  color: var(--fg-strong);
+}
+
+.deploymentSplit {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.splitPane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.paneHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.paneTitle {
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.deploymentList {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.deploymentRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px 8px;
+  border-radius: var(--radius-small);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.deploymentRow:hover {
+  background: var(--bg-hover);
+}
+
+.deploymentRowSelected {
+  background: var(--bg-selected);
+}
+
+.deploymentSelect {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.deploymentName {
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contextBadge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+.deploymentStatus {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.deploymentStatus[data-status="deployed"] {
+  color: var(--success);
+}
+
+.deploymentStatus[data-status="failed"] {
+  color: var(--danger);
+}
+
+.deploymentStatus[data-status="deploying"],
+.deploymentStatus[data-status="undeploying"] {
+  color: var(--warning);
+}
+
+.rowActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+.deploymentLogList {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: 1.5;
+}
+
+.logLine {
+  display: flex;
+  gap: var(--space-2);
+  word-break: break-word;
+}
+
+.logTime {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+.logText[data-level="success"] {
+  color: var(--success);
+}
+
+.logText[data-level="error"] {
+  color: var(--danger);
+}
+
+.emptyPane {
+  padding: 12px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.logFileHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  background: var(--bg-elev);
+}
+
+.logFileName {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.errorText {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}

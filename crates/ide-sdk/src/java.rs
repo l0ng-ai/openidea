@@ -26,21 +26,40 @@ pub(crate) fn server_jdk_incomplete_message(jdk: &Jdk, min_java: u32) -> String 
 /// `JAVA_VERSION="21.0.3"` (or `"1.8.0_372"`) from a JDK's `release` file.
 pub fn parse_release(release: &str) -> Option<u32> {
     let line = release.lines().find_map(|l| l.trim().strip_prefix("JAVA_VERSION="))?;
-    let v = line.trim().trim_matches('"');
+    parse_version(line)
+}
+
+/// The feature version of `21.0.3` or `1.8.0_372` (quotes and spaces allowed).
+fn parse_version(version: &str) -> Option<u32> {
+    let v = version.trim().trim_matches('"');
     let mut parts = v.split(['.', '_', '-', '+']);
     let first: u32 = parts.next()?.parse().ok()?;
     if first == 1 { parts.next()?.parse().ok() } else { Some(first) }
 }
 
-/// The JDK at `home` (or a macOS bundle), if it has a `release` file and `bin/java`.
+/// The JDK at `home` (or a macOS bundle), if it has a `release` file (JDK 7+) or a
+/// version in `rt.jar`'s manifest (JDK 6) and `bin/java`.
 pub fn jdk_at(home: &Path) -> Option<Jdk> {
     let bundle_home = home.join("Contents/Home");
     let home = if bundle_home.is_dir() { bundle_home.as_path() } else { home };
-    let release = std::fs::read_to_string(home.join("release")).ok()?;
     if !home.join("bin").join(crate::exe("java")).is_file() {
         return None;
     }
-    Some(Jdk { major: parse_release(&release)?, home: crate::launch_path(home).unwrap_or_else(|_| home.to_path_buf()) })
+    let major = std::fs::read_to_string(home.join("release"))
+        .ok()
+        .and_then(|release| parse_release(&release))
+        .or_else(|| rt_jar_version(home))?;
+    Some(Jdk { major, home: crate::launch_path(home).unwrap_or_else(|_| home.to_path_buf()) })
+}
+
+/// JDK 6 predates the `release` file; `rt.jar`'s manifest has `Specification-Version: 1.6`.
+fn rt_jar_version(home: &Path) -> Option<u32> {
+    let rt = [home.join("jre/lib/rt.jar"), home.join("lib/rt.jar")].into_iter().find(|p| p.is_file())?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(rt).ok()?).ok()?;
+    let mut manifest = zip.by_name("META-INF/MANIFEST.MF").ok()?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut manifest, &mut text).ok()?;
+    text.lines().find_map(|line| line.trim().strip_prefix("Specification-Version:").and_then(parse_version))
 }
 
 struct JavaProbe {
@@ -661,14 +680,15 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
         .or(newest)
 }
 
-/// Java version a Maven / Gradle module targets: `<java.version>`,
-/// `<maven.compiler.release|source|target>` / `<release>`, Gradle toolchains
+/// Java version a Maven / Gradle module targets: the compiler plugin's `<release>`,
+/// `<maven.compiler.release|source|target>`, else `<java.version>` (which reaches the compiler
+/// through a parent such as spring-boot-starter-parent), Gradle toolchains
 /// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`.
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
     if let Some(pom) = read("pom.xml") {
         for tag in
-            ["java.version", "maven.compiler.release", "release", "maven.compiler.source", "maven.compiler.target"]
+            ["release", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target", "java.version"]
         {
             if let Some(v) = xml_value(&pom, tag).and_then(|v| parse_java_version(&v)) {
                 return Some(v);
@@ -761,6 +781,23 @@ mod tests {
         let jdks = [test_jdk(tmp.path(), 11, "old"), jre.clone()];
         assert_eq!(java_runtime(&jdks, 17), Some(&jre));
         assert_eq!(java_runtime(&jdks, 21), None);
+    }
+
+    #[test]
+    fn jdk_6_is_detected_from_the_rt_jar_manifest() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("jdk6");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("jre/lib")).unwrap();
+        std::fs::write(home.join("bin").join(crate::exe("java")), "").unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(home.join("jre/lib/rt.jar")).unwrap());
+        zip.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"Manifest-Version: 1.0\r\nSpecification-Version: 1.6\r\n\r\n").unwrap();
+        zip.finish().unwrap();
+        let jdk = jdk_at(&home).expect("JDK 6 has no release file");
+        assert_eq!(jdk.major, 6);
+        assert_eq!(jdk.home, dunce::canonicalize(&home).unwrap());
     }
 
     fn test_jdk(root: &Path, major: u32, name: &str) -> Jdk {
@@ -1559,6 +1596,22 @@ echo 'openjdk version 1.8'
         assert_eq!(project_java_version(dir), Some(21));
         std::fs::write(dir.join("pom.xml"), "<maven.compiler.source>1.8</maven.compiler.source>").unwrap();
         assert_eq!(project_java_version(dir), Some(8));
+        // The compiler plugin's level, then `maven.compiler.*`; `java.version` reaches the compiler
+        // only through a parent such as spring-boot-starter-parent.
+        let compiler = "<plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>21</release></configuration></plugin>";
+        for (pom, version) in [
+            (
+                format!(
+                    "<properties><java.version>17</java.version></properties><build><plugins>{compiler}</plugins></build>"
+                ),
+                21,
+            ),
+            ("<java.version>17</java.version><maven.compiler.release>21</maven.compiler.release>".to_owned(), 21),
+            ("<java.version>17</java.version><maven.compiler.source>11</maven.compiler.source>".to_owned(), 11),
+        ] {
+            std::fs::write(dir.join("pom.xml"), &pom).unwrap();
+            assert_eq!(project_java_version(dir), Some(version), "{pom}");
+        }
         std::fs::remove_file(dir.join("pom.xml")).unwrap();
         std::fs::write(
             dir.join("build.gradle.kts"),
@@ -1629,7 +1682,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "java-usages",
-        "1.17.0",
+        "1.20.1",
         include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
     )
 }
@@ -1639,9 +1692,117 @@ pub fn jdbc_bridge_jar(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "jdbc-bridge",
-        "1.0.0",
+        "2.0.0",
         include_bytes!("../../../java/jdbc-bridge/openidea-jdbc-bridge.jar"),
     )
+}
+
+/// Extracts the JUnit test runner (`java/junit-runner`; JUnit Platform and JUnit 4) into the application's data directory.
+pub fn junit_runner_jar(data_dir: &Path) -> Option<PathBuf> {
+    install_bundle(
+        data_dir,
+        "junit-runner",
+        "1.0.0",
+        include_bytes!("../../../java/junit-runner/openidea-junit-runner.jar"),
+    )
+}
+
+/// The IDE's Java build (`java/java-build`): the resident javac server and the Maven
+/// extension that records the build model.
+const JAVA_BUILD: &[u8] = include_bytes!("../../../java/java-build/openidea-java-build.jar");
+
+/// Extracts the Java build jar into the application's data directory.
+pub fn java_build_jar(data_dir: &Path) -> Option<PathBuf> {
+    install_bundle(data_dir, "java-build", "1.0.0", JAVA_BUILD)
+}
+
+/// Changes whenever the embedded Java build jar does (FNV-1a of its bytes), so build models
+/// recorded by an older extension are prepared again.
+pub fn java_build_version() -> String {
+    let hash =
+        JAVA_BUILD.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+/// The JUnit Platform launcher a test classpath needs to start the runner.
+#[derive(Debug, PartialEq)]
+pub enum JunitLauncher {
+    /// The classpath has `junit-platform-launcher` already.
+    OnClasspath,
+    /// `junit-platform-launcher` of the engine's version, next to the engine jar in its repository.
+    Found(PathBuf),
+    /// Not found locally: the engine's version, to download.
+    Missing(String),
+    /// No `junit-platform-engine`, but JUnit 4: the runner uses JUnit 4's own `JUnitCore`.
+    Junit4,
+    /// Neither the JUnit Platform nor JUnit 4 on the classpath (TestNG alone).
+    NoPlatform,
+}
+
+/// Like IDEA, the launcher must match the engine's version: a project usually depends on
+/// `junit-jupiter` only, which brings the engine but no launcher. The Maven local repository
+/// (`…/junit-platform-engine/<v>/…jar`) and the Gradle cache (`…/junit-platform-engine/<v>/<sha1>/…jar`)
+/// keep the launcher in a sibling folder.
+pub fn junit_launcher(class_paths: &[String]) -> JunitLauncher {
+    let name = |p: &str| Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+    if class_paths.iter().any(|p| name(p).starts_with("junit-platform-launcher-")) {
+        return JunitLauncher::OnClasspath;
+    }
+    let Some((engine, version)) = class_paths.iter().find_map(|p| {
+        let version = name(p).strip_prefix("junit-platform-engine-")?.strip_suffix(".jar")?.to_owned();
+        Some((PathBuf::from(p), version))
+    }) else {
+        let junit4 = class_paths.iter().any(|p| {
+            let name = name(p);
+            (name.starts_with("junit-4.") || name.starts_with("junit-dep-4.")) && name.ends_with(".jar")
+        });
+        return if junit4 { JunitLauncher::Junit4 } else { JunitLauncher::NoPlatform };
+    };
+    let jar = format!("junit-platform-launcher-{version}.jar");
+    let artifact = engine.ancestors().find(|a| a.file_name().is_some_and(|n| n == "junit-platform-engine"));
+    let launcher_dir = artifact.and_then(Path::parent).map(|d| d.join("junit-platform-launcher").join(&version));
+    let found = launcher_dir.and_then(|dir| {
+        let direct = dir.join(&jar);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path().join(&jar)).find(|p| p.is_file())
+    });
+    match found {
+        Some(path) => JunitLauncher::Found(path),
+        None => JunitLauncher::Missing(version),
+    }
+}
+
+#[cfg(test)]
+mod junit_launcher_tests {
+    use super::{JunitLauncher, junit_launcher};
+
+    #[test]
+    fn finds_the_launcher_of_the_engine_version_in_maven_and_gradle_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let maven = dir.path().join("m2/org/junit/platform");
+        let maven_engine = maven.join("junit-platform-engine/1.11.3/junit-platform-engine-1.11.3.jar");
+        let maven_launcher = maven.join("junit-platform-launcher/1.11.3/junit-platform-launcher-1.11.3.jar");
+        let gradle = dir.path().join("gradle/files-2.1/org.junit.platform");
+        let gradle_engine = gradle.join("junit-platform-engine/1.10.2/aaa/junit-platform-engine-1.10.2.jar");
+        let gradle_launcher = gradle.join("junit-platform-launcher/1.10.2/bbb/junit-platform-launcher-1.10.2.jar");
+        for jar in [&maven_engine, &maven_launcher, &gradle_engine, &gradle_launcher] {
+            std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+            std::fs::write(jar, "").unwrap();
+        }
+        assert_eq!(junit_launcher(&["classes".into(), s(&maven_engine)]), JunitLauncher::Found(maven_launcher));
+        assert_eq!(junit_launcher(&[s(&gradle_engine)]), JunitLauncher::Found(gradle_launcher));
+        let other = dir.path().join("lib/junit-platform-engine-1.9.0.jar");
+        assert_eq!(junit_launcher(&[s(&other)]), JunitLauncher::Missing("1.9.0".into()));
+        assert_eq!(
+            junit_launcher(&[s(&other), "/x/junit-platform-launcher-1.9.0.jar".into()]),
+            JunitLauncher::OnClasspath
+        );
+        assert_eq!(junit_launcher(&["/x/junit-4.13.2.jar".into()]), JunitLauncher::Junit4);
+        assert_eq!(junit_launcher(&["/x/testng-7.10.2.jar".into()]), JunitLauncher::NoPlatform);
+    }
 }
 
 /// Installs the app-owned JDT LS bundle that inspects java-debug's JVMs.

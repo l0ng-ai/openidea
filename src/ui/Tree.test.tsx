@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { Tree, type TreeHandle } from "./Tree";
+import { scrollFocusedTreeToCenter, Tree, type TreeHandle } from "./Tree";
 import { getContext } from "@/platform/context";
 import { registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -319,6 +319,71 @@ describe("Tree speed search", () => {
     }
   });
 
+  it.each([
+    { os: "macos", preset: "intellij-macos", binding: "Meta+V", key: "v", modifiers: { metaKey: true } },
+    { os: "windows", preset: "intellij-windows", binding: "Ctrl+V", key: "v", modifiers: { ctrlKey: true } },
+    {
+      os: "windows",
+      preset: "intellij-windows",
+      binding: "Shift+Insert",
+      key: "Insert",
+      modifiers: { shiftKey: true },
+    },
+  ])("$binding routes clipboard text to speed search", ({ os, preset, binding, key, modifiers }) => {
+    const previousOs = usePlatform.getState().os;
+    usePlatform.setState({ os });
+    const pasteFiles = vi.fn();
+    useKeymap.setState({ preset, overrides: { "test.paste": [binding] } });
+    const find = os === "macos" ? { metaKey: true } : { ctrlKey: true };
+    const dispose = [
+      registerAction({ id: "test.paste", title: "Paste", run: pasteFiles }),
+      installKeyboardDispatcher(),
+    ];
+    try {
+      const view = setup({
+        defaultExpanded: ["src", "main"],
+        roots: [...data, { id: "notes v1" }, { id: "notes  v1" }],
+      });
+      const tree = view.tree;
+      const paste = (text: string) =>
+        fireEvent.paste(tree, { clipboardData: { getData: () => text } } as unknown as ClipboardEventInit);
+      view.key("ArrowDown");
+      // Find arms the search with an empty query; the clipboard text becomes the query.
+      view.key("f", find);
+      expect(screen.getByRole("status").textContent).toBe("");
+      paste("index.t");
+      expect(screen.getByRole("status")).toHaveTextContent(/^index\.t$/);
+      expect(view.lead()).toBe("index.ts");
+      // A line of pasted text joins the query as typing it would; a wrapped name stays one line.
+      paste("s");
+      expect(screen.getByRole("status")).toHaveTextContent(/^index\.ts$/);
+      // Paste is the query's, not the view's file Paste, while the search is active.
+      view.key(key, modifiers);
+      expect(pasteFiles).not.toHaveBeenCalled();
+      // A blank clipboard changes nothing.
+      paste("   ");
+      expect(screen.getByRole("status")).toHaveTextContent(/^index\.ts$/);
+      // Closed, the view's Paste owns the shortcut again.
+      view.key("Escape");
+      view.key(key, modifiers);
+      expect(pasteFiles).toHaveBeenCalledOnce();
+      expect(view.tree).toHaveFocus();
+      // A multi-line clipboard is flattened into the one-line query.
+      view.key("f", find);
+      paste("App\n.tsx");
+      expect(screen.getByRole("status")).toHaveTextContent(/^App \.tsx$/);
+      view.key("Escape");
+      view.key("f", find);
+      paste("notes  v1");
+      expect(screen.getByRole("status").textContent).toBe("notes  v1");
+      expect(view.lead()).toBe("notes  v1");
+    } finally {
+      dispose.forEach((d) => d());
+      useKeymap.setState({ overrides: {} });
+      usePlatform.setState({ os: previousOs });
+    }
+  });
+
   it("filter mode hides non-matching rows but keeps ancestors", () => {
     const { tree, key } = setup({ defaultExpanded: ["src", "main"], speedSearchMode: "filter" });
     key("ArrowDown");
@@ -588,12 +653,53 @@ describe("Tree scroll following", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
+  const tall: N[] = Array.from({ length: 100 }, (_, i) => ({ id: `row ${i}` }));
+
   it("explicitly reveals an unchanged lead", () => {
     const handle = createRef<TreeHandle>();
-    setup({ handleRef: handle, defaultSelected: ["README.md"] });
+    setup({ roots: tall, handleRef: handle, defaultSelected: ["row 60"] });
     scrollTo.mockClear();
-    act(() => handle.current!.reveal("README.md"));
+    act(() => handle.current!.reveal("row 60"));
     expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
+  it("reveals a row already in view without scrolling", () => {
+    const handle = createRef<TreeHandle>();
+    const { lead } = setup({ roots: tall, handleRef: handle });
+    fireEvent.mouseDown(screen.getByRole("treeitem", { name: "row 20" }), { button: 0 });
+    expect(lead()).toBe("row 20");
+    scrollTo.mockClear();
+    act(() => handle.current!.reveal("row 20"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(lead()).toBe("row 20");
+  });
+
+  it("reveals a row at the bottom edge without centering it when the offset is rounded to a device pixel", () => {
+    const handle = createRef<TreeHandle>();
+    const { tree } = setup({ roots: tall, handleRef: handle });
+    const row = screen.getByRole("treeitem", { name: "row 30" });
+    const end = Number(/translateY\(([\d.]+)px\)/.exec(row.style.transform)![1]) + parseFloat(row.style.height);
+    tree.scrollTop = end - tree.clientHeight - 0.4;
+    fireEvent.mouseDown(row, { button: 0 });
+    scrollTo.mockClear();
+    act(() => handle.current!.reveal("row 30"));
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("centers the focused tree's selection without changing it", () => {
+    const { tree, key, lead } = setup({ defaultSelected: ["README.md"] });
+    key("End");
+    expect(lead()).toBe("README.md");
+    expect(document.activeElement).toBe(tree);
+    expect(getContext().treeFocus).toBe(true);
+    scrollTo.mockClear();
+    scrollFocusedTreeToCenter();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(lead()).toBe("README.md");
+    fireEvent.blur(tree);
+    scrollTo.mockClear();
+    scrollFocusedTreeToCenter();
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it("brings speed search matches into view", () => {
@@ -618,16 +724,16 @@ describe("Tree indents", () => {
   it("pads each level through --tree-indent, falling back to the indent prop", () => {
     const { tree } = setup({ defaultExpanded: ["src"] });
     expect(pads(tree)).toEqual([
-      "calc(4px + 0 * var(--tree-indent, 20px))", // src
-      "calc(4px + 1 * var(--tree-indent, 20px))", // main
-      "calc(4px + 1 * var(--tree-indent, 20px))", // util.ts
-      "calc(4px + 0 * var(--tree-indent, 20px))", // README.md
+      "calc(0px + 0 * var(--tree-indent, 18px))", // src
+      "calc(0px + 1 * var(--tree-indent, 18px))", // main
+      "calc(0px + 1 * var(--tree-indent, 18px))", // util.ts
+      "calc(0px + 0 * var(--tree-indent, 18px))", // README.md
     ]);
   });
 
   it("honours a custom indent prop as the fallback value", () => {
     const { tree } = setup({ defaultExpanded: ["src"], indent: 16 });
-    expect(pads(tree)[1]).toBe("calc(4px + 1 * var(--tree-indent, 16px))");
+    expect(pads(tree)[1]).toBe("calc(0px + 1 * var(--tree-indent, 16px))");
   });
 
   it("indents lazy-loading placeholder rows past their parent level", () => {
@@ -636,7 +742,7 @@ describe("Tree indents", () => {
     key("ArrowRight");
     // Loading placeholders are `role="presentation"`, not tree items.
     const placeholder = tree.querySelector<HTMLElement>('[role="presentation"]');
-    expect(placeholder?.style.paddingLeft).toBe("calc(24px + 1 * var(--tree-indent, 20px))");
+    expect(placeholder?.style.paddingLeft).toBe("calc(20px + 1 * var(--tree-indent, 18px))");
   });
 });
 
@@ -667,5 +773,14 @@ describe("Tree double-click", () => {
     fireEvent.mouseDown(row, { button: 0, detail: 2 });
     fireEvent.doubleClick(row);
     expect(labels(tree)).toEqual(["src", "main", "util.ts", "README.md"]);
+  });
+});
+
+describe("Tree autoFocus", () => {
+  it("marks the tree as its window's focus target only when asked", () => {
+    const { tree, unmount } = setup({ autoFocus: true });
+    expect(tree.hasAttribute("data-autofocus")).toBe(true);
+    unmount();
+    expect(setup().tree.hasAttribute("data-autofocus")).toBe(false);
   });
 });

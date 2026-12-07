@@ -1,4 +1,6 @@
-use openidea_plugin::{DependencyNode, DependencyStatus, Error, mock::MockHost};
+use openidea_plugin::{
+    ArtifactInfo, ArtifactKind, ArtifactOrigin, DependencyNode, DependencyStatus, Error, SdkInfo, mock::MockHost,
+};
 
 fn node(group: &str, artifact: &str, version: &str, scope: &str, parent: Option<u32>) -> DependencyNode {
     DependencyNode {
@@ -48,4 +50,74 @@ fn the_graph_of_one_module_or_all_behind_the_grant() {
 
     mock.set_restricted(true);
     assert!(matches!(p.build_dependencies(None), Err(Error::Denied(_))));
+}
+
+#[test]
+fn sdks_and_artifacts_respect_build_read_and_trust() {
+    let mock = MockHost::install().with_capabilities(&[]);
+    mock.set_sdks(vec![
+        SdkInfo {
+            kind: "jdk".into(),
+            name: "Temurin 21".into(),
+            path: "/Library/Java/21".into(),
+            version: Some("21.0.2".into()),
+            source: "system".into(),
+            home: Some("/Library/Java/21".into()),
+            active: true,
+        },
+        SdkInfo {
+            kind: "maven".into(),
+            name: "Maven 3.9.6".into(),
+            path: "/opt/maven/bin/mvn".into(),
+            version: Some("3.9.6".into()),
+            source: "homebrew".into(),
+            home: Some("/opt/maven".into()),
+            active: false,
+        },
+    ]);
+    mock.set_artifacts(vec![
+        ArtifactInfo {
+            id: "maven:app/pom.xml".into(),
+            origin: ArtifactOrigin::BuildModel,
+            tool: "maven".into(),
+            name: "demo-app".into(),
+            kind: ArtifactKind::War,
+            module: "app".into(),
+            output_directory: String::new(),
+            main_class: String::new(),
+            include_libraries: Vec::new(),
+        },
+        ArtifactInfo {
+            id: "project:demo:war exploded".into(),
+            origin: ArtifactOrigin::ProjectStructure,
+            tool: "project".into(),
+            name: "demo:war exploded".into(),
+            kind: ArtifactKind::WarExploded,
+            module: ".".into(),
+            output_directory: "target/demo".into(),
+            main_class: String::new(),
+            include_libraries: vec!["lib".into()],
+        },
+    ]);
+    let p = mock.invocation().project().unwrap();
+    assert!(matches!(p.sdks(None), Err(Error::Denied(c)) if c == "build.read"));
+    assert!(matches!(p.artifacts(), Err(Error::Denied(c)) if c == "build.read"));
+
+    let mock = mock.with_capabilities(&["build.read"]);
+    assert_eq!(p.sdks(None).unwrap().len(), 2);
+    let jdks = p.sdks(Some("jdk")).unwrap();
+    assert_eq!(jdks.len(), 1);
+    assert!(jdks[0].active);
+    assert!(matches!(p.sdks(Some("cobol")), Err(Error::Invalid(_))));
+    let artifacts = p.artifacts().unwrap();
+    assert_eq!(artifacts.len(), 2);
+    assert_eq!(artifacts[0].id, "maven:app/pom.xml");
+    assert_eq!(artifacts[0].origin, ArtifactOrigin::BuildModel);
+    assert_eq!(artifacts[0].tool, "maven");
+    assert_eq!(artifacts[1].origin, ArtifactOrigin::ProjectStructure);
+    assert_eq!(artifacts[1].kind, ArtifactKind::WarExploded);
+
+    mock.set_restricted(true);
+    assert!(matches!(p.sdks(None), Err(Error::Denied(_))));
+    assert!(matches!(p.artifacts(), Err(Error::Denied(_))));
 }

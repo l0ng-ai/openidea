@@ -20,10 +20,11 @@ When a project opens, OpenIDEA scans its build files (also in nested projects of
 | `package.json`                                                                                    | One per `scripts` entry, run with the package manager of the lock file (npm, pnpm, yarn or bun). `test`, `test:*`, `jest` and `vitest` scripts are marked as tests. |
 | `deno.json` / `deno.jsonc`                                                                        | Deno tasks                                                                                                                                                          |
 | `playwright.config.*`                                                                             | Scripts that run `playwright test` are tests; without one, `npx playwright test`                                                                                    |
+| `cypress.config.*` / `cypress` dependency                                                         | Scripts that run `cypress run` are tests; without one, `npx cypress run` (a Cypress configuration)                                                                  |
 | `Cargo.toml`                                                                                      | `cargo run` for each binary, `cargo test`, `cargo build`; workspace members are included                                                                            |
 | `build.gradle(.kts)` / `pom.xml`                                                                  | Gradle and Maven run configurations                                                                                                                                 |
 | `go.mod` / `go.work`                                                                              | Go programs and tests                                                                                                                                               |
-| `pyproject.toml`, `setup.py`, `requirements.txt`, `pytest.ini`, `tox.ini`, `manage.py`, a `.venv` | Python programs, pytest, Django                                                                                                                                     |
+| `pyproject.toml`, `setup.py`, `requirements.txt`, `pytest.ini`, `tox.ini`, `manage.py`, a `.venv` | Python programs, pytest, Django, Flask and FastAPI apps                                                                                                             |
 | `composer.json`, `phpunit.xml`                                                                    | PHPUnit                                                                                                                                                             |
 | Ruby projects (`Gemfile`, `Rakefile`, …)                                                          | Rake tasks, RSpec, Minitest                                                                                                                                         |
 | `CMakeLists.txt`                                                                                  | CMake build and run targets                                                                                                                                         |
@@ -76,7 +77,7 @@ In the configuration chooser, hold `Shift` to debug the configuration instead of
 
 **Stop** stops the process of the focused Run tab. Elsewhere it stops the only running process, or lists them with **Stop All** when several run. Press Stop again to kill a process that does not exit.
 
-**Run Anything…** runs a shell command in the project directory, a run configuration or a build tool goal. Lines that start with `mvn` or `gradle` get goal and task completion.
+**Run Anything…** runs a shell command in the project directory, a run configuration or a build tool goal. Lines that start with `mvn` or `gradle` get goal and task completion. Type `open` to choose a recent project; it focuses the project's window when already open, otherwise it opens as the **Open project in** setting says.
 
 ## Edit configurations
 
@@ -100,6 +101,8 @@ Open **Run › Edit Configurations…** (also in the run widget menu). The **Run
 | **Tomcat Server**                                       | A WAR application in a local Tomcat                                            |
 | **Python**                                              | A Python script or `-m` module                                                 |
 | **pytest** / **Django tests**                           | pytest tests, `manage.py test`                                                 |
+| **Flask server** / **FastAPI**                          | `flask run`, `uvicorn module:app`                                              |
+| **Celery**                                              | A Celery worker (with Beat), or one task sent with `celery call`               |
 | **Ruby** / **Rake** / **RSpec**                         | A Ruby script, a Rake task, RSpec examples                                     |
 | **PHPUnit**                                             | PHPUnit tests                                                                  |
 | **Go Build** / **Go Test**                              | A Go application, Go tests                                                     |
@@ -112,7 +115,7 @@ The debugger adds attach-only types such as **Remote JVM Debug**, **Go Remote**,
 
 ### Common fields
 
-- **Run on**: the local machine, or an SSH host defined in **Settings › Build, Execution, Deployment › Run Targets**. Debugging is not available on run targets. See [SSH](/en/guide/remote/ssh).
+- **Run on**: the local machine, or an SSH host defined in **Settings › Build, Execution, Deployment › Run Targets**. Python and Node.js configurations can be debugged on a run target (Node.js run with tsx not yet), and PHP ones in a Docker or Compose target; see [Python debugging](/en/languages/python#debugging), [JavaScript debugging](/en/languages/javascript#debugging) and [PHP debugging](/en/languages/php#debugging). See [SSH](/en/guide/remote/ssh).
 - **Working directory**: relative to the project root; empty means the project root. It may use the path macros `$PROJECT_DIR$`, `$ContentRoot$`, `$MODULE_DIR$`, `$MODULE_WORKING_DIR$` and `$USER_HOME$`, expanded when the configuration starts, so a shared configuration works on every machine.
 - **Environment variables**: `VAR=value` pairs separated by `;`. The list button opens the **Environment Variables** dialog, where **Include system environment variables** can be turned off.
 - **Debug adapter**: which debugger **Debug** uses for this configuration (for example `debugpy`, `js-debug`, `codelldb`, `delve`).
@@ -160,8 +163,9 @@ A **Compound** configuration starts several configurations at once. Run it to st
 
 Each launch opens a tab in the **Run** tool window (bottom). The toolbar has **Rerun**, **Debug**, **Rerun Failed Tests** (for test runs), **Update Application**, **Find…**, **Scroll to End**, **Soft-Wrap**, **Clear All** and **Edit Configurations…**.
 
-- File paths and stack trace frames in the output are links.
+- File paths and stack trace frames in the output are links. **Up the Stack Trace** / **Down the Stack Trace** in the toolbar (or **Previous / Next Occurrence**, `⌥⌘↑` / `⌥⌘↓`, `Ctrl+Alt+↑` / `Ctrl+Alt+↓` on Windows and Linux) select the previous / next one and open it; links in collapsed folds are skipped. In a test run these keys go through the failed tests instead.
 - Repeated lines can be folded; configure the patterns in **Settings › Build, Execution, Deployment › Console**, along with the buffer size and the console encoding. **Fold Lines Like This** in the console's context menu opens that page with the selected text (or the clicked line) added as a pattern.
+- **Search with Google** in the console's context menu searches the web for the selected output, such as an error message, in the browser.
 - Log lines can take the colour of their level (`ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`); colours the program prints itself are kept. Turn it on and pick the colours in **Settings › Build, Execution, Deployment › Console**.
 - For test runs the tab shows a test tree next to the output. See [Testing](/en/guide/testing).
 

@@ -3,8 +3,8 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { menuGroupItems, registerMenuGroup } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
-import { canDebugProduced, choiceItems, compiledDebugPlan, contextMenuItems } from "./contextRun";
-import { OPTIMISTIC, produceContextChoices, type ToolEnv } from "./producers";
+import { canDebugProduced, choiceItems, compiledDebugPlan, contextMenuItems, projectContext } from "./contextRun";
+import { OPTIMISTIC, produceContext, produceContextChoices, type ToolEnv } from "./producers";
 import { gutterTestState, markerIcon, targetMenuItems } from "./runGutter";
 import { useRun } from "./store";
 import type { RunTarget } from "./targets";
@@ -113,6 +113,73 @@ describe("run context menu group", () => {
     const items = contextMenuItems("projectView", { paths: [`${ROOT}/src/__tests__`], dirs: [true] });
     expect(items[0]).toMatchObject({ label: "Run 'Tests in '__tests__''", arg: { dir: true } });
     expect(contextMenuItems("projectView", { paths: [`${ROOT}/src/components`], dirs: [true] })).toEqual([]);
+  });
+
+  it("project view: Run / Debug '<project>' on a .NET project file (#5635)", () => {
+    const items = contextMenuItems("projectView", { paths: [`${ROOT}/src/App/App.csproj`], dirs: [false] });
+    expect(items[0]).toMatchObject({
+      action: "run.runContext",
+      label: "Run 'App'",
+      icon: "run",
+      arg: { path: `${ROOT}/src/App/App.csproj`, dir: false },
+    });
+    expect(items[1]).toMatchObject({ action: "run.debugContext", label: "Debug 'App'", icon: "debug" });
+    // A solution or a shared props file gets no Run / Debug entries.
+    expect(contextMenuItems("projectView", { paths: [`${ROOT}/src/App/App.sln`], dirs: [false] })).toEqual([]);
+    expect(contextMenuItems("projectView", { paths: [`${ROOT}/Directory.Build.props`], dirs: [false] })).toEqual([]);
+  });
+
+  it("routes an attached Spring Boot main and its tests through the member's Maven build", () => {
+    const member = "/work/spring";
+    const project = useProject.getState().project!;
+    useProject.setState({ project: { ...project, workspace: { version: 1, name: "app", projects: [ROOT, member] } } });
+    const maven: RunConfig = { ...npmTest, kind: "maven", command: "mvn", args: ["test"], debugAdapter: null };
+    useRun.setState({
+      configs: [
+        { ...maven, id: "maven:test" },
+        { ...maven, id: "member:test", cwd: member },
+      ],
+    });
+    const content = [
+      "package demo;",
+      "import org.springframework.boot.SpringApplication;",
+      "import org.springframework.boot.autoconfigure.SpringBootApplication;",
+      "@SpringBootApplication",
+      "public class App {",
+      "  public static void main(String[] args) { SpringApplication.run(App.class, args); }",
+      "}",
+    ].join("\n");
+    const main = { ...projectContext(), path: `${member}/src/main/java/demo/App.java`, content, line: 5 };
+    expect(produceContext(main, OPTIMISTIC)?.config).toMatchObject({
+      kind: "spring-boot",
+      module: member,
+      args: ["-cp", "${classpath}", "demo.App"],
+    });
+    expect(
+      produceContext(
+        {
+          ...main,
+          path: `${member}/src/test/java/demo/AppTest.java`,
+          content: "package demo;\nclass AppTest {\n  @Test\n  void starts() {}\n}",
+          line: 3,
+        },
+        OPTIMISTIC,
+      )?.config,
+    ).toMatchObject({
+      kind: "maven",
+      cwd: member,
+      args: [
+        "test",
+        "-Dtest=demo.AppTest#starts",
+        "-Dsurefire.failIfNoSpecifiedTests=false",
+        "-DskipTests=false",
+        "-Dmaven.test.skip=false",
+      ],
+    });
+    expect(produceContext({ ...main, path: `${ROOT}/src/main/java/demo/App.java` }, OPTIMISTIC)?.config).toMatchObject({
+      kind: "spring-boot",
+      module: "",
+    });
   });
 
   it("shows nothing when no producer matches or for several paths", () => {
@@ -231,6 +298,19 @@ describe("run gutter popup", () => {
     // `main` targets never show results.
     expect(gutterTestState({ line: 0, kind: "main", name: "main", path: [] }, path)).toBeNull();
   });
+
+  it("icons of Kotlin tests whose names differ in parentheses follow their own results", () => {
+    const path = `${ROOT}/src/test/kotlin/ParserTest.kt`;
+    const test = (name: string): RunTarget => ({ line: 1, kind: "test", name, path: ["ParserTest", name] });
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["com.acme.ParserTest", "parse (valid input)"], status: "passed" },
+      { type: "result", path: ["com.acme.ParserTest", "parse (empty input)"], status: "failed" },
+    ]);
+    recordTestStates(r);
+    expect(markerIcon("test", gutterTestState(test("parse (valid input)"), path))).toBe("gutter-run-passed");
+    expect(markerIcon("test", gutterTestState(test("parse (empty input)"), path))).toBe("gutter-run-failed");
+  });
 });
 
 describe("Debug entry", () => {
@@ -330,6 +410,38 @@ describe("Debug entry", () => {
     expect(
       await compiledDebugPlan(config({ id: "user:x", kind: "zig", command: "zig", args: ["run", "x.zig"], cwd: null })),
     ).toBeNull();
+  });
+});
+
+describe("Go tests in the project view", () => {
+  const goTest: RunConfig = {
+    ...npmTest,
+    id: "go:test",
+    name: "go test ./...",
+    kind: "go",
+    command: "go",
+    args: ["test", "./..."],
+    debugAdapter: "delve",
+  };
+  const view = (path: string, dir: boolean) =>
+    labels(contextMenuItems("projectView", { paths: [path], dirs: [dir] })).filter((l) => !l.startsWith("run.modify"));
+
+  beforeEach(() => {
+    useProject.setState({ project: { name: "app", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
+    useRun.setState({ configs: [goTest], loaded: true });
+  });
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useRun.setState({ configs: [], loaded: false });
+  });
+
+  it("a package directory and the module root: Run / Debug 'go test <package>/...'", () => {
+    expect(view(`${ROOT}/cart`, true)).toEqual([
+      "run.runContext|Run 'go test cart/...'|run",
+      "run.debugContext|Debug 'go test cart/...'|debug",
+    ]);
+    expect(view(ROOT, true)[0]).toBe("run.runContext|Run 'go test ./...'|run");
+    expect(view(`${ROOT}/cart/testdata`, true)).toEqual([]);
   });
 });
 

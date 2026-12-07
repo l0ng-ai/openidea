@@ -20,18 +20,25 @@ run = "pnpm dev:app"
 description = "Typecheck, bundle and verify the frontend"
 run = "pnpm build"
 
-[tasks."dogfood:build"]
-description = "Build a local dogfood desktop app bundle"
-run = "pnpm dogfood:build"
-
-[tasks."dogfood:install"]
-description = "Build and install the local dogfood desktop app"
-depends = ["dogfood:build"]
-run = "pnpm dogfood:install --no-build"
+[tasks."dogfood:local"]
+description = "Build and locally install the dogfood desktop app"
+run = "pnpm dogfood:local"
 
 [tasks."dogfood:remote"]
 description = "Build and install a local dogfood openidea-server on a configured SSH remote"
 run = "pnpm dogfood:remote"
+
+# Zig and cargo-zigbuild only for the tasks that cross-build openidea-server; the musl targets are
+# added on first use (scripts/dogfood.ts).
+[tasks."dogfood:servers"]
+description = "Cross-build and stage dogfood Linux openidea-server binaries locally"
+tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }
+run = "pnpm dogfood:servers"
+
+[tasks."dogfood:all"]
+description = "Build the local dogfood desktop app and the Linux openidea-server binaries (or one SSH host's) in parallel"
+tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }
+run = "pnpm dogfood:all"
 
 [tasks.test]
 description = "Run the frontend and Rust workspace tests"

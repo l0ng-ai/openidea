@@ -130,6 +130,8 @@
 }
 .commitBar {
   flex: none;
+  /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
+  container-type: inline-size;
   min-height: 32px;
   display: flex;
   flex-wrap: wrap;
@@ -193,16 +195,13 @@
   flex: 1;
   min-height: 40px;
   margin: 0;
-  padding: 6px var(--pad);
-  resize: none;
   border: 0;
   border-top: 1px solid var(--border);
   outline: none;
   color: var(--fg-strong);
   line-height: var(--lh-code);
-  -webkit-user-select: text;
-  user-select: text;
-  /* Right margin guide at the subject length limit. */
+  /* Right margin guide at the subject length limit; the editor's content
+     carries the same 6px / var(--pad) padding (src/editor/TextField.tsx). */
   background:
     linear-gradient(
         to right,
@@ -213,11 +212,6 @@
       )
       no-repeat,
     var(--bg-island, var(--bg-app));
-}
-.message::placeholder {
-  color: var(--fg-subtle);
-  font-family: var(--font-ui);
-  font-size: var(--fs-ui);
 }
 .commitAuthor {
   display: flex;
@@ -270,21 +264,30 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
 }
-/* The message identifies a stash: the branch gives way first, the time stays whole. */
-.stashRow > .detail {
-  white-space: nowrap;
-}
-.stashRow > .stashTime {
-  flex: none;
-}
+.stashGroupName,
+.stashTime,
+.stashBranch,
 .stashMessage {
-  flex: 1 1 auto;
-  min-width: 4em;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.stashMessage {
+  min-width: min(4em, 100%);
+}
+.stashGroupName {
+  font-weight: 600;
+}
+.stashTime {
+  flex-shrink: 10000;
+  color: var(--fg-secondary);
+}
+.stashBranch {
+  max-width: 30%;
+  margin-inline-start: auto;
 }
 @container stash-list (max-width: 320px) {
   .stashBranch {
@@ -321,8 +324,8 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 /* Only the active change list is bold, as in IDEA. */
-.inactiveList {
-  font-weight: 400;
+.activeList {
+  font-weight: 600;
 }
 .messageError {
   box-shadow: inset 0 0 0 1px var(--danger);
@@ -511,4 +514,35 @@
 }
 .inspectionFix:hover {
   text-decoration: underline;
+}
+
+/* The included changes at the right of the message toolbar (IDEA's CommitStatusPanel). */
+.legend {
+  display: inline-flex;
+  gap: var(--space-3);
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+.legend-added {
+  color: var(--vcs-added);
+}
+.legend-modified {
+  color: var(--vcs-modified);
+}
+.legend-deleted {
+  color: var(--vcs-deleted);
+}
+.legendCompact {
+  display: none;
+}
+@container (max-width: 300px) {
+  .legend {
+    gap: var(--space-2);
+  }
+  .legendFull {
+    display: none;
+  }
+  .legendCompact {
+    display: inline;
+  }
 }

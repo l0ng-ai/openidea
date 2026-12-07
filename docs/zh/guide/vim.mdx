@@ -13,7 +13,7 @@ OpenIDEA 内置了 Vim 模拟，参照的是 IntelliJ IDEA 的 IdeaVim 插件。
 - 状态栏的 **Vim** 微件：单击后勾选 **已启用**。
 - **设置 › 编辑器 › Vim** › **启用 Vim 模拟**。
 
-设置会立即应用到所有窗口的所有编辑器，重启后保持不变。Vim 模式开启时，状态栏微件显示当前模式：`NORMAL`、`INSERT`、`VISUAL`、`V-LINE`、`V-BLOCK` 或 `REPLACE`。
+设置会立即应用到所有窗口的所有编辑器，重启后保持不变。提交消息和 GitHub 拉取请求的评论、评审输入框也使用 Vim 模式：在这些输入框里 Escape 先退出插入或可视模式，在普通模式下再按 Escape 则和未开 Vim 时一样（离开输入框或取消评论）。Vim 模式开启时，状态栏微件显示当前模式：`NORMAL`、`INSERT`、`VISUAL`、`V-LINE`、`V-BLOCK` 或 `REPLACE`。
 
 ## 支持哪些功能
 
@@ -47,6 +47,10 @@ Vim 模式开启时（如果上次是开启状态，启动时也会），OpenIDE
 
 `set clipboard+=unnamedplus`（或 `unnamed`）让不指定寄存器的复制、删除和修改也写入系统剪贴板。`"+` 寄存器始终读写系统剪贴板。
 
+`set number`（`nu`）和 `set relativenumber`（`rnu`）与 IdeaVim 一样切换所有编辑器的行号：两者同时开启显示混合行号，只开 `relativenumber` 时光标行显示 0，`nonumber norelativenumber` 隐藏行号。文件里没有设置的选项跟随 **设置 › 编辑器 › 常规 › 外观 › 显示行号**，不会写回设置。
+
+在插入模式映射的右侧，`<C-g>u` 会像 Vim 一样断开撤销序列。
+
 其他内容（函数、`if`、`autocmd`、插件命令等）都会被标记为已忽略，不会执行。
 
 ### 把按键映射到 IDE 命令
@@ -72,7 +76,7 @@ nnoremap gi <Action>(GotoImplementation)
 - **Vim**：Vim 模式开启且焦点在编辑器中时，按键交给编辑器。
 - **IDE**：先执行 IDE 操作；没有可用的 IDE 操作时，按键仍交给 Vim。
 
-默认值与 IdeaVim 一致：`Esc`、`Ctrl+C`、`Ctrl+N`、`Ctrl+P`、`Ctrl+Q` 和 `Ctrl+T` 交给 IDE，其余交给 Vim。
+默认值与 IdeaVim 一致：`Esc`、`Ctrl+C`、`Ctrl+N`、`Ctrl+P`、`Ctrl+Q` 和 `Ctrl+T` 交给 IDE，其余交给 Vim。在插入模式下补全列表打开时，`Ctrl+N` 和 `Ctrl+P` 会像在 Vim 中一样在列表中上下移动，除非你自己设置了它们的处理方式。
 
 ## 限制
 

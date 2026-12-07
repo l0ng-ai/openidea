@@ -142,6 +142,9 @@ describe("TooltipHost on cut-off text", () => {
         <div style={{ textOverflow: "ellipsis" }} title="native" data-testid="titled">
           long name
         </div>
+        <div style={{ textOverflow: "ellipsis" }} data-no-tooltip="" data-testid="opted-out">
+          long name
+        </div>
         <div style={{ textOverflow: "clip" }} data-testid="clipped">
           long name
         </div>
@@ -150,8 +153,9 @@ describe("TooltipHost on cut-off text", () => {
         </div>
       </>,
     );
-    for (const id of ["titled", "clipped", "own"]) widths(screen.getByTestId(id), 300, 120);
+    for (const id of ["titled", "opted-out", "clipped", "own"]) widths(screen.getByTestId(id), 300, 120);
     expect(hover(screen.getByTestId("titled"))).toBeNull();
+    expect(hover(screen.getByTestId("opted-out"))).toBeNull();
     expect(hover(screen.getByTestId("clipped"))).toBeNull();
     expect(hover(screen.getByTestId("own"))).toBe("long nameOwn tooltip");
   });
@@ -176,7 +180,87 @@ it("shows a tab's cut-off title whole, with the tab's own tooltip beside it", ()
   act(() => {
     vi.advanceTimersByTime(TOOLTIP_DELAY);
   });
-  expect(screen.getByRole("tooltip").textContent).toBe("历史记录: PscPrinted.js/repo/src/history/PscPrinted.js");
+  const tip = screen.getByRole("tooltip");
+  expect(tip.textContent).toBe("历史记录: PscPrinted.js/repo/src/history/PscPrinted.js");
+  expect(tip).toHaveClass(styles.withNote!);
+  expect(tip.querySelector(`.${styles.note!}`)?.textContent).toBe("/repo/src/history/PscPrinted.js");
+  expect(tip.querySelector(`.${styles.shortcut!}`)).toBeNull();
   cleanup();
   vi.useRealTimers();
+});
+
+it("respects data-no-tooltip on a tooltip owner so truncated children show only the owner's own tooltip", () => {
+  vi.useFakeTimers();
+  render(
+    <>
+      <TooltipHost />
+      <button
+        type="button"
+        data-no-tooltip=""
+        {...tooltipAttrs("CPU 1.8% · Memory 2.4 GB / 56 GB · RTT 128 ms", undefined, true)}
+      >
+        <span style={{ textOverflow: "ellipsis" }} data-testid="pill-text">
+          1.8% · 2.4G
+        </span>
+      </button>
+    </>,
+  );
+  const pillText = screen.getByTestId("pill-text");
+  Object.defineProperty(pillText, "scrollWidth", { configurable: true, value: 120 });
+  Object.defineProperty(pillText, "clientWidth", { configurable: true, value: 60 });
+  fireEvent.pointerOver(pillText);
+  act(() => {
+    vi.advanceTimersByTime(TOOLTIP_DELAY);
+  });
+  const tip = screen.getByRole("tooltip");
+  expect(tip.textContent).toBe("CPU 1.8% · Memory 2.4 GB / 56 GB · RTT 128 ms");
+  expect(tip.querySelector(`.${styles.note!}`)).toBeNull();
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("rows cut off by their panel", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function row(contentRight: number) {
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 10, y: 0, width: contentRight - 10, height: 20 }),
+    );
+    render(
+      <div>
+        <TooltipHost />
+        <div data-testid="panel" style={{ overflowX: "auto" }}>
+          <span data-tooltip-clipped="src/views/Orders/index.vue">
+            <span {...tooltipAttrs("Modified")}>index.vue</span>
+            <span>src/views/Orders</span>
+          </span>
+        </div>
+      </div>,
+    );
+    const panel = screen.getByTestId("panel");
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 200, height: 400 }));
+    Object.defineProperty(panel, "clientWidth", { value: 200 });
+  }
+
+  it("shows the row's whole text over any part of a cut-off row", () => {
+    row(320);
+    fireEvent.pointerOver(screen.getByText("src/views/Orders"));
+    act(() => void vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("src/views/Orders/index.vue");
+  });
+
+  it("keeps a part's own tooltip while the row fits", () => {
+    row(180);
+    fireEvent.pointerOver(screen.getByText("src/views/Orders"));
+    act(() => void vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerOver(screen.getByText("index.vue"));
+    act(() => void vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Modified");
+  });
 });

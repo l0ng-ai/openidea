@@ -113,7 +113,11 @@ pub(crate) async fn tables(pool: &SnowflakePool, schema: &str) -> IdeResult<Vec<
     Ok(shown
         .records()
         .filter_map(|r| {
-            Some(TableInfo { name: r.get("name")?.to_owned(), kind: table_kind(r.get("kind").unwrap_or("TABLE")) })
+            Some(TableInfo {
+                name: r.get("name")?.to_owned(),
+                kind: table_kind(r.get("kind").unwrap_or("TABLE")),
+                comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
+            })
         })
         .collect())
 }
@@ -132,6 +136,7 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
                 nullable: yes(r.get("null?")),
                 default: r.get("default").filter(|d| !d.is_empty()).map(str::to_owned),
                 primary_key: yes(r.get("primary key")),
+                comment: r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned),
             })
         })
         .collect();
@@ -140,7 +145,16 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
         Ok(keys) => foreign_keys(&keys),
         Err(_) => Vec::new(),
     };
-    Ok(TableDetails { columns, indexes: Vec::new(), foreign_keys, triggers: Vec::new() })
+    // `LIKE` matches without case and with wildcards: the exact name picks the row.
+    let like = format!("SHOW TABLES LIKE {} IN SCHEMA {}", quote_literal(DRIVER, table), schema_path(pool, schema));
+    let comment = match show(pool, &like).await {
+        Ok(shown) => shown
+            .records()
+            .find(|r| r.get("name") == Some(table))
+            .and_then(|r| r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned)),
+        Err(_) => None,
+    };
+    Ok(TableDetails { comment, columns, foreign_keys, ..Default::default() })
 }
 
 fn foreign_keys(shown: &Shown) -> Vec<ForeignKey> {
@@ -228,7 +242,11 @@ pub(crate) async fn catalog(pool: &SnowflakePool, database: &str) -> IdeResult<V
         let (Some(&index), Some(name)) = (at.get(r.get("schema_name").unwrap_or_default()), r.get("name")) else {
             continue;
         };
-        out[index].tables.push(TableInfo { name: name.to_owned(), kind: table_kind(r.get("kind").unwrap_or("TABLE")) });
+        out[index].tables.push(TableInfo {
+            name: name.to_owned(),
+            kind: table_kind(r.get("kind").unwrap_or("TABLE")),
+            comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
+        });
     }
     for schema in &mut out {
         schema.tables.sort_by(|a, b| a.name.cmp(&b.name));
@@ -241,12 +259,17 @@ pub(crate) async fn catalog(pool: &SnowflakePool, database: &str) -> IdeResult<V
 pub(crate) async fn session(pool: &SnowflakePool) -> IdeResult<crate::SessionContext> {
     // The consoles' session: `USE WAREHOUSE` / `USE ROLE` there is what the pickers show.
     let sql = "SELECT CURRENT_WAREHOUSE(), CURRENT_ROLE(), CURRENT_AVAILABLE_ROLES()";
-    let current = pool.execute(sql, 1, &CancellationToken::new()).await?.rows;
+    // It names no table: the role just switched to may not use this target's schema.
+    let cancel = CancellationToken::new();
+    let current = pool.execute_here(sql, 1, &cancel).await?.rows;
     let cell = |i: usize| current.first().and_then(|r| r.get(i).cloned().flatten()).unwrap_or_default();
     let mut roles: Vec<String> = serde_json::from_str(&cell(2)).unwrap_or_default();
     roles.sort();
-    let warehouses = match show(pool, "SHOW WAREHOUSES").await {
-        Ok(shown) => shown.values("name").flatten().map(str::to_owned).collect(),
+    let warehouses = match pool.execute_here("SHOW WAREHOUSES", MAX_ROWS, &cancel).await {
+        Ok(result) => {
+            let shown = Shown { columns: result.columns.into_iter().map(|c| c.name).collect(), rows: result.rows };
+            shown.values("name").flatten().map(str::to_owned).collect()
+        }
         Err(_) => Vec::new(),
     };
     Ok(crate::SessionContext { warehouse: cell(0), role: cell(1), warehouses, roles })
@@ -437,6 +460,7 @@ pub(crate) async fn completion(pool: &SnowflakePool) -> IdeResult<Vec<Completion
             primary_key: false,
             has_default: r.get("default").is_some_and(|d| !d.is_empty())
                 || r.get("autoincrement").is_some_and(|a| !a.is_empty()),
+            comment: r.get("comment").filter(|c| !c.trim().is_empty()).map(str::to_owned),
         });
     }
     Ok(tables)

@@ -76,9 +76,9 @@ description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 
 
 ## 代码智能
 
-Unity 项目中的 C# 和普通 C# 项目使用同一个语言服务器 csharp-ls，安装方式见 [C# 与 .NET](/zh/languages/csharp)。即使还没有解决方案文件，Unity 项目也会被当作它的工作区根目录。
+Unity 项目中的 C# 和普通 C# 项目使用同一个语言服务器（Roslyn 或 csharp-ls），安装方式见 [C# 与 .NET](/zh/languages/csharp)。即使还没有解决方案文件，Unity 项目也会被当作它的工作区根目录。
 
-csharp-ls 读取 Unity 生成的 `.sln` 和 `.csproj` 文件。缺少这些文件时，**Unity 项目**视图会提示：
+语言服务器读取 Unity 生成的 `.sln` 和 `.csproj` 文件。缺少这些文件时，**Unity 项目**视图会提示：
 
 > 缺少 C# 项目文件。请在 Unity 的偏好设置 > 外部工具中选择外部脚本编辑器，然后重新生成项目文件。
 
@@ -86,9 +86,21 @@ Unity 写出这些文件后，IDE 会自动感知并加载，无需重新打开�
 
 在 `MonoBehaviour` 这类 Unity 类型上使用 **导航 › 声明或用法**，会以只读方式打开反编译后的源码。反编译文件不做错误检查，因为它们使用的 C# 语言版本往往和项目不同。
 
+## 调试
+
+OpenIDEA 通过 [Unity 调试器](https://github.com/Unity-Technologies/vscode-unity-debug)（`unity-debug`）附加到正在运行的 Unity 编辑器。
+
+1. 在 Unity 中启用 **Editor Attaching**（位于 **External Tools**），并把编辑器切换到 **Debug Mode**。
+2. 在 OpenIDEA 中选择 **Unity 编辑器** 运行配置（每个 Unity 项目都会有）并点击 **调试**；或在 **查找操作…** 中执行 **附加到 Unity 进程**。
+3. 在弹出的列表中选择编辑器进程（列表为空时点 **刷新**），点击 **附加**。
+
+缺少 Unity 调试器时，弹窗会提供 **安装 Unity 调试器**，也可以在 **设置 › 语言与框架 › 语言服务器** 中安装。在 Windows 以外的系统上还需要 [Mono](https://www.mono-project.com)，并确保 `mono` 在 `PATH` 上。
+
+C# 脚本中的断点与其他调试会话一样工作。停止会话只会断开连接，不会关闭 Unity。列表只包含 Unity 编辑器进程，不包含 Unity Hub 和播放器构建。
+
 ## 限制
 
 - OpenIDEA 不会生成 Unity 的 C# 项目文件，需要由 Unity 生成。
-- 没有 Unity 调试集成：无法从 OpenIDEA 附加到 Unity 编辑器或播放器。
+- 调试器只能附加到正在运行的 Unity 编辑器（见上文），不支持附加到播放器构建。
 - 没有 Unity 专用的检查、运行配置，也不支持 ShaderLab。
 - 从 Unity 打开文件只支持本地项目，不支持 WSL 中的项目。

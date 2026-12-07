@@ -32,7 +32,9 @@ describe("semanticRanges", () => {
     expect(semanticRanges(doc, input, false, "python")[0]?.className).toBe(
       "cm-sem-property cm-sem-static cm-sem-python-static",
     );
-    expect(semanticRanges(doc, input, false, "java")[0]?.className).toBe("cm-sem-property cm-sem-static");
+    expect(semanticRanges(doc, input, false, "java")[0]?.className).toBe(
+      "cm-sem-property cm-sem-static cm-sem-java-static-field",
+    );
   });
 
   it("routes Python library symbols through its built-in name colour", () => {
@@ -71,8 +73,9 @@ describe("semanticRanges", () => {
       data: [0, 0, 3, 0, 1, 0, 4, 3, 1, 1, 0, 8, 3, 0, 2],
     };
     expect(semanticRanges(doc, input, false, "typescript")).toEqual([
-      { from: 0, to: 3, className: "cm-sem-function cm-sem-declaration" },
-      { from: 4, to: 7, className: "cm-sem-function cm-sem-declaration" },
+      { from: 0, to: 3, className: "cm-sem-function cm-sem-declaration cm-sem-js-instance-method" },
+      { from: 4, to: 7, className: "cm-sem-function cm-sem-declaration cm-sem-js-instance-method" },
+      // A library's method keeps the Predefined style.
       { from: 8, to: 11, className: "cm-sem-function cm-sem-builtin" },
     ]);
   });

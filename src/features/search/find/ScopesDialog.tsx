@@ -56,16 +56,19 @@ function usePatternError(pattern: string): string | null {
     const setError = (error: string | null) => alive && setChecked({ pattern, error });
     const t = setTimeout(() => {
       call(
-        commands.searchValidate({
-          pattern: "",
-          isRegex: false,
-          caseSensitive: false,
-          wholeWord: false,
-          include: [],
-          exclude: [],
-          scope: { kind: "pattern", pattern },
-          maxMatches: 0,
-        }),
+        commands.searchValidate(
+          {
+            pattern: "",
+            isRegex: false,
+            caseSensitive: false,
+            wholeWord: false,
+            include: [],
+            exclude: [],
+            scope: { kind: "pattern", pattern },
+            maxMatches: 0,
+          },
+          null,
+        ),
       ).then(
         () => setError(null),
         (e: unknown) => setError(String((e as Error)?.message ?? e)),
@@ -135,7 +138,7 @@ function ScopesDialog() {
           {scopes.length ? (
             <ul className={styles.list} aria-label={tr("Scopes")}>
               {scopes.map((s, i) => (
-                <li key={i}>
+                <li key={s.name}>
                   <button
                     type="button"
                     ref={i === index ? selectedRow : undefined}

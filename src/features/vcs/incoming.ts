@@ -3,7 +3,7 @@ import { useRemote } from "@/platform/remote";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { cancelIncomingCheck, fetchIncomingRemotes, inspectIncomingRefs } from "./incomingRequest";
 import { errorMessage, logConsole } from "./ops";
-import { refreshNow, useVcs } from "./store";
+import { refreshNow, useVcs, type VcsState } from "./store";
 
 const FIRST_DELAY = 20_000;
 
@@ -27,6 +27,7 @@ export async function fetchIncoming(
       continue;
     }
     try {
+      // oxlint-disable-next-line no-await-in-loop -- roots are fetched one at a time so cancellation and shared deferred state can stop the loop early
       const report = await fetchIncomingRemotes(
         root,
         [...(skipped ?? [])].filter((remote) => remote !== null),
@@ -62,6 +63,7 @@ async function checkIncoming(roots: readonly string[], stale: () => boolean) {
   for (const root of roots) {
     if (interrupted()) break;
     try {
+      // oxlint-disable-next-line no-await-in-loop -- each root's result updates shared unfetched state before cancellation is checked again
       const report = await inspectIncomingRefs(root);
       if (interrupted()) break;
       useVcs.setState((state) => {
@@ -85,6 +87,12 @@ async function checkIncoming(roots: readonly string[], stale: () => boolean) {
   }
 }
 
+/** The roots the incoming check fetches: Git's (a working copy of another system has no remote refs). */
+export function incomingRoots(s: Pick<VcsState, "roots" | "unavailableRoots" | "root" | "kinds">): string[] {
+  const roots = s.roots.length ? s.roots : s.unavailableRoots.length ? [] : s.root ? [s.root] : [];
+  return roots.filter((root) => (s.kinds[root] ?? "git") === "git");
+}
+
 export function installIncomingCheck(): () => void {
   if (!isTauri()) return () => undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -95,8 +103,15 @@ export function installIncomingCheck(): () => void {
 
   const schedule = (delay: number) => {
     clearTimeout(timer);
-    const { available, hasRemotes } = useVcs.getState();
-    if (!disposed && available && hasRemotes !== false && workflowSettings().vcs.git.incomingCheck !== "never") {
+    const { available, hasRemotes, roots, unavailableRoots } = useVcs.getState();
+    const hasActiveRoots = roots.length > 0 || unavailableRoots.length === 0;
+    if (
+      !disposed &&
+      available &&
+      hasActiveRoots &&
+      hasRemotes !== false &&
+      workflowSettings().vcs.git.incomingCheck !== "never"
+    ) {
       timer = setTimeout(() => void check(), delay);
     }
   };
@@ -110,7 +125,8 @@ export function installIncomingCheck(): () => void {
       const s = useVcs.getState();
       if (!s.available) return;
       const mode = workflowSettings().vcs.git.incomingCheck;
-      const roots = s.roots.length ? s.roots : s.root ? [s.root] : [];
+      const roots = incomingRoots(s);
+      if (!roots.length) return;
       if (mode === "check") await checkIncoming(roots, stale);
       else if ((await fetchIncoming(roots, mode === "always" ? new Map() : deferred, stale)) && !stale())
         await refreshNow();
@@ -129,7 +145,13 @@ export function installIncomingCheck(): () => void {
   };
 
   const unsubVcs = useVcs.subscribe((s, prev) => {
-    if (s.root !== prev.root || s.roots !== prev.roots || s.available !== prev.available) restart();
+    if (
+      s.root !== prev.root ||
+      s.roots !== prev.roots ||
+      s.unavailableRoots !== prev.unavailableRoots ||
+      s.available !== prev.available
+    )
+      restart();
     else if (s.hasRemotes !== prev.hasRemotes && (s.hasRemotes === false || prev.hasRemotes === false)) restart();
   });
   const unsubMode = onWorkflowSettingsChange((w) => w.vcs.git.incomingCheck, restart);

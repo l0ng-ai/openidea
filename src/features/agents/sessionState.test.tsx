@@ -1,21 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
-import { emitLocalIdeEvent } from "@/platform/ipc";
+import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
-import { entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
+import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
+import { ChangesTab } from "./session/ChangesTab";
 import {
+  acceptChanges,
   disconnect,
+  forkExternalSession,
   hideImportSessions,
   importExternalSessions,
+  refreshChanges,
   refreshExternalSessions,
   releaseClosedTaskCache,
+  rollbackChanges,
+  scheduleChanges,
   showImportSessions,
   useAgents,
 } from "./store";
@@ -48,8 +55,12 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
+  forked: [] as Array<[string, string, string]>,
+  retryPrompt: vi.fn(),
+  forkTask: vi.fn(),
   importError: null as string | null,
   importErrors: new Map<string, string>(),
   importWait: null as Promise<void> | null,
@@ -69,6 +80,8 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    agentPrompt: backend.retryPrompt,
+    agentFork: backend.forkTask,
     fsProbe: async () => ({
       status: "ok",
       data: { size: 1, binary: false, tooLarge: false },
@@ -103,6 +116,8 @@ vi.mock("@/platform/ipc", async (original) => ({
       backend.changesCalls += 1;
       return { status: "ok", data: backend.changes };
     },
+    agentBaseText: async () => ({ status: "ok", data: "" }),
+    vcsOpenExternalLog: async () => ({ status: "ok", data: null }),
     agentGroupedChanges: async () => {
       backend.groupedCalls += 1;
       return { status: "ok", data: backend.grouped };
@@ -149,6 +164,20 @@ vi.mock("@/platform/ipc", async (original) => ({
         },
       };
     },
+    agentForkSession: async (provider: string, sessionId: string, cwd: string) => {
+      backend.forked.push([provider, sessionId, cwd]);
+      const found = backend.external.find((e) => e.provider === provider && e.sessionId === sessionId);
+      if (!found) throw new Error("unknown session");
+      return {
+        status: "ok",
+        data: {
+          ...task(`forked-${sessionId}`),
+          id: `forked-${sessionId}`,
+          title: found.title,
+          provider,
+        },
+      };
+    },
   },
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -167,9 +196,10 @@ vi.mock("@/workbench/messages", async (original) => ({
     await backend.errorWait;
   },
 }));
+const editors = vi.hoisted(() => ({ closeInput: vi.fn(), openInput: vi.fn() }));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
-  editorService: () => ({ closeInput: vi.fn(), openInput: vi.fn() }),
+  editorService: () => editors,
   toolWindowService: () => ({ show: vi.fn() }),
 }));
 
@@ -212,6 +242,10 @@ const input = (id: string) => ({
   key: sessionKey(id),
   data: { task: id },
 });
+const renderChanges = (id: string) =>
+  render(<ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(id), data: { task: id } }} />);
+/** The Changes tab's file tree (the diff beside it names the files too). */
+const changedFiles = () => screen.findByRole("tree", { name: "Changed files" });
 const stream = () => document.querySelector<HTMLDivElement>(`.${styles.stream}`)!;
 const tool = (id: string, overrides: Partial<Extract<AgentEntry, { type: "tool" }>> = {}): AgentEntry => ({
   type: "tool",
@@ -253,6 +287,9 @@ beforeEach(() => {
   // The flat list unless a test asks for the grouped view, so counts and selections stay as before.
   useChangesOptions.setState({ groupByCommit: false, scope: "task" });
   backend.imported = [];
+  backend.forked = [];
+  backend.retryPrompt.mockReset().mockResolvedValue({ status: "ok", data: null });
+  backend.forkTask.mockReset().mockResolvedValue({ status: "ok", data: task("forked") });
   backend.importError = null;
   backend.importErrors = new Map();
   backend.importWait = null;
@@ -284,11 +321,27 @@ beforeEach(() => {
   });
 });
 
+it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
+  const message = "thread s1 already has an active writer";
+  const failed: AgentTask = { ...task("A"), status: "failed", error: message };
+  const entries: AgentEntry[] = [
+    { type: "user", text: "Please continue", attachments: [], images: [], steered: false, sentMs: null, doneMs: null },
+    { type: "error", message },
+  ];
+  backend.entries.set("A", entries);
+  useAgents.setState({ tasks: new Map([["A", failed]]), entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(backend.retryPrompt).toHaveBeenCalledWith("A", expect.objectContaining({ text: "Please continue" }), false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Fork" }));
+  await waitFor(() => expect(backend.forkTask).toHaveBeenCalledWith("A", null));
+  await waitFor(() => expect(useAgents.getState().composers.get("forked")?.text).toBe("Please continue"));
+});
+
 describe("conversation rows", () => {
   it("keeps authors above messages and their folded work with matching icon-only actions", async () => {
-    useProject.setState({
-      settings: { agents: { foldTurns: false } } as never,
-    });
     const user = (text: string): AgentEntry => ({
       type: "user",
       text,
@@ -383,9 +436,6 @@ describe("conversation rows", () => {
   );
 
   it("puts the time and hover actions under a turn's final reply only", async () => {
-    useProject.setState({
-      settings: { agents: { foldTurns: false } } as never,
-    });
     backend.entries.set("A", [
       {
         type: "user",
@@ -454,8 +504,37 @@ describe("process folding", () => {
   });
 });
 
-describe("turn folding", () => {
-  it("folds a finished turn's work under its message and keeps the reply", async () => {
+describe("tool result images", () => {
+  it.each(["grouped", "each"] as const)("keeps tool images visible with %s tools", async (toolCalls) => {
+    useProject.setState({ settings: { agents: { toolCalls } } as never });
+    const image = { mimeType: "image/png", data: "aW1hZ2U=", name: null };
+    backend.entries.set("A", [
+      { type: "user", text: "Render a preview", attachments: [], steered: false, sentMs: 1000, doneMs: 2000 },
+      { type: "thought", text: "Rendering" },
+      tool("preview", { images: [image] }),
+      tool("inspect", { output: "Preview ready" }),
+      { type: "agent", text: "Here is the result." },
+      { type: "user", text: "Thanks", attachments: [], steered: false, sentMs: 3000, doneMs: 4000 },
+      { type: "agent", text: "You're welcome." },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Here is the result.");
+    expect(!!stream().querySelector(`.${styles.processRun}`)).toBe(toolCalls === "grouped");
+    const preview = screen.getByRole("img", { name: "Image" });
+    expect(preview).toHaveAttribute("src", "data:image/png;base64,aW1hZ2U=");
+    expect(preview.closest("details")).toBeNull();
+    fireEvent.click(preview.closest("button")!);
+    const dialog = await screen.findByRole("dialog", { name: "Image" });
+    expect(within(dialog).getByRole("img")).toHaveAttribute("src", "data:image/png;base64,aW1hZ2U=");
+    fireEvent.click(within(dialog).getByText("Close", { selector: "button" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("img", { name: "Image" })).toHaveLength(1);
+  });
+});
+
+describe("turn layout", () => {
+  it("keeps interim text visible while folding tool runs between messages", async () => {
     backend.entries.set("A", [
       {
         type: "user",
@@ -469,22 +548,18 @@ describe("turn folding", () => {
       tool("one"),
       { type: "agent", text: "Interim note" },
       tool("two", { kind: "execute" }),
+      tool("three", { kind: "execute" }),
       { type: "agent", text: "Final reply" },
     ]);
     useAgents.setState({ entries: new Map(backend.entries) });
     render(<SessionEditor input={input("A")} />);
-    await screen.findByText("Final reply");
-    const summary = screen.getByText("Ran 1 command · Read 1 file · 1 message");
-    const fold = summary.closest("details")!;
-    expect(fold).toHaveClass(styles.turnFold!);
-    expect(fold).toHaveTextContent("12s");
-    expect(screen.queryByText("Interim note")).toBeNull();
-    fold.open = true;
-    fireEvent(fold, new Event("toggle"));
     expect(await screen.findByText("Interim note")).toBeInTheDocument();
+    expect(screen.getByText("Read 1 file")).toBeInTheDocument();
+    expect(screen.getByText("Ran 2 commands")).toBeInTheDocument();
+    expect(screen.getByText("Final reply")).toBeInTheDocument();
   });
 
-  it("leaves the turn the agent works on open", async () => {
+  it("shows the working indicator after the latest output while a turn runs", async () => {
     backend.entries.set("A", [
       {
         type: "user",
@@ -506,7 +581,6 @@ describe("turn folding", () => {
     });
     render(<SessionEditor input={input("A")} />);
     expect(await screen.findByText("Interim note")).toBeInTheDocument();
-    expect(stream().querySelector(`.${styles.turnFold}`)).toBeNull();
     // The turn isn't over: its latest message is no final reply yet.
     expect(stream().querySelector(`.${styles.agentMessage} > .${styles.messageFooter}`)).toBeNull();
     // What the agent is doing ends the conversation, below its latest output.
@@ -545,7 +619,7 @@ describe("working status", () => {
 });
 
 describe("opened runs", () => {
-  it("stay open when the finished turn folds them away and is opened again", async () => {
+  it("stay open while the run grows and when the turn finishes", async () => {
     const asked = {
       type: "user",
       text: "Question",
@@ -587,9 +661,6 @@ describe("opened runs", () => {
         ...setTask("ready"),
       }),
     );
-    const turn = screen.getByText("Read 2 files · 1 message").closest("details")!;
-    expect(turn).toHaveClass(styles.turnFold!);
-    toggle(turn);
     expect(screen.getByText("Read 2 files").closest("details")!.open).toBe(true);
   });
 });
@@ -733,6 +804,31 @@ describe("the conversation selection", () => {
 });
 
 describe("scrolling", () => {
+  it("hides Jump to Latest while the end is visible even when following has stopped", async () => {
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const el = stream();
+    let height = 1000;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 400 });
+    el.style.paddingBottom = "12px";
+    el.scrollTop = 599.75;
+    fireEvent.scroll(el);
+    fireEvent.wheel(el, { deltaY: -2 });
+    const jump = () => screen.queryByRole("button", { name: "Jump to Latest" });
+    expect(jump()).toBeNull();
+    el.scrollTop = 594;
+    fireEvent.scroll(el);
+    expect(jump()).toBeNull();
+    el.scrollTop = 580;
+    fireEvent.scroll(el);
+    expect(jump()).toBeInTheDocument();
+    // The end moves into view when content shrinks, without a downward gesture.
+    height = 980;
+    fireEvent.scroll(el);
+    expect(jump()).toBeNull();
+  });
+
   it("returns to the end when the user sends a message while scrolled up", async () => {
     const reply = { type: "agent", text: "Initial reply" } as AgentEntry;
     useAgents.setState({ entries: new Map([["A", [reply]]]) });
@@ -767,30 +863,26 @@ describe("scrolling", () => {
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
   });
 
-  it.each([
-    {
-      name: "stays at the end below it",
-      top: 300,
-      bottom: 360,
-      scrolled: 60,
-      away: false,
-    },
-    {
-      name: "keeps its header on screen",
-      top: 50,
-      bottom: 900,
-      scrolled: 50,
-      away: true,
-    },
-    {
-      name: "back at the end without following",
-      top: 300,
-      bottom: 360,
-      scrolled: 60,
-      away: false,
-      released: true,
-    },
-  ])("scrolls a section opened at the end into view: $name", async ({ top, bottom, scrolled, away, released }) => {
+  /** A stream whose height follows its fold and whose offset is clamped like a browser's. */
+  const foldingStream = (openHeight: number) => {
+    const el = stream();
+    const fold = el.querySelector("details")!;
+    const slack = () => parseFloat(el.style.getPropertyValue("--stream-slack")) || 0;
+    const height = () => (fold.children.length > 1 ? 1000 + openHeight : 1000) + slack();
+    let top = 0;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: height });
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get: () => Math.max(0, Math.min(top, height() - 400)),
+      set: (v: number) => {
+        top = Math.max(0, Math.min(v, height() - 400));
+      },
+    });
+    return { el, fold, summary: fold.querySelector("summary")!, slack };
+  };
+
+  it("keeps the header of a section opened at the end in place and stops following", async () => {
     backend.entries.set("A", [
       { type: "thought", text: "Weighing it" },
       { type: "agent", text: "Answer A" },
@@ -798,43 +890,114 @@ describe("scrolling", () => {
     useAgents.setState({ entries: new Map(backend.entries) });
     render(<SessionEditor input={input("A")} />);
     await screen.findByText("Answer A");
-    const el = stream();
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      value: 1000,
-    });
-    Object.defineProperty(el, "clientHeight", {
-      configurable: true,
-      value: 400,
-    });
-    el.getBoundingClientRect = () => ({ top: 0, bottom: 400 }) as DOMRect;
+    const { el, summary } = foldingStream(500);
+    summary.getBoundingClientRect = () => ({ top: 900 - el.scrollTop }) as DOMRect;
     el.scrollTop = 600;
     fireEvent.scroll(el);
-    if (released) {
-      fireEvent.wheel(el, { deltaY: -50 });
-      el.scrollTop = 550;
-      fireEvent.scroll(el);
-      el.scrollTop = 600;
-      fireEvent.scroll(el);
-      expect(screen.getByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
-    }
-    const fold = stream().querySelector("details")!;
-    fold.getBoundingClientRect = () => ({ top, bottom }) as DOMRect;
-    // It grows once its content renders.
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      get: () => (fold.children.length > 1 ? 1000 + bottom - top : 1000),
-    });
-    fireEvent.pointerDown(fold);
-    fireEvent.pointerUp(fold);
-    fold.open = true;
-    act(() => {
-      fireEvent(fold, new Event("toggle"));
-    });
-    expect(el.scrollTop).toBe(600 + scrolled);
+    fireEvent.click(summary);
+    expect(el.scrollTop).toBe(600);
+    expect(screen.getByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
+    act(() =>
+      useAgents.setState({
+        entries: new Map([["A", [...backend.entries.get("A")!, { type: "agent", text: "More" }]]]),
+      }),
+    );
+    expect(el.scrollTop).toBe(600);
+  });
+
+  it("keeps the header of a section closed at the end in place", async () => {
+    backend.entries.set("A", [
+      { type: "thought", text: "Weighing it" },
+      { type: "agent", text: "Answer A" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const { el, fold, summary, slack } = foldingStream(500);
+    summary.getBoundingClientRect = () => ({ top: 1200 - el.scrollTop }) as DOMRect;
+    fireEvent.click(summary);
+    expect(fold.open).toBe(true);
+    el.scrollTop = 1100;
     fireEvent.scroll(el);
-    // With the end out of view, the next chunk doesn't pull the reader away from the section.
-    expect(screen.queryByRole("button", { name: "Jump to Latest" }) !== null).toBe(away);
+    // Closing it would pull the end up to 600: room below keeps the header at 100.
+    fireEvent.click(summary);
+    expect(fold.open).toBe(false);
+    expect(el.scrollTop).toBe(1100);
+    expect(slack()).toBe(500);
+    // Scrolling up takes the room back without moving the content.
+    el.scrollTop = 1000;
+    fireEvent.scroll(el);
+    expect(slack()).toBe(400);
+    expect(el.scrollTop).toBe(1000); // Opened again, the section fills that room first: nothing moves and no blank is left below.
+    fireEvent.click(summary);
+    expect(fold.open).toBe(true);
+    expect(slack()).toBe(0);
+    expect(el.scrollTop).toBe(1000);
+  });
+
+  it.each(["wheel", "touch", "End"])("clears fold space when scrolling down again with %s", async (method) => {
+    backend.entries.set("A", [
+      { type: "thought", text: "Weighing it" },
+      { type: "agent", text: "Answer A" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const { el, summary, slack } = foldingStream(60);
+    summary.getBoundingClientRect = () => ({ top: 900 - el.scrollTop }) as DOMRect;
+    fireEvent.click(summary);
+    el.scrollTop = 660;
+    fireEvent.scroll(el);
+    fireEvent.click(summary);
+    expect(slack()).toBe(60);
+    // Space on the fold header activates it; only scroll input should release the spacer.
+    fireEvent.keyDown(summary, { key: " " });
+    expect(slack()).toBe(60);
+
+    if (method === "wheel") fireEvent.wheel(el, { deltaY: 12 });
+    else if (method === "touch") {
+      fireEvent.touchStart(el, { touches: [{ clientY: 100 }] });
+      fireEvent.touchMove(el, { touches: [{ clientY: 88 }] });
+    } else fireEvent.keyDown(el, { key: "End" });
+
+    expect(slack()).toBe(0);
+    expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
+    expect(useAgents.getState().scrollPositions.get("A")?.stick).toBe(true);
+  });
+
+  it("scrolls the innermost container under the wheel and never hands it to the conversation", () => {
+    const transcript: AgentEntry[] = [tool("live", { status: "running", output: "Tool output" })];
+    useAgents.setState({ entries: new Map([["A", transcript]]) });
+    render(<SessionEditor input={input("A")} />);
+    const el = stream();
+    Object.defineProperty(el, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 400 });
+    el.scrollTop = 600;
+    fireEvent.scroll(el);
+    const output = screen.getByText("Tool output");
+    output.style.overflowY = "auto";
+    Object.defineProperty(output, "scrollHeight", { configurable: true, value: 300 });
+    Object.defineProperty(output, "clientHeight", { configurable: true, value: 100 });
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    // At its top, scrolling up over it stays with it.
+    output.scrollTop = 0;
+    expect(fireEvent.wheel(output, { deltaY: -4 })).toBe(false);
+    now = 1000;
+    output.scrollTop = 100;
+    expect(fireEvent.wheel(output, { deltaY: -4 })).toBe(true);
+    expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+    // A large pixel delta stops at the output boundary in either direction.
+    expect(fireEvent.wheel(output, { deltaY: 150 })).toBe(false);
+    expect(output.scrollTop).toBe(200);
+    expect(fireEvent.wheel(output, { deltaY: -250 })).toBe(false);
+    expect(output.scrollTop).toBe(0);
+    // A gesture that started in the conversation stays there when the output slides under it.
+    now = 2000;
+    expect(fireEvent.wheel(el, { deltaY: -4 })).toBe(true);
+    now = 2050;
+    output.scrollTop = 0;
+    expect(fireEvent.wheel(output, { deltaY: -4 })).toBe(true);
   });
 
   it("keeps following when the view grows taller and the browser pulls the offset back", () => {
@@ -984,6 +1147,8 @@ describe("scrolling", () => {
       value: 400,
     });
     output.style.overflowY = "auto";
+    Object.defineProperty(output, "scrollHeight", { configurable: true, value: 300 });
+    Object.defineProperty(output, "clientHeight", { configurable: true, value: 100 });
     output.scrollTop = 100;
     el.scrollTop = 600;
     fireEvent.scroll(el);
@@ -1030,12 +1195,7 @@ describe("scrolling", () => {
   it("defers prepending during a pointer drag and preserves the first row's viewport position", async () => {
     const entries = Array.from({ length: 90 }, (_, i): AgentEntry => ({ type: "agent", text: `History ${i}` }));
     useAgents.setState({ entries: new Map([["A", entries]]) });
-    // Mount hidden so the initial batch hasn't yet restored the bottom offset.
-    const view = render(
-      <EditorShownProvider value={false}>
-        <SessionEditor input={input("A")} />
-      </EditorShownProvider>,
-    );
+    const view = render(<SessionEditor input={input("A")} />);
     const el = stream();
     Object.defineProperty(el, "scrollHeight", {
       configurable: true,
@@ -1147,6 +1307,16 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
+  it.each(["pnpm dev:app", null])("renders ANSI diagnostics with command %s", (command) => {
+    const output = "\x1b[1m\x1b[33mwarning\x1b[0m: 未使用的字段\n\x1b[94m12 |\x1b[0m authors";
+    const entry = tool("cargo", { kind: "execute", status: "running", command, output });
+    useAgents.setState({ entries: new Map([["A", [entry]]]) });
+    render(<SessionEditor input={input("A")} />);
+    const warning = screen.getByText("warning");
+    expect(warning.style.color).toBe("var(--ansi-yellow)");
+    expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
+  });
+
   it.each(["pending", "running"] as const)("keeps %s tools in their run, named on its summary", async (status) => {
     backend.entries.set("A", [tool("done one"), tool("done two"), tool("live", { status, output: "Reading files…" })]);
     useAgents.setState({ entries: new Map(backend.entries) });
@@ -1158,19 +1328,29 @@ describe("tool calls", () => {
     expect(screen.queryByText("Reading files…")).toBeNull();
   });
 
-  it("folds consecutive finished tool calls into one collapsed row", async () => {
+  it("folds consecutive exploration, edits and commands into one collapsed row", async () => {
     const edit = (id: string) =>
       tool(id, {
         kind: "edit",
         diffs: [{ path: "/project/a.ts", added: 2, removed: 1 }],
       });
-    backend.entries.set("A", [edit("one"), edit("two"), { type: "agent", text: "Answer A" }]);
+    backend.entries.set("A", [
+      tool("r1", { kind: "read" }),
+      tool("s1", { kind: "search" }),
+      edit("one"),
+      edit("two"),
+      tool("cmd", { kind: "execute", title: "pnpm test" }),
+      { type: "agent", text: "Answer A" },
+    ]);
     useAgents.setState({ entries: new Map(backend.entries) });
     render(<SessionEditor input={input("A")} />);
-    const summary = await screen.findByText("Edited 1 file");
-    expect(summary.closest("details")!.open).toBe(false);
-    expect(screen.getByText("+4")).toBeInTheDocument();
-    expect(screen.getByText("−2")).toBeInTheDocument();
+    const summary = await screen.findByText("Edited 1 file · Ran 1 command · 2 other actions");
+    const fold = summary.closest("details")!;
+    expect(fold).toHaveClass(styles.processRun!);
+    expect(fold.open).toBe(false);
+    expect(fold).toHaveTextContent("+4");
+    expect(fold).toHaveTextContent("−2");
+    expect(screen.queryByText("pnpm test")).toBeNull();
   });
 });
 
@@ -1239,6 +1419,7 @@ describe("an asynchronous Codex question", () => {
   it("accepts a typed answer without suggested choices", async () => {
     const answerKey = freeQuestion();
     const card = await screen.findByRole("form", { name: "What deadline?" });
+    expect(within(card).queryByRole("radio")).toBeNull();
     const submit = within(card).getByRole("button", { name: "Submit" });
     expect(submit).toBeDisabled();
     fireEvent.change(within(card).getByPlaceholderText("Type your answer"), { target: { value: "Tomorrow" } });
@@ -1262,6 +1443,21 @@ describe("an asynchronous Codex question", () => {
     } as AgentEntry;
     act(() => useAgents.setState({ entries: new Map([["A", [blocking]]]) }));
     expect(await screen.findByRole("form", { name: "Blocking question" })).not.toHaveClass(styles.questionCardPinned!);
+  });
+
+  it("uses the same pinned container for ACP forms as asynchronous questions", async () => {
+    const entry: AgentEntry = {
+      type: "permission",
+      id: 101,
+      title: "Project details",
+      options: [],
+      chosen: null,
+      form: { fields: [{ name: "project", title: "Project name", kind: "text", required: true }] },
+    };
+    backend.entries.set("A", [entry]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByRole("form", { name: "Project details" })).toHaveClass(styles.questionCardPinned!);
   });
 
   it("skips without submitting an answer", async () => {
@@ -1347,6 +1543,109 @@ describe("an asynchronous Codex question", () => {
     await waitFor(() =>
       expect(backend.questionAnswers).toEqual([["A", "call-1", JSON.stringify({ [answerKey]: ["Yes"] })]]),
     );
+  });
+});
+
+describe("a settled question or form record", () => {
+  it("wraps long choices inline and folds long or multi-question context", async () => {
+    const longQuestion =
+      "When creating a worktree for a nested repository inside an open parent folder, where should new worktrees be placed by default?";
+    const longChoice = "Keep current default location; rely on auto-exclusion (Recommended)";
+    const shortQuestion = "Update existing workspace settings?";
+    const shortChoice = "Yes, migrate open projects automatically on startup";
+    const asyncQuestion = "How should retries handle stale snapshots?";
+    const asyncChoice = "Read latest content from disk and re-verify checksums before retrying";
+
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 21,
+        title: longQuestion,
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "cancel", name: "Cancel", kind: "reject_once" },
+        ],
+        questions: [{ header: "Worktree location", question: longQuestion, multiSelect: false, options: [] }],
+        chosen: longChoice,
+      },
+      {
+        type: "permission",
+        id: 22,
+        title: shortQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "", question: shortQuestion, multiSelect: false, options: [] }],
+        chosen: shortChoice,
+      },
+      {
+        type: "permission",
+        id: 23,
+        title: "Please answer the following questions.",
+        options: [],
+        questions: [
+          { header: "Layout", question: "Which layout should we use?", multiSelect: false, options: [] },
+          { header: "Checks", question: "Which checks should run?", multiSelect: true, options: [] },
+        ],
+        chosen: "Compact table; Verify clean index and validate git version",
+      },
+      {
+        type: "question",
+        id: "async-24",
+        title: asyncQuestion,
+        questions: [{ answerKey: "q1", header: "", question: asyncQuestion, multiSelect: false, options: [] }],
+        chosen: `${asyncQuestion}: ${asyncChoice}`,
+      },
+      {
+        type: "question",
+        id: "async-25",
+        title: "Include optional benchmarks?",
+        questions: [
+          { answerKey: "q2", header: "", question: "Include optional benchmarks?", multiSelect: false, options: [] },
+        ],
+        chosen: "Skipped",
+      },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    // Long single question: choice rendered inline in full, question folded until expanded.
+    const longRegion = await screen.findByRole("region", { name: longQuestion });
+    const longAnswer = within(longRegion).getByText(longChoice);
+    expect(longAnswer).toHaveClass(styles.questionRecordAnswer!);
+    expect(longAnswer).not.toHaveClass(styles.questionRecordDismissed!);
+    const longDetails = longRegion.querySelector("details")!;
+    expect(longDetails).not.toBeNull();
+    expect(longDetails.open).toBe(false);
+    expect(longRegion.querySelector(`.${styles.questionRecordContext}`)).toBeNull();
+    fireEvent.click(longDetails.querySelector("summary")!);
+    expect(longDetails.open).toBe(true);
+    expect(
+      within(longRegion.querySelector<HTMLElement>(`.${styles.questionRecordContext}`)!).getByText(longQuestion),
+    ).toBeInTheDocument();
+
+    // Short single question: question sits inline above choice without a fold.
+    const shortRegion = within(stream()).getByRole("region", { name: shortQuestion });
+    expect(shortRegion.querySelector("details")).toBeNull();
+    expect(within(shortRegion).getByText(shortQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(within(shortRegion).getByText(shortChoice)).toHaveClass(styles.questionRecordAnswer!);
+
+    // Multi-question record: folds all questions under a count + headers summary.
+    const multiRegion = within(stream()).getByRole("region", { name: "Please answer the following questions." });
+    expect(within(multiRegion).getByText("2 questions · Layout, Checks")).toBeInTheDocument();
+    expect(within(multiRegion).getByText("Compact table; Verify clean index and validate git version")).toHaveClass(
+      styles.questionRecordAnswer!,
+    );
+    fireEvent.click(multiRegion.querySelector("summary")!);
+    expect(within(multiRegion).getByText("Which layout should we use?")).toBeInTheDocument();
+    expect(within(multiRegion).getByText("Which checks should run?")).toBeInTheDocument();
+
+    // Async single question: strips the duplicated "${question}: " prefix and wraps the choice.
+    const asyncRegion = within(stream()).getByRole("region", { name: asyncQuestion });
+    expect(within(asyncRegion).getByText(asyncQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(within(asyncRegion).getByText(asyncChoice)).toHaveClass(styles.questionRecordAnswer!);
+
+    // Skipped async question: marked dismissed.
+    const skippedRegion = within(stream()).getByRole("region", { name: "Include optional benchmarks?" });
+    expect(within(skippedRegion).getByText("Skipped")).toHaveClass(styles.questionRecordDismissed!);
   });
 });
 
@@ -1633,7 +1932,7 @@ describe("a pending permission request above the composer", () => {
     expect(screen.getAllByRole("region", { name: "codex wants to run a command" })).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(stream()).not.toContainElement(card);
-    expect(card.closest(`.${styles.tray}`)).not.toBeNull();
+    expect(card.closest(`.${styles.activityBar}`)).not.toBeNull();
     expect(card.querySelector("pre")?.textContent).toBe(command);
     const buttons = within(card).getAllByRole("button");
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
@@ -1941,7 +2240,7 @@ describe("session state across tasks and hosts", () => {
     }
   });
 
-  it("keeps docked changes opt-in, preserves the draft, and returns to the same conversation", async () => {
+  it("opens a docked task's changes in the editor, keeping the conversation and its draft", async () => {
     backend.changes = [
       {
         path: "/project/very-long-file-name.ts",
@@ -1953,33 +2252,23 @@ describe("session state across tasks and hosts", () => {
         repo: null,
       },
     ];
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
     useAgents.setState({ docked: "A", sessionLocation: "toolWindow" });
     render(<AgentsView />);
     await screen.findByText("Answer A");
-    await screen.findByRole("button", { name: /1 changed file/ });
-    expect(screen.queryByRole("complementary", { name: "Changes" })).toBeNull();
-    const markVisible = vi.spyOn(await import("./store"), "markVisible");
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const message = screen.getByRole("textbox", { name: "Message" });
     typeIn(message, "Draft to keep");
-    const conversation = stream();
-    fireEvent.click(screen.getByRole("button", { name: /1 changed file/ }));
-    expect(screen.getByRole("complementary", { name: "Changes" })).toBeVisible();
-    expect(screen.getByText("Answer A")).not.toBeVisible();
-    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
-    act(() => useAgents.setState({ unread: new Set(["A"]) }));
-    fireEvent(window, new Event("focus"));
-    expect(useAgents.getState().unread.has("A")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Back to conversation" }));
+    editors.openInput.mockClear();
+    // Clicking the changed files chip toggles the inline drawer; clicking Review opens the Changes tab.
+    fireEvent.click(await screen.findByRole("button", { name: /1 changed file/ }));
+    expect(screen.getByText("very-long-file-name.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(editors.openInput).toHaveBeenCalledWith(
+      { kind: CHANGES_KIND, key: changesKey("A"), data: { task: "A" } },
+      { focus: true },
+    );
     expect(screen.getByText("Answer A")).toBeVisible();
-    expect(stream()).toBe(conversation);
-    expect(markVisible).toHaveBeenCalledWith("A");
-    expect(useAgents.getState().unread.has("A")).toBe(false);
     expect(screen.getByRole("textbox", { name: "Message" })).toBe(message);
     expect(textOf(message)).toBe("Draft to keep");
-    expect(useAgents.getState().composers.get("A")?.text).toBe("Draft to keep");
-    expect(JSON.parse(localStorage.getItem("openidea.agents.changesOpen.v1")!).A).toBe(true);
   });
 
   it.each([false, true])("retains scrolling and follow-output (%s) when moving in both directions", async (stick) => {
@@ -2111,7 +2400,6 @@ describe("session state across tasks and hosts", () => {
         repo: null,
       },
     ];
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
     useAgents.setState((s) => ({
       tasks: new Map(s.tasks).set("A", { ...s.tasks.get("A")!, status: "archived" }),
     }));
@@ -2120,8 +2408,8 @@ describe("session state across tasks and hosts", () => {
     backend.fetched = [];
     render(<SessionEditor input={input("A")} />);
     expect(await screen.findByText("Answer A")).toBeInTheDocument();
-    const panel = await screen.findByRole("complementary", { name: "Changes" });
-    expect(await within(panel).findByText("kept-change.ts")).toBeInTheDocument();
+    renderChanges("A");
+    expect(await within(await changedFiles()).findByText("kept-change.ts")).toBeInTheDocument();
     expect(backend.fetched).toEqual(["A"]);
   });
 });
@@ -2132,25 +2420,89 @@ describe("meters in the task header", () => {
     useAgents.setState({ limits: new Map() });
   });
 
-  it("queries the active task only when context details are opened", async () => {
+  it("queries the active task only when Session Info is opened and renders System and User Context breakdown", async () => {
     const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentContextUsage).mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        model: "gemini-4-carbon",
+        totalTokens: 405_200,
+        maxTokens: 1_000_000,
+        reservedTokens: 64_000,
+        isAutoCompactEnabled: true,
+        autoCompactThreshold: 800_000,
+        categories: [
+          { name: "System prompt", tokens: 20_000, kind: "used", group: "System" },
+          { name: "Tool Definitions", tokens: 203_000, kind: "used", group: "System" },
+          { name: "Tool Results", tokens: 69_000, kind: "used", group: "User Context" },
+          { name: "Messages", tokens: 113_200, kind: "used", group: "User Context" },
+          { name: "Free space", tokens: 530_800, kind: "free", group: null },
+        ],
+      },
+    });
     const reported: AgentTask = {
       ...task("A"),
       capabilities: { contextUsage: true },
-      usage: { used: 3000, size: 200000, cost: null },
+      commands: [{ name: "compact", description: "Compact", source: "command", hint: null }],
+      usage: { used: 405_200, size: 1_000_000, cost: null },
     };
     useAgents.setState({ tasks: new Map([["A", reported]]) });
     render(<SessionEditor input={input("A")} />);
     const meter = await screen.findByRole("button", { name: /^Context window/ });
     expect(commands.agentContextUsage).not.toHaveBeenCalled();
     fireEvent.click(meter);
-    expect(await screen.findByText("System tools")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
     expect(commands.agentContextUsage).toHaveBeenCalledWith("A");
-    expect(screen.getByText("196,800")).toBeInTheDocument();
+    expect(await within(dialog).findByText("System prompt")).toBeInTheDocument();
+    expect(within(dialog).getByText("2.0%")).toBeInTheDocument();
+    expect(within(dialog).getByText("Tool Definitions")).toBeInTheDocument();
+    expect(within(dialog).getByText("20.3%")).toBeInTheDocument();
+    expect(within(dialog).getByText("Tool Results")).toBeInTheDocument();
+    expect(within(dialog).getByText("6.9%")).toBeInTheDocument();
+    expect(within(dialog).getByText("Messages")).toBeInTheDocument();
+    expect(within(dialog).getByText("11.3%")).toBeInTheDocument();
+    expect(within(dialog).getByText("Reserved for response")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Compact Conversation" })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "Context window" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Session Info" })).toBeNull();
   });
-  it("shows the provider's usage limits by default and each meter as Settings › Tools › Agents › Chat allows", async () => {
+
+  it("omits Claude Code's plain Free space category from User Context and maps Autocompact buffer to Reserved for response", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentContextUsage).mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        model: "claude-opus-4-6",
+        totalTokens: 84_000,
+        maxTokens: 200_000,
+        isAutoCompactEnabled: true,
+        autoCompactThreshold: 167_000,
+        categories: [
+          { name: "System prompt", tokens: 3_100, kind: null },
+          { name: "System tools", tokens: 18_400, kind: null },
+          { name: "Messages", tokens: 62_500, kind: null },
+          { name: "Autocompact buffer", tokens: 33_000, kind: null },
+          { name: "Free space", tokens: 83_000, kind: null },
+        ],
+      },
+    });
+    const reported: AgentTask = {
+      ...task("A"),
+      provider: "claude",
+      capabilities: { contextUsage: true },
+      usage: { used: 84_000, size: 200_000, cost: null },
+    };
+    useAgents.setState({ tasks: new Map([["A", reported]]) });
+    render(<SessionEditor input={input("A")} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Context window/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
+    expect(await within(dialog).findByText("System tools")).toBeInTheDocument();
+    expect(within(dialog).getByText("Messages")).toBeInTheDocument();
+    expect(within(dialog).getByText("Reserved for response")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Free space")).toBeNull();
+  });
+
+  it("shows only the context ring inline and moves limits, turn tokens, and cost into the Session Info popover", async () => {
     const reported: AgentTask = {
       ...task("A"),
       usage: {
@@ -2158,6 +2510,7 @@ describe("meters in the task header", () => {
         size: 200_000,
         cost: { amount: 0.42, currency: "USD" },
       },
+      stats: { tokens: { input: 12_000, cached: 4_000, output: 500 }, compressions: 0 },
     };
     const limits = [
       { window: "five_hour", usedPercent: 19, resetsMs: null },
@@ -2169,16 +2522,23 @@ describe("meters in the task header", () => {
     });
     render(<SessionEditor input={input("A")} />);
     await screen.findByText("Answer A");
-    const usage = screen.getByLabelText(/^Context /);
-    // The bar and percent show; the counts are in its label and tooltip.
+    const usage = screen.getByRole("button", { name: /^Context window/ });
+    // Only the context ring and percent appear inline; limits, turn tokens, and cost live in the popover.
     expect(usage).toHaveTextContent("12%");
     expect(usage).toHaveAccessibleName(/24k\/200k \(12%\)/);
-    expect(usage.querySelector(`.${styles.usageBar} span`)).toHaveStyle({
-      width: "12%",
-    });
-    expect(screen.getByText("5h 19%")).toBeInTheDocument();
-    expect(screen.getByText("7d 9%")).toBeInTheDocument();
+    expect(usage.querySelector(`.${styles.usageRingArc}`)).toHaveAttribute("data-percent", "12");
+    expect(screen.queryByText("5h 19%")).toBeNull();
+    expect(screen.queryByText("7d 9%")).toBeNull();
     expect(screen.queryByText("$0.42")).toBeNull();
+
+    fireEvent.click(usage);
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
+    expect(within(dialog).getByText("5-hour limit")).toBeInTheDocument();
+    expect(within(dialog).getByText("Weekly limit")).toBeInTheDocument();
+    expect(within(dialog).getByText("in 12k · cached 4k · out 500")).toBeInTheDocument();
+    expect(within(dialog).queryByText("$0.42")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
     act(() =>
       useProject.setState({
         settings: {
@@ -2190,9 +2550,76 @@ describe("meters in the task header", () => {
         },
       }),
     );
-    expect(screen.queryByText("24k/200k (12%)")).toBeNull();
-    expect(screen.queryByText("5h 19%")).toBeNull();
-    expect(screen.getByText("$0.42")).toBeInTheDocument();
+    const infoButton = screen.getByRole("button", { name: "Session Info" });
+    fireEvent.click(infoButton);
+    const costOnly = await screen.findByRole("dialog", { name: "Session Info" });
+    expect(within(costOnly).getByText("$0.42")).toBeInTheDocument();
+    expect(within(costOnly).queryByText("5-hour limit")).toBeNull();
+    expect(within(costOnly).queryByText("Context Window")).toBeNull();
+  });
+
+  it("keeps warning/danger usage limits visible inline next to a neutral context meter while hiding safe limits in Session Info", async () => {
+    const reported: AgentTask = {
+      ...task("A"),
+      usage: { used: 84_000, size: 200_000, cost: null },
+    };
+    const limits = [
+      { window: "five_hour", usedPercent: 92, resetsMs: Date.now() + 2 * 3_600_000 },
+      { window: "seven_day", usedPercent: 40, resetsMs: null },
+    ];
+    useAgents.setState({
+      tasks: new Map([["A", reported]]),
+      limits: new Map([["codex", limits]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+
+    const trigger = screen.getByRole("button", { name: /^Context window/ });
+    expect(trigger).not.toHaveAttribute("data-tone");
+    expect(trigger).toHaveTextContent("42%");
+    const fiveHourInline = within(trigger).getByLabelText(/^5-hour limit: 92% used/);
+    expect(fiveHourInline).toHaveTextContent("5h 92%");
+    expect(fiveHourInline).toHaveAttribute("data-tone", "warning");
+    expect(within(trigger).queryByText(/7d/)).toBeNull();
+
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
+    const fiveHourRow = within(dialog).getByText("5-hour limit").closest("[data-tone]");
+    expect(fiveHourRow).toHaveAttribute("data-tone", "warning");
+    expect(within(dialog).getByText("Weekly limit")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Session Info" })).toBeNull();
+  });
+
+  it("colors the context meter and danger usage-limit rows at their own thresholds", async () => {
+    const reported: AgentTask = {
+      ...task("A"),
+      usage: { used: 164_000, size: 200_000, cost: null },
+    };
+    const limits = [
+      { window: "five_hour", usedPercent: 82, resetsMs: Date.now() + 2 * 3_600_000 },
+      { window: "seven_day", usedPercent: 95, resetsMs: null },
+    ];
+    useAgents.setState({
+      tasks: new Map([["A", reported]]),
+      limits: new Map([["codex", limits]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+
+    const trigger = screen.getByRole("button", { name: /^Context window/ });
+    expect(trigger).toHaveAttribute("data-tone", "warning");
+    expect(within(trigger).getByLabelText(/^5-hour limit: 82% used/)).toHaveAttribute("data-tone", "warning");
+    expect(within(trigger).getByLabelText("Weekly limit: 95% used")).toHaveAttribute("data-tone", "danger");
+
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
+    const fiveHourRow = within(dialog).getByText("5-hour limit").closest("[data-tone]");
+    const sevenDayRow = within(dialog).getByText("Weekly limit").closest("[data-tone]");
+    expect(fiveHourRow).toHaveAttribute("data-tone", "warning");
+    expect(sevenDayRow).toHaveAttribute("data-tone", "danger");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Session Info" })).toBeNull();
   });
 
   it("toggles fitWidth on the session root and remeasures off-screen rows from settings.agents.fitWindowWidth", async () => {
@@ -2245,6 +2672,46 @@ describe("meters in the task header", () => {
       expect(row).toHaveAttribute("data-measured");
     } finally {
       raf.mockRestore();
+    }
+  });
+
+  it("always renders conversation rows near the view, whatever WebKit decides about off-screen rows", async () => {
+    const observers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
+    class FakeIntersectionObserver {
+      targets = new Set<Element>();
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const row = container.querySelector(`.${styles.conversationRow}`)!;
+      const observer = observers.find((o) => o.targets.has(row))!;
+      expect(observer).toBeDefined();
+      const report = (isIntersecting: boolean) =>
+        act(() =>
+          observer.callback([{ target: row, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver),
+        );
+      report(true);
+      expect(row).toHaveAttribute("data-near");
+      report(false);
+      expect(row).not.toHaveAttribute("data-near");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
@@ -2405,6 +2872,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    inUse: false,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -2506,12 +2974,32 @@ describe("batch import", () => {
   });
 });
 
+describe("fork external session", () => {
+  it("forks a recorded session into a new task and opens it", async () => {
+    backend.external = [{ provider: "claude", sessionId: "a", title: "First", cwd: "/work/app", updatedMs: 0 }];
+    useAgents.setState({ sessionLocation: "toolWindow", docked: null });
+    await act(() => forkExternalSession("claude", "a", "/work/app"));
+    expect(backend.forked).toEqual([["claude", "a", "/work/app"]]);
+    expect(useAgents.getState().docked).toBe("forked-a");
+    expect(useAgents.getState().tasks.has("forked-a")).toBe(true);
+    expect(useAgents.getState().external).toHaveLength(0);
+    expect(useAgents.getState().importing.size).toBe(0);
+  });
+});
+
 describe("import sessions dialog", () => {
   const sessions = [
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
   ];
-  const third = { provider: "claude", sessionId: "c3", title: "Fix flaky test", cwd: "/work/api", updatedMs: 0 };
+  const third = {
+    provider: "claude",
+    sessionId: "c3",
+    title: "Fix flaky test",
+    cwd: "/work/api",
+    updatedMs: 0,
+    inUse: false,
+  };
   const open = () => {
     render(<ImportSessionsOverlay />);
     act(() => showImportSessions());
@@ -2524,7 +3012,7 @@ describe("import sessions dialog", () => {
     backend.external = sessions;
     open();
     await listed("Login fix");
-    expect(screen.getByRole("dialog", { name: "Import Sessions from Other Apps" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Import Sessions" })).toBeInTheDocument();
   });
 
   it("imports the selected session and opens it", async () => {
@@ -2652,16 +3140,29 @@ describe("import sessions dialog", () => {
     expect(box.getAttribute("aria-activedescendant")).toBe(row(/Add tests/).id);
   });
 
-  it("filters by title and folder", async () => {
-    backend.external = [...sessions, third];
+  it("filters by title, folder, and session id, including past the first 50 sessions", async () => {
+    const older = Array.from({ length: 55 }, (_, i) => ({
+      provider: "copilot",
+      sessionId: `older-${i}`,
+      title: i === 53 ? "Storage team work summary" : `Routine sync ${i}`,
+      cwd: "/work",
+      updatedMs: 0,
+    }));
+    backend.external = [...sessions, third, ...older];
     open();
     await listed("Login fix");
+    expect(screen.queryByText("Storage team work summary")).toBeNull();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "work/api" } });
     expect(screen.queryByText("Login fix")).toBeNull();
     expect(screen.getByText("Fix flaky test")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "ADD" } });
     expect(screen.getByText("Add tests")).toBeInTheDocument();
     expect(screen.queryByText("Fix flaky test")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "THREAD-1" } });
+    expect(screen.getByText("Add tests")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(screen.getByText("Storage team work summary")).toBeInTheDocument();
+    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
   });
 
   it("does not import a session that the filter hides", async () => {
@@ -2744,6 +3245,27 @@ describe("import sessions dialog", () => {
     await listed("Add tests");
   });
 
+  it("forks by default when another app has a chosen session open", async () => {
+    backend.external = [...sessions, { ...third, inUse: true }];
+    open();
+    await listed("Fix flaky test");
+    expect(row(/Login fix/)).not.toHaveTextContent("In use");
+    expect(row(/Fix flaky test/)).toHaveTextContent("In use");
+    expect(screen.getByRole("button", { name: "Import" })).toHaveAttribute("data-dialog-default");
+    fireEvent.click(row(/Login fix/));
+    fireEvent.click(row(/Fix flaky test/), primary);
+    expect(screen.getByText(/Another app has this session open/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fork 2" })).toHaveAttribute("data-dialog-default");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    });
+    expect(backend.imported).toEqual([]);
+    expect(backend.forked.map(([provider, id]) => [provider, id])).toEqual([
+      ["claude", "abc"],
+      ["claude", "c3"],
+    ]);
+  });
+
   it("shows the full title and folder as a row tooltip", async () => {
     backend.external = sessions;
     open();
@@ -2764,11 +3286,12 @@ describe("import sessions dialog", () => {
         cwd: null,
         updatedMs: 0,
       }));
-    backend.external = many(50);
+    // The backend lists every session; the dialog shows the 50 newest matches.
+    backend.external = many(51);
     open();
     await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
     act(() => hideImportSessions());
-    backend.external = many(49);
+    backend.external = many(50);
     act(() => showImportSessions());
     await listed("Session 0");
     expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
@@ -2830,6 +3353,93 @@ describe("import sessions dialog", () => {
 });
 
 describe("changes refresh", () => {
+  it("coalesces a burst of six edits without losing the final revision", async () => {
+    vi.useFakeTimers();
+    useAgents.setState({ docked: "A" });
+    let revision = 0;
+    let active = 0;
+    let peak = 0;
+    const reads = vi.spyOn(commands, "agentChanges").mockImplementation(async () => {
+      const added = revision;
+      peak = Math.max(peak, ++active);
+      // The oldest snapshot arrives last if the reads overlap.
+      await new Promise((done) => setTimeout(done, added === 1 ? 6000 : 3000));
+      active--;
+      return {
+        status: "ok",
+        data: [{ path: "/project/a", relPath: "a", kind: "modified", added, removed: 0, oldPath: null, repo: null }],
+      };
+    });
+    for (let i = 0; i < 6; i++) {
+      revision++;
+      scheduleChanges("A");
+      // oxlint-disable-next-line no-await-in-loop -- fake timers advance in fixed steps so each burst is observed in order
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await vi.runAllTimersAsync();
+    const finalRevision = useAgents.getState().changes.get("A")?.[0]?.added;
+    expect({ starts: reads.mock.calls.length, peak, finalRevision }).toEqual({ starts: 2, peak: 1, finalRevision: 6 });
+  });
+
+  it("accept and rollback await their trailing read, not an earlier read or the next burst", async () => {
+    vi.useFakeTimers();
+    useAgents.setState({ docked: "A" });
+    const reads = vi.spyOn(commands, "agentChanges").mockImplementation(async () => {
+      const data = backend.changes;
+      await new Promise((done) => setTimeout(done, 1000));
+      return { status: "ok", data };
+    });
+    void refreshChanges("A");
+    const accepted = vi.fn();
+    const rolledBack = vi.fn();
+    void acceptChanges("A", null).then(accepted);
+    void rollbackChanges("A", null).then(rolledBack);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(rolledBack).not.toHaveBeenCalled();
+
+    backend.changes = [
+      { path: "/project/b", relPath: "b", kind: "deleted", added: 0, removed: 1, oldPath: null, repo: null },
+    ];
+    scheduleChanges("A"); // Fresh demand during the trailing read needs another pass.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(rolledBack).toHaveBeenCalledOnce();
+    await vi.runAllTimersAsync();
+    expect(useAgents.getState().changes.get("A")).toEqual(backend.changes);
+  });
+
+  it("waits for both change views, samples options on rerun, and doesn't block another task", async () => {
+    vi.useFakeTimers();
+    useAgents.setState((s) => ({ tasks: new Map(s.tasks).set("A", { ...task("A"), isolation: "worktree" }) }));
+    useChangesOptions.setState({ groupByCommit: true, scope: "turn" });
+    const lastTurn = deferred<Awaited<ReturnType<typeof commands.agentChanges>>>();
+    const flat = vi.spyOn(commands, "agentChanges").mockImplementationOnce(() => lastTurn.promise);
+    const grouped = vi.spyOn(commands, "agentGroupedChanges");
+    scheduleChanges("A"); // Already covered by the manual read below.
+    const first = refreshChanges("A");
+    const next = refreshChanges("A");
+    useChangesOptions.setState({ scope: "task" });
+    await refreshChanges("B");
+    expect(grouped.mock.calls).toEqual([["A"]]);
+    expect(flat.mock.calls).toEqual([
+      ["A", "lastTurn"],
+      ["B", null],
+    ]);
+    expect(useAgents.getState().changes.has("B")).toBe(true);
+
+    useChangesOptions.setState({ groupByCommit: false });
+    lastTurn.resolve({ status: "ok", data: [] });
+    await Promise.all([first, next]);
+    await vi.runAllTimersAsync();
+    expect(flat.mock.calls.slice(2)).toEqual([["A", null]]);
+    expect(useAgents.getState().changes.has("A")).toBe(true);
+    expect(useAgents.getState().turnChanges.has("A")).toBe(true);
+    expect(useAgents.getState().groupedChanges.has("A")).toBe(true);
+  });
+
   it("re-reads the changes only when the task's own checkout changes", async () => {
     vi.useFakeTimers();
     render(<SessionEditor input={input("A")} />);
@@ -2890,7 +3500,6 @@ describe("accept changes", () => {
         repo: null,
       },
     ];
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
     useAgents.setState({
       tasks: new Map([[task("A").id, { ...task("A"), isolation: "worktree", status: "ready" }]]),
     });
@@ -2898,8 +3507,8 @@ describe("accept changes", () => {
 
   it("copies a worktree task's changes into the checkout after confirming", async () => {
     worktreeChanges();
-    render(<SessionEditor input={input("A")} />);
-    await screen.findByRole("complementary", { name: "Changes" });
+    renderChanges("A");
+    await changedFiles();
     fireEvent.click(screen.getByRole("button", { name: "Accept All Changes…" }));
     expect(backend.confirmed).toEqual(["Accept Changes"]);
     await waitFor(() => expect(backend.accepted).toEqual([["A", null]]));
@@ -2908,8 +3517,8 @@ describe("accept changes", () => {
   it("does nothing when the confirm dialog is dismissed", async () => {
     worktreeChanges();
     backend.confirmAnswer = false;
-    render(<SessionEditor input={input("A")} />);
-    await screen.findByRole("complementary", { name: "Changes" });
+    renderChanges("A");
+    await changedFiles();
     fireEvent.click(screen.getByRole("button", { name: "Accept All Changes…" }));
     await waitFor(() => expect(backend.confirmed).toEqual(["Accept Changes"]));
     expect(backend.accepted).toEqual([]);
@@ -2927,9 +3536,8 @@ describe("accept changes", () => {
         repo: null,
       },
     ];
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
-    render(<SessionEditor input={input("A")} />);
-    await screen.findByRole("complementary", { name: "Changes" });
+    renderChanges("A");
+    await changedFiles();
     expect(screen.queryByRole("button", { name: /Accept .* Changes…/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Rollback All Changes…" })).toBeInTheDocument();
   });
@@ -2949,27 +3557,30 @@ describe("last turn changes", () => {
   it("lists and rolls back only what the last turn changed, the session still counting the whole task", async () => {
     backend.changes = [change("a.ts"), change("b.ts")];
     backend.turnChanges = [change("b.ts")];
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
     useAgents.setState({ tasks: new Map([["A", { ...task("A"), status: "ready" }]]) });
     render(<SessionEditor input={input("A")} />);
-    const pane = await screen.findByRole("complementary", { name: "Changes" });
+    renderChanges("A");
+    const pane = await changedFiles();
     expect(await within(pane).findByText("a.ts")).toBeInTheDocument();
 
-    fireEvent.click(within(pane).getByRole("radio", { name: "Last Turn" }));
-    await waitFor(() => expect(within(pane).queryByText("a.ts")).toBeNull());
-    expect(within(pane).getByText("b.ts")).toBeInTheDocument();
-    expect(within(pane).getByText("Since the last turn started")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Last Turn" }));
+    // Each view has a tree of its own.
+    await waitFor(() =>
+      expect(within(screen.getByRole("tree", { name: "Changed files" })).queryByText("a.ts")).toBeNull(),
+    );
+    expect(within(await changedFiles()).getByText("b.ts")).toBeInTheDocument();
+    expect(screen.getByText("Since the last turn started")).toBeInTheDocument();
     expect(useChangesOptions.getState().scope).toBe("turn");
     expect(screen.getByRole("button", { name: /2 changed files/ })).toBeInTheDocument();
 
-    fireEvent.click(within(pane).getByRole("button", { name: "Rollback All Changes…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rollback All Changes…" }));
     await waitFor(() => expect(backend.rolledBack).toEqual([["A", null, "lastTurn"]]));
 
     backend.turnChanges = [];
-    fireEvent.click(within(pane).getByRole("button", { name: "Refresh" }));
-    expect(await within(pane).findByText("The last turn changed no files")).toBeInTheDocument();
-    fireEvent.click(within(pane).getByRole("radio", { name: "Whole Task" }));
-    expect(await within(pane).findByText("a.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect((await screen.findAllByText("The last turn changed no files")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("tab", { name: "Whole Task" }));
+    expect(await within(await changedFiles()).findByText("a.ts")).toBeInTheDocument();
   });
 });
 
@@ -2998,7 +3609,6 @@ describe("grouped changes", () => {
     useAgents.setState({
       tasks: new Map([["A", { ...task("A"), isolation: "worktree" }]]),
     });
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
   };
 
   it("puts committed files under their commit and rolls back only the uncommitted ones", async () => {
@@ -3007,26 +3617,54 @@ describe("grouped changes", () => {
       commits: [commit({ files: [change("b.ts")] })],
     };
     worktreeTask();
-    render(<SessionEditor input={input("A")} />);
+    renderChanges("A");
+    const tree = await changedFiles();
 
-    expect(await screen.findByText("Uncommitted")).toBeInTheDocument();
-    expect(screen.getByText("Committed")).toBeInTheDocument();
-    expect(screen.getByText("aaaaaaa")).toBeInTheDocument();
-    expect(screen.getByText("change a")).toBeInTheDocument();
+    expect(await within(tree).findByText("Uncommitted")).toBeInTheDocument();
+    expect(within(tree).getByText("Committed")).toBeInTheDocument();
+    expect(within(tree).getByText("aaaaaaa")).toBeInTheDocument();
+    expect(within(tree).getByText("change a")).toBeInTheDocument();
 
     // The commit's files show once it is expanded; selecting one is not a rollback selection.
-    const commitRow = screen.getByText("change a").closest("[data-row]")!;
+    const commitRow = within(tree).getByText("change a").closest("[data-row]")!;
     fireEvent.mouseDown(commitRow.querySelector("[data-tree-toggle]")!);
-    expect(await screen.findByText("b.ts")).toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByText("b.ts"));
+    expect(await within(tree).findByText("b.ts")).toBeInTheDocument();
+    fireEvent.mouseDown(within(tree).getByText("b.ts"));
     expect(screen.getByRole("button", { name: "Rollback All Changes…" })).toBeInTheDocument();
 
-    fireEvent.mouseDown(screen.getByText("a.ts"));
+    fireEvent.mouseDown(within(tree).getByText("a.ts"));
     expect(screen.getByRole("button", { name: "Rollback Selected Changes…" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Rollback Selected Changes…" }));
     await waitFor(() => expect(backend.confirmed).toEqual(["Rollback Changes"]));
     expect(backend.rolledBack).toEqual([["A", ["a.ts"], "group"]]);
+  });
+
+  it("shows every file's diff beside the tree, the same file once per commit, and follows the tree", async () => {
+    backend.grouped = {
+      uncommitted: [change("a.ts")],
+      commits: [commit({ files: [change("a.ts"), change("b.ts")] })],
+    };
+    worktreeTask();
+    // Room to scroll, so a reveal isn't clamped to the top.
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(5000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+    renderChanges("A");
+    const tree = await changedFiles();
+    const blocks = () => [...document.querySelectorAll<HTMLElement>("[data-combined-block]")];
+    await waitFor(() =>
+      expect(blocks().map((b) => b.dataset.combinedBlock)).toEqual(["/project/a.ts", "/project/a.ts", "/project/b.ts"]),
+    );
+    // A commit's file names its commit.
+    expect(blocks()[0]!.textContent).not.toContain("aaaaaaa");
+    expect(blocks()[1]!.textContent).toContain("aaaaaaa");
+    const scroller = document.querySelector<HTMLElement>("[data-combined-scroll]")!;
+    const scrollTo = vi.spyOn(scroller, "scrollTo");
+    const second = Number.parseFloat(scroller.querySelector<HTMLElement>('[data-index="1"]')!.style.top);
+    fireEvent.mouseDown(within(tree).getByText("change a"));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: second }));
   });
 
   it("counts only uncommitted files in the header and the tray", async () => {
@@ -3036,9 +3674,8 @@ describe("grouped changes", () => {
     };
     worktreeTask();
     render(<SessionEditor input={input("A")} />);
-    await screen.findByRole("complementary", { name: "Changes" });
+    expect(await screen.findByRole("button", { name: /1 commit/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /1 changed file/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /1 commit/ })).toBeInTheDocument();
   });
 
   it("puts the files of a task across nested repositories under a row per repository", async () => {
@@ -3049,9 +3686,8 @@ describe("grouped changes", () => {
     });
     backend.changes = [inRepo("api", "api/src/a.ts"), inRepo("api", "api/b.ts"), inRepo("web", "web/c.ts")];
     useAgents.setState({ tasks: new Map([["A", task("A")]]) });
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
-    render(<SessionEditor input={input("A")} />);
-    const pane = await screen.findByRole("complementary", { name: "Changes" });
+    renderChanges("A");
+    const pane = await changedFiles();
 
     await within(pane).findByText("a.ts");
     // Open from the start, each repository leads its files, which show their folder as the agent names it.
@@ -3060,7 +3696,7 @@ describe("grouped changes", () => {
     expect(within(pane).getByTitle("/api")).toBeInTheDocument();
 
     fireEvent.mouseDown(within(pane).getByText("c.ts"));
-    fireEvent.click(within(pane).getByRole("button", { name: "Rollback Selected Changes…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rollback Selected Changes…" }));
     await waitFor(() => expect(backend.rolledBack).toEqual([["A", ["web/c.ts"], "sinceStart"]]));
   });
 
@@ -3070,9 +3706,8 @@ describe("grouped changes", () => {
       { ...change("b.ts"), repo: "/project" },
     ];
     useAgents.setState({ tasks: new Map([["A", task("A")]]) });
-    localStorage.setItem("openidea.agents.changesOpen.v1", JSON.stringify({ A: true }));
-    render(<SessionEditor input={input("A")} />);
-    const pane = await screen.findByRole("complementary", { name: "Changes" });
+    renderChanges("A");
+    const pane = await changedFiles();
     expect(await within(pane).findByText("a.ts")).toBeInTheDocument();
     expect(within(pane).queryByText("project")).toBeNull();
     // A file at the top of the project names no folder.
@@ -3089,8 +3724,8 @@ describe("grouped changes", () => {
     useAgents.setState({
       tasks: new Map([["A", { ...task("A"), isolation: "worktree", status: "ready" }]]),
     });
-    render(<SessionEditor input={input("A")} />);
-    await screen.findByText("Committed");
+    renderChanges("A");
+    await within(await changedFiles()).findByText("Committed");
 
     const accept = screen.getByRole("button", { name: "Accept All Changes…" });
     expect(accept).toBeEnabled();

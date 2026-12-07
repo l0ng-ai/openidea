@@ -10,7 +10,7 @@ use crate::process::{self, Output};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use specta::Type;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -32,6 +32,8 @@ pub struct SyncOptions {
     pub profiles: Vec<String>,
     /// Extra environment (`JAVA_HOME`).
     pub env: BTreeMap<String, String>,
+    /// Major version of the JDK Maven runs on, the same as the model is loaded with.
+    pub jdk_version: Option<u32>,
     /// Maven launcher replacing the project's `mvnw` / `mvn` (Settings › Maven home).
     pub maven_command: Option<String>,
     /// Resolved Gradle launcher from Settings.
@@ -62,6 +64,9 @@ struct MavenCache {
     /// The trees list omitted occurrences (`-Dverbose`); older caches are reloaded.
     #[serde(default)]
     verbose: bool,
+    /// [`MavenModel::jdk_activations`] of the sync; `None` in caches from before they were recorded.
+    #[serde(default)]
+    jdk_activations: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -76,6 +81,9 @@ struct GradleCache {
     /// The projects report how their resources are processed; older caches are stale.
     #[serde(default)]
     resources: bool,
+    /// The source sets report the `Test` tasks running them; older caches are stale.
+    #[serde(default)]
+    test_tasks: bool,
 }
 
 /// Init script printing every project, its source sets and Java version once configured.
@@ -84,24 +92,44 @@ const MODEL_INIT_SCRIPT: &str = include_str!("gradle-model.gradle");
 const MAVEN_CACHE: &str = "maven.json";
 const MAVEN_CACHE_VERSION: u32 = 1;
 
-/// `dependency:tree` of a plugin version whose `-Dverbose` lists the occurrences Maven
-/// omitted (conflicts, duplicates): verbose output was dropped in 3.0 and is back since 3.2.
-/// Offline, it is used only when an earlier sync downloaded it; otherwise the project's own
-/// plugin version is, which may be cached instead.
-const DEPENDENCY_TREE: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree";
-const DEPENDENCY_TREE_JAR: &str =
-    "org/apache/maven/plugins/maven-dependency-plugin/3.8.1/maven-dependency-plugin-3.8.1.jar";
-
 /// The goals that read the effective POM into `effective` and the verbose dependency trees;
-/// `repo` is the local repository the build resolves from.
-fn maven_sync_goals(effective: &Path, offline: bool, repo: Option<&Path>) -> Vec<String> {
-    let pinned = !offline || repo.is_some_and(|repo| repo.join(DEPENDENCY_TREE_JAR).is_file());
-    vec![
-        "help:effective-pom".into(),
-        format!("-Doutput={}", effective.to_string_lossy()),
-        if pinned { DEPENDENCY_TREE.into() } else { "dependency:tree".into() },
-        "-Dverbose".into(),
-    ]
+/// `repo` is the local repository the build resolves from and `maven` the version of the Maven
+/// that runs them, when known. Both goals name their plugin by coordinates: offline, a prefix
+/// resolves only from group metadata the repository may lack. The tree uses a pinned
+/// `maven-dependency-plugin` whose `-Dverbose` lists the occurrences Maven omitted (conflicts,
+/// duplicates; dropped in 3.0, back since 3.2), the newest that `maven` can load; offline it is
+/// used only when an earlier sync downloaded it, otherwise the newest compatible version in the
+/// local repository is. Offline without a cached compatible 3.x `maven-help-plugin`,
+/// `effective-pom` is skipped so `mvn -o` still resolves the dependency tree instead of failing
+/// to download the help plugin.
+fn maven_sync_goals(
+    effective: &Path,
+    offline: bool,
+    repo: Option<&Path>,
+    maven: Option<maven::MavenVersion>,
+) -> Vec<String> {
+    let version = maven::pinned_plugin("maven-dependency-plugin", maven);
+    let jar =
+        format!("org/apache/maven/plugins/maven-dependency-plugin/{version}/maven-dependency-plugin-{version}.jar");
+    let pinned = !offline || repo.is_some_and(|repo| repo.join(jar).is_file());
+    let tree = if pinned {
+        format!("org.apache.maven.plugins:maven-dependency-plugin:{version}:tree")
+    } else {
+        repo.and_then(|repo| maven::newest_local_plugin(repo, "maven-dependency-plugin", 2, maven)).map_or_else(
+            || "dependency:tree".to_owned(),
+            |v| format!("org.apache.maven.plugins:maven-dependency-plugin:{v}:tree"),
+        )
+    };
+    let has_help =
+        !offline || repo.is_some_and(|repo| maven::newest_local_plugin(repo, "maven-help-plugin", 3, maven).is_some());
+    let mut goals = Vec::with_capacity(4);
+    if has_help {
+        goals.push(maven::plugin_goal("help:effective-pom", repo, maven));
+        goals.push(format!("-Doutput={}", effective.to_string_lossy()));
+    }
+    goals.push(tree);
+    goals.push("-Dverbose".into());
+    goals
 }
 
 /// The settings' Maven options for the sync runs: the thread count (`-T`, also
@@ -218,7 +246,9 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
-    let changed = cache.hash != hash_files(&maven::build_files(root, model));
+    // Another JDK can switch profiles of the same build files.
+    let changed = cache.hash != hash_files(&maven::build_files(root, model))
+        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations);
     model.stale = !cache.verbose || changed;
     // A cache older than the current build files: its effective-POM plugins and
     // resolved dependencies would hide what the POMs declare now (a just added
@@ -273,8 +303,9 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
         }
     }
     // A successful sync from before projects were cached has not seen computed includes,
-    // nor, before resources were read, which launches need Gradle to process them.
-    let outdated = cache.error.is_none() && (cache.projects.is_empty() || !cache.resources);
+    // nor, before resources were read, which launches need Gradle to process them, nor, before
+    // test tasks were read, which task runs the tests of a test suite.
+    let outdated = cache.error.is_none() && (cache.projects.is_empty() || !cache.resources || !cache.test_tasks);
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
     model.stale = outdated || cache.hash != hash_gradle_files(&gradle::build_files(root, model));
@@ -353,10 +384,12 @@ pub fn sync_maven(
     cancel: &CancellationToken,
     progress: &dyn Fn(SyncProgress),
 ) -> IdeResult<()> {
-    let mut model = maven::load_with_linked(
+    let activation =
+        maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
+    let mut model = maven::load_with_activation(
         root,
         maven::default_local_repo(),
-        &options.maven_settings.profiles(&options.profiles),
+        &activation,
         &options.maven_settings.linked_projects,
     );
     maven::UnlinkedProjects::from_model(&model, &options.maven_settings).filter(&mut model);
@@ -365,27 +398,11 @@ pub fn sync_maven(
         version: MAVEN_CACHE_VERSION,
         hash: hash_files(&maven::build_files(root, &model)),
         verbose: true,
+        jdk_activations: Some(model.jdk_activations.clone()),
         ..MavenCache::default()
     };
-    // Where the build resolves its jars, and therefore where the plugin goals are read
-    // from: `-Dmaven.repo.local=` first, then `<localRepository>` of the `-s` settings,
-    // then the user's default repository (which `plugin()` resolves itself).
-    let local_repo: Option<PathBuf> =
-        options.maven_options.iter().find_map(|a| a.strip_prefix("-Dmaven.repo.local=")).map(PathBuf::from).or_else(
-            || {
-                let mut args = options.maven_options.iter();
-                while let Some(arg) = args.next() {
-                    let path = match arg.as_str() {
-                        "-s" | "--settings" => args.next().map(String::as_str),
-                        _ => arg.strip_prefix("-s=").or_else(|| arg.strip_prefix("--settings=")),
-                    };
-                    if let Some(path) = path {
-                        return maven::local_repository_of(Path::new(path));
-                    }
-                }
-                None
-            },
-        );
+    // Where the build resolves its jars, and therefore where the plugin goals are read from.
+    let repo = maven::local_repository_for(&options.maven_options);
     let mut errors: Vec<String> = Vec::new();
     for (n, top) in model.projects.iter().filter(|p| !p.aggregated).enumerate() {
         let effective = cache_dir.join(format!("effective-pom-{n}.xml"));
@@ -407,10 +424,9 @@ pub fn sync_maven(
         if !options.profiles.is_empty() {
             args.push(format!("-P{}", options.profiles.join(",")));
         }
-        let repo = local_repo.clone().or_else(maven::default_local_repo);
-        args.extend(maven_sync_goals(&effective, options.offline, repo.as_deref()));
-        progress(SyncProgress { message: format!("Reading {}", top.display_name), fraction: None });
         let command = options.maven_command.as_deref().unwrap_or(&top.command);
+        args.extend(maven_sync_goals(&effective, options.offline, repo.as_deref(), maven::maven_version(command)));
+        progress(SyncProgress { message: format!("Reading {}", top.display_name), fraction: None });
         let out = run(command, &args, &root.join(&top.dir), &options.env, cancel, |line| {
             if let Some((name, i, total)) = maven_building(line) {
                 let fraction = (i.saturating_sub(1) as f32 / total.max(1) as f32).min(1.0);
@@ -425,7 +441,7 @@ pub fn sync_maven(
             }
         })?;
         let effective_projects = std::fs::read_to_string(&effective)
-            .map(|t| maven::parse_effective_pom_in(&t, local_repo.as_deref()))
+            .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
         for (key, plugins, deps) in effective_projects {
@@ -483,11 +499,9 @@ pub fn sync_gradle_model(
         "-q".into(),
         // The init script reports the evaluated projects, even when a build enables the configuration cache.
         "-Dorg.gradle.configuration-cache=false".into(),
-        "--init-script".into(),
-        init_script.to_string_lossy().into_owned(),
-        "tasks".into(),
-        "--all".into(),
     ];
+    args.extend(gradle::no_isolated_projects(&root.join(&model.dir), &options.env));
+    args.extend(["--init-script".into(), init_script.to_string_lossy().into_owned(), "tasks".into(), "--all".into()]);
     if options.offline {
         args.push("--offline".into());
     }
@@ -520,6 +534,7 @@ pub fn sync_gradle_model(
         tasks: if out.success { gradle::parse_tasks(&out.text) } else { Vec::new() },
         projects,
         resources: true,
+        test_tasks: true,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)
 }
@@ -686,6 +701,7 @@ mod tests {
             at_ms: 5.0,
             error: None,
             verbose: true,
+            jdk_activations: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -736,6 +752,7 @@ mod tests {
             at_ms: 5.0,
             error: None,
             verbose: true,
+            jdk_activations: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -775,7 +792,7 @@ mod tests {
             test,
             src: src.iter().map(|p| core_src(p)).collect(),
             res: res.iter().map(|p| core_src(p)).collect(),
-            processed: None,
+            ..Default::default()
         };
         // A settings script's own println comes first; task listing lines follow.
         let out = format!(
@@ -810,12 +827,13 @@ mod tests {
             Some(gradle::ProcessedResources { task: "processResources".into(), dir: "/p/build/resources/main".into() })
         );
         let src = |p: &str| PathBuf::from(core_src(p));
+        let core = PathBuf::from(format!("{b}/modules/core"));
         assert_eq!(
             gradle::reported_source_roots(&projects),
             [
-                (src("main/java"), gradle::ReportedRoot::Source),
-                (src("main/resources"), gradle::ReportedRoot::Resources),
-                (src("test/java"), gradle::ReportedRoot::Test),
+                (src("main/java"), gradle::ReportedRoot::Source, core.clone()),
+                (src("main/resources"), gradle::ReportedRoot::Resources, core.clone()),
+                (src("test/java"), gradle::ReportedRoot::Test, core),
             ]
         );
         let mut model = gradle::load(&root).unwrap();
@@ -875,6 +893,7 @@ mod tests {
                 })
                 .collect(),
             resources: true,
+            test_tasks: true,
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut model);
@@ -920,6 +939,7 @@ mod tests {
                 ..Default::default()
             }],
             resources: true,
+            test_tasks: true,
             ..Default::default()
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
@@ -950,19 +970,60 @@ mod tests {
         assert!(!save_maven_offline(&tmp.path().join("other"), false).unwrap(), "online is the default");
     }
 
+    const DEPENDENCY_TREE: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree";
+    const DEPENDENCY_TREE_JAR: &str =
+        "org/apache/maven/plugins/maven-dependency-plugin/3.8.1/maven-dependency-plugin-3.8.1.jar";
+
     #[test]
     fn sync_reads_verbose_trees_with_a_pinned_plugin_unless_offline_without_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let online = maven_sync_goals(Path::new("e.xml"), false, None);
-        assert_eq!(online, ["help:effective-pom", "-Doutput=e.xml", DEPENDENCY_TREE, "-Dverbose"]);
-        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()));
-        assert_eq!(offline[2], "dependency:tree");
-        assert!(offline.contains(&"-Dverbose".to_owned()));
+        let help = "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom";
+        let online = maven_sync_goals(Path::new("e.xml"), false, Some(tmp.path()), None);
+        assert_eq!(online, [help, "-Doutput=e.xml", DEPENDENCY_TREE, "-Dverbose"]);
+        // Offline with neither plugin cached: `effective-pom` is skipped so `mvn -o` does not fail
+        // on an uncached `maven-help-plugin`, and the tree falls back to the project's own version.
+        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None);
+        assert_eq!(offline, ["dependency:tree", "-Dverbose"]);
+        // #5757 / #5844: offline, plugins in the local repository are named by their coordinates,
+        // since the prefix needs group metadata a repository filled from a private mirror may lack;
+        // a repository with `maven-dependency-plugin` but no 3.x `maven-help-plugin` runs only the tree.
+        for (artifact, version) in [("maven-help-plugin", "2.2"), ("maven-dependency-plugin", "3.6.1")] {
+            let jar =
+                tmp.path().join(format!("org/apache/maven/plugins/{artifact}/{version}/{artifact}-{version}.jar"));
+            std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+            std::fs::write(&jar, "").unwrap();
+        }
+        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None);
+        assert_eq!(offline, ["org.apache.maven.plugins:maven-dependency-plugin:3.6.1:tree", "-Dverbose"]);
+        let help_jar = tmp.path().join("org/apache/maven/plugins/maven-help-plugin/3.4.0/maven-help-plugin-3.4.0.jar");
+        std::fs::create_dir_all(help_jar.parent().unwrap()).unwrap();
+        std::fs::write(&help_jar, "").unwrap();
+        // A version folder without its jar (only the POM was fetched) doesn't count.
+        std::fs::create_dir_all(tmp.path().join("org/apache/maven/plugins/maven-help-plugin/3.10.0")).unwrap();
+        let offline = maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None);
+        assert_eq!(offline[0], "org.apache.maven.plugins:maven-help-plugin:3.4.0:effective-pom");
+        assert_eq!(offline[2], "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:tree");
         // Downloaded by an online sync: offline keeps using it, the project's version may be missing.
         let jar = tmp.path().join(DEPENDENCY_TREE_JAR);
         std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
         std::fs::write(&jar, "").unwrap();
-        assert_eq!(maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()))[2], DEPENDENCY_TREE);
+        assert_eq!(maven_sync_goals(Path::new("e.xml"), true, Some(tmp.path()), None)[2], DEPENDENCY_TREE);
+    }
+
+    /// #8114: an old Maven gets plugin versions it can load, also for the verbose tree.
+    #[test]
+    fn sync_goals_follow_the_maven_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let goals = maven_sync_goals(Path::new("e.xml"), false, Some(tmp.path()), Some((3, 3, 9)));
+        assert_eq!(
+            goals,
+            [
+                "org.apache.maven.plugins:maven-help-plugin:3.3.0:effective-pom",
+                "-Doutput=e.xml",
+                "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:tree",
+                "-Dverbose",
+            ]
+        );
     }
 
     #[test]
@@ -1029,11 +1090,100 @@ mod tests {
         let cache = tmp.path().join("cache");
         sync_maven(&root, &cache, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
         let args = std::fs::read_to_string(root.join("mvnw-args")).unwrap();
-        assert!(args.contains("help:effective-pom"), "args: {args}");
+        assert!(args.contains("maven-help-plugin:"), "args: {args}");
         let loaded = crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+
+    /// `root` with module `core`, and what `profile` adds when the JDK activates it: the module
+    /// `modern` or only a property. Synced with `jdk` by a launcher printing `core`'s tree.
+    #[cfg(unix)]
+    fn synced_with_a_jdk_profile(base: &Path, profile: &str, jdk: Option<u32>) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, cache) = (base.join("p"), base.join("cache"));
+        let project = "<project><groupId>g</groupId><version>1</version>";
+        for module in ["core", "modern"] {
+            std::fs::create_dir_all(root.join(module)).unwrap();
+            let pom = format!("{project}<artifactId>{module}</artifactId></project>");
+            std::fs::write(root.join(module).join("pom.xml"), pom).unwrap();
+        }
+        let pom = format!(
+            "{project}<artifactId>root</artifactId><packaging>pom</packaging><modules><module>core</module></modules>\
+             <profiles><profile><id>modern</id><activation><jdk>[11,)</jdk></activation>{profile}</profile></profiles>\
+             </project>"
+        );
+        std::fs::write(root.join("pom.xml"), pom).unwrap();
+        let launcher = base.join("mvn");
+        let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ core ---\\n[INFO] g:core:jar:1\\n\
+                    [INFO] \\\\- g:lib:jar:1:compile\\n[INFO]    \\\\- g:transitive:jar:1:compile\\n";
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '{tree}'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SyncOptions {
+            maven_command: Some(launcher.to_string_lossy().into_owned()),
+            jdk_version: jdk,
+            ..Default::default()
+        };
+        sync_maven(&root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        (root, cache)
+    }
+
+    #[cfg(unix)]
+    fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
+        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk).maven.unwrap()
+    }
+
+    #[cfg(unix)]
+    const MODULE: &str = "<modules><module>modern</module></modules>";
+    #[cfg(unix)]
+    const PROPERTY: &str = "<properties><x>1</x></properties>";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_synced_model_with_a_jdk_profile_is_current() {
+        for (profile, jdk, modules) in
+            [(MODULE, Some(17), 3), (MODULE, Some(8), 2), (MODULE, None, 2), (PROPERTY, Some(17), 2)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let model = loaded_with_jdk(&synced_with_a_jdk_profile(tmp.path(), profile, jdk), jdk);
+            assert_eq!(model.projects.len(), modules, "{profile} {jdk:?}");
+            assert!(!model.stale, "{profile} {jdk:?}");
+            let core = model.projects.iter().find(|p| p.artifact_id == "core").unwrap();
+            assert_eq!(core.dependencies[0].children[0].artifact_id, "transitive", "{profile} {jdk:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_jdk_change_is_stale_when_it_switches_a_profile() {
+        for profile in [MODULE, PROPERTY] {
+            for (synced, loaded, stale) in [
+                (Some(17), Some(21), false),
+                (Some(17), Some(8), true),
+                (Some(8), Some(17), true),
+                (Some(17), None, true),
+                (None, Some(17), true),
+                (None, Some(8), false),
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let model = loaded_with_jdk(&synced_with_a_jdk_profile(tmp.path(), profile, synced), loaded);
+                assert_eq!(model.stale, stale, "{profile} {synced:?} {loaded:?}");
+                let core = model.projects.iter().find(|p| p.artifact_id == "core").unwrap();
+                assert_eq!(core.dependencies.is_empty(), stale, "{profile} {synced:?} {loaded:?}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sync_from_before_jdk_profiles_were_recorded_stays_current() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = synced_with_a_jdk_profile(tmp.path(), PROPERTY, Some(17));
+        let mut json: serde_json::Value = read_cache(&project.1, MAVEN_CACHE).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("jdk_activations").is_some());
+        write_cache(&project.1, MAVEN_CACHE, &json).unwrap();
+        assert!(!loaded_with_jdk(&project, Some(17)).stale);
     }
 
     #[cfg(unix)]
@@ -1054,6 +1204,44 @@ mod tests {
         let args = std::fs::read_to_string(root.join("mvnd-args")).unwrap();
         // `-T1` pins the daemon serial so the dependency trees stay parseable.
         assert!(args.contains("-T1"), "args: {args}");
-        assert!(args.contains("help:effective-pom"), "args: {args}");
+        assert!(args.contains("maven-help-plugin:"), "args: {args}");
+    }
+
+    /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
+    #[test]
+    fn gradle_sync_lists_tasks_of_builds_that_enable_isolated_projects() {
+        let has_jdk = std::env::var_os("JAVA_HOME").is_some();
+        let gradle = std::env::var_os("OPENIDEA_TEST_GRADLE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()));
+        let Some(gradle) = gradle.filter(|_| has_jdk) else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            (
+                "gradle.properties",
+                "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
+            ),
+            ("settings.gradle", "rootProject.name = 'root'\ninclude 'lib'\n"),
+            ("build.gradle", ""),
+            ("lib/build.gradle", "plugins { id 'java' }\n"),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut model = gradle::load(&root).unwrap();
+        model.command = gradle.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        sync_gradle_model(&root, &cache, &model, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let loaded = crate::load(&root, &cache, None);
+        let build = &loaded.gradle[0];
+        assert_eq!(build.sync_error, None);
+        let lib = build.projects.iter().find(|p| p.path == ":lib").expect("the reported :lib project");
+        assert!(lib.tasks.iter().any(|t| t.name == "compileJava"), "{:?}", lib.tasks);
     }
 }

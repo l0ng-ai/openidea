@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { jvmFrameTarget } from "./links";
+import { useBuildModel } from "@/platform/buildModel";
+import type { MavenModel, MavenProject } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 
 const files: Record<string, string> = {
   "/p/src/main/java/com/acme/Util.java": "package com.acme;\nclass Util {}",
   "/p/other/Util.java": "package org.other;\nclass Util {}",
   "/p/src/main/kotlin/Orders.kt": "package com.acme.orders\nfun main() {}",
+  "/p/aaa/main.py": "print('another main.py')",
+  "/p/pkg/main.py": "raise SystemExit(1)",
+  "/p/pkg/__init__.py": "",
+  "/p/cypress/e2e/cart.cy.ts":
+    'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
 
@@ -14,7 +21,13 @@ vi.mock("@/platform/ipc", () => ({
   nextRequestId: () => 1,
   call: async (v: unknown) => v,
   commands: {
-    fsReadDir: async () => [],
+    // A host file at a container path (Homebrew's Python on an Intel Mac has this folder too).
+    fsReadDir: async (dir: string) =>
+      dir === "/usr/lib/site-packages/requests"
+        ? [{ name: "api.py", kind: "file" }]
+        : Object.keys(files)
+            .filter((path) => path.slice(0, path.lastIndexOf("/")) === dir)
+            .map((path) => ({ name: path.split("/").pop(), kind: "file" })),
     fsReadText: async (path: string) => files[path] ?? "",
     findFilesNamed: async (name: string) => Object.keys(files).filter((p) => p.endsWith(`/${name}`)),
     indexStatus: async () => ({ files: Object.keys(files).length }),
@@ -24,10 +37,81 @@ vi.mock("@/platform/ipc", () => ({
         .slice(0, limit)
         .map((path) => ({ path, relPath: path.slice(3) })),
     lspWorkspaceSymbols: async () => symbols.list,
+    runContainerPath: async (path: string, target: string) =>
+      (target === "web"
+        ? {
+            "/app/pkg/main.py": "/p/pkg/main.py",
+            "/usr/lib/site-packages/requests/api.py": "/snap/fs/usr/lib/site-packages/requests/api.py",
+          }
+        : {})[path as "/app/pkg/main.py"] ?? null,
   },
 }));
 
-const { resolveTarget } = await import("./navigate");
+const { declarationLine, resolveTarget } = await import("./navigate");
+
+describe("JS tests without a line", () => {
+  it("are found in their file by describe chain and name", async () => {
+    expect(await declarationLine("/p/cypress/e2e/cart.cy.ts", ["cart", "totals", "adds"])).toBe(4);
+    expect(await declarationLine("/p/cypress/e2e/cart.cy.ts", ["cart", "adds"])).toBe(2);
+    expect(await declarationLine("/p/cypress/e2e/cart.cy.ts", ["cart", "gone"])).toBeUndefined();
+    // The first call loads the run targets' parsers.
+  }, 60_000);
+});
+
+describe("Django test modules without a reported file", () => {
+  const at = (path: string) => ({ path, resolve: "pythonModule" as const, test: ["ProductPagesTests", "test_detail"] });
+
+  it("resolves the full module and declaration, not a same-named file", async () => {
+    const source = "/p/website/shop/tests.py";
+    files[source] =
+      "from django.test import SimpleTestCase\n\nclass ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
+    files["/p/other/tests.py"] = files[source]!;
+    files["/p/other/shop/tests.py"] = files[source]!;
+    try {
+      expect(await resolveTarget(at("shop.tests"), "/p/website")).toBe(source);
+      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(4);
+      expect(await resolveTarget(at("shop.tests"), "/p")).toBeNull();
+      expect(await resolveTarget(at("missing.tests"), "/p/website")).toBeNull();
+    } finally {
+      delete files[source];
+      delete files["/p/other/tests.py"];
+      delete files["/p/other/shop/tests.py"];
+    }
+  });
+
+  it("finds the package module's __init__.py in a src layout", async () => {
+    const source = "/p/src/shop/tests/__init__.py";
+    files[source] = "class ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
+    try {
+      expect(await resolveTarget(at("shop.tests"), "/p")).toBe(source);
+      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(2);
+    } finally {
+      delete files[source];
+    }
+  });
+});
+
+describe("paths printed in a container", () => {
+  const at = (path: string) => ({ path, line: 3, resolve: "path" as const });
+
+  it("open the mounted project file or the copied library, not any file of that name", async () => {
+    expect(await resolveTarget(at("/app/pkg/main.py"), "/p", null, "web")).toBe("/p/pkg/main.py");
+    expect(await resolveTarget(at("/usr/lib/site-packages/requests/api.py"), "/p", null, "web")).toBe(
+      "/snap/fs/usr/lib/site-packages/requests/api.py",
+    );
+  });
+
+  it("never open a host file or a same-named project file instead", async () => {
+    // Not copied (the standard library), or another target's run: nothing, not /p/pkg/__init__.py.
+    expect(await resolveTarget(at("/usr/local/lib/python3.12/json/__init__.py"), "/p", null, "web")).toBeNull();
+    expect(await resolveTarget(at("/app/pkg/main.py"), "/p", null, "worker")).toBeNull();
+    // A local run keeps the host file and the name search.
+    expect(await resolveTarget(at("/usr/lib/site-packages/requests/api.py"), "/p")).toBe(
+      "/usr/lib/site-packages/requests/api.py",
+    );
+    expect(await resolveTarget(at("/usr/local/lib/python3.12/json/__init__.py"), "/p")).toBe("/p/pkg/__init__.py");
+  });
+});
 
 describe("JVM stack frame resolution", () => {
   afterEach(() => {
@@ -108,5 +192,94 @@ describe("JVM stack frame resolution", () => {
     );
     // Same simple name in another package isn't it.
     expect(await resolveTarget(jvmFrameTarget("java.awt.List$X", "List.java", 1), "/p")).toBeNull();
+  });
+});
+
+/** A Maven project of the multi-module fixture: its folder, artifact and the modules it depends on. */
+function moduleProject(dir: string, artifactId: string, dependsOn: string[] = []): MavenProject {
+  return {
+    pom: dir ? `${dir}/pom.xml` : "pom.xml",
+    dir,
+    groupId: "com.example",
+    artifactId,
+    version: "1.0",
+    packaging: dir ? "jar" : "pom",
+    displayName: artifactId,
+    parent: null,
+    modules: [],
+    aggregated: !!dir,
+    plugins: [],
+    dependencies: dependsOn.map((target) => ({
+      groupId: "com.example",
+      artifactId: target,
+      version: "1.0",
+      type: "jar",
+      classifier: null,
+      scope: "compile",
+      optional: false,
+      children: [],
+    })),
+    profiles: [],
+    javaVersion: 8,
+    sourceEncoding: null,
+    command: "mvn",
+    options: [],
+    env: {},
+  };
+}
+
+describe("JVM stack frames of a multi-module build", () => {
+  afterEach(() => useBuildModel.setState({ root: null, model: null, gradleOffline: false }));
+
+  /** module-a/b/c each hold com.example.task.DoTaskController; app depends on module-c only. */
+  const multiModule = (): MavenModel => ({
+    projects: [
+      moduleProject(
+        "",
+        "repro-parent",
+        ["module-a", "module-b", "module-c", "app"].map((d) => `unused-${d}`),
+      ),
+      moduleProject("module-a", "module-a"),
+      moduleProject("module-b", "module-b"),
+      moduleProject("module-c", "module-c"),
+      moduleProject("app", "app", ["module-c"]),
+    ],
+    profiles: [],
+    syncedAt: 0,
+    stale: false,
+    syncError: null,
+  });
+
+  it("opens the copy the run's module depends on, not the first one the index lists", async () => {
+    const tail = "src/main/java/com/example/task/DoTaskController.java";
+    const dirs = ["module-a", "module-b", "module-c"];
+    for (const dir of dirs) files[`/p/${dir}/${tail}`] = "package com.example.task;\nclass DoTaskController {}";
+    useBuildModel.setState({ root: "/p", model: { maven: multiModule() }, gradleOffline: false });
+    try {
+      // The frame names module-c's class, whose line 107 throws; module-a's copy is what a
+      // name-only lookup finds first.
+      expect(
+        await resolveTarget(
+          jvmFrameTarget("com.example.task.DoTaskController", "DoTaskController.java", 107),
+          "/p/app",
+          "app",
+        ),
+      ).toBe(`/p/module-c/${tail}`);
+    } finally {
+      for (const dir of dirs) delete files[`/p/${dir}/${tail}`];
+    }
+  });
+
+  it("keeps the name-only lookup when the run's module is unknown", async () => {
+    const tail = "src/main/java/com/example/task/DoTaskController.java";
+    for (const dir of ["module-a", "module-c"]) files[`/p/${dir}/${tail}`] = "package com.example.task;";
+    useBuildModel.setState({ root: "/p", model: { maven: multiModule() }, gradleOffline: false });
+    try {
+      expect(
+        await resolveTarget(jvmFrameTarget("com.example.task.DoTaskController", "DoTaskController.java", 107), "/p"),
+      ).toBe(`/p/module-a/${tail}`);
+    } finally {
+      for (const dir of ["module-a", "module-c"]) delete files[`/p/${dir}/${tail}`];
+    }
   });
 });

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import { useFlutterDevices } from "@/workbench/flutterDevices";
+import { isJinjaTemplate } from "../breakpoints/languages";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "../launch";
 
 const ipc = vi.hoisted(() => {
@@ -100,6 +102,24 @@ describe("Flutter device", () => {
     expect(attach({ device: "chrome" }).toolArgs).toEqual(["-d", "chrome"]);
   });
 
+  it("debugs the build mode and flavor of the command line", () => {
+    const launch = launchConfigFor(
+      flutter({ args: ["run", "-t", "lib/main.dart", "--profile", "--flavor=dev"] }),
+      "/p",
+    );
+    expect(extra(launch).toolArgs).toEqual(["--profile", "--flavor=dev"]);
+  });
+
+  it("attaches a Flutter configuration with its entry point and attach args", () => {
+    const config = flutter({
+      args: ["run", "-t", "lib/dev.dart", "--flavor=dev"],
+      params: { entry: "lib/dev.dart", flavor: "dev", attachArgs: "--debug-port 9000", request: "attach" },
+    });
+    const launch = launchConfigFor(config, "/p");
+    expect(launch).toMatchObject({ request: "attach", program: "/p/lib/dev.dart" });
+    expect(extra(launch)).toEqual({ __flutter: true, toolArgs: ["-d", "macos", "--debug-port", "9000"] });
+  });
+
   it("leaves the choice to flutter without a device list", () => {
     useFlutterDevices.setState({ list: null });
     expect(launchConfigFor(flutter(), "/p")?.extraJson).toBeNull();
@@ -138,6 +158,26 @@ describe("run config → launch config", () => {
       runtimeArgs: [...xdebug, "-dmemory_limit=1G"],
       runtimeExecutable: "/usr/bin/php8.4",
     });
+    // PHP's own web server (Symfony): an option's value is not the script, and there is none.
+    const server = launchConfigFor(
+      rc({ kind: "php", command: "php", args: ["-S", "127.0.0.1:8000", "-t", "public"], debugAdapter: "php-debug" }),
+      "/app",
+      "/opt/php@8.3/bin/php",
+    )!;
+    expect(server).toMatchObject({ adapter: "php-debug", program: "", args: [], cwd: "/app" });
+    expect(extra(server).runtimeArgs).toEqual([...xdebug, "-S", "127.0.0.1:8000", "-t", "public"]);
+    // … and with a router script, that is the program.
+    const router = launchConfigFor(
+      rc({
+        kind: "php",
+        command: "php",
+        args: ["-S", "127.0.0.1:8000", "public/router.php"],
+        debugAdapter: "php-debug",
+      }),
+      "/app",
+    )!;
+    expect(router).toMatchObject({ program: "/app/public/router.php", args: [] });
+    expect(extra(router).runtimeArgs).toEqual([...xdebug, "-S", "127.0.0.1:8000"]);
     // PHPUnit runs its script directly; without a PHP in Settings, php-debug uses the `php` on PATH.
     const unit = launchConfigFor(
       rc({ kind: "phpunit", command: "vendor/bin/phpunit", args: ["--filter", "testA"], debugAdapter: "php-debug" }),
@@ -201,6 +241,19 @@ describe("run config → launch config", () => {
     expect(mod.args).toEqual(["-v"]);
     expect(extra(mod)).toMatchObject({ module: "app", python: "python3" });
 
+    // A Celery worker runs as the `celery` module; its pool processes are followed as subprocesses.
+    const celery = launchConfigFor(
+      rc({
+        kind: "celery",
+        command: "python3",
+        args: ["-m", "celery", "-A", "proj", "worker"],
+        debugAdapter: "debugpy",
+      }),
+      "/p",
+    )!;
+    expect(celery.args).toEqual(["-A", "proj", "worker"]);
+    expect(extra(celery)).toMatchObject({ module: "celery", subProcess: true });
+
     const pytest = launchConfigFor(
       rc({ kind: "pytest", command: ".venv/bin/pytest", args: ["-x"], debugAdapter: "debugpy" }),
       "/p",
@@ -210,6 +263,66 @@ describe("run config → launch config", () => {
 
     const globalPytest = launchConfigFor(rc({ kind: "pytest", command: "pytest", debugAdapter: "debugpy" }), "/p")!;
     expect(extra(globalPytest).python).toBe("python3");
+  });
+
+  it("debugpy: Jinja2 templates for Flask, or when a template has a breakpoint (#6371)", () => {
+    const debug = (command: string, args: string[], templates = { django: false, jinja: false }) =>
+      extra(launchConfigFor(rc({ kind: "python", command, args, debugAdapter: "debugpy" }), "/p", null, templates));
+    expect(debug("uv", ["run", "flask", "--app", "app", "run"])).toMatchObject({ module: "flask", jinja: true });
+    expect(debug("python3", ["-m", "flask", "run"]).jinja).toBe(true);
+    expect(debug("python3", ["app.py"]).jinja).toBeUndefined();
+    const jinja = { django: false, jinja: true };
+    expect(debug("python3", ["app.py"], jinja).jinja).toBe(true);
+    // Django renders its own templates: `jinja` would make debugpy read them as Jinja2.
+    expect(debug("python3", ["manage.py", "runserver"], jinja)).toMatchObject({ django: true });
+    expect(debug("python3", ["manage.py", "runserver"], jinja).jinja).toBeUndefined();
+    expect(debug("uv", ["run", "django-admin", "runserver"], jinja).jinja).toBeUndefined();
+    // A Django Template's breakpoint: `django` however the server starts.
+    const asgi = debug("uv", ["run", "uvicorn", "mysite.asgi:application"], { django: true, jinja: false });
+    expect(asgi).toMatchObject({ module: "uvicorn", django: true });
+    expect(asgi.jinja).toBeUndefined();
+  });
+
+  it("debugpy: Flask without the in-browser debugger, and no reloader unless subprocesses are attached", () => {
+    const debug = (kind: string, args: string[]) =>
+      launchConfigFor(rc({ kind, command: "python3", args, debugAdapter: "debugpy" }), "/p")!.args;
+    expect(debug("flask", ["-m", "flask", "run", "--port", "5001"])).toEqual([
+      "run",
+      "--no-debugger",
+      "--port",
+      "5001",
+    ]);
+    expect(debug("python", ["-m", "flask", "--app", "app", "run", "--no-debugger"])).toEqual([
+      "--app",
+      "app",
+      "run",
+      "--no-debugger",
+    ]);
+    expect(debug("fastapi", ["-m", "uvicorn", "main:app", "--reload"])).toEqual(["main:app", "--reload"]);
+    const settings = useProject.getState().settings;
+    try {
+      useProject.setState({ settings: { ...settings, debugger: { python: { attachSubprocess: false } } } as never });
+      expect(debug("flask", ["-m", "flask", "run"])).toEqual(["run", "--no-debugger", "--no-reload"]);
+      expect(debug("fastapi", ["-m", "uvicorn", "main:app", "--reload"])).toEqual(["main:app"]);
+    } finally {
+      useProject.setState({ settings });
+    }
+  });
+
+  it("Jinja2 templates: their extensions anywhere, markup or text in a templates folder", () => {
+    for (const p of [
+      "/p/mail/welcome.j2",
+      "/p/x/page.JINJA",
+      "/p/a.jinja2",
+      "/p/templates/base.html",
+      "/p/app/templates/x/y.txt",
+    ])
+      expect(isJinjaTemplate(p), p).toBe(true);
+    for (const p of ["/p/static/index.html", "/p/templates.py", "/p/templates/style.css", "/p/app.py"])
+      expect(isJinjaTemplate(p), p).toBe(false);
+    // A file whose Override File Type is Jinja2 Template.
+    expect(isJinjaTemplate("/p/static/index.html", "jinja")).toBe(true);
+    expect(isJinjaTemplate("/p/static/index.html", "jinja-html")).toBe(true);
   });
 
   it("debugpy: uv / poetry run the debuggee in the project's environment", () => {
@@ -231,6 +344,28 @@ describe("run config → launch config", () => {
 
     const django = debug("pdm", ["run", "python", "manage.py", "runserver"]);
     expect(extra(django)).toMatchObject({ django: true, python: ["pdm", "run", "python"] });
+    // Django templates' breakpoints need `django: true` however Django is started (#6370).
+    expect(extra(debug("uv", ["run", "python", "-m", "django", "runserver"]))).toMatchObject({
+      module: "django",
+      django: true,
+    });
+    const admin = debug("uv", ["run", "django-admin", "runserver"]);
+    expect(extra(admin)).toMatchObject({ module: "django", django: true });
+    expect(admin.args).toEqual(["runserver"]);
+    expect(extra(debug("python3", ["-m", "app"])).django).toBeUndefined();
+
+    // The manager's own options stay with it; `uv run app.py` / `-m app` start Python directly (#5874).
+    const withOptions = debug("uv", ["run", "--with", "rich", "--no-sync", "main.py", "-v"]);
+    expect(withOptions.program).toBe("/p/main.py");
+    expect(withOptions.args).toEqual(["-v"]);
+    expect(extra(withOptions)).toMatchObject({ python: ["uv", "run", "--with", "rich", "--no-sync", "python"] });
+    expect(extra(withOptions).module).toBeUndefined();
+    const member = debug("uv", ["run", "--project", "member", "--module", "app", "x"]);
+    expect(extra(member)).toMatchObject({ module: "app", python: ["uv", "run", "--project", "member", "python"] });
+    expect(member.args).toEqual(["x"]);
+    const toolWithOptions = debug("uv", ["run", "--frozen", "pytest", "-x"]);
+    expect(extra(toolWithOptions)).toMatchObject({ module: "pytest", python: ["uv", "run", "--frozen", "python"] });
+    expect(toolWithOptions.args).toEqual(["-x"]);
   });
 
   it("debugpy: Windows falls back to python, not the python3 Store alias", () => {
@@ -440,6 +575,23 @@ describe("run config → launch config", () => {
       env: { K: "v" },
     });
     expect(gdb.extraJson).toBeNull();
+  });
+
+  it("swift run under lldb-dap debugs the built product with the arguments after it", () => {
+    const run = rc({
+      kind: "swiftpm",
+      command: "swift",
+      args: ["run", "--skip-build", "greet", "--loud"],
+      cwd: "pkg",
+      debugAdapter: "lldb-dap",
+      params: { product: "greet", program: ".build/debug/greet" },
+    });
+    const launch = launchConfigFor(run, "/p")!;
+    expect(launch).toMatchObject({ args: ["--loud"], cwd: "/p/pkg" });
+    // The backend replaces `program` with `<swift build --show-bin-path>/greet`.
+    expect(extra(launch)).toEqual({ env: [], swiftpm: { product: "greet", buildArgs: [] } });
+    const release = { ...run, args: ["run", "--skip-build", "-c", "release", "greet", "--loud"] };
+    expect(extra(launchConfigFor(release, "/p")!).swiftpm).toEqual({ product: "greet", buildArgs: ["-c", "release"] });
   });
 
   it.each(["native", "cmake-application"])(

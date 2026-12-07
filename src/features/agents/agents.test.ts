@@ -2,17 +2,25 @@ import { describe, expect, it } from "vitest";
 import type { AgentConfigOption, AgentEntry, AgentStatus, AgentTask } from "@/bindings";
 import {
   applyCompletion,
+  approvalDefaults,
   atEdgeLine,
   bypassDefaults,
   cursorModelDefaults,
+  isContextOption,
+  isPerModelOption,
   modelConfigOptions,
   canSend,
+  commandArgHintAt,
+  commandArgSuggestions,
+  commandChoices,
   completionAt,
   isPathQuery,
   resolveTyped,
   imageFromDataUrl,
   mainOptions,
+  matchCommandChoices,
   matchCommands,
+  hasMention,
   mentionOf,
   modeIcon,
   nextValue,
@@ -30,6 +38,8 @@ import {
   usageLabel,
   limitLabel,
   costLabel,
+  groupContextCategories,
+  contextShareLabel,
   workTime,
 } from "./composerModel";
 import {
@@ -39,6 +49,7 @@ import {
   entriesKey,
   findSubagent,
   groupTasks,
+  providerIcon,
   subagentTitle,
   turnNumbers,
   upsertEntry,
@@ -46,7 +57,7 @@ import {
 } from "./model";
 import { markdownHtml } from "./Markdown";
 
-function task(id: string, status: AgentStatus, updatedMs: number): AgentTask {
+function task(id: string, status: AgentStatus, createdMs: number, updatedMs = createdMs): AgentTask {
   return {
     id,
     title: id,
@@ -59,7 +70,7 @@ function task(id: string, status: AgentStatus, updatedMs: number): AgentTask {
     base: "main",
     baseCommit: "abc",
     error: null,
-    createdMs: 0,
+    createdMs,
     updatedMs,
     config: [],
     commands: [],
@@ -76,6 +87,29 @@ const option = (category: string, values: string[], current: string | null): Age
   current,
   values: values.map((value) => ({ value, name: value, description: null })),
   via: "option",
+});
+
+describe("providerIcon", () => {
+  it("uses the agent's logo, shared by its legacy and adapter ids", () => {
+    expect(providerIcon("devin")).toBe("agent-devin");
+    expect(providerIcon("amp-acp")).toBe("agent-amp-acp");
+    expect(providerIcon("claude-acp")).toBe("agent-claude");
+    expect(providerIcon("codex-acp")).toBe("agent-codex");
+    expect(providerIcon("kimi-code")).toBe("agent-kimi");
+    expect(providerIcon("opencode-v2")).toBe("agent-opencode");
+    expect(providerIcon("hermes-work")).toBe("agent-hermes");
+  });
+
+  it("falls back to the generic agents icon", () => {
+    expect(providerIcon("my-agent")).toBe("toolwindow-agents");
+    expect(providerIcon("my-agent", null)).toBe("toolwindow-agents");
+  });
+
+  it("shows a copy of a built-in agent with the logo of the agent it copies", () => {
+    expect(providerIcon("claude-work", "claude")).toBe("agent-claude");
+    expect(providerIcon("copilot-2", "copilot")).toBe("agent-copilot");
+    expect(providerIcon("claude-acp-2", "claude-acp")).toBe("agent-claude");
+  });
 });
 
 describe("fenced blocks", () => {
@@ -240,6 +274,126 @@ describe("agent composer", () => {
     expect(matchCommands(mixed, "missing")).toEqual([]);
   });
 
+  it("completes arguments of a leading /command without breaking @file or multiline input", () => {
+    expect(completionAt("/skills ", 8)).toEqual({
+      kind: "commandArg",
+      command: "skills",
+      query: "",
+      from: 8,
+      to: 8,
+    });
+    expect(completionAt("/skills in", 10)).toEqual({
+      kind: "commandArg",
+      command: "skills",
+      query: "in",
+      from: 8,
+      to: 10,
+    });
+    expect(completionAt("/skills info az", 15)).toEqual({
+      kind: "commandArg",
+      command: "skills",
+      subcommand: "info",
+      query: "az",
+      from: 13,
+      to: 15,
+    });
+    expect(completionAt("/skills info a b", 16)).toBeNull();
+    // `@` mentions still take precedence after a slash command.
+    expect(completionAt("/review @src/a", 14)).toEqual({
+      kind: "file",
+      query: "src/a",
+      from: 8,
+      to: 14,
+    });
+    // Non-leading slash tokens and multiline prompts do not trigger commandArg.
+    expect(completionAt("please /skills ", 15)).toBeNull();
+    expect(completionAt("/skills \ninfo", 13)).toBeNull();
+  });
+
+  it("derives choices from structured choices or bracketed pipe hints while ignoring placeholders", () => {
+    expect(
+      commandChoices({
+        name: "skills",
+        description: "Manage skills",
+        hint: "[list|info]",
+        choices: [
+          { name: "list", description: "List all available skills" },
+          { name: "info", description: "Show details" },
+        ],
+      }),
+    ).toEqual([
+      { name: "list", description: "List all available skills" },
+      { name: "info", description: "Show details" },
+    ]);
+    expect(commandChoices({ name: "remote", description: "", hint: "[on|off|show]" }).map((c) => c.name)).toEqual([
+      "on",
+      "off",
+      "show",
+    ]);
+    expect(
+      commandChoices({ name: "goal", description: "", hint: "[<objective>|clear|pause|resume]" }).map((c) => c.name),
+    ).toEqual(["clear", "pause", "resume"]);
+    expect(
+      commandChoices({
+        name: "index",
+        description: "",
+        hint: "[status|collect --run|advance <commit>|release]",
+      }).map((c) => c.name),
+    ).toEqual(["status", "collect", "advance", "release"]);
+    // Single placeholders and prose hints do not become literal choices.
+    expect(commandChoices({ name: "review", description: "", hint: "[pr]" })).toEqual([]);
+    expect(commandChoices({ name: "compact", description: "", hint: "[instructions]" })).toEqual([]);
+    expect(commandChoices({ name: "deploy", description: "", hint: "[skip-to-step N]" })).toEqual([]);
+    expect(commandChoices({ name: "blame", description: "", hint: "text | pull request | commit" })).toEqual([]);
+    expect(commandChoices({ name: "rename", description: "", hint: "name" })).toEqual([]);
+  });
+
+  it("ranks argument choices and completes active skills for /skills info and remove", () => {
+    const choices = [
+      { name: "cost-tips", description: "Cost tips" },
+      { name: "off", description: "Disable" },
+      { name: "reload", description: "Reload" },
+      { name: "tips", description: "General tips" },
+    ];
+    expect(matchCommandChoices(choices, "tips").map((c) => c.name)).toEqual(["tips", "cost-tips"]);
+    expect(matchCommandChoices(choices, "load").map((c) => c.name)).toEqual(["reload"]);
+    // 1-char queries match prefixes/segments only, avoiding noisy hits like "f" -> "off".
+    expect(matchCommandChoices(choices, "f")).toEqual([]);
+
+    const cmds = [
+      {
+        name: "skills",
+        description: "Manage skills",
+        hint: "[list|info|remove]",
+        source: "command" as const,
+        choices: [
+          { name: "list", description: "List all" },
+          { name: "info", description: "Show details" },
+          { name: "remove", description: "Remove skill" },
+        ],
+      },
+      { name: "azure:deploy", description: "Deploy to Azure", hint: null, source: "skill" as const },
+      { name: "$triage", description: "Triage PRs", hint: null, source: "skill" as const },
+    ];
+    expect(commandArgSuggestions(cmds, "skills", undefined, "").map((c) => c.name)).toEqual(["list", "info", "remove"]);
+    expect(commandArgSuggestions(cmds, "skills", "info", "").map((c) => c.name)).toEqual(["azure:deploy", "triage"]);
+    expect(commandArgSuggestions(cmds, "skills", "remove", "dep").map((c) => c.name)).toEqual(["azure:deploy"]);
+    expect(commandArgSuggestions(cmds, "skills", "list", "")).toEqual([]);
+    expect(commandArgSuggestions(cmds, "skills", "unknown", "")).toEqual([]);
+  });
+
+  it("computes inline argument hint only after a leading /command and space at the end", () => {
+    const cmds = [
+      { name: "review", description: "Review changes", hint: "additional instructions", source: "command" as const },
+      { name: "compact", description: "Compact", hint: null, source: "command" as const },
+    ];
+    expect(commandArgHintAt("/review ", 8, cmds)).toBe("additional instructions");
+    expect(commandArgHintAt("/review ", 4, cmds)).toBeNull();
+    expect(commandArgHintAt("/review focus", 13, cmds)).toBeNull();
+    expect(commandArgHintAt("/compact ", 9, cmds)).toBeNull();
+    expect(commandArgHintAt("run /review ", 12, cmds)).toBeNull();
+  });
+
   it("sends only the files still mentioned", () => {
     const prompt = toPrompt({
       text: " look at @src/a.rs:3-5 and @b.rs ",
@@ -257,6 +411,10 @@ describe("agent composer", () => {
       images: [],
     });
     expect(mentionOf("a.rs", { from: 3, to: 3 })).toBe("@a.rs:3");
+    expect(hasMention("see @a.rs:3 and", "@a.rs:3")).toBe(true);
+    expect(hasMention("see @a.rs:3-4", "@a.rs:3")).toBe(false);
+    expect(hasMention("see @a.rs:3", "@a.rs")).toBe(false);
+    expect(hasMention("@src/a.rs", "@a.rs")).toBe(false);
     // A folder counts while `@src/` is left as typed, not once a file inside it was picked.
     const folder = { path: "/w/src", rel: "src/" };
     expect(toPrompt({ text: "explain @src/ please", files: [folder], images: [] }).files).toEqual(["/w/src"]);
@@ -284,13 +442,45 @@ describe("agent composer", () => {
     expect(atEdgeLine("a\nb", 1, 1)).toBe(false);
   });
 
-  it("defaults Cursor fast mode off when available", () => {
+  it("defaults Cursor fast mode off even when context precedes fast", () => {
+    const context = option("model_config", ["256k", "500k"], "256k");
+    context.id = "context";
+    context.name = "Context";
     const fast = option("model_config", ["false", "true"], "true");
     fast.id = "fast";
     fast.name = "Fast";
-    expect(cursorModelDefaults("cursor", [fast])).toEqual({ fast: "false" });
-    expect(cursorModelDefaults("claude", [fast])).toEqual({});
-    expect(modelConfigOptions([fast]).map((o) => o.id)).toEqual(["fast"]);
+    expect(isContextOption("context")).toBe(true);
+    expect(isPerModelOption(context)).toBe(true);
+    expect(isPerModelOption(fast)).toBe(true);
+    expect(cursorModelDefaults("cursor", [context, fast])).toEqual({ fast: "false" });
+    expect(cursorModelDefaults("claude", [context, fast])).toEqual({});
+    expect(modelConfigOptions([context, fast]).map((o) => o.id)).toEqual(["context", "fast"]);
+  });
+
+  it("resolves bypass and ask approval defaults across mode, permissions, and approval options", () => {
+    const codexMode: AgentConfigOption = {
+      ...option("mode", ["read-only", "ask", "auto", "full-access"], "full-access"),
+      defaultValue: "auto",
+    };
+    const permissions: AgentConfigOption = {
+      ...option("allow_all", ["off", "on"], "off"),
+      category: "permissions",
+      defaultValue: "off",
+    };
+    const approval: AgentConfigOption = {
+      ...option("openidea.cursor.approval", ["ask", "bypass"], "bypass"),
+      category: "approval",
+      defaultValue: "ask",
+    };
+    expect(approvalDefaults([codexMode, permissions, approval], "bypass")).toEqual({
+      mode: "full-access",
+      allow_all: "on",
+      "openidea.cursor.approval": "bypass",
+    });
+    expect(approvalDefaults([codexMode, permissions, approval], "ask")).toEqual({
+      mode: "auto",
+      "openidea.cursor.approval": "ask",
+    });
   });
 
   it("picks the main settings and cycles the mode", () => {
@@ -385,11 +575,55 @@ describe("usage meters", () => {
       percent: 7,
       detail: "spend_limit: 7% used",
     });
+    expect(limitLabel({ window: "premium_interactions", usedPercent: 4, resetsMs: null }, 0)).toEqual({
+      short: "Premium 4%",
+      percent: 4,
+      detail: "Premium requests: 4% used",
+    });
   });
 
   it("formats the session cost", () => {
     expect(costLabel({ amount: 0.4231, currency: "USD" })).toBe("$0.42");
-    expect(costLabel({ amount: 1.5, currency: "credits" })).toBe("1.50 credits");
+    expect(costLabel({ amount: 1.5, currency: "credits" })).toBe("1.5 credits");
+    expect(costLabel({ amount: 4211.4, currency: "credits" })).toBe("4,211.4 credits");
+    expect(costLabel({ amount: 1.5, currency: "tokens" })).toBe("1.50 tokens");
+  });
+
+  it("groups context categories into System and User Context and formats window share", () => {
+    const grouped = groupContextCategories([
+      { name: "System prompt", tokens: 20_000, kind: "used", group: "System" },
+      { name: "Tool Definitions", tokens: 203_000, kind: "used", group: "System" },
+      { name: "System tools (deferred)", tokens: 50_000, kind: "deferred", group: null },
+      { name: "Tool Results", tokens: 69_000, kind: "used", group: "User Context" },
+      { name: "Messages", tokens: 113_200, kind: "used", group: "User Context" },
+      { name: "Autocompact buffer", tokens: 32_000, kind: "buffer", group: null },
+      { name: "Free space", tokens: 562_800, kind: "free", group: null },
+    ]);
+    expect(grouped.system.map((c) => c.name)).toEqual(["System prompt", "Tool Definitions"]);
+    expect(grouped.userContext.map((c) => c.name)).toEqual(["Tool Results", "Messages"]);
+    expect(grouped.bufferTokens).toBe(32_000);
+    expect(contextShareLabel(20_000, 1_000_000)).toBe("2.0%");
+    expect(contextShareLabel(203_000, 1_000_000)).toBe("20.3%");
+    expect(contextShareLabel(100, 1_000_000)).toBe("<0.1%");
+  });
+
+  it("skips Claude Code's plain Free space and deferred categories without kind tags", () => {
+    const grouped = groupContextCategories([
+      { name: "System prompt", tokens: 3_100, kind: null },
+      { name: "System tools", tokens: 18_400, kind: null },
+      { name: "System tools (deferred)", tokens: 4_000, kind: null },
+      { name: "MCP tools", tokens: 6_200, kind: null },
+      { name: "MCP tools (deferred)", tokens: 1_500, kind: null },
+      { name: "Custom agents", tokens: 1_200, kind: null },
+      { name: "Memory files", tokens: 900, kind: null },
+      { name: "Skills", tokens: 1_600, kind: null },
+      { name: "Messages", tokens: 52_600, kind: null },
+      { name: "Autocompact buffer", tokens: 33_000, kind: null },
+      { name: "Free space", tokens: 83_000, kind: null },
+    ]);
+    expect(grouped.system.map((c) => c.name)).toEqual(["System prompt", "System tools", "MCP tools", "Custom agents"]);
+    expect(grouped.userContext.map((c) => c.name)).toEqual(["Memory files", "Skills", "Messages"]);
+    expect(grouped.bufferTokens).toBe(33_000);
   });
 
   it("adds up the time spent on turns", () => {
@@ -407,18 +641,21 @@ describe("usage meters", () => {
 });
 
 describe("agents model", () => {
-  it("groups tasks by what they need, newest first", () => {
+  it("groups tasks by what they need, keeping active groups in creation order and archived by last update", () => {
     const groups = groupTasks([
-      task("a", "ready", 1),
-      task("b", "needsInput", 2),
-      task("c", "running", 3),
-      task("d", "starting", 4),
-      task("e", "ready", 5),
+      task("a", "ready", 1, 90),
+      task("b", "needsInput", 2, 2),
+      task("c", "running", 3, 100),
+      task("d", "starting", 4, 4),
+      task("e", "ready", 5, 5),
+      task("arch-old-created-recent-archived", "archived", 1, 200),
+      task("arch-new-created-older-archived", "archived", 50, 100),
     ]);
     expect(groups.map((g) => [g.status, g.tasks.map((t) => t.id)])).toEqual([
       ["needsInput", ["b"]],
       ["running", ["d", "c"]],
       ["ready", ["e", "a"]],
+      ["archived", ["arch-old-created-recent-archived", "arch-new-created-older-archived"]],
     ]);
   });
 

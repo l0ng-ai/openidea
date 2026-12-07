@@ -37,11 +37,15 @@ it("escapes CSS special characters without turning a family into a list", () => 
 
 describe("uiFontFamily", () => {
   it.each([
-    ["Inter", "", '"Inter", "Inter Variable", system-ui, sans-serif'],
-    ["JetBrains Mono", "", '"JetBrains Mono", "JetBrains Mono Variable", system-ui, sans-serif'],
-    [' "PingFang SC" ', "", '"PingFang SC", system-ui, sans-serif'],
-    ["Inter", "思源黑体", '"Inter", "Inter Variable", "思源黑体", system-ui, sans-serif'],
-    ["Inter", " ", '"Inter", "Inter Variable", system-ui, sans-serif'],
+    ["Inter", "", '"Inter", "Inter Variable", var(--ui-platform-fonts, var(--ui-system-fonts))'],
+    [
+      "JetBrains Mono",
+      "",
+      '"JetBrains Mono", "JetBrains Mono Variable", var(--ui-platform-fonts, var(--ui-system-fonts))',
+    ],
+    [' "PingFang SC" ', "", '"PingFang SC", var(--ui-platform-fonts, var(--ui-system-fonts))'],
+    ["Inter", "思源黑体", '"Inter", "Inter Variable", "思源黑体", var(--ui-platform-fonts, var(--ui-system-fonts))'],
+    ["Inter", " ", '"Inter", "Inter Variable", var(--ui-platform-fonts, var(--ui-system-fonts))'],
   ])("%j + %j", (family, fallback, expected) => {
     expect(uiFontFamily(family, fallback)).toBe(expected);
   });
@@ -54,7 +58,11 @@ describe("resolveMonoFont", () => {
     fallbackFontFamily: "",
     fontSize: 13,
   };
-  const editor = { fontFamily: "Fira Code", fallbackFont: "PingFang SC", fontSize: 16 };
+  const editor = {
+    fontFamily: "Fira Code",
+    fallbackFont: "PingFang SC",
+    fontSize: 16,
+  };
 
   it("follows Editor › Font while Use editor font is on", () => {
     expect(resolveMonoFont(terminal, editor, BASE)).toEqual({
@@ -66,7 +74,13 @@ describe("resolveMonoFont", () => {
   it("uses the terminal's own family, fallback and size when it is off", () => {
     expect(
       resolveMonoFont(
-        { ...terminal, useEditorFont: false, fontFamily: "Hack", fallbackFontFamily: "Maple Mono NF CN", fontSize: 14 },
+        {
+          ...terminal,
+          useEditorFont: false,
+          fontFamily: "Hack",
+          fallbackFontFamily: "Maple Mono NF CN",
+          fontSize: 14,
+        },
         editor,
         BASE,
       ),
@@ -84,6 +98,29 @@ describe("resolveMonoFont", () => {
       family: `"JetBrains Mono", "JetBrains Mono Variable", ${BASE}`,
       size: 13,
     });
+  });
+});
+
+describe("a chosen family that isn't installed", () => {
+  afterEach(() => {
+    vi.resetModules();
+  });
+
+  it("puts the bundled face before the fallback, so Latin text doesn't take the fallback's proportional letters", async () => {
+    const fonts = await import("./fonts");
+    // Before the native catalog loads nothing is known to be missing.
+    expect(fonts.monoFontFamily("Fira Code", "PingFang SC", BASE)).toBe(`"Fira Code", "PingFang SC", ${BASE}`);
+    fonts.noteInstalledFonts(["PingFang SC", "Menlo"]);
+    expect(fonts.monoFontFamily("Fira Code", "PingFang SC", BASE)).toBe(
+      `"Fira Code", "JetBrains Mono", "JetBrains Mono Variable", "PingFang SC", ${BASE}`,
+    );
+    // Installed, bundled and generic families keep the fallback right after them; so does no fallback.
+    expect(fonts.monoFontFamily("menlo", "PingFang SC", BASE)).toBe(`"menlo", "PingFang SC", ${BASE}`);
+    expect(fonts.monoFontFamily("Inter", "PingFang SC", BASE)).toBe(
+      `"Inter", "Inter Variable", "PingFang SC", ${BASE}`,
+    );
+    expect(fonts.monoFontFamily("monospace", "PingFang SC", BASE)).toBe(`"monospace", "PingFang SC", ${BASE}`);
+    expect(fonts.monoFontFamily("Fira Code", "", BASE)).toBe(`"Fira Code", ${BASE}`);
   });
 });
 
@@ -197,7 +234,10 @@ describe("macOS user font resolver", () => {
       },
     );
     const load = vi.fn().mockResolvedValue([]);
-    Object.defineProperty(document, "fonts", { configurable: true, value: { add: vi.fn(), delete: vi.fn(), load } });
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { add: vi.fn(), delete: vi.fn(), load },
+    });
     const header = new TextEncoder().encode(
       JSON.stringify([
         { weight: 400, style: "normal", offset: 0, length: 2 },
@@ -209,7 +249,13 @@ describe("macOS user font resolver", () => {
     new DataView(bundle.buffer).setUint32(0, header.length, true);
     bundle.set(header, 4);
     invoke.mockResolvedValue(bundle.buffer);
-    return { fonts: await import("./fonts"), invoke, registered, load, canvases };
+    return {
+      fonts: await import("./fonts"),
+      invoke,
+      registered,
+      load,
+      canvases,
+    };
   }
 
   it("loads an unavailable family once across primary, fallback and UI, including regular/bold/italic", async () => {
@@ -219,7 +265,9 @@ describe("macOS user font resolver", () => {
     fonts.uiFontFamily("jetbrainsmono nerd font mono");
     fonts.monoFontFamily("Inter", "JetBrainsMono Nerd Font Mono");
     await fonts.fontsLoaded(family, 14);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "JetBrainsMono Nerd Font Mono" });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", {
+      family: "JetBrainsMono Nerd Font Mono",
+    });
     expect(registered.map((f) => f.descriptors)).toEqual([
       { weight: "400", style: "normal" },
       { weight: "700", style: "normal" },
@@ -230,7 +278,7 @@ describe("macOS user font resolver", () => {
 
   it("uses available local/system families without reading font data", async () => {
     const { fonts, invoke } = await resolver(true);
-    expect(fonts.uiFontFamily("Menlo")).toBe('"Menlo", system-ui, sans-serif');
+    expect(fonts.uiFontFamily("Menlo")).toBe('"Menlo", var(--ui-platform-fonts, var(--ui-system-fonts))');
     fonts.monoFontFamily("Maple Mono NF CN");
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -238,10 +286,14 @@ describe("macOS user font resolver", () => {
   it("loads a UI fallback through the shared macOS user font resolver", async () => {
     const { fonts, invoke, registered } = await resolver(false);
     const family = fonts.uiFontFamily("Inter", "Maple Mono NF CN");
-    expect(family).toBe('"Inter", "Inter Variable", "OpenIDEA User Font 0", "Maple Mono NF CN", system-ui, sans-serif');
+    expect(family).toBe(
+      '"Inter", "Inter Variable", "OpenIDEA User Font 0", "Maple Mono NF CN", var(--ui-platform-fonts, var(--ui-system-fonts))',
+    );
     expect(fonts.monoFontFamily("Inter", "Maple Mono NF CN")).toContain('"OpenIDEA User Font 0"');
     await fonts.fontsLoaded(family, 13);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "Maple Mono NF CN" });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", {
+      family: "Maple Mono NF CN",
+    });
     expect(registered).toHaveLength(3);
   });
 
@@ -277,7 +329,9 @@ describe("macOS user font resolver", () => {
     const { fonts, invoke } = await resolver(false);
     const installed = ["Inter", "JetBrainsMono Nerd Font Mono", "jetbrainsmono nerd font propo"];
     expect(fonts.uiIconFaces(installed)).toEqual(['"OpenIDEA User Font 0"', '"JetBrainsMono Nerd Font Propo"']);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "JetBrainsMono Nerd Font Propo" });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", {
+      family: "JetBrainsMono Nerd Font Propo",
+    });
     expect(fonts.uiIconFaces(["Inter", "Menlo"])).toEqual([]);
   });
 
@@ -294,7 +348,39 @@ describe("macOS user font resolver", () => {
     const { fonts, invoke } = await resolver(false, "windows");
     fonts.monoFontFamily("Inter");
     fonts.monoFontFamily("JetBrains Mono");
-    expect(fonts.uiFontFamily("User Font")).toBe('"User Font", system-ui, sans-serif');
+    expect(fonts.uiFontFamily("User Font")).toBe('"User Font", var(--ui-platform-fonts, var(--ui-system-fonts))');
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("bundled mono face on Linux (#5770)", () => {
+  afterEach(() => {
+    vi.doUnmock("./platformInfo");
+    vi.resetModules();
+    document.documentElement.style.removeProperty("--font-mono");
+  });
+
+  async function onLinux() {
+    vi.resetModules();
+    vi.doMock("./platformInfo", () => ({ guessOs: () => "linux" }));
+    return import("./fonts");
+  }
+
+  it("names only the bundled face until the system lists JetBrains Mono, as fontconfig may alias the name", async () => {
+    const fonts = await onLinux();
+    expect(fonts.monoFontFamily("JetBrains Mono", "", BASE)).toBe(`"JetBrains Mono Variable", ${BASE}`);
+    fonts.installMonoStack();
+    expect(document.documentElement.style.getPropertyValue("--font-mono")).toBe(
+      '"JetBrains Mono Variable", ui-monospace, monospace',
+    );
+
+    fonts.noteInstalledFonts(["DejaVu Sans Mono", "JetBrains Mono"]);
+    expect(fonts.monoFontFamily("JetBrains Mono", "", BASE)).toBe(
+      `"JetBrains Mono", "JetBrains Mono Variable", ${BASE}`,
+    );
+    expect(document.documentElement.style.getPropertyValue("--font-mono")).toBe("");
+
+    fonts.noteInstalledFonts(["DejaVu Sans Mono", "Noto Sans CJK SC"]);
+    expect(fonts.monoFontFamily("", "", BASE)).toBe(`"JetBrains Mono Variable", ${BASE}`);
   });
 });

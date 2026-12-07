@@ -6,11 +6,11 @@ import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { BranchUpdate, FetchRemoteResult, GitOperation, RemoteOp, RequestId, RewrittenCommit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx, txPart, txTemplate } from "@/platform/i18n";
+import { t, tx, txPart, txTemplate } from "@/platform/i18n";
 import { AnsiStream, stripAnsi, type Span } from "@/ui/ansi";
 import { call, commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { attachDocument, editorsFor } from "@/editor/api";
+import { attachDocument, editorsFor, type TextEditorHandle } from "@/editor/api";
 import {
   maybeEditorService,
   notifications,
@@ -24,7 +24,8 @@ import { flushChangelists } from "./changelists";
 import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { githubHttpsFailureHelp } from "./githubHttpsFailure";
+import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -138,8 +139,7 @@ export async function saveAll() {
   try {
     await saveDiffWindows();
   } catch (error) {
-    notifications().notify({
-      group: "vcs",
+    notify({
       level: "error",
       title: tx("Could not save diff"),
       body: errorMessage(error),
@@ -154,7 +154,9 @@ export async function saveAll() {
   await flushChangelists();
 }
 
-export function startShelfBatch(roots: readonly (string | null)[], enabled = true) {
+export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {
+  // Shelving around an update is Git's: a Subversion working copy's update keeps its changes.
+  const roots = targets.filter((root) => root === null || vcsKindOf(root) === "git");
   const id = enabled && roots.length > 1 ? crypto.randomUUID() : null;
   const project = useProject.getState().project;
   let finished: Promise<string | null> | undefined;
@@ -187,7 +189,11 @@ const REMOTE_TITLE: Record<RemoteOp["op"], [string, string]> = {
   unshallow: ["Fetching full Git history", "Fetch Full History"],
   pull: ["Updating project", "Update"],
   updateProjectBranch: ["Updating project", "Update"],
+  updateFiles: ["Updating files", "Update"],
   updateSubmodule: ["Updating project", "Update"],
+  pullLfs: ["Pulling LFS objects", "Pull LFS Objects"],
+  initSubmodules: ["Initializing submodules", "Initialize Submodules"],
+  syncSubmodules: ["Syncing submodule URLs", "Sync Submodule URLs"],
   resetToUpstream: ["Updating project", "Update"],
   pullFrom: ["Pulling", "Pull"],
   push: ["Pushing", "Push"],
@@ -219,6 +225,11 @@ export function cancelRemote() {
 export function allRepos(): Array<string | null> {
   const roots = useVcs.getState().roots;
   return roots.length ? roots : [null];
+}
+
+/** [`allRepos`] that are Git repositories: fetch, push and stash are Git's (a working copy has none). */
+export function gitRepos(): Array<string | null> {
+  return allRepos().filter((repo) => vcsKindOf(repo) === "git");
 }
 
 /**
@@ -292,6 +303,14 @@ function pushedBranch(op: RemoteOp) {
   return null;
 }
 
+/**
+ * A new channel for each command, all passing their lines to `onLine`: a channel ends with
+ * the command it was given to, so the next repository's output would never arrive on it.
+ */
+function channelFor(onLine: (line: string) => void): () => Channel<string> {
+  return () => new Channel<string>(onLine);
+}
+
 /** Runs one group under the same progress and cancellation, retaining each failed repository's error. */
 export async function runRemoteRound<Op extends RemoteOp>(
   targets: readonly RemoteTarget<Op>[],
@@ -330,14 +349,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
     sticky: true,
     actions: [{ label: "Cancel", run: cancelRemote }],
   });
-  const channel = new Channel<string>();
   let lastLine = "";
-  channel.onmessage = (line) => {
+  const output = channelFor((line) => {
     logConsole("out", line);
     const text = line.trim();
     if (text && text !== "Done") lastLine = text;
     task(text || null, progressFraction(text), false);
-  };
+  });
   const shelfBatch = startShelfBatch(
     targets.map((target) => target.repo),
     isUpdate(first),
@@ -349,6 +367,10 @@ export async function runRemoteRound<Op extends RemoteOp>(
     // repositories that have nothing to pull from (detached HEAD, e.g. submodules; no upstream).
     const failures: RemoteFailure<Op>[] = [];
     const updated: UpdatedRange[] = [];
+    // Files an update of a non-Git working copy (`svn update`) changed; it has no commit range.
+    let workingCopyFiles = 0;
+    // Their files and revisions: the update's Update Info tab (IntelliJ's UpdateInfoTree).
+    const workingCopyUpdates: WorkingCopyUpdate[] = [];
     const pushed: RepoPushOutcome[] = [];
     const fetched: Array<FetchRemoteResult & { destination: string }> = [];
     let hasFetchReport = false;
@@ -400,10 +422,27 @@ export async function runRemoteRound<Op extends RemoteOp>(
                   ? "pull"
                   : op.op === "updateSubmodule"
                     ? "submodule update"
-                    : op.op;
+                    : op.op === "initSubmodules"
+                      ? "submodule update --init --recursive"
+                      : op.op === "syncSubmodules"
+                        ? "submodule sync --recursive"
+                        : op.op === "pullLfs"
+                          ? "lfs pull"
+                          : op.op;
       const description = target.detail ?? name ?? detail;
-      logConsole("cmd", `git ${command}${description ? ` (${description})` : ""}`);
-      if ((op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) && targets.length > 1) {
+      // Update Project on a working copy of another system is its own update (`svn update`).
+      const kind = vcsKindOf(root);
+      const ownUpdate =
+        kind !== "git" && (op.op === "updateProjectBranch" || op.op === "pull" || op.op === "updateFiles");
+      const line = !ownUpdate ? `git ${command}` : kind === "subversion" ? "svn update" : "p4 sync";
+      logConsole("cmd", `${line}${description ? ` (${description})` : ""}`);
+      // A working copy has no branch or upstream to check.
+      if (
+        !ownUpdate &&
+        (op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) &&
+        targets.length > 1
+      ) {
+        // oxlint-disable-next-line no-await-in-loop -- this check decides whether this target is skipped before the next command
         const info = await call(commands.vcsBranchInfo(repo)).catch(() => null);
         if (info && (!info.head || !info.upstream)) {
           logConsole("info", info.head ? "No upstream branch, skipped" : "Detached HEAD, skipped");
@@ -412,6 +451,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
       }
       try {
         if (target.requireCurrentBranch) {
+          // oxlint-disable-next-line no-await-in-loop -- the detached-HEAD check must settle before this pull is attempted
           const info = await call(commands.vcsBranchInfo(repo));
           if (!info.head) {
             detached++;
@@ -419,6 +459,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
             continue;
           }
         }
+        // oxlint-disable-next-line no-await-in-loop -- the "before" tip must be read before the remote command changes it
         const before = isUpdate(op) ? await publishedTip(repo, op) : null;
         // Older remote hosts return no push report. Only compare with a known upstream.
         let legacyPush: string | null = null;
@@ -428,6 +469,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
           op.op === "forcePushRejected" ||
           (op.op === "pushBranch" && !op.target && !op.remote)
         ) {
+          // oxlint-disable-next-line no-await-in-loop -- the upstream info is read before pushing so the fallback report is known
           const info = await call(commands.vcsBranchInfo(repo)).catch(() => null);
           const selection = op.op === "pushSelected" ? op.selection : null;
           const same =
@@ -440,7 +482,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
         if (cancelRequested || useProject.getState().project !== project) break;
         const remoteOp =
           op.op === "fetchRemote" || (op.op === "fetch" && !op.background) ? { ...op, report: true } : op;
-        const report = await call(commands.vcsRemote(repo, request, remoteOp, channel, shelfBatch.id));
+        // oxlint-disable-next-line no-await-in-loop -- remote commands share one request and run in repository order
+        const report = await call(commands.vcsRemote(repo, request, remoteOp, output(), shelfBatch.id));
         if (report && "remotes" in report) {
           hasFetchReport = true;
           const errors = report.remotes.flatMap((result) => {
@@ -451,12 +494,34 @@ export async function runRemoteRound<Op extends RemoteOp>(
           const firstError = errors[0];
           if (firstError)
             throw new IpcError({ ...firstError, message: errors.map(({ message }) => message).join("\n") });
+        } else if (report && "updatedFiles" in report) {
+          workingCopyFiles += report.updatedFiles;
+          if (root) {
+            workingCopyUpdates.push({
+              root,
+              files: report.items ?? [],
+              from: report.fromRevision ?? null,
+              to: report.toRevision ?? null,
+            });
+            // An external's files, at its own revision (the one it was at is not known).
+            for (const external of report.externals ?? [])
+              workingCopyUpdates.push({
+                root: external.root,
+                files: external.items,
+                from: null,
+                to: external.toRevision,
+              });
+          }
         } else if (report) recordPush(root, describePush(report));
         else if (isPush(op)) {
           const fallback = op.op === "pushTag" ? tx`Pushed tag ${op.tag} to ${op.remote}` : tx("Push successful");
           recordPush(root, [legacyPush ?? fallback]);
         }
-        if (pushedTarget) await rememberTarget();
+        if (pushedTarget) {
+          // oxlint-disable-next-line no-await-in-loop -- upstream bookkeeping must finish before the post-push tip is read
+          await rememberTarget();
+        }
+        // oxlint-disable-next-line no-await-in-loop -- the "after" tip is read only after this repository's remote operation completes
         const after = before ? await publishedTip(repo, op) : null;
         if (before && after && before !== after) updated.push({ repo, from: before, to: after });
       } catch (e) {
@@ -475,6 +540,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
               (ref) => ref.reference === `refs/heads/${pushedTarget.target}` && ref.status !== "deleted",
             )
           ) {
+            // oxlint-disable-next-line no-await-in-loop -- the push retry's upstream bookkeeping must finish in this iteration
             await rememberTarget();
           }
         }
@@ -532,6 +598,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
             : first.op === "unshallow"
               ? tx("Could not fetch full Git history")
               : `${doneTitle} failed`;
+        const help = await githubHttpsFailureHelp(remaining.map(({ error }) => errorMessage(error)));
+        if (cancelRequested || useProject.getState().project !== project)
+          throw new IpcError({ kind: "cancelled", message: "cancelled" });
+        const actions = [
+          ...(partial || isFetch ? [gitConsoleNotificationAction()] : []),
+          ...(help ? [help.action] : []),
+        ];
         notify({
           level: "error",
           key: "vcs.remote",
@@ -542,12 +615,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
                 ? tx(message)
                 : message,
             )
-            .concat(pruned)
+            .concat(pruned, help ? [help.message] : [])
             .join("\n"),
-          actions: partial || isFetch ? [gitConsoleNotificationAction()] : undefined,
+          actions: actions.length ? actions : undefined,
         });
       }
-      if (!reported && isUpdate(first) && updated.length) await notifyUpdated(updated, "vcs.remote.updated");
+      if (!reported && isUpdate(first) && (updated.length || workingCopyFiles))
+        await notifyUpdated(updated, "vcs.remote.updated", workingCopyFiles, workingCopyUpdates);
       return failures;
     }
     if (restoreError !== null) {
@@ -557,8 +631,19 @@ export async function runRemoteRound<Op extends RemoteOp>(
     }
     lastRemoteError = null;
     if (detached === targets.length) notify({ level: "info", key: "vcs.remote", title: "Nothing to update" });
-    else if (isUpdate(first)) await notifyUpdated(updated);
-    else if (pushed.length) {
+    else if (isUpdate(first)) {
+      await notifyUpdated(updated, "vcs.remote", workingCopyFiles, workingCopyUpdates);
+      // An update that leaves conflicts and still succeeds (`svn update --accept postpone`; a
+      // conflicted Git pull fails instead, above) opens the conflicts as a pull does.
+      if (targets.some(({ repo }) => vcsKindOf(repo ?? primary) !== "git")) await refreshNow();
+      const roots = new Set(targets.map(({ repo }) => repo ?? primary));
+      const conflicted = new Set(
+        conflictedFiles()
+          .map((f) => repoOf(f.path))
+          .filter((root): root is string => !!root && roots.has(root) && vcsKindOf(root) !== "git"),
+      );
+      if (conflicted.size) void executeAction("vcs.resolveConflicts", { repositories: [...conflicted] });
+    } else if (pushed.length) {
       if (options.onPushResult) notifications().expire?.("vcs.remote");
       else notifyPushResults(pushed, targets.length > 1);
     } else {
@@ -638,11 +723,10 @@ export async function runBranchUpdates(
     sticky: true,
     actions: [{ label: "Cancel", run: cancelRemote }],
   });
-  const channel = new Channel<string>();
-  channel.onmessage = (line) => {
+  const output = channelFor((line) => {
     logConsole("out", line);
     task(line.trim() || null, false);
-  };
+  });
   const results: RepoBranchUpdate[] = [];
   try {
     const incoming = cancelIncomingCheck();
@@ -651,7 +735,8 @@ export async function runBranchUpdates(
       if (cancelled || useProject.getState().project !== project) break;
       logConsole("cmd", `git update ${names.join(" ")}${repo && branches.size > 1 ? ` (${repoName(repo)})` : ""}`);
       try {
-        const updates = await call(commands.vcsUpdateBranches(repo, request, [...names], channel, null));
+        // oxlint-disable-next-line no-await-in-loop -- branch updates share one request and cancellation, so repositories run in turn
+        const updates = await call(commands.vcsUpdateBranches(repo, request, [...names], output(), null));
         results.push(...updates.map((u) => ({ ...u, repo })));
       } catch (error) {
         if (isCancelled(error)) throw error;
@@ -693,6 +778,7 @@ const isUpdate = (op: RemoteOp) =>
   op.op === "pullFrom" ||
   op.op === "resetToUpstream" ||
   op.op === "updateProjectBranch" ||
+  op.op === "updateFiles" ||
   op.op === "updateSubmodule";
 
 async function stoppedOnConflicts(): Promise<boolean> {
@@ -749,14 +835,68 @@ async function openUpdateInfo(updated: readonly UpdatedRange[]) {
   toolWindowService().show("git", true);
 }
 
-/** IDEA's Update Project result: "N files updated in M commits" with View Commits. */
-export async function notifyUpdated(updated: readonly UpdatedRange[], key = "vcs.remote") {
+/** What an update of a working copy of another system (`svn update`) changed. */
+export interface WorkingCopyUpdate {
+  root: string;
+  files: { path: string; action: string; repoPath?: string | null; fromRevision?: string | null }[];
+  from: string | null;
+  to: string | null;
+}
+
+/**
+ * IntelliJ's balloon of an update of working copies: "N Files Updated" with View, its Update Info
+ * tab. N is what the updates report: what the tab lists (a replaced file once, `E` not at all).
+ */
+async function notifyWorkingCopiesUpdated(
+  key: string,
+  files: number,
+  updates: readonly WorkingCopyUpdate[],
+  project: unknown,
+) {
+  const { addSvnUpdate } = await import("./svnUpdateInfo");
+  if (useProject.getState().project !== project) return;
+  const tab = addSvnUpdate(updates);
+  notify({
+    level: "info",
+    key,
+    title: files === 1 ? tx("1 File Updated") : tx`${files} Files Updated`,
+    actions: tab
+      ? [
+          {
+            // IntelliJ's "View" (to see the files), not the View menu.
+            label: t("vcs.svn.updateInfo.view"),
+            run: () => {
+              if (useProject.getState().project !== project) return;
+              selectGitTabLazily(tab);
+              toolWindowService().show("git", true);
+            },
+          },
+        ]
+      : undefined,
+  });
+}
+
+function selectGitTabLazily(id: string) {
+  void import("./logStore").then(({ selectGitTab }) => selectGitTab(id));
+}
+
+/**
+ * Update Project's result: "N files updated in M commits" with View Commits, or IntelliJ's
+ * "N Files Updated" with View for working copies of other systems (`workingCopyFiles`), which
+ * have no commit range: their files open in an Update Info tab.
+ */
+export async function notifyUpdated(
+  updated: readonly UpdatedRange[],
+  key = "vcs.remote",
+  workingCopyFiles = 0,
+  workingCopyUpdates: readonly WorkingCopyUpdate[] = [],
+) {
   const project = useProject.getState().project;
-  if (!updated.length) {
+  if (!updated.length && !workingCopyFiles) {
     notify({ level: "info", key, title: "All files are up-to-date" });
     return;
   }
-  let files = 0;
+  let files = workingCopyFiles;
   let commits = 0;
   await Promise.all(
     updated.map(async ({ repo, from, to }) => {
@@ -779,6 +919,18 @@ export async function notifyUpdated(updated: readonly UpdatedRange[], key = "vcs
     }),
   );
   if (useProject.getState().project !== project) return;
+  if (!updated.length) {
+    await notifyWorkingCopiesUpdated(key, files, workingCopyUpdates, project);
+    return;
+  }
+  // Working copies of another system updated as well: their files get an Update Info tab, which
+  // the balloon's View opens (IntelliJ's View of a multi-VCS update); View Commits stays Git's.
+  const tab = workingCopyUpdates.length
+    ? await import("./svnUpdateInfo").then((m) =>
+        useProject.getState().project === project ? m.addSvnUpdate(workingCopyUpdates) : null,
+      )
+    : null;
+  if (useProject.getState().project !== project) return;
   notify({
     level: "info",
     key,
@@ -790,6 +942,18 @@ export async function notifyUpdated(updated: readonly UpdatedRange[], key = "vcs
           if (useProject.getState().project === project) void openUpdateInfo(updated);
         },
       },
+      ...(tab
+        ? [
+            {
+              label: t("vcs.svn.updateInfo.view"),
+              run: () => {
+                if (useProject.getState().project !== project) return;
+                selectGitTabLazily(tab);
+                toolWindowService().show("git", true);
+              },
+            },
+          ]
+        : []),
     ],
   });
 }
@@ -995,34 +1159,32 @@ const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Applies edits (in the coordinates of `readWorkingText(path)`) to a working
- * file: through the open editor (one undoable transaction) or, when the file
- * isn't open, through a transient backend document that is saved.
+ * file through its open editor, as one undoable transaction.
  */
-export async function applyFileEdits(path: string, edits: TextEdit[], opts: { save?: boolean; exact?: boolean } = {}) {
-  const editor = editorsFor(path)[0];
-  if (editor) {
-    editor.view.dispatch({ changes: edits, userEvent: "input.vcs", scrollIntoView: true });
-    if (opts.save) {
-      if (opts.exact) await saveExactText(path);
-      else {
-        // Let editor/core sync the change to the backend before saving.
-        await tick(60);
-        await maybeEditorService()?.saveAll();
-      }
+async function applyEditorEdits(
+  editor: TextEditorHandle,
+  edits: TextEdit[],
+  opts: { save?: boolean; exact?: boolean },
+) {
+  const path = editor.ctx.path;
+  editor.view.dispatch({ changes: edits, userEvent: "input.vcs", scrollIntoView: true });
+  if (opts.save) {
+    if (opts.exact) await saveExactText(path);
+    else {
+      // Let editor/core sync the change to the backend before saving.
+      await tick(60);
+      await maybeEditorService()?.saveAll();
     }
-    return;
-  }
-  const info = await call(commands.docOpen(path));
-  try {
-    await call(commands.docEdit(info.id, info.version, { changes: [...edits].sort((a, b) => a.from - b.from) }));
-    await call(commands.docSave(info.id));
-  } finally {
-    void commands.docClose(info.id);
   }
 }
 
-/** Replaces the whole content of a working file. */
+/**
+ * Replaces the whole content of a working file: through its open editor or, when no editor view
+ * shows it, through its document, saved as is.
+ */
 export async function writeFileText(path: string, text: string, opts: { save?: boolean; exact?: boolean } = {}) {
+  const editor = editorsFor(path)[0];
+  if (!editor) return writeDocumentText(path, text);
   const current = (await readWorkingText(path)) ?? "";
   if (current === text) {
     if (opts.save) {
@@ -1031,7 +1193,24 @@ export async function writeFileText(path: string, text: string, opts: { save?: b
     }
     return;
   }
-  await applyFileEdits(path, [{ from: 0, to: current.length, insert: text }], opts);
+  await applyEditorEdits(editor, [{ from: 0, to: current.length, insert: text }], opts);
+}
+
+/**
+ * A tab in the background of its pane has no editor view but keeps the document: edit through
+ * the document so that tab shows the text too (a `doc_edit` through another reference to the
+ * backend document reaches no open view).
+ */
+async function writeDocumentText(path: string, text: string) {
+  const document = await attachDocument(path);
+  try {
+    if (document.readOnly) throw new Error(tx("File is read-only"));
+    const current = document.text();
+    if (current !== text) document.edit({ from: 0, to: current.length, insert: text }, "input.vcs");
+    await document.save({ exact: true });
+  } finally {
+    document.release();
+  }
 }
 
 /** Merge results keep their text even when the file is also shown in an editor tab. */

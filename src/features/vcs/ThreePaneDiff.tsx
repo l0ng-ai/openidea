@@ -186,7 +186,7 @@ export function ThreePaneDiff({
           extensions: [
             staged?.extension() ?? [],
             staged ? embeddedEditorExtensions(path) : [],
-            viewerBase({ readOnly: attached?.readOnly ?? !staged }),
+            viewerBase({ readOnly: attached?.readOnly ?? !staged, path }),
             language ?? [],
             EditorView.contentAttributes.of({ "aria-label": labels[i] }),
             presentation[i].of([]),
@@ -230,7 +230,7 @@ export function ThreePaneDiff({
         {labels.map((label, i) => {
           const file = titlePaths?.[i];
           return (
-            <span key={i} title={file ? `${label} ${file}` : label}>
+            <span key={label} title={file ? `${label} ${file}` : label}>
               {file && (
                 <span className={styles.labelFile}>
                   <Icon name={fileIconName(file)} size={16} />

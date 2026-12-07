@@ -139,20 +139,45 @@ pub fn coalescing_sink(sink: SharedSink, runtime: tokio::runtime::Handle) -> Sha
     })
 }
 
-/// A debug session stopped on a breakpoint: bounce/flash the taskbar icon
-/// (IDEA) unless the user is already looking at an OpenIDEA window. The focus
-/// check and the request both touch the windowing system, so they run on the
-/// main thread; `emit` itself can come from any debug worker thread.
-fn flash_taskbar_unless_focused(app: &AppHandle) {
+/// A debug session stopped on a breakpoint, or a background project asks for confirmation:
+/// bounce/flash the taskbar icon (IDEA) unless the user is already looking at an OpenIDEA window.
+/// The focus check and the request both touch the windowing system, so they run on the main
+/// thread; `emit` itself can come from any worker thread.
+fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
     let handle = app.clone();
+    let owner = owner.map(str::to_owned);
     let _ = app.run_on_main_thread(move || {
         if crate::application_focus::application_active(&handle) {
             return;
         }
-        for window in handle.webview_windows().values() {
-            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        let windows = handle.webview_windows();
+        for label in attention_windows(windows.keys(), owner.as_deref()) {
+            let _ = windows[label].request_user_attention(Some(UserAttentionType::Informational));
         }
     });
+}
+
+/// The windows that ask for attention: the window of the project whose session stopped (on
+/// Windows each one flashes its own taskbar button), or every window when the event has none.
+fn attention_windows<'a>(labels: impl Iterator<Item = &'a String>, owner: Option<&str>) -> Vec<&'a String> {
+    labels.filter(|label| owner.is_none_or(|owner| label.as_str() == owner)).collect()
+}
+
+/// Sends `event` to `peers` (failures ignored: a window may be closing) and then to `owner`,
+/// whose result is returned. The event is serialised once; `send` gets each window's copy of the
+/// JSON, which Tauri's `emit_to` would otherwise re-serialise per window (large for
+/// diagnostics of a big file).
+fn fan_out<T: serde::Serialize>(
+    event: &T,
+    peers: &[String],
+    owner: &str,
+    mut send: impl FnMut(&str, String) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    let json = serde_json::to_string(event)?;
+    for peer in peers {
+        let _ = send(peer, json.clone());
+    }
+    send(owner, json)
 }
 
 impl EventSink for TauriSink {
@@ -162,31 +187,36 @@ impl EventSink for TauriSink {
             IdeEvent::Debug { event: ide_core::event::DebugEvent::Stopped { reason, .. }, .. }
             if matches!(reason.as_str(), "breakpoint" | "function breakpoint")
         ) {
-            flash_taskbar_unless_focused(&self.app);
+            flash_taskbar_unless_focused(&self.app, self.window.as_deref());
         }
-        // A confirmation waits for the user: bring the window up. Other requests (an agent's
-        // run, opening a file) need nothing from the user and leave the focus where it is.
-        if matches!(&event, IdeEvent::McpRequest { request: ide_core::event::McpUiRequest::Confirm { .. }, .. })
+        // A confirmation waits for the user: bring the window up. One for a background project
+        // shows in a window the user may be typing in, so it only asks for attention. Other
+        // requests (an agent's run, opening a file) need nothing from the user and leave the
+        // focus where it is.
+        if let IdeEvent::McpRequest { request: ide_core::event::McpUiRequest::Confirm { background, .. }, .. } = &event
             && let Some(label) = self.window.clone()
         {
-            let app = self.app.clone();
-            let _ = self.app.run_on_main_thread(move || {
-                if let Some(window) = app.get_webview_window(&label) {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            });
+            if *background {
+                flash_taskbar_unless_focused(&self.app, Some(&label));
+            } else {
+                let app = self.app.clone();
+                let _ = self.app.run_on_main_thread(move || {
+                    if let Some(window) = app.get_webview_window(&label) {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                });
+            }
         }
         let result = match &self.window {
             Some(label) => {
-                for target in crate::windows::document_windows(&self.app, label)
-                    .into_iter()
-                    .filter(|_| !matches!(&event, IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. }))
-                {
-                    let _ = self.app.emit_to(target.as_str(), IDE_EVENT, &event);
-                }
-                self.app.emit_to(label.as_str(), IDE_EVENT, &event)
+                let peers = if matches!(&event, IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. }) {
+                    Vec::new()
+                } else {
+                    crate::windows::document_windows(&self.app, label)
+                };
+                fan_out(&event, &peers, label, |window, json| self.app.emit_str_to(window, IDE_EVENT, json))
             }
             None => self.app.emit(IDE_EVENT, &event),
         };
@@ -206,10 +236,25 @@ mod tests {
     use std::time::Duration;
     use std::time::Instant;
 
+    #[test]
+    fn a_breakpoint_asks_for_attention_in_its_own_project_window() {
+        let labels: Vec<String> = ["main", "project-1", "project-2"].map(String::from).into();
+        assert_eq!(attention_windows(labels.iter(), Some("project-1")), [&labels[1]]);
+        assert_eq!(attention_windows(labels.iter(), None).len(), 3);
+    }
+
     fn setup() -> (ide_core::SharedSink, Arc<Mutex<Vec<IdeEvent>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let saved = events.clone();
         (coalescing_sink(Arc::new(move |event| saved.lock().push(event)), tokio::runtime::Handle::current()), events)
+    }
+
+    /// Waits for the coalescing window to flush `n` events (a fixed sleep is too short on slow CI timers).
+    async fn wait_for_events(events: &Mutex<Vec<IdeEvent>>, n: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while events.lock().len() < n && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     fn diagnostics(path: &str, source: &str, message: &str) -> IdeEvent {
@@ -240,6 +285,56 @@ mod tests {
         }
     }
 
+    /// Counts how often it is serialised.
+    struct CountingEvent<'a> {
+        event: &'a IdeEvent,
+        serialised: AtomicUsize,
+    }
+
+    impl serde::Serialize for CountingEvent<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.serialised.fetch_add(1, Ordering::Relaxed);
+            self.event.serialize(serializer)
+        }
+    }
+
+    #[test]
+    fn fan_out_serialises_once_for_every_window() {
+        let event = diagnostics("/p/a.rs", "rust-analyzer", "unused");
+        let counting = CountingEvent { event: &event, serialised: AtomicUsize::new(0) };
+        let peers: Vec<String> = (1..=7).map(|n| format!("comparison-project-1-{n}")).collect();
+        let mut sent = Vec::new();
+
+        fan_out(&counting, &peers, "project-1", |window, json| {
+            sent.push((window.to_owned(), json));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(counting.serialised.load(Ordering::Relaxed), 1);
+        let expected = serde_json::to_string(&event).unwrap();
+        let windows: Vec<&str> = sent.iter().map(|(window, _)| window.as_str()).collect();
+        assert_eq!(windows.len(), 8);
+        assert_eq!(windows.last(), Some(&"project-1"));
+        assert_eq!(windows[..7], peers.iter().map(String::as_str).collect::<Vec<_>>()[..]);
+        assert!(sent.iter().all(|(_, json)| json == &expected));
+    }
+
+    #[test]
+    fn fan_out_ignores_peer_failures_and_returns_the_owners_result() {
+        let event = task("indexing", false);
+        let peers = vec!["comparison-project-1-1".to_owned(), "comparison-project-1-2".to_owned()];
+        let mut reached = Vec::new();
+
+        let result = fan_out(&event, &peers, "project-1", |window, _| {
+            reached.push(window.to_owned());
+            if window == "project-1" { Err(tauri::Error::WebviewNotFound) } else { Err(tauri::Error::WindowNotFound) }
+        });
+
+        assert!(matches!(result, Err(tauri::Error::WebviewNotFound)));
+        assert_eq!(reached, ["comparison-project-1-1", "comparison-project-1-2", "project-1"]);
+    }
+
     #[tokio::test]
     async fn coalesces_diagnostics_by_path_and_source() {
         let (sink, events) = setup();
@@ -250,9 +345,7 @@ mod tests {
         sink.emit(diagnostics("/p/b.rs", "rust-analyzer", "other"));
 
         assert!(events.lock().is_empty());
-        tokio::task::yield_now().await;
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        tokio::task::yield_now().await;
+        wait_for_events(&events, 3).await;
 
         {
             let saved_events = events.lock();
@@ -315,7 +408,7 @@ mod tests {
         }
         assert_eq!(events.lock().len(), MAX_PENDING_DIAGNOSTICS);
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        wait_for_events(&events, MAX_PENDING_DIAGNOSTICS + 1).await;
         assert_eq!(events.lock().len(), MAX_PENDING_DIAGNOSTICS + 1);
     }
 

@@ -1,7 +1,7 @@
 /** Repository identity for log rows and shared repository queries. */
 import type { Branch, Commit } from "@/bindings";
-import { call, commands } from "@/platform/ipc";
 import type { GraphCommit } from "./graph";
+import { branchLines } from "./store";
 
 export type RepoCommit = Commit & {
   repo?: string | null;
@@ -13,6 +13,9 @@ export type RepoCommit = Commit & {
 };
 export const commitRepo = (c: Commit | undefined): string | null | undefined => (c as RepoCommit | undefined)?.repo;
 export const commitKey = (c: Pick<RepoCommit, "id" | "repo">): string => (c.repo ? `${c.repo}\0${c.id}` : c.id);
+/** Commits Cherry-Pick and Revert can apply: at least one, no merge commit, none from an external log. */
+export const canApplyCommits = (commits: readonly Commit[]): boolean =>
+  commits.length > 0 && !commits.some((c) => c.parents.length > 1 || (c as RepoCommit).readOnly);
 export const graphCommit = (c: Commit): Commit & GraphCommit => ({
   ...c,
   id: commitKey(c),
@@ -51,8 +54,6 @@ export function mergeRepoLogs(streams: readonly RepoCommit[][], limit: number): 
 
 export async function branchesByRepo(roots: readonly string[]): Promise<Record<string, Branch[]>> {
   return Object.fromEntries(
-    await Promise.all(
-      roots.map(async (root) => [root, await call(commands.vcsBranches(root)).catch(() => [] as Branch[])] as const),
-    ),
+    await Promise.all(roots.map(async (root) => [root, await branchLines(root).catch(() => [])] as const)),
   );
 }

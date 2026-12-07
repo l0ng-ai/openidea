@@ -1,5 +1,5 @@
 /** Branch operations (checkout, create, merge, rebase, update, delete) with recents and favorites. */
-import { createElement, Fragment } from "react";
+import { createElement, Fragment, useCallback } from "react";
 import { create } from "zustand";
 import type {
   Branch,
@@ -17,8 +17,9 @@ import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { openWorktree } from "./openWorktree";
+import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import { activeRepository } from "./activeRepository";
-import { ask, confirmChecked } from "@/workbench/messages";
+import { ask, confirmChecked, showError } from "@/workbench/messages";
 import { branchNamePrefixes, isFavoriteBranch, isProtectedBranch, pushRecent, shortRemoteName } from "./branches";
 import { showCommitRanges } from "./CompareBranches";
 import type { AffectedFiles } from "./LocalChangesReviewDialog";
@@ -26,6 +27,7 @@ import { confirmDialog, promptText } from "./dialogs";
 import { cleanUpBranchNameOnTyping } from "@/platform/gitRefName";
 import {
   errorMessage,
+  logConsole,
   runBranchUpdates,
   runGitOperation,
   runOp,
@@ -36,7 +38,17 @@ import {
   type RepoBranchUpdate,
   type RemoteTarget,
 } from "./ops";
-import { beginGitWork, conflictedFiles, currentRepo, currentRepoRoot, refreshNow, repoName, useVcs } from "./store";
+import {
+  beginGitWork,
+  conflictedFiles,
+  currentRepo,
+  currentRepoRoot,
+  refreshNow,
+  repoName,
+  useVcs,
+  vcsKindOf,
+} from "./store";
+import { renameBranchInLogFilters } from "./logStore";
 import { tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -46,22 +58,36 @@ import { splitTracked } from "./pushTarget";
 import { chooseRevision } from "./RevisionChooser";
 import { branchRepositoryRoots } from "./repoBranches";
 
-const recentKey = () => `openidea.vcs.recentBranches:${useVcs.getState().root ?? ""}`;
+/** Recent branches are kept per repository (unset: the selected one), like IDEA's per-repository reflog. */
+const recentKey = (repo?: string | null) => `openidea.vcs.recentBranches:${repo ?? currentRepoRoot() ?? ""}`;
 
-export function recentBranches(): string[] {
+function readRecent(key: string): string[] | null {
   try {
-    const raw = localStorage.getItem(recentKey());
-    const v: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    const raw = localStorage.getItem(key);
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-function rememberBranch(name: string | null | undefined) {
+/** Branches recently checked out in `repo` (unset: the selected repository), newest first. */
+export function recentBranches(repo?: string | null): string[] {
+  const { roots, root } = useVcs.getState();
+  // They used to be kept per project: a project's only repository still reads that list.
+  return readRecent(recentKey(repo)) ?? (roots.length <= 1 ? readRecent(recentKey(root)) : null) ?? [];
+}
+
+/** The branch checked out in `root` (unset: the selected repository). */
+function repoHead(root?: string | null) {
+  const s = useVcs.getState();
+  return root && root !== currentRepoRoot() ? s.heads[root]?.head : s.branch?.head;
+}
+
+function rememberBranch(name: string | null | undefined, repo?: string | null) {
   if (!name) return;
   try {
-    localStorage.setItem(recentKey(), JSON.stringify(pushRecent(recentBranches(), name)));
+    localStorage.setItem(recentKey(repo), JSON.stringify(pushRecent(recentBranches(repo), name)));
   } catch {
     // Storage unavailable: recents are a convenience only.
   }
@@ -161,6 +187,7 @@ async function reviewCheckout<T>(
   let options: CheckoutOptions = { mode: "normal", diverged: null };
   for (;;) {
     const opts = options;
+    // oxlint-disable-next-line no-await-in-loop -- each retry uses the options decided by the previous outcome
     const response = await runOp(title, () => attempt(opts), { refresh: false });
     if (!response) {
       void refreshNow();
@@ -168,7 +195,10 @@ async function reviewCheckout<T>(
     }
     const { checkout: outcome, result } = response;
     // `success` may name the branch now checked out.
-    if (outcome.kind === "done" || outcome.kind === "conflicts" || outcome.kind === "restoreFailed") await refreshNow();
+    if (outcome.kind === "done" || outcome.kind === "conflicts" || outcome.kind === "restoreFailed") {
+      // oxlint-disable-next-line no-await-in-loop -- refresh state before dispatching this outcome
+      await refreshNow();
+    }
     switch (outcome.kind) {
       case "done":
         if (reportSuccess) notifications().notify({ group: "vcs", level: "info", title: success() });
@@ -177,6 +207,7 @@ async function reviewCheckout<T>(
         const shelved = workflowSettings().vcs.git.saveChangesPolicy === "shelve";
         notifications().notify({
           group: "vcs",
+          userInitiated: true,
           level: "warning",
           title: tx("Could not restore local changes after checkout"),
           body: outcome.message,
@@ -192,6 +223,7 @@ async function reviewCheckout<T>(
         const shelved = opts.mode === "smart" && workflowSettings().vcs.git.saveChangesPolicy === "shelve";
         notifications().notify({
           group: "vcs",
+          userInitiated: true,
           level: "warning",
           title: `${success()}, with conflicts`,
           body: outcome.files.join("\n"),
@@ -200,6 +232,7 @@ async function reviewCheckout<T>(
             ...(shelved ? [{ label: "Show Shelf", run: () => void executeAction("vcs.showShelf") }] : []),
           ],
         });
+        // oxlint-disable-next-line no-await-in-loop -- refresh and open the conflicts dialog before leaving the retry loop
         await openConflictsInstead();
         return result;
       }
@@ -211,15 +244,13 @@ async function reviewCheckout<T>(
         const body = outcome.removed
           ? tx`The following untracked working tree files would be removed by checkout:\n${files}\nPlease move or remove them before you switch branches.`
           : tx`The following untracked working tree files would be overwritten by checkout:\n${files}\nPlease move or remove them before you switch branches.`;
-        notifications().notify({
-          group: "vcs",
-          level: "error",
-          title: "Untracked files prevent checkout",
-          body,
-        });
+        logConsole("err", body);
+        // oxlint-disable-next-line no-await-in-loop -- acknowledge the blocked checkout before a possible multi-root rollback
+        await showError(tx("Untracked files prevent checkout"), body);
         return undefined;
       }
       case "localChanges": {
+        // oxlint-disable-next-line no-await-in-loop -- the Smart Checkout choice is a confirmation that feeds the next attempt
         const mode = await choose(root, outcome.files, opts.mode === "normal");
         if (!mode) return undefined;
         options = { ...options, mode };
@@ -227,6 +258,7 @@ async function reviewCheckout<T>(
       }
       case "localBranchAhead": {
         const { local, remote } = outcome;
+        // oxlint-disable-next-line no-await-in-loop -- rebase/drop is a user confirmation that decides the next attempt
         const r = await ask({
           title: tx`Checkout ${remote}`,
           body: tx`Local branch '${local}' has commits that do not exist in '${remote}'. Rebase '${local}' onto '${remote}', or drop local commits?`,
@@ -241,6 +273,7 @@ async function reviewCheckout<T>(
       }
       case "checkedOutInWorktree": {
         const { branch, path } = outcome;
+        // oxlint-disable-next-line no-await-in-loop -- the worktree-conflict answer decides whether to retry or return
         const r = await ask({
           title: "Worktree Conflict",
           body: tx`Branch '${branch}' is already checked out in a worktree at:\n${path}`,
@@ -254,7 +287,10 @@ async function reviewCheckout<T>(
           options = { ...options, ignoreOtherWorktrees: true };
           continue;
         }
-        if (r.button === "open") await openWorktree(path);
+        if (r.button === "open") {
+          // oxlint-disable-next-line no-await-in-loop -- open the existing worktree before returning from this retry loop
+          await openWorktree(path);
+        }
         return undefined;
       }
     }
@@ -273,10 +309,7 @@ export async function checkoutBranch(branch: NamedBranch, repo = currentRepo()) 
   const state = useVcs.getState();
   const project = useProject.getState().project;
   const root = repo ?? state.roots[0] ?? state.root;
-  const head = () => {
-    const s = useVcs.getState();
-    return root && root !== currentRepoRoot() ? s.heads[root]?.head : s.branch?.head;
-  };
+  const head = () => repoHead(root);
   const previous = head();
   // A local namesake tracking another branch: IDEA asks for a new local name instead.
   if (remote) {
@@ -286,9 +319,9 @@ export async function checkoutBranch(branch: NamedBranch, repo = currentRepo()) 
   }
   const ok = await performCheckout(branchRef(name, remote), () => `Checked out ${head() ?? name}`, repo);
   if (ok && useProject.getState().project === project) {
-    rememberBranch(previous);
+    rememberBranch(previous, root);
     await refreshNow();
-    rememberBranch(head());
+    rememberBranch(head(), root);
   }
 }
 
@@ -320,16 +353,32 @@ async function remoteCheckoutTargets(name: string, roots: readonly (string | nul
 
 type BranchSource = string | NamedBranch | { tag: string };
 
+interface BranchPreset {
+  suggestedName: string;
+  onCreated?: (name: string) => void;
+}
+
 /** New Branch from the current HEAD or a selected revision. */
-export async function newBranch(from?: BranchSource, repo = currentRepo()) {
-  const roots = useVcs.getState().roots;
-  if (!from && roots.length > 1) return createBranch(roots, from, repo ?? roots[0]);
-  return createBranch([repo], from);
+export async function newBranch(from?: BranchSource, repo = currentRepo(), preset?: BranchPreset) {
+  // A Subversion working copy has no local branches: New Branch is Create Branch or Tag.
+  if (vcsKindOf(repo) === "subversion") {
+    const { createSvnLine } = await import("./svn");
+    return createSvnLine(repo);
+  }
+  // Git's branches: the project's Git repositories only (a working copy has none to make).
+  const roots = useVcs.getState().roots.filter((root) => vcsKindOf(root) === "git");
+  if (!from && roots.length > 1) return createBranch(roots, from, repo && roots.includes(repo) ? repo : roots[0]);
+  return createBranch([repo], from, undefined, preset);
 }
 
 const ALL_BRANCH_REPOS = "*";
 
-async function createBranch(roots: readonly (string | null)[], from?: BranchSource, initialRepo?: string) {
+async function createBranch(
+  roots: readonly (string | null)[],
+  from?: BranchSource,
+  initialRepo?: string,
+  preset?: BranchPreset,
+) {
   if (!roots.length) return;
   const project = useProject.getState().project;
   const state = useVcs.getState();
@@ -380,7 +429,7 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
     label: "New branch name:",
     labelPlacement: "inline",
     // Kept even when that branch exists (the current one always does): the user edits it.
-    initial: suggestion,
+    initial: preset?.suggestedName ?? suggestion,
     prefixes: (scope) => (scope && scope !== ALL_BRANCH_REPOS ? (repoPrefixes.get(scope) ?? []) : allPrefixes),
     scope: multipleRoots
       ? {
@@ -423,6 +472,7 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
           const tip = existing.commit;
           if (!tip) throw new Error(tx`Could not find the tip of branch '${r.value}'`);
           expectedTips.set(repo, tip);
+          // oxlint-disable-next-line no-await-in-loop -- each base accumulates into the shared overwrite plan before confirmation
           const base = await call(commands.vcsMergeBase(repo, tip, start ?? "HEAD"));
           if (base !== tip) affected.push(repo);
         }
@@ -510,11 +560,13 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
           },
           checkout,
         )) > 0;
-  if (!done || !checkout || useProject.getState().project !== project) return;
-  const focused = currentRepoRoot();
-  if (selected.includes(focused) || selected.includes(null)) {
-    rememberBranch(head(focused));
-    rememberBranch(r.value);
+  if (!done || useProject.getState().project !== project) return;
+  preset?.onCreated?.(r.value);
+  if (!checkout) return;
+  // Each repository keeps its own recent branches.
+  for (const repo of selected) {
+    rememberBranch(head(repo), repo);
+    rememberBranch(r.value, repo);
   }
 }
 
@@ -564,6 +616,7 @@ export async function checkoutRevision(scope?: CheckoutRevisionScope) {
     notifications().notify({
       group: "vcs",
       level: "error",
+      userInitiated: true,
       title: tx`Could not check out ${label}`,
       body: names ? tx`Revision was not found in ${names}` : tx("Revision was not found"),
     });
@@ -625,12 +678,14 @@ async function performMerge(ref: string, title: string, repo: string | null, bat
   const choose = batch?.choose ?? localChangesChoices("merge", ref, [root]);
   let smart = false;
   for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- merge retries carry the smart flag and batch id decided by earlier attempts
     const outcome = await runOp(title, () => call(commands.vcsMerge(repo, ref, batch?.id ?? null, smart)), {
       refresh: false,
       errorActions: conflictActions,
       onError: batch ? undefined : openConflictsInstead,
     });
     if (!outcome || outcome.kind !== "localChanges") return outcome?.kind;
+    // oxlint-disable-next-line no-await-in-loop -- the local-changes confirmation decides whether the merge is retried
     const mode = await choose(root, outcome.files, !smart);
     if (!mode) return undefined;
     smart = mode === "smart";
@@ -676,6 +731,7 @@ function notifyMergeSuccess(title: string, name: string, cleanup: MergedBranchCl
     const deleted: BranchDeletion[] = [];
     for (const { root, tip } of cleanup.targets) {
       if (!isCurrentProject()) return;
+      // oxlint-disable-next-line no-await-in-loop -- check the project before each deletion; results are collected for the follow-up notification
       const branch = await runOp(
         tx`Delete branch ${name} (${repoName(root)})`,
         () => call(commands.vcsDeleteMergedBranch(root, name, tip)),
@@ -741,12 +797,22 @@ export async function renameBranch(branch: Branch) {
       success: tx`Renamed branch ${name} to ${to}`,
       onError: (message) => {
         // Unsetting the upstream can fail after the rename has succeeded.
-        notifications().notify({ group: "vcs", level: "error", title: tx`Rename branch ${name}`, body: message });
+        notifications().notify({
+          group: "vcs",
+          userInitiated: true,
+          level: "error",
+          title: tx`Rename branch ${name}`,
+          body: message,
+        });
         return true;
       },
     },
   );
-  if (ok !== undefined && useProject.getState().project === project) renameRecent(name, to);
+  if (ok !== undefined && useProject.getState().project === project) {
+    renameRecent(name, to, repo);
+    // The log follows: its Branch filter and "Log: branch" tabs keep naming the branch.
+    if (repo) renameBranchInLogFilters(repo, name, to);
+  }
 }
 
 async function promptBranchRename(
@@ -794,9 +860,9 @@ async function promptBranchRename(
   return r ? { to: r.value.trim(), unsetUpstream: hasUpstream && r.checked } : null;
 }
 
-function renameRecent(from: string, to: string) {
+function renameRecent(from: string, to: string, repo?: string | null) {
   try {
-    localStorage.setItem(recentKey(), JSON.stringify(recentBranches().map((b) => (b === from ? to : b))));
+    localStorage.setItem(recentKey(repo), JSON.stringify(recentBranches(repo).map((b) => (b === from ? to : b))));
   } catch {
     // Recents are best effort.
   }
@@ -869,6 +935,7 @@ async function notifyBranchDeletion(
     try {
       for (const entry of pending) {
         if (!isCurrentProject()) return;
+        // oxlint-disable-next-line no-await-in-loop -- restoring one branch at a time updates the shared pending set and checks cancellation
         const ok = await runOp(
           tx`Restore branch ${name}`,
           async () => {
@@ -1189,11 +1256,13 @@ async function deleteRemoteBranches(
     for (const { repo, ref, tip } of targets) {
       if (!isCurrentProject()) return;
       if (failedRefs.has(ref)) continue;
+      // oxlint-disable-next-line no-await-in-loop -- tracking deletions accumulate results and check project/failed refs each time
       const branch = await runOp(tx`Delete branch ${name}`, () =>
         call(commands.vcsDeleteTrackingBranch(repo, name, tip, ref)),
       );
       if (branch) deleted.push({ repo, branch });
     }
+    // oxlint-disable-next-line no-await-in-loop -- each group notifies separately after its own deletions finish
     await notifyBranchDeletion(name, deleted, project, targets.length);
   }
 }
@@ -1229,8 +1298,15 @@ export async function deleteBranches(targets: readonly BranchDeleteTarget[]) {
   for (const [name, repos] of local) {
     if (useProject.getState().project !== project) return;
     const roots = [...repos].filter((repo) => repo !== null);
-    if (roots.length > 1 && roots.length === repos.size) await deleteInRepos(name, roots);
-    else for (const repo of repos) await deleteBranch(name, repo);
+    if (roots.length > 1 && roots.length === repos.size) {
+      // oxlint-disable-next-line no-await-in-loop -- deletion across repositories is ordered and updates shared VCS state
+      await deleteInRepos(name, roots);
+    } else {
+      for (const repo of repos) {
+        // oxlint-disable-next-line no-await-in-loop -- branches are deleted one at a time so shared store state stays consistent
+        await deleteBranch(name, repo);
+      }
+    }
   }
   if (remote.length) await deleteRemoteBranches(remote, tracking, project);
 }
@@ -1342,13 +1418,39 @@ export async function checkoutAndRebase({ branch, repos }: CheckoutRebaseTarget)
     progress: title,
     success: tx`Checked out and rebased '${branchName}'`,
     failure: tx("Checkout and Rebase failed"),
-    onRebased({ operation }) {
+    onRebased({ root, operation }) {
       if (operation.op === "checkoutRebase") {
-        rememberBranch(operation.plan.base.branch);
-        rememberBranch(operation.plan.branch);
+        rememberBranch(operation.plan.base.branch, root);
+        rememberBranch(operation.plan.branch, root);
       }
     },
   });
+}
+
+/**
+ * Checkout and Update on a local branch: checks it out (in `roots`, or the
+ * current repository), then updates it like Update does, in each repository
+ * where the checkout took place.
+ */
+export async function checkoutAndUpdate(branch: NamedBranch, roots?: readonly string[]) {
+  const project = useProject.getState().project;
+  if (roots) await checkoutInRepos(branch, roots);
+  else await checkoutBranch(branch);
+  if (useProject.getState().project !== project) return;
+  const repos: readonly (string | null)[] = roots ?? [currentRepo()];
+  const heads = await Promise.all(
+    repos.map(async (repo) => {
+      const head = await runOp(tx("Read repository HEAD"), () => call(commands.vcsBranchInfo(repo)), {
+        refresh: false,
+      });
+      return [repo, head] as const;
+    }),
+  );
+  if (useProject.getState().project !== project) return;
+  const targets = heads
+    .filter(([, info]) => info?.head === branch.name)
+    .map(([repo]) => ({ repo: repo ?? undefined, branch }));
+  if (targets.length) await updateBranches(targets);
 }
 
 export type BranchUpdateTarget = { repo?: string; branch?: Pick<Branch, "name" | "remote"> };
@@ -1384,6 +1486,11 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
     const results = await runBranchUpdates(new Map([...byRepo].map(([repo, names]) => [repo, [...names]])));
     if (!results || useProject.getState().project !== project) return;
     const { lines, ...summary } = branchUpdateSummary(results, heads.length > 1);
+    const help = await githubHttpsFailureHelp(
+      results.flatMap((r) => (r.status === "failed" && r.message ? [r.message] : [])),
+    );
+    if (useProject.getState().project !== project) return;
+    if (help) lines.push(help.message);
     const body = createElement(Fragment, null, ...lines.map((line) => createElement("div", { key: line }, line)));
     const worktrees = [...new Set(results.flatMap((r) => (r.status === "failed" && r.worktree ? [r.worktree] : [])))];
     notifications().notify({
@@ -1392,10 +1499,13 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
       userInitiated: true,
       ...summary,
       body,
-      actions: worktrees.map((path) => {
-        const name = repoName(path);
-        return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path, true) };
-      }),
+      actions: [
+        ...worktrees.map((path) => {
+          const name = repoName(path);
+          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path) };
+        }),
+        ...(help ? [help.action] : []),
+      ],
     });
   }
   if (current.length && useProject.getState().project === project) await runRemoteRound(current);
@@ -1486,6 +1596,7 @@ async function eachRepo<T>(
   let restoreError: string | null;
   try {
     for (const root of roots) {
+      // oxlint-disable-next-line no-await-in-loop -- the HEAD snapshot is read before each step and gates the early exit
       const before = await runOp(tx("Read repository HEAD"), () => call(commands.vcsBranchInfo(root)), {
         refresh: false,
       });
@@ -1493,6 +1604,7 @@ async function eachRepo<T>(
         failed = root;
         break;
       }
+      // oxlint-disable-next-line no-await-in-loop -- steps run in repository order with early exit and shared batch/rollback state
       const result = await step(root, batch.id);
       if (result === skippedRepo) continue;
       if (result === undefined) {
@@ -1524,6 +1636,7 @@ async function eachRepo<T>(
       let remaining = done.length;
       for (const d of changed.reverse()) {
         const repo = repoName(d.root);
+        // oxlint-disable-next-line no-await-in-loop -- rollback replays repositories in reverse order and decrements the surviving count
         const undone = await runOp(
           tx`Rollback (${repo})`,
           async () => {
@@ -1578,7 +1691,7 @@ export async function checkoutInRepos(branch: NamedBranch, roots: readonly strin
   const elsewhere = remote ? roots : reposNotOn(name, roots);
   if (!elsewhere.length) return;
   const project = useProject.getState().project;
-  const previous = useVcs.getState().branch?.head;
+  const previous = new Map(elsewhere.map((root) => [root, repoHead(root)]));
   let label = name;
   if (remote) {
     const check = await remoteCheckoutTargets(name, elsewhere);
@@ -1602,13 +1715,20 @@ export async function checkoutInRepos(branch: NamedBranch, roots: readonly strin
     { undo: tx("check out the previous branch again"), run: (root, _, before) => checkoutBack(root, before) },
     true,
   );
-  rememberBranch(previous);
-  rememberBranch(useVcs.getState().branch?.head);
+  // Each repository keeps its own recent branches.
+  for (const root of elsewhere) {
+    rememberBranch(previous.get(root), root);
+    rememberBranch(repoHead(root), root);
+  }
 }
 
 /** New Branch in every repository of `roots` (from HEAD or `from`), checked out by default. */
 export async function newBranchInRepos(roots: readonly string[], from?: BranchSource) {
-  return createBranch(roots, from);
+  // Git branches in the Git repositories (a popup for several roots also lists working copies).
+  const git = roots.filter((root) => vcsKindOf(root) === "git");
+  // Working copies only: the selected one's Create Branch or Tag, as for one root.
+  if (!git.length) return newBranch(from, currentRepo());
+  return createBranch(git, from);
 }
 
 /** Merges `branch` across repositories and reviews their conflicts together. */
@@ -1711,12 +1831,14 @@ export async function renameInRepos(name: string, roots: readonly string[], upst
     false,
     async (title, complete, done) => {
       if (useProject.getState().project !== project) return;
-      if (complete) renameRecent(name, to);
-      else rememberBranch(to);
+      for (const { root } of done) renameRecent(name, to, root);
+      // The log follows the kept renames in every renamed repository.
+      if (complete) for (const root of roots) renameBranchInLogFilters(root, name, to);
       // Only change tracking after the user has decided which renames to retain.
       if (unsetUpstream) {
         for (const { root } of done) {
           if (useProject.getState().project !== project) return;
+          // oxlint-disable-next-line no-await-in-loop -- tracking is unset only after the user keeps the renames, one repository at a time
           await runOp(tx`Unset upstream of ${to} (${repoName(root)})`, () =>
             call(commands.vcsRenameBranch(root, to, to, true)),
           );
@@ -1729,40 +1851,91 @@ export async function renameInRepos(name: string, roots: readonly string[], upst
 
 // --- favorites ---------------------------------------------------------------
 
-const favoritesKey = () => `openidea.vcs.favoriteBranches:${useVcs.getState().root ?? ""}`;
+/** Like IDEA (`DvcsBranchManager`, a project service), each repository of a project has its own favorites. */
+const favoritesKey = (project: string | null, repo: string) =>
+  `openidea.vcs.favoriteBranches.v2:${JSON.stringify([project ?? "", repo])}`;
 
-/** The user's favorite branches for the open repository; `null` = defaults (main / master). */
-export const useFavoriteBranches = create<{ key: string; names: string[] | null }>(() => ({ key: "", names: null }));
+/**
+ * Favorites used to be one list per project. A repository without a list of its own still reads
+ * it (never writes it), like IDEA's favorites without a repository, which apply to all of them.
+ */
+const projectFavoritesKey = (project: string | null) => `openidea.vcs.favoriteBranches:${project ?? ""}`;
 
-export function loadFavoriteBranches() {
-  const key = favoritesKey();
-  if (useFavoriteBranches.getState().key === key) return;
-  let names: string[] | null = null;
+function storedFavorites(key: string): string[] | null {
   try {
     const raw = localStorage.getItem(key);
     const v: unknown = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(v)) names = v.filter((x): x is string => typeof x === "string");
+    if (Array.isArray(v)) return v.filter((x): x is string => typeof x === "string");
   } catch {
     // Storage unavailable: defaults.
   }
-  useFavoriteBranches.setState({ key, names });
+  return null;
 }
 
-export function toggleFavoriteBranch(b: Branch) {
-  loadFavoriteBranches();
-  const stored = useFavoriteBranches.getState().names;
-  // First edit: start from the defaults that are currently shown.
-  const base =
-    stored ??
-    useVcs
-      .getState()
-      .branches.filter((x) => isFavoriteBranch(x, null))
-      .map((x) => x.name);
-  const names = base.includes(b.name) ? base.filter((n) => n !== b.name) : [...base, b.name];
-  useFavoriteBranches.setState({ names });
+/** Storage key → the favorites written there this session (they outlive storage that is unavailable). */
+export const useFavoriteBranches = create<Record<string, string[]>>(() => ({}));
+
+/** Linked worktrees share their repository's branches, and so its favorites. */
+const favoritesRoot = (repo: string | null | undefined, branchRoots: Readonly<Record<string, string>>) => {
+  const root = repo ?? currentRepoRoot() ?? "";
+  return branchRoots[root] ?? root;
+};
+
+function favoritesOf(edited: Record<string, string[]>, project: string | null, root: string): string[] | null {
+  const key = favoritesKey(project, root);
+  return edited[key] ?? storedFavorites(key) ?? storedFavorites(projectFavoritesKey(project));
+}
+
+/** The favorite branches of `repo` (default: the selected repository); `null` = defaults (main / master). */
+export function favoriteBranches(repo?: string | null): string[] | null {
+  const s = useVcs.getState();
+  return favoritesOf(useFavoriteBranches.getState(), s.root, favoritesRoot(repo, s.branchRoots));
+}
+
+/** `favoriteBranches`, as a function that changes whenever its results may change. */
+export function useFavoriteBranchesOf(): (repo?: string | null) => string[] | null {
+  const edited = useFavoriteBranches();
+  const project = useVcs((s) => s.root);
+  const selected = useVcs((s) => s.repo ?? s.roots[0] ?? s.root);
+  const branchRoots = useVcs((s) => s.branchRoots);
+  return useCallback(
+    (repo?: string | null) => favoritesOf(edited, project, favoritesRoot(repo ?? selected, branchRoots)),
+    [edited, project, selected, branchRoots],
+  );
+}
+
+/**
+ * Makes `b` a favorite of `repo` (default: the selected repository) or not. `branches`, that
+ * repository's branches, give the defaults to start from on its first edit; read when not given.
+ */
+export async function setFavoriteBranch(
+  b: Branch,
+  favorite: boolean,
+  repo?: string | null,
+  branches?: readonly Branch[],
+) {
+  const worktree = repo ?? currentRepoRoot() ?? "";
+  let stored = favoriteBranches(worktree);
+  if (!stored) {
+    // First edit: start from the defaults that are currently shown.
+    const known =
+      branches ??
+      (worktree === currentRepoRoot()
+        ? useVcs.getState().branches
+        : await call(commands.vcsBranches(worktree)).catch((): Branch[] => []));
+    stored = favoriteBranches(worktree) ?? known.filter((x) => isFavoriteBranch(x, null)).map((x) => x.name);
+  }
+  const s = useVcs.getState();
+  const key = favoritesKey(s.root, favoritesRoot(worktree, s.branchRoots));
+  const names = [...stored.filter((n) => n !== b.name), ...(favorite ? [b.name] : [])];
+  useFavoriteBranches.setState({ [key]: names });
   try {
-    localStorage.setItem(favoritesKey(), JSON.stringify(names));
+    localStorage.setItem(key, JSON.stringify(names));
   } catch {
     // Favorites last for the session only.
   }
+}
+
+export function toggleFavoriteBranch(b: Branch, repo?: string | null, branches?: readonly Branch[]) {
+  return setFavoriteBranch(b, !isFavoriteBranch(b, favoriteBranches(repo)), repo, branches);
 }

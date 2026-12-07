@@ -203,7 +203,12 @@ impl OraclePool {
     /// A connection taken out of the pool for one statement or a held session.
     pub async fn get(&self) -> IdeResult<OracleConnection> {
         let pooled = self.pool.get_owned().await.map_err(|e| pool_err(e).into_ide())?;
-        Ok(OracleConnection { state: self.state.clone(), pooled })
+        Ok(OracleConnection { state: self.state.clone(), pooled: crate::conn::Lease::Pooled(pooled) })
+    }
+
+    pub(crate) async fn open_own(&self) -> IdeResult<OracleConnection> {
+        let own = self.pool.dedicated_connection().await.map_err(OracleError::into_ide)?;
+        Ok(OracleConnection { state: self.state.clone(), pooled: crate::conn::Lease::Own(own) })
     }
 
     pub fn is_closed(&self) -> bool {
@@ -273,7 +278,7 @@ impl ManageConnection for OracleConnectionManager {
 /// unless its statement was cancelled (then it is discarded).
 pub struct OracleConnection {
     state: Arc<State>,
-    pooled: bb8::PooledConnection<'static, OracleConnectionManager>,
+    pooled: crate::conn::Lease<OracleConnectionManager>,
 }
 
 impl OracleConnection {
@@ -310,8 +315,10 @@ fn open(state: &State) -> Result<OracleHandle, OracleError> {
     Ok(OracleHandle { conn: Some(conn), context })
 }
 
-/// Runs `f` with the connection on the blocking pool. Cancelling drops the
-/// connection instead of returning it (its statement keeps running server-side).
+/// Runs `f` with the connection on the blocking pool. Cancelling stops the wait and drops the
+/// connection instead of returning it, but only when the blocking call ends: the driver has no
+/// break API, so the statement keeps running server-side until it finishes, and closing the
+/// connection then rolls its transaction back.
 async fn with_conn<T>(
     c: &mut OracleConnection,
     cancel: &CancellationToken,
@@ -360,6 +367,53 @@ pub(crate) async fn run(
     let state = c.state.clone();
     let sql = sql.to_owned();
     with_conn(c, cancel, move |conn| statements(conn, &state, &sql, skip, max, mode)).await
+}
+
+/// Runs one statement in a verified read-only transaction on its own connection. Auto-commit is
+/// off whatever the source's mode: [`statement`] must not commit the transaction away, and the
+/// transaction is always rolled back (a dropped connection rolls it back server-side too).
+pub(crate) async fn execute_read_only(
+    c: &mut OracleConnection,
+    sql: &str,
+    max: usize,
+    cancel: &CancellationToken,
+) -> IdeResult<Fetched> {
+    let sql = sql.to_owned();
+    with_conn(c, cancel, move |conn| {
+        // `SET TRANSACTION READ ONLY` must be the first statement of its transaction; a startup
+        // script may have left one open.
+        conn.rollback().map_err(|e| oracle_err(&e))?;
+        statement(conn, "SET TRANSACTION READ ONLY", 0, 0, Cells::Text, false)?;
+        verify_read_only(conn)?;
+        // The user's statement is the only other statement in the transaction; `split` is not
+        // used here, so a `;` cannot smuggle in a second one.
+        let result = statement(conn, &sql, 0, max, Cells::Display, false);
+        let rollback = conn.rollback().map_err(|e| oracle_err(&e));
+        match (result, rollback) {
+            (Ok(fetched), Ok(())) => Ok(fetched),
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+        }
+    })
+    .await
+}
+
+/// Proves the server took `SET TRANSACTION READ ONLY`: a locking read is refused in a read-only
+/// transaction (`ORA-01456`). `NOWAIT` keeps the probe from waiting on another session's DUAL
+/// lock if the transaction did not take; no row is locked when it did.
+fn verify_read_only(conn: &mut oracledb::Connection) -> IdeResult<()> {
+    match conn.query_row("SELECT 1 FROM DUAL FOR UPDATE NOWAIT", &[]) {
+        Ok(_) => Err(IdeError::invalid("Oracle did not enter a read-only transaction: a locking read succeeded")),
+        Err(e) if read_only_violation(&e) => Ok(()),
+        Err(e) => Err(IdeError::new(
+            ErrorKind::PermissionDenied,
+            format!("Oracle did not confirm the read-only transaction: {}", oracle_err(&e).message),
+        )),
+    }
+}
+
+fn read_only_violation(e: &oracledb::Error) -> bool {
+    matches!(e.kind(), oracledb::ErrorKind::DbError(db) if db.code() as u32 == 1456)
 }
 
 /// The table editor's edits in one transaction.
@@ -1021,6 +1075,50 @@ mod tests {
             let _ = drop_if_present(&pool, &object).await;
         }
         drop(raw);
+    }
+
+    /// The read-only session `execute_read_only` opens: a write and `EXPLAIN PLAN` (which writes
+    /// `PLAN_TABLE`) are refused by the database, and no change is left behind. Skipped unless
+    /// `OPENIDEA_ORACLE_TEST` names a live server.
+    #[tokio::test]
+    async fn a_read_only_session_refuses_writes_and_leaves_no_change() {
+        let Some(spec) = std::env::var("OPENIDEA_ORACLE_TEST").ok().filter(|s| !s.is_empty()) else { return };
+        let (source, password) = live_source(&spec);
+        let secrets = vec![source.user.clone(), source.host.clone(), source.database.clone()];
+        let pool = crate::conn::Pool::connect(&source, Some(&password), None).await.expect("connect");
+        let c = CancellationToken::new();
+        let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+        let _ = drop_if_present(&pool, &format!("table {table}")).await;
+        pool.rows(&format!("create table {table} (id number)"), 0).await.expect("create table");
+        pool.rows(&format!("insert into {table} values (1)"), 0).await.expect("insert a row");
+
+        let selected =
+            pool.execute_read_only(&format!("select count(*) from {table}"), 1, &c).await.expect("a query runs");
+        assert_eq!(selected.rows.first().and_then(|r| r.first().cloned().flatten()).as_deref(), Some("1"));
+
+        let write = pool
+            .execute_read_only(&format!("insert into {table} values (2)"), 1, &c)
+            .await
+            .expect_err("a write is refused in the read-only transaction");
+        assert!(
+            write.message.contains("1456") || write.message.to_ascii_lowercase().contains("read only"),
+            "{}",
+            write.message
+        );
+        let explain = pool
+            .execute_read_only("explain plan for select 1 from dual", 1, &c)
+            .await
+            .expect_err("EXPLAIN PLAN writes PLAN_TABLE, so the read-only transaction refuses it");
+        assert!(
+            explain.message.contains("1456") || explain.message.to_ascii_lowercase().contains("read only"),
+            "{}",
+            explain.message
+        );
+
+        let rows = pool.rows(&format!("select count(*) from {table}"), 1).await.expect("count after the refusals");
+        assert_eq!(rows.first().and_then(|r| r.first().cloned().flatten()).as_deref(), Some("1"));
+        let _ = drop_if_present(&pool, &format!("table {table}")).await;
+        pass("read-only", "a write and EXPLAIN PLAN were refused; the table kept its one row", &secrets);
     }
 
     /// An account whose only verifier is `10G` (see `DBA_USERS.PASSWORD_VERSIONS`):

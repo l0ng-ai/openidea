@@ -1,7 +1,7 @@
 /** IDEA keeps editors on files that a refactoring moves or renames: they reopen at the new paths. */
 import type { FileMove } from "@/bindings";
 import { openEditorPaths } from "@/editor/api";
-import { notifyFilesMoved, trackFileMove } from "@/platform/fileOps";
+import { movedPath, notifyFilesMoved, trackFileMove } from "@/platform/fileOps";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -13,13 +13,6 @@ export async function saveAllQuietly(editor: { saveAll(): Promise<void> }) {
   } catch {
     /* unsaved files are reported by the editor */
   }
-}
-
-/** `path` after `moves`. */
-export function movedPath(path: string, moves: readonly FileMove[]): string {
-  let p = path;
-  for (const m of moves) if (isSameOrInside(p, m.from)) p = m.to + p.slice(m.from.length);
-  return p;
 }
 
 /** Moves in the opposite direction, last first: what Undo of `moves` does. */
@@ -60,8 +53,10 @@ export async function withEditorsFollowing<T>(
   if (!editor || !open.length) return result;
   // The editor closes tabs of removed files in a queue; an open that starts before an
   // active tab's close counts as superseded and stays in the background.
+  // oxlint-disable-next-line no-await-in-loop -- queued closes must finish before any open starts
   for (const p of open) await editor.closePath?.(p).catch(() => false);
   const ordered = active && open.includes(active) ? [...open.filter((p) => p !== active), active] : open;
+  // oxlint-disable-next-line no-await-in-loop -- opens follow closes; the active tab is deliberately last
   for (const p of ordered) await editor.openFile(movedPath(p, applied), { focus: false }).catch(() => {});
   if (active && !open.includes(active)) await editor.openFile(active, { focus: false }).catch(() => {});
   return result;

@@ -9,7 +9,11 @@ const java: GeneratorInfo = {
   order: 1,
   description: "A plain Java application built with Maven or Gradle.",
   git: true,
+  directory: null,
   dynamic: false,
+  platforms: [],
+  section: "",
+  namePattern: null,
   fields: [
     {
       id: "build",
@@ -17,6 +21,7 @@ const java: GeneratorInfo = {
       default: "maven",
       hint: "",
       visible: {},
+      remember: false,
       kind: {
         type: "choice",
         segmented: true,
@@ -32,7 +37,8 @@ const java: GeneratorInfo = {
       default: "",
       hint: "",
       visible: {},
-      kind: { type: "sdk", sdk: "jdk" },
+      remember: false,
+      kind: { type: "sdk", sdk: "jdk", version: false, min: null },
     },
   ],
 };

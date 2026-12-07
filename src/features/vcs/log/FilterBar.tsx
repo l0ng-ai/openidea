@@ -1,5 +1,6 @@
 import { tx, txPart } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { getAction, isActionEnabled } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import { isMacHost } from "@/platform/keymap";
 import { Icon, IconButton, SearchField, Spinner, type MenuItem } from "@/ui";
 import clsx from "clsx";
@@ -8,7 +9,7 @@ import { BranchFilterPopup } from "../BranchFilterPopup";
 import { chooseDateRange, chooseMany } from "../dialogs";
 import styles from "../GitLog.module.css";
 import { LogIdContext } from "../logContext";
-import { refreshLogDetails } from "../logDetails";
+import { refreshLogView } from "../logRefresh";
 import { useLogOptions, type LogOptions } from "../logOptions";
 import {
   ME,
@@ -17,7 +18,6 @@ import {
   openLogTab,
   recentFilterValues,
   recentLogFilters,
-  reloadLog,
   recentFilterKey,
   setLogBranches,
   setLogFilters,
@@ -25,12 +25,13 @@ import {
   updateLogOptions,
   useGitLog,
 } from "../logStore";
-import { relTo } from "../model";
+import { authorLabel, relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
-import { chooseLogPaths, editLogPaths } from "../PathFilterDialog";
+import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
-import { currentRepo, repoName, useVcs } from "../store";
+import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
+import { fetchLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
 
 // --- filters ----------------------------------------------------------------
@@ -51,13 +52,21 @@ interface LogFilter {
   onClear: () => void;
 }
 
-function FilterButton({ label, value, onOpen, onClear, hidden }: LogFilter & { hidden?: boolean }) {
+function FilterButton({
+  label,
+  value,
+  onOpen,
+  onClear,
+  hidden,
+  triggerRef,
+}: LogFilter & { hidden?: boolean; triggerRef?: (button: HTMLButtonElement | null) => void }) {
   return (
     <span
       className={clsx(styles.filterButton, value && styles.filterActive, hidden && styles.filterHidden)}
       inert={hidden}
     >
       <button
+        ref={triggerRef}
         type="button"
         className={styles.filterMain}
         onClick={(e) => onOpen(e.currentTarget)}
@@ -99,8 +108,17 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const [branches, setBranches] = useState(selectedBranches);
   const version = useVcs((s) => s.version);
   const root = useVcs((s) => s.root);
+  // A Subversion log is searched by message or revision number (`123`, `r123`).
+  const svn = useVcsKind() === "subversion";
   const repositories = useLogRepositories();
   const readOnly = useReadOnlyLog();
+  useGitLog((s) => s.selection);
+  useGitLog((s) => s.selected);
+  // The commit context menu's rule (the action's `when` and `enabled`), recomputed on each selection.
+  const canCherryPick = useContextKeys((ctx) => {
+    const action = getAction("vcs.log.cherryPick");
+    return !!action && isActionEnabled(action, ctx);
+  });
   const bookmarks = useGitLog((s) => s.bookmarks);
   const showBranches = useLogOptions((s) => s.showBranches);
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
@@ -125,6 +143,11 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   }, [repositories, filters.repositories, version, logGeneration]);
   const [text, setText] = useState(filters.text);
   const [branchAnchor, setBranchAnchor] = useState<HTMLElement | null>(null);
+  const [pathEditor, setPathEditor] = useState<{ roots: string[]; initial: string[] } | null>(null);
+  const [pathsTrigger, setPathsTrigger] = useState<HTMLButtonElement | null>(null);
+  const [overflowTrigger, setOverflowTrigger] = useState<HTMLButtonElement | null>(null);
+  const pathEditorAnchor = overflowTrigger ?? pathsTrigger;
+  if (!active && pathEditor) setPathEditor(null);
   const [menuBelow, dropdown] = useDropdownMenu();
   // Filters that do not fit move behind a chevron, like a toolbar's overflow.
   const groupRef = useRef<HTMLSpanElement>(null);
@@ -177,41 +200,50 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     if (r) setLogBranches(r);
   };
 
-  const openUser = async (anchor: HTMLElement) => {
+  const openUser = (anchor: HTMLElement) => {
     const roots = filters.repositories?.length
       ? filters.repositories
       : repositories.length
         ? repositories
         : [currentRepo()];
-    const users = await Promise.all(roots.map((repo) => call(commands.vcsLogUsers(repo)).catch(() => [] as string[])));
-    const authors = [...new Set(users.flat().concat(commits.map((c) => `${c.author} <${c.email}>`)))].sort((a, b) =>
-      a.localeCompare(b),
-    );
+    // Listing every author of a large history takes seconds: open with the authors known so far
+    // (loaded commits and earlier lists) and let only Select… wait for the full list.
+    const fetching = Promise.all(roots.map((repo) => fetchLogUsers(repo)));
+    const authorsOf = (users: readonly (readonly string[])[]) =>
+      [...new Set(users.flat().concat(commits.map((c) => authorLabel(c.author, c.email))))].sort((a, b) =>
+        a.localeCompare(b),
+      );
+    const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
+    const recent: MenuItem[] = recentFilterValues("authors").map((authors) => ({
+      verbatim: true,
+      label: authors.join(", "),
+      run: () => setLogFilters({ authors }),
+    }));
+    // IDEA's order: Select… and me first, so both stay in view however many authors follow,
+    // then the recent filters (several users apply in one click).
     menuBelow(anchor, [
-      ...recentFilterValues("authors").map((authors) => ({
-        label: authors.join(", "),
-        run: () => setLogFilters({ authors }),
-      })),
-      { label: ME, checked: filters.authors.includes(ME), run: () => setLogFilters({ authors: [ME] }) },
-      ...(authors.length ? [{ kind: "separator" as const }] : []),
-      ...authors.slice(0, 30).map((a) => ({
-        label: a,
-        checked: filters.authors.includes(a),
-        run: () => setLogFilters({ authors: [a] }),
-      })),
-      { kind: "separator" },
       {
         label: "Select…",
         run: async () => {
           const r = await chooseMany({
             title: "Filter by User",
-            options: [ME, ...authors],
+            options: [ME, ...authorsOf(await fetching)],
             initial: filters.authors,
             customLabel: "Other names or emails (comma-separated):",
           });
           if (r) setLogFilters({ authors: r });
         },
       },
+      // A click sets the filter to that user alone, as IDEA does (several users go through Select…), so the
+      // rows carry no check marks that would read as a multi-select.
+      { label: ME, run: () => setLogFilters({ authors: [ME] }) },
+      ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent] : []),
+      ...(authors.length ? [{ kind: "separator" as const }] : []),
+      ...authors.slice(0, 30).map((a) => ({
+        verbatim: true,
+        label: a,
+        run: () => setLogFilters({ authors: [a] }),
+      })),
     ]);
   };
 
@@ -246,7 +278,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
       paths: [],
       repositories: selected.length === repositories.length ? [] : selected,
     });
+  const closePathEditorAt = (anchor: HTMLElement) => {
+    if (!pathEditor || pathEditorAnchor !== anchor) return false;
+    setPathEditor(null);
+    return true;
+  };
   const openPaths = (anchor: HTMLElement) => {
+    if (closePathEditorAt(anchor)) return;
     const modifier = isMacHost() ? "⌘" : "Ctrl";
     const repositoryItems: MenuItem[] =
       repositories.length > 1
@@ -292,10 +330,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     menuBelow(anchor, [
       {
         label: "Select…",
-        run: async () => {
-          const selected = await editLogPaths(pathRoots, paths);
-          if (selected) selectPaths(selected);
-        },
+        run: () => setPathEditor({ roots: pathRoots, initial: paths }),
       },
       {
         label: "Select in Tree…",
@@ -343,7 +378,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   ];
 
   return (
-    <div className={styles.filters} role="toolbar" aria-label={tx("Log filters")}>
+    <div
+      className={styles.filters}
+      role="toolbar"
+      aria-label={tx("Log filters")}
+      data-vcs-log-filters
+      data-active={active ? "" : undefined}
+    >
       <div className={styles.filterControls}>
         {!fileHistory && !comparison && !showBranches && (
           <IconButton icon="chevron-right" title="Show Branches" size="small" action="vcs.log.showBranches" />
@@ -352,7 +393,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           className={styles.textFilter}
           value={text}
           onChange={setText}
-          placeholder="Text or hash"
+          placeholder={svn ? "Text or revision" : "Text or hash"}
           aria-label="Filter by message"
           toggles={[
             {
@@ -373,17 +414,24 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         />
         <span ref={groupRef} className={styles.filterGroup}>
           {logFilters.map((f, i) => (
-            <FilterButton key={f.label} {...f} hidden={i >= hiddenFrom} />
+            <FilterButton
+              key={f.label}
+              {...f}
+              hidden={i >= hiddenFrom}
+              triggerRef={f.label === "Paths" ? setPathsTrigger : undefined}
+            />
           ))}
         </span>
         {hiddenFrom < logFilters.length && (
           <IconButton
+            ref={setOverflowTrigger}
             icon="chevron-right"
             title="More Filters"
             size="small"
             aria-haspopup="menu"
             onClick={(e) => {
               const anchor = e.currentTarget;
+              if (closePathEditorAt(anchor)) return;
               menuBelow(
                 anchor,
                 logFilters.slice(hiddenFrom).map((f) => ({
@@ -396,10 +444,21 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         )}
       </div>
       {dropdown}
+      {pathEditor && pathEditorAnchor && (
+        <LogPathsEditor
+          {...pathEditor}
+          anchor={pathEditorAnchor}
+          onDone={(paths) => {
+            setPathEditor(null);
+            if (paths) selectPaths(paths);
+          }}
+        />
+      )}
       {branchAnchor && (
         <BranchFilterPopup
           anchor={branchAnchor}
           branches={branches}
+          repos={filters.repositories?.length ? filters.repositories : repositories}
           selected={filters.branches}
           onClose={() => setBranchAnchor(null)}
           onSelect={(branch) => {
@@ -477,15 +536,10 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             )
           }
         />
-        <IconButton
-          icon="refresh"
-          title="Refresh"
-          size="small"
-          onClick={() => {
-            void reloadLog({ preserve: true }, scope ?? undefined);
-            void refreshLogDetails(repositories);
-          }}
-        />
+        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => refreshLogView(scope ?? undefined)} />
+        {!readOnly && !fileHistory && (
+          <IconButton icon="cherry-pick" size="small" action="vcs.log.cherryPick" disabled={!canCherryPick} />
+        )}
         <IconButton
           icon="sort"
           title="Graph Options"

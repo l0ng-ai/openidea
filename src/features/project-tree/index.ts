@@ -15,6 +15,8 @@ import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
 import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
+  notifyProjectViewExpanded,
+  provideProjectViewExpanded,
   provideProjectViewSelection,
   registerOverlay,
   registerProjectViewRoot,
@@ -25,7 +27,9 @@ import {
   useLocalChanges,
   useProjectViewRoots,
 } from "@/workbench/contributions";
-import { registerProjectActions } from "./actions";
+import { registerPluginPaneActions, registerProjectActions } from "./actions";
+import { clearLibraryProbeCache } from "./addLibrary";
+import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { gradleModuleGroups } from "./moduleGroups";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
@@ -39,15 +43,18 @@ import { initProjectTypes } from "./projectTypes";
 import {
   applyFsChange,
   dropOutlines,
+  expandedFolderPaths,
   initProjectTree,
   leadSelection,
   reloadAll,
   reloadArchiveDirs,
   reloadLoadedDirs,
+  reloadUnavailableRoots,
   setChangedFiles,
   setOpenFiles,
   setScopeFiles,
   setViewMode,
+  startProjectViewPanes,
   useProjectTree,
 } from "./store";
 
@@ -62,11 +69,19 @@ export function activate(): () => void {
     const p = useProject.getState().project;
     const s = useProjectTree.getState();
     if ((p?.root ?? null) !== s.root || p?.workspace?.projects !== (s.members ?? undefined))
-      initProjectTree(p?.root ?? null, p?.name ?? "", p?.workspace?.projects ?? null, p?.unity ?? null);
+      initProjectTree(
+        p?.root ?? null,
+        p?.name ?? "",
+        p?.workspace?.projects ?? null,
+        p?.unity ?? null,
+        p?.unreal ?? null,
+      );
     else if (p) {
-      useProjectTree.setState({ name: p.name, unity: p.unity ?? null });
+      useProjectTree.setState({ name: p.name, unity: p.unity ?? null, unreal: p.unreal ?? null });
       if (p.unity && !s.unity && s.mode === "project") setViewMode("unity");
       if (!p.unity && s.mode === "unity") setViewMode("project");
+      if (p.unreal && !s.unreal && s.mode === "project") setViewMode("unreal");
+      if (!p.unreal && s.mode === "unreal") setViewMode("project");
     }
   };
   sync();
@@ -74,6 +89,7 @@ export function activate(): () => void {
     if (s.project?.root !== prev.project?.root) {
       unityGeneration++;
       clearTimeout(unityTimer);
+      clearLibraryProbeCache();
     }
     if (s.project !== prev.project) sync();
   });
@@ -267,7 +283,15 @@ export function activate(): () => void {
     if (s.selected !== prev.selected || s.lead !== prev.lead) publishLead();
   });
 
+  const onWindowFocus = () => {
+    if (useProjectTree.getState().unavailableRoots.size > 0) void reloadUnavailableRoots();
+  };
+  if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
+
   const disposers = [
+    () => {
+      if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
+    },
     () => {
       clearTimeout(unityTimer);
       unityGeneration++;
@@ -304,9 +328,12 @@ export function activate(): () => void {
       titleMenu: useProjectTitleMenu,
     }),
     registerOverlay({ id: "project.fileRefactor", component: FileRefactorDialogHost }),
+    registerOverlay({ id: "project.addLibrary", component: AddLibraryDialogHost }),
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),
+    registerPluginPaneActions(),
+    startProjectViewPanes(),
     // Edit › Undo while the Project view has focus.
     registerUndoHandler(
       (command, focused) =>
@@ -320,8 +347,17 @@ export function activate(): () => void {
         .filter((n) => !n.group)
         .map((n) => n.path),
     ),
+    provideProjectViewExpanded(() => expandedFolderPaths(useProjectTree.getState())),
+    useProjectTree.subscribe((s, prev) => {
+      if (s.expanded === prev.expanded) return;
+      const opened = expandedFolderPaths(s, prev.expanded);
+      if (opened.length) notifyProjectViewExpanded(opened);
+    }),
     initProjectTypes(),
-    onIdeEvent("fsChanged", (e) => void applyFsChange(e)),
+    onIdeEvent("fsChanged", (e) => {
+      clearLibraryProbeCache([...e.created, ...e.removed]);
+      void applyFsChange(e);
+    }),
     onIdeEvent("excludedDirsChanged", (e) => void reloadLoadedDirs(e.dirs)),
     onIdeEvent("projectRootsChanged", () => void reloadArchiveDirs()),
   ];

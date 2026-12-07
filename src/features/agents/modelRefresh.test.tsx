@@ -19,7 +19,7 @@ import { HomeEditor } from "./HomeEditor";
 import { activate } from "./index";
 import { SESSION_KIND, sessionKey } from "./model";
 import { SessionEditor } from "./SessionEditor";
-import { HOME, connect, savedDraft, updateComposer, useAgents } from "./store";
+import { HOME, connect, refreshModelsForProvider, savedDraft, updateComposer, useAgents } from "./store";
 
 const backend = vi.hoisted(() => ({
   activeInput: null as EditorInput | null,
@@ -533,9 +533,9 @@ it("discovers an uncached model's own settings before its first task and restore
   const settings = screen.getByRole("button", { name: /^Model settings:/ });
   expect(settings).toHaveTextContent("medium");
   fireEvent.click(settings);
-  fireEvent.click(screen.getByRole("radio", { name: "max" }));
-  expect(screen.getByRole("radio", { name: "long_context" })).toBeVisible();
-  fireEvent.click(screen.getByRole("radio", { name: "long_context" }));
+  fireEvent.click(screen.getByRole("option", { name: "max" }));
+  expect(screen.getByRole("option", { name: "long_context" })).toBeVisible();
+  fireEvent.click(screen.getByRole("option", { name: "long_context" }));
   fireEvent.click(screen.getByRole("button", { name: "Model" }));
   fireEvent.click(screen.getByTitle("big"));
   expect(settings).toHaveTextContent("high");
@@ -654,4 +654,37 @@ it("does not leak a delayed model's levels or failure into a newer selection", a
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Refresh models" })).toBeEnabled();
   expect(backend.refresh).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes a non-draft provider's catalog and per-model settings via refreshModelsForProvider", async () => {
+  backend.providers = [
+    provider("first"),
+    {
+      ...provider("second"),
+      config: [option("model", "model", ["neon"], "neon")],
+      thoughtLevels: {},
+    },
+  ];
+  await connect();
+  expect(useAgents.getState().draft.provider).toBe("first");
+
+  backend.refresh.mockResolvedValueOnce(
+    ok(
+      catalog("second", {
+        config: [option("model", "model", ["neon"], "neon")],
+        thoughtLevels: {
+          neon: [
+            option("reasoning_effort", "thought_level", ["low", "xhigh"], "xhigh"),
+            option("context_tier", "model_config", ["default", "long_context"], "default"),
+          ],
+        },
+      }),
+    ),
+  );
+
+  await refreshModelsForProvider("second", false, "neon");
+
+  expect(backend.refresh).toHaveBeenCalledWith("second", false, "neon");
+  const loaded = useAgents.getState().modelCatalogs.get("second");
+  expect(loaded?.thoughtLevels?.neon?.map((o) => o.id)).toEqual(["reasoning_effort", "context_tier"]);
 });

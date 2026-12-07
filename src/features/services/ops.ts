@@ -7,7 +7,18 @@ import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
 import { promptText } from "./dialogs";
 import { openContainerLogInEditor } from "./logEditor";
-import { isRunning, nodeContainers, nodeLabel, shortId, type DockerTarget, type ServiceNode } from "./model";
+import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
+import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
+import {
+  isDevContainer,
+  isRunning,
+  nodeContainers,
+  nodeLabel,
+  shortId,
+  type DockerTarget,
+  type ServiceNode,
+} from "./model";
+import { openDevContainerConfig } from "@/workbench/devcontainerResources";
 import {
   busyOp,
   composeOp,
@@ -235,6 +246,17 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Restart", icon: "rerun", run: () => void restart(t) },
     );
   }
+  if (n.kind === "compose" && n.containers[0] && hasComposeSource(n.containers[0])) {
+    items.push(
+      { kind: "separator" },
+      {
+        label: "Jump to Source",
+        icon: "autoscroll-to-source",
+        shortcut: "F4",
+        run: () => void jumpToComposeProjectSource(n.project, n.containers),
+      },
+    );
+  }
   if (n.kind === "container") {
     const running = isRunning(n.container);
     items.push(
@@ -248,6 +270,39 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
           },
       { kind: "separator" },
       { label: "Dashboard", icon: "layout", run: () => showDetail("dashboard") },
+      ...(hasComposeSource(n.container)
+        ? [
+            {
+              label: "Jump to Source",
+              icon: "autoscroll-to-source",
+              shortcut: "F4",
+              run: () => void jumpToContainerComposeSource(n.container),
+            },
+          ]
+        : []),
+      ...(isDevContainer(n.container) && (devContainerConfigOf(n.container) || devContainerFolderOf(n.container))
+        ? [
+            ...(devContainerFolderOf(n.container)
+              ? [
+                  {
+                    label: "Change Limits…",
+                    icon: "settings" as const,
+                    disabled: !running,
+                    run: () => void openServiceDevContainerLimitsDialog(conn, n.container),
+                  },
+                ]
+              : []),
+            {
+              label: "Open Dev Container Configuration",
+              icon: "autoscroll-to-source" as const,
+              run: () => {
+                const folder = devContainerFolderOf(n.container);
+                const cfg = devContainerConfigOf(n.container) || `${folder}/.devcontainer/devcontainer.json`;
+                void openDevContainerConfig(cfg, folder);
+              },
+            },
+          ]
+        : []),
       { label: "Show Log", icon: "file-log", run: () => showDetail("log") },
       {
         label: "Open Log in Editor",

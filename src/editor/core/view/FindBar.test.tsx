@@ -1,15 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { history, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { executeAction, registerAction } from "@/platform/actions";
-import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { installKeyboardDispatcher, isMacHost, useKeymap } from "@/platform/keymap";
 import { getContext } from "@/platform/context";
 import { provideFindResults } from "@/workbench/contributions";
 import { registerEditorActions } from "../actions";
-import { findExtension, findResultLines } from "../cm/find";
-import { FindPanel, seedFind, useFindOptions, useFindPreferences, useFindSessions, type FindTarget } from "./FindBar";
+import { findExtension, findResultLines, findScope, setFindScope } from "../cm/find";
+import {
+  FindPanel,
+  findWordAtCaret,
+  searchAgain,
+  seedFind,
+  useFindOptions,
+  useFindPreferences,
+  useFindSessions,
+  type FindTarget,
+} from "./FindBar";
 
 const disposers: Array<() => void> = [];
 afterEach(() => {
@@ -17,7 +27,7 @@ afterEach(() => {
     .splice(0)
     .reverse()
     .forEach((dispose) => dispose());
-  useFindOptions.setState({ search: "", regexp: false, caseSensitive: false, wholeWord: false });
+  useFindOptions.setState({ search: "", regexp: false, caseSensitive: false, wholeWord: false, context: "any" });
   useFindSessions.setState({}, true);
   useFindPreferences.setState({ scrollToResults: true });
   useKeymap.setState({ preset: "intellij-macos", overrides: {} });
@@ -28,7 +38,7 @@ function setup() {
     parent: document.body,
     state: EditorState.create({
       doc: "foo\nFOO\nfoo",
-      extensions: [findExtension(), EditorState.allowMultipleSelections.of(true)],
+      extensions: [findExtension(), history(), EditorState.allowMultipleSelections.of(true)],
     }),
   });
   const target: FindTarget = {
@@ -52,12 +62,59 @@ function setup() {
     }),
   };
   disposers.push(() => view.destroy(), registerEditorActions(), installKeyboardDispatcher());
-  const panel = render(<FindPanel target={target} version={0} replace={false} seq={0} onClose={() => {}} />);
+  const bar = (replace: boolean) => (
+    <FindPanel target={target} version={0} replace={replace} seq={0} onClose={() => {}} />
+  );
+  const panel = render(bar(false));
   disposers.push(panel.unmount);
-  return { view, field: screen.getByRole("textbox", { name: "Find" }) };
+  return {
+    view,
+    field: screen.getByRole("textbox", { name: "Find" }),
+    rerender: (replace: boolean) => panel.rerender(bar(replace)),
+  };
 }
 
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+
+describe("Find bar navigation", () => {
+  it.each([
+    ["Next Occurrence", [4, 7]],
+    ["Previous Occurrence", [8, 11]],
+  ])("keeps focus where it was when clicking %s", async (name, range) => {
+    const user = userEvent.setup();
+    const { field, view } = setup();
+    setSearch(field, "foo");
+    expect(field).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name }));
+    expect(field).toHaveFocus();
+    expect([view.state.selection.main.from, view.state.selection.main.to]).toEqual(range);
+
+    view.focus();
+    await user.click(screen.getByRole("button", { name }));
+    expect(view.contentDOM).toHaveFocus();
+  });
+
+  it("hands focus to the editor on Ctrl/Cmd+Enter so a paste replaces the match", async () => {
+    const user = userEvent.setup();
+    const { field, view } = setup();
+    setSearch(field, "foo");
+    await user.keyboard("{Enter}");
+    expect(field).toHaveFocus();
+
+    await user.keyboard(isMacHost() ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}");
+    expect(view.contentDOM).toHaveFocus();
+    await user.paste("first");
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+    await user.click(screen.getByRole("button", { name: "Next Occurrence" }));
+    await user.paste("second");
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nsecond");
+    expect(field).toHaveValue("foo");
+
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+  });
+});
 
 describe("Find bar More actions", () => {
   it("opens current results from the menu and reserves Alt+F7 while focused", async () => {
@@ -149,6 +206,40 @@ describe("Find bar More actions", () => {
   });
 });
 
+describe("Replace bar", () => {
+  it("reports a replacement with an unknown group and replaces nothing until it is fixed", () => {
+    const { view, rerender } = setup();
+    rerender(true);
+    act(() => useFindOptions.setState({ search: "(o+)", regexp: true, replace: "${2}" }));
+    const field = screen.getByRole("textbox", { name: "Replace" });
+    const all = screen.getByRole("button", { name: "Replace All" });
+    expect(screen.getByText("Bad replacement")).toBeInTheDocument();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAttribute("title", "Invalid replacement: the pattern has no group 2");
+    expect(all).toBeDisabled();
+    fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
+    fireEvent.keyDown(field, { key: "a", code: "KeyA", altKey: true });
+    expect(view.state.doc.toString()).toBe("foo\nFOO\nfoo");
+
+    fireEvent.change(field, { target: { value: "<$1_>" } });
+    expect(screen.queryByText("Bad replacement")).not.toBeInTheDocument();
+    expect(field).not.toHaveAttribute("aria-invalid");
+    fireEvent.click(all);
+    expect(view.state.doc.toString()).toBe("f<oo_>\nF<OO_>\nf<oo_>");
+  });
+
+  it("ignores the replacement while only finding, or with a bad pattern", () => {
+    const { rerender } = setup();
+    act(() => useFindOptions.setState({ search: "(o+)", regexp: true, replace: "$2" }));
+    expect(screen.queryByText("Bad replacement")).not.toBeInTheDocument();
+    rerender(true);
+    expect(screen.getByText("Bad replacement")).toBeInTheDocument();
+    act(() => useFindOptions.setState({ search: "(o+" }));
+    expect(screen.getByText("Bad regex")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Replace" })).not.toHaveAttribute("aria-invalid");
+  });
+});
+
 describe("Find bars on different editors", () => {
   function editor(id: string, doc: string) {
     const view = new EditorView({
@@ -209,5 +300,111 @@ describe("Find bars on different editors", () => {
     seedFind(a.target, false);
     expect(useFindSessions.getState().a?.search).toBe("beta");
     expect(useFindSessions.getState().b?.search).toBe("gamma");
+  });
+});
+
+describe("Find Word at Caret", () => {
+  function editor(doc: string, anchor: number, head = anchor) {
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc, selection: { anchor, head }, extensions: [findExtension()] }),
+    });
+    const target: FindTarget = { id: "word", view: () => view, watch: () => () => {}, isOpen: () => false };
+    disposers.push(() => view.destroy());
+    return { view, target };
+  }
+  const selected = (view: EditorView) => {
+    const { from, to } = view.state.selection.main;
+    return [from, to];
+  };
+
+  it("finds the next occurrence of the word around the caret and makes it the last search", () => {
+    const { view, target } = editor("foo bar foo\nfoo", 1);
+    expect(findWordAtCaret(target, true)).toBe(true);
+    expect(selected(view)).toEqual([8, 11]);
+    expect(useFindOptions.getState().search).toBe("foo");
+    // Find Next goes on with it, wrapping to the start.
+    searchAgain(target, true);
+    expect(selected(view)).toEqual([12, 15]);
+    searchAgain(target, true);
+    expect(selected(view)).toEqual([0, 3]);
+  });
+
+  it("Find Previous Word at Caret searches backwards, wrapping to the end", () => {
+    const { view, target } = editor("foo bar foo\nfoo", 13);
+    expect(findWordAtCaret(target, false)).toBe(true);
+    expect(selected(view)).toEqual([8, 11]);
+    const first = editor("foo bar foo\nfoo", 1);
+    findWordAtCaret(first.target, false);
+    expect(selected(first.view)).toEqual([12, 15]);
+  });
+
+  it("takes the word ending or starting at the caret", () => {
+    const end = editor("foo foo", 3);
+    findWordAtCaret(end.target, true);
+    expect(selected(end.view)).toEqual([4, 7]);
+    // As in IDEA, the search starts at the caret: at a word's start that word is the next match.
+    const start = editor("foo foo", 4);
+    findWordAtCaret(start.target, true);
+    expect(selected(start.view)).toEqual([4, 7]);
+  });
+
+  it("matches case, not whole words, and literally, whatever the last search used", () => {
+    useFindOptions.setState({ caseSensitive: false, wholeWord: true, regexp: true, context: "inComments" });
+    const { view, target } = editor("foo Foo foobar", 1);
+    findWordAtCaret(target, true);
+    expect(selected(view)).toEqual([8, 11]);
+    expect(useFindOptions.getState()).toMatchObject({
+      search: "foo",
+      caseSensitive: true,
+      wholeWord: false,
+      regexp: false,
+      context: "any",
+    });
+  });
+
+  it("searches for the selected text instead of a word", () => {
+    const { view, target } = editor("a.b axb a.b", 0, 3);
+    findWordAtCaret(target, true);
+    expect(selected(view)).toEqual([8, 11]);
+    expect(useFindOptions.getState().search).toBe("a.b");
+  });
+
+  it("reads identifiers with $, _, digits and non-Latin letters as one word", () => {
+    const ident = editor("$el_1 = $el_1 + el", 2);
+    findWordAtCaret(ident.target, true);
+    expect(selected(ident.view)).toEqual([8, 13]);
+    const cyrillic = editor("привет мир привет", 2);
+    findWordAtCaret(cyrillic.target, true);
+    expect(selected(cyrillic.view)).toEqual([11, 17]);
+  });
+
+  it("does nothing without a word at the caret", () => {
+    useFindOptions.setState({ search: "keep" });
+    const { view, target } = editor("foo  + foo", 5);
+    expect(findWordAtCaret(target, true)).toBe(false);
+    expect(selected(view)).toEqual([5, 5]);
+    expect(useFindOptions.getState().search).toBe("keep");
+  });
+
+  it("searches the whole file even when the bar was limited to a selection", () => {
+    const { view, target } = editor("foo x foo y foo", 1);
+    view.dispatch({ effects: setFindScope.of({ from: 0, to: 9 }) });
+    findWordAtCaret(target, false);
+    expect(selected(view)).toEqual([12, 15]);
+    expect(view.state.field(findScope, false)).toBeNull();
+  });
+
+  it("puts the word into an open bar", () => {
+    const { view, target } = editor("alpha beta alpha beta", 7);
+    seedFind(target, false);
+    act(() => useFindSessions.setState({ word: { ...useFindSessions.getState().word!, search: "other" } }));
+    render(<FindPanel target={target} version={0} replace={false} seq={0} onClose={() => {}} />);
+    const field = screen.getByRole("textbox", { name: "Find" });
+    act(() => void findWordAtCaret({ ...target, isOpen: () => true }, true));
+    expect(field).toHaveValue("beta");
+    expect(useFindSessions.getState().word?.search).toBe("beta");
+    expect(selected(view)).toEqual([17, 21]);
+    expect(screen.getByRole("button", { name: /Match Case/ })).toHaveAttribute("aria-pressed", "true");
   });
 });
