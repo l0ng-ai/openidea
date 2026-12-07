@@ -181,13 +181,10 @@ describe("dogfood local, servers and all", () => {
     ] as const) {
       const vanilla = readFileSync(join(sourceDir, vanillaName), "utf8");
       const dogfood = readFileSync(join(sourceDir, dogfoodName), "utf8");
-      const recolored = vanilla
-        .replaceAll('aria-label="OpenIDEA"', 'aria-label="OpenIDEA Dogfood"')
-        .replace(
-          "<image ",
-          '<defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><image filter="url(#grey)" ',
-        );
-      expect(dogfood).toBe(recolored);
+      const drawing = vanilla.slice(vanilla.indexOf("\n") + 1, vanilla.lastIndexOf("\n</svg>"));
+      expect(drawing).not.toContain("<image");
+      expect(dogfood).toContain('<feColorMatrix type="saturate" values="0"/>');
+      expect(dogfood).toContain(`<g filter="url(#grey)">${drawing}</g>`);
     }
   });
 
