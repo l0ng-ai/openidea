@@ -1504,3 +1504,52 @@ test("Compose Project dashboard renders Services table above aggregate Project R
   await expect(detail.getByText(/^Snapshot /)).toHaveCount(0);
   await expect(detail.locator("tr", { hasText: "selfhost-runner-github-runner-3" })).toContainText("2.10%");
 });
+
+test("Services context menu shows shortcuts and keyboard shortcuts control the selected service", async ({
+  workbench: page,
+}) => {
+  await configure(page);
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const h = window.__ipc.handlers;
+    let nextId = 41;
+    h.run_configs = () => [];
+    h.run_apply_settings = (args) => args.configs;
+    h.run_start = (args) => {
+      const id = ++nextId;
+      const cfg = (args as { config: { id: string; name: string } }).config;
+      return { id, configId: cfg.id, name: cfg.name, pid: 4200 + id, running: true, pty: false };
+    };
+    h.run_stop = () => {
+      window.__ipc.emit({ type: "runExited", run: 42, code: 143 });
+      window.__ipc.emit({ type: "runExited", run: 43, code: 143 });
+      return null;
+    };
+  });
+
+  const tree = page.getByRole("tree", { name: "Services", exact: true });
+  const web = tree.getByRole("treeitem", { name: /web/ });
+  await web.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: /^Run\b/ })).toContainText("⌃R");
+  await expect(menu.getByRole("menuitem", { name: /^Debug\b/ })).toContainText("⌃D");
+  await expect(menu.getByRole("menuitem", { name: /^Stop\b/ })).toContainText("⌘F2");
+  await page.keyboard.press("Escape");
+
+  // Trigger Run with Ctrl+R while focused in Services, then verify Rerun shows ⌘R and Meta+R reruns it.
+  await web.click();
+  await page.keyboard.press("Control+r");
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(1);
+
+  await web.click({ button: "right" });
+  await expect(page.getByRole("menu").getByRole("menuitem", { name: /^Rerun\b/ })).toContainText("⌘R");
+  await page.keyboard.press("Escape");
+
+  await web.click();
+  await page.keyboard.press("Meta+r");
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(2);
+
+  await web.click();
+  await page.keyboard.press("Meta+F2");
+  await expect.poll(async () => (await ipcCalls(page, "run_stop")).length).toBe(1);
+});
