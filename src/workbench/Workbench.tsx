@@ -73,6 +73,7 @@ function ProjectOpening({ path }: { path: string }) {
   const t = useT();
   const tx = useTx();
   const remoteProgress = useRemoteProgress((s) => (s.location === path ? s.progress : null));
+  const previews = useContributions((s) => s.openingPreviews);
   const label = t("app.project.opening", { name: openingDisplayName(path) });
   const displayPath = openingDisplayPath(path);
   const stageText = remoteProgress
@@ -90,30 +91,35 @@ function ProjectOpening({ path }: { path: string }) {
     <div className={styles.opening} data-project-opening>
       <TitleBar />
       <WindowGroupTabs />
-      <div className={styles.openingBody} role="status" aria-label={label}>
-        <div className={styles.openingBrand} aria-hidden="true">
-          <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
-          <span>OpenIDEA</span>
+      <div className={styles.openingMain}>
+        {[...previews.values()].map(({ id, component: Preview }) => (
+          <Preview key={id} location={path} />
+        ))}
+        <div className={styles.openingBody} role="status" aria-label={label}>
+          <div className={styles.openingBrand} aria-hidden="true">
+            <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
+            <span>OpenIDEA</span>
+          </div>
+          {remoteProgress ? (
+            <ProgressBar
+              value={remoteProgress.fraction}
+              className={styles.openingRemoteProgress}
+              aria-label={stageText ?? label}
+            />
+          ) : (
+            <ProgressBar className={styles.openingProgress} aria-label={label} />
+          )}
+          <div className={styles.openingTitle}>{label}</div>
+          {stageText && <div className={styles.openingStage}>{stageText}</div>}
+          <div className={styles.openingPath} title={displayPath}>
+            {displayPath}
+          </div>
+          {remoteProgress && (
+            <Button size="small" onClick={onCancel}>
+              <T>Cancel</T>
+            </Button>
+          )}
         </div>
-        {remoteProgress ? (
-          <ProgressBar
-            value={remoteProgress.fraction}
-            className={styles.openingRemoteProgress}
-            aria-label={stageText ?? label}
-          />
-        ) : (
-          <ProgressBar className={styles.openingProgress} aria-label={label} />
-        )}
-        <div className={styles.openingTitle}>{label}</div>
-        {stageText && <div className={styles.openingStage}>{stageText}</div>}
-        <div className={styles.openingPath} title={displayPath}>
-          {displayPath}
-        </div>
-        {remoteProgress && (
-          <Button size="small" onClick={onCancel}>
-            <T>Cancel</T>
-          </Button>
-        )}
       </div>
     </div>
   );

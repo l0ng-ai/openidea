@@ -8,6 +8,7 @@ import { overrideActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { call, commands, isTauri, type Settings } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
+import { forgetSshConfigurations } from "@/platform/remote";
 import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
 
@@ -569,6 +570,8 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
     ),
   }));
   await loadGlobalBase();
+  const sshLeft = new Set(useSettingsDialog.getState().globalBase.ssh.configs.map((c) => c.id));
+  forgetSshConfigurations(initial.globalBase.ssh.configs.map((c) => c.id).filter((id) => !sshLeft.has(id)));
   if (!error) {
     for (const [id, secret] of secrets) {
       const current = useSettingsDialog.getState();

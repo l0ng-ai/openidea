@@ -25,6 +25,7 @@ pub mod notification;
 pub mod perf;
 pub mod plugin;
 pub mod profiler;
+pub mod remote_tree_cache;
 pub mod ssh;
 pub mod vcs;
 pub mod web;
@@ -206,6 +207,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop plugin;
         desktop profiler;
         desktop remote_dev;
+        desktop remote_tree_cache;
         desktop ssh;
         desktop vcs;
         desktop web;

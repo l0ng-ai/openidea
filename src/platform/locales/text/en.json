@@ -6010,5 +6010,8 @@
   "Browse SSH Host": "Browse SSH Host",
   "Browse SSH Host…": "Browse SSH Host…",
   "Show the files of a deployment server or SSH host in the Remote Host tool window": "Show the files of a deployment server or SSH host in the Remote Host tool window",
-  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser)."
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
+  "Cached from {time} · Connecting…": "Cached from {time} · Connecting…",
+  "Cached from {time} · Refreshing…": "Cached from {time} · Refreshing…",
+  "Opens when connected": "Opens when connected"
 }

@@ -201,6 +201,11 @@ interface ProjectTreeState {
   outlines: ReadonlyMap<string, readonly OutlineItem[]>;
   /** Project/workspace roots whose directory cannot currently be read (unmounted volume, etc.). */
   unavailableRoots: ReadonlySet<string>;
+  /**
+   * The listings come from the remote tree cache and are being read again (#8677): when they
+   * were saved. File operations wait for the live tree.
+   */
+  cached: { savedAtMs: number } | null;
 }
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
@@ -255,6 +260,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   scopeFiles: [],
   outlines: new Map(),
   unavailableRoots: EMPTY_UNAVAILABLE,
+  cached: null,
 }));
 
 function readMode(): ViewMode {
@@ -570,7 +576,31 @@ export function initProjectTree(
     dropTarget: null,
     outlines: new Map(),
     unavailableRoots: EMPTY_UNAVAILABLE,
+    cached: null,
   });
+}
+
+/**
+ * Shows the listings a remote window saved last time for `root` (the current root) and reads
+ * them again in one batch; the live listings replace them in place, keeping expansion and
+ * selection. Resolves once the live tree is shown.
+ */
+export async function showCachedListings(
+  root: string,
+  listings: ReadonlyMap<string, readonly FileEntry[]>,
+  expanded: ReadonlySet<string>,
+  savedAtMs: number,
+): Promise<void> {
+  if (get().root !== root || listings.size === 0) return;
+  const gen = generation;
+  const merged = new Map(get().listings);
+  for (const [path, entries] of listings) if (!merged.has(path)) merged.set(path, entries);
+  set({ listings: merged, expanded: new Set([...get().expanded, ...expanded]), cached: { savedAtMs } });
+  try {
+    await reloadLoadedDirs([...listings.keys()]);
+  } finally {
+    if (gen === generation && get().cached) set({ cached: null });
+  }
 }
 
 /** Expansion of the modes not shown (each pane keeps its own, like IDEA's). */
@@ -1791,9 +1821,9 @@ export function modeShows(path: string, mode = get().mode): boolean {
   }
 }
 
-/** Whether `path` lies in read-only library sources or an unavailable root. */
+/** Whether `path` lies in read-only library sources or an unavailable root, or the tree is still cached. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path)) return true;
+  if (isGroupKey(path) || get().cached) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
     return node ? !!node.readOnly : true;

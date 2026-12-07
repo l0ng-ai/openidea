@@ -713,6 +713,9 @@ remote_rename                                trusted            project_host bin
 remote_resolve_root                          always             project_host bindings async
 remote_stop_backend                          always             desktop      bindings async
 remote_stop_forwarding                       trusted            desktop      bindings async
+remote_tree_cache_delete                     always             desktop      bindings async
+remote_tree_cache_read                       always             desktop      bindings async
+remote_tree_cache_write                      always             desktop      bindings async
 remote_trust_remove_location                 always             desktop      bindings sync
 remote_trust_set                             always             desktop      bindings sync
 remote_trust_status                          always             desktop      bindings sync
