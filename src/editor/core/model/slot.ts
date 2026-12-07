@@ -38,6 +38,7 @@ import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } fro
 import { openideaHighlightStyle } from "../cm/highlight";
 import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
+import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
 import { restoresVcsText, type DocModel } from "./document";
@@ -257,6 +258,7 @@ export class EditorSlot {
         }
       }),
       Prec.highest(keymap.of([{ key: "Escape", run: () => this.host.onEscape?.(this) ?? false }])),
+      revealAnchor,
       // Ahead of the shared `document.body` parent (the tooltip space still comes from it).
       this.tooltipLayer ? Prec.highest(tooltips({ parent: this.tooltipLayer })) : [],
       EditorView.domEventObservers({
@@ -454,13 +456,13 @@ export class EditorSlot {
       return;
     }
     const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
+    const y = r.center === false ? "nearest" : "center";
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
+      // The line stays there while inlays, code vision and rendered docs arrive (`revealAnchor`).
       effects: onScreen
         ? []
-        : EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-            y: r.center === false ? "nearest" : "center",
-          }),
+        : [EditorView.scrollIntoView(EditorSelection.range(anchor, head), { y }), keepRevealed.of({ pos: head, y })],
       userEvent: "select.reveal",
     });
   }
