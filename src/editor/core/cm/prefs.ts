@@ -77,7 +77,7 @@ import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
-import { LINE_INSET } from "./lineInset";
+import { LINE_INSET, lineInsetPadding } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -123,7 +123,7 @@ function wrapIndentDeco(cols: number) {
   let d = wrapIndentCache.get(cols);
   if (!d) {
     d = Decoration.line({
-      attributes: { style: `padding-left: calc(${LINE_INSET}px + ${cols}ch); text-indent: -${cols}ch` },
+      attributes: { style: `padding-left: calc(${lineInsetPadding} + ${cols}ch); text-indent: -${cols}ch` },
     });
     wrapIndentCache.set(cols, d);
   }
@@ -162,6 +162,25 @@ const wrapIndent = ViewPlugin.fromClass(
   },
   { decorations: (v) => v.decorations },
 );
+
+/**
+ * Soft wraps of a code view (the editor, diff panes, notebook cells): the one place wrapping is
+ * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`).
+ * Plain-text views (logs, prompts, fields) use `EditorView.lineWrapping`; `softWrapGuard.test.ts`
+ * keeps it out of code views.
+ */
+export function codeSoftWraps(on: boolean, indent: boolean): Extension {
+  return on ? (indent ? WRAPS_INDENTED : WRAPS) : [];
+}
+// One value per state, so reconfiguring to the same wraps is a no-op.
+const WRAPS: Extension = [EditorView.lineWrapping];
+const WRAPS_INDENTED: Extension = [
+  EditorView.lineWrapping,
+  wrapIndent,
+  // An inline-block inherits the line's negative `text-indent` and would draw its text left of
+  // its box (diff word highlights, inlay hints); only the line itself hangs.
+  EditorView.baseTheme({ ".cm-line *": { textIndent: "0" } }),
+];
 
 // --- whitespace ---------------------------------------------------------------
 
@@ -718,9 +737,6 @@ export function effectiveAppearance(
 export interface PrefsOptions {
   prefs: EditorExtras;
   path: string;
-  softWrap: boolean | undefined;
-  /** Soft wraps toggled for the file, overriding `softWrap` and the file patterns. */
-  wrapOverride?: boolean | null;
   /** Rendered doc comments toggled for the file, overriding `appearance.renderDocComments`. */
   renderedDocsOverride?: boolean | null;
   /** Decoration switches toggled on this editor only; unset keys follow the global settings. */
@@ -904,7 +920,6 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     out.push(markdownImages({ path: o.path, folder: g.markdownImageFolder, pattern: g.markdownImageNamePattern }));
   if (g.scrollPastEnd) out.push(scrollPastEnd());
-  if ((o.wrapOverride ?? softWrapActive(o.softWrap, prefs, o.path)) && g.softWrapIndent) out.push(wrapIndent);
   if (appearance.whitespaces) {
     const a = prefs.appearance;
     out.push(
