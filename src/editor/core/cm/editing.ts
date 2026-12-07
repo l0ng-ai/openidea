@@ -452,9 +452,22 @@ function leadingCommentStart(state: EditorState, a: number): number {
   while (a > 1) {
     let n = statementStartingAt(state, a - 1);
     if (!n || !/Comment/.test(n.type.name)) {
-      // A comment spanning several lines, found from its last line.
+      // A doc comment spanning several lines, found from its last line, also behind `*/ // note`.
       n = statementEndingOn(state, a - 1);
-      if (!n || !/Comment/.test(n.type.name) || firstToken(state, state.doc.lineAt(n.from).number) !== n.from) break;
+      while (
+        n?.prevSibling &&
+        /Comment/.test(n.type.name) &&
+        /Comment/.test(n.prevSibling.type.name) &&
+        state.doc.lineAt(n.prevSibling.to).number === a - 1
+      )
+        n = n.prevSibling;
+      if (
+        !n ||
+        !/Comment/.test(n.type.name) ||
+        !isDocComment(state, n) ||
+        firstToken(state, state.doc.lineAt(n.from).number) !== n.from
+      )
+        break;
     }
     a = state.doc.lineAt(n.from).number;
   }

@@ -199,6 +199,23 @@ describe("Move Statement", () => {
     expect(show(v)).toBe("class A {\n  /*** Doc B. */\n  void b() {}\n  void |a() {}\n}");
   });
 
+  it("leaves a Rust `/*! */` crate doc at the top when moving the first function down", () => {
+    const v = make("/*!\n * Crate docs.\n */\nfn |a() {}\nfn b() {}", rust);
+    moveStatementDown(v);
+    expect(show(v)).toBe("/*!\n * Crate docs.\n */\nfn b() {}\nfn |a() {}");
+  });
+
+  it("moves a method down past one whose multi-line Javadoc ends with a `//` comment", () => {
+    const v = make(
+      "class A {\n  void |a() {}\n  /**\n   * Doc B.\n\n   * More.\n   */ // note\n  void b() {}\n}",
+      java,
+    );
+    moveStatementDown(v);
+    expect(show(v)).toBe(
+      "class A {\n  /**\n   * Doc B.\n\n   * More.\n   */ // note\n  void b() {}\n  void |a() {}\n}",
+    );
+  });
+
   it("moves down past a Rust `/***` comment as a step of its own", () => {
     const v = make("fn |a() {}\n/*** Section ***/\nfn b() {}", rust);
     moveStatementDown(v);
