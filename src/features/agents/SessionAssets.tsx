@@ -9,9 +9,10 @@ import { openWithSystemApp } from "@/platform/fileManager";
 import { useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { editorService } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
 import { mentionOf, type FileRef } from "./composerModel";
+import { useAgentsHomeDir } from "./home";
 import { branchLabel, isBusy } from "./model";
 import {
   extractSessionAssets,
@@ -150,8 +151,16 @@ function issueIcon(state: IssueAssetState | undefined): IconName {
 }
 
 async function openFileArtifact(artifact: Extract<SessionArtifact, { kind: "file" }>) {
-  if (artifact.externalBinary && (await openWithSystemApp(artifact.path))) return;
-  await editorService().openFile(artifact.path, { focus: true });
+  try {
+    if (artifact.externalBinary && (await openWithSystemApp(artifact.path))) return;
+    await editorService().openFile(artifact.path, { focus: true });
+  } catch (error) {
+    notifications().notify({
+      level: "warning",
+      title: "Cannot open file",
+      body: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 function insertTextIntoComposer(taskId: string, token: string, fileRef?: FileRef) {
@@ -248,6 +257,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
     };
   }, [repoRoot, activeBranch, busy]);
 
+  const home = useAgentsHomeDir();
   const effectiveBranchPrs = isFeatureBranch(activeBranch) ? branchPrs : NO_BRANCH_PRS;
 
   const assets = useMemo(
@@ -255,12 +265,13 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
       extractSessionAssets({
         task,
         entries,
+        home,
         remoteUrl,
         branchPullRequests: effectiveBranchPrs,
         remoteMeta,
         dismissed,
       }),
-    [task, entries, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
+    [task, entries, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
   );
 
   // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.

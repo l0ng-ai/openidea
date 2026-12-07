@@ -9,11 +9,15 @@ import { emptyDraft } from "./composerModel";
 import { useAgents } from "./store";
 
 const openFileMock = vi.fn(async () => {});
+const notifyMock = vi.fn();
 
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({
     openFile: openFileMock,
+  }),
+  notifications: () => ({
+    notify: notifyMock,
   }),
 }));
 
@@ -408,5 +412,76 @@ describe("SessionAssets binary file artifacts", () => {
     await openArtifact();
     await waitFor(() => expect(openFileMock).toHaveBeenCalledWith("/repo/spec.docx", { focus: true }));
     expect(open).toHaveBeenCalledWith("/repo/spec.docx");
+  });
+
+  it("expands tilde paths with home instead of prefixing cwd, and surfaces openFile errors", async () => {
+    const homeEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t-skill",
+        title: "Edit SKILL.md",
+        kind: "edit",
+        status: "completed",
+        locations: ["~/.freehand/skills/demo/SKILL.md"],
+        output: null,
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t-pdf",
+        title: "Read spec.pdf",
+        kind: "read",
+        status: "completed",
+        locations: ["~/docs/spec.pdf"],
+        output: null,
+        diffs: [],
+      },
+    ];
+    expect(extractSessionAssets({ task: makeTask(), entries: homeEntries }).artifacts).toEqual([]);
+    expect(extractSessionAssets({ task: makeTask(), entries: homeEntries, home: "/Users/alice" }).artifacts).toEqual([
+      {
+        key: "file:/Users/alice/docs/spec.pdf",
+        kind: "file",
+        name: "spec.pdf",
+        path: "/Users/alice/docs/spec.pdf",
+        rel: null,
+        externalBinary: false,
+      },
+      {
+        key: "file:/Users/alice/.freehand/skills/demo/SKILL.md",
+        kind: "file",
+        name: "SKILL.md",
+        path: "/Users/alice/.freehand/skills/demo/SKILL.md",
+        rel: null,
+        externalBinary: false,
+      },
+    ]);
+
+    openFileMock.mockRejectedValueOnce(new Error("Permission denied"));
+    const externalEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t-ext",
+        title: "Edit external SKILL.md",
+        kind: "edit",
+        status: "completed",
+        locations: ["/Users/alice/.freehand/skills/demo/SKILL.md"],
+        output: null,
+        diffs: [],
+      },
+    ];
+    render(<SessionAssets task={makeTask()} entries={externalEntries} head="feat/session" />);
+    fireEvent.click(await screen.findByRole("button", { name: "1 Artifact" }));
+    const dialog = await screen.findByRole("dialog", { name: "Artifacts" });
+    fireEvent.click(within(dialog).getByText("SKILL.md"));
+    await waitFor(() =>
+      expect(notifyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: "warning",
+          title: "Cannot open file",
+          body: "Permission denied",
+        }),
+      ),
+    );
   });
 });
