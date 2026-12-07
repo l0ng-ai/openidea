@@ -94,7 +94,7 @@ export function MemoryPicker({
 
   return (
     <SessionPicker
-      icon="history"
+      icon="memory"
       brand="Memory"
       triggerTitles={{
         plain: tx("Memory ({total} files)"),

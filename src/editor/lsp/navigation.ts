@@ -21,8 +21,10 @@ import {
 } from "@codemirror/state";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
+  closeHoverTooltips,
   Decoration,
   EditorView,
+  hasHoverTooltips,
   ViewPlugin,
   keymap,
   showTooltip,
@@ -484,6 +486,9 @@ const pendingGestureHints = new WeakMap<EditorView, () => void>();
 let gestures = 0;
 
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number) {
+  // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
+  // hints: a diff's popups live under `document.body` and would stay over the target's tab.
+  if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
   const gesture = ++gestures;
   latestGesture.set(view, gesture);
   pendingGestureHints.get(view)?.();
