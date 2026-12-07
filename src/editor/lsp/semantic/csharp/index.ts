@@ -17,6 +17,11 @@ const TYPE_KIND_CLASS: Record<string, string> = {
 /** The kinds of type whose name can be a predefined type. */
 const TYPE_TOKENS = new Set(["type", "class", "struct", "interface", "enum", "builtinType"]);
 
+/**
+ * csharp-ls 0.28 reports the predefined types as plain `keyword` tokens, so
+ * they need the same text check as the type-named ones above.
+ */
+
 /** C#'s predefined type names, which Rider and Visual Studio colour as keywords. */
 const PREDEFINED_TYPES = new Set([
   "bool",
@@ -53,8 +58,10 @@ const csharpSemantics: LanguageSemantics = {
     // The predefined types (`int`, `string`, …) colour as keywords, not as the
     // class or struct name they would otherwise take: the generic mapping gave
     // the token the type colour, Roslyn's `defaultLibrary` modifier the builtin
-    // one, and a `struct`/`interface`/… token its kind's — all go.
-    if (TYPE_TOKENS.has(type) && predefinedAt(doc, from)) {
+    // one, and a `struct`/`interface`/… token its kind's — all go. Since
+    // csharp-ls 0.28 the names also arrive as plain `keyword` tokens, which the
+    // generic mapping leaves unclassed; the text check recolours them the same.
+    if ((TYPE_TOKENS.has(type) || type === "keyword") && predefinedAt(doc, from)) {
       for (const cls of ["cm-sem-type", "cm-sem-builtin", ...Object.values(TYPE_KIND_CLASS)]) {
         const i = classes.indexOf(cls);
         if (i >= 0) classes.splice(i, 1);
