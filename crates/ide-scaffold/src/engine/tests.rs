@@ -43,7 +43,7 @@ fn create_template(generator: &str, name: &str, values: &[(&str, &str)]) -> (tem
     def.after.clear();
     def.requires.clear();
     let req = request(generator, tmp.path(), name, values);
-    let path = create_with(&def, &req, &CancellationToken::new(), &|_| {}).unwrap();
+    let path = create_with(&def, &req, None, &CancellationToken::new(), &|_| {}).unwrap();
     (tmp, path)
 }
 
@@ -92,7 +92,8 @@ fn php_namespace_is_escaped_in_json() {
     def.requires.clear();
     def.after.clear();
     let tmp = tempfile::tempdir().unwrap();
-    let dir = create_with(&def, &request("php", tmp.path(), "shop", &[]), &CancellationToken::new(), &|_| {}).unwrap();
+    let dir =
+        create_with(&def, &request("php", tmp.path(), "shop", &[]), None, &CancellationToken::new(), &|_| {}).unwrap();
     let composer: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).unwrap()).unwrap();
     assert_eq!(composer.pointer("/autoload/psr-4/Acme\\Shop\\").unwrap(), "src/");
@@ -144,6 +145,29 @@ fn create_vue_runs_without_prompting() {
         values.insert(flag.into(), "true".into());
     }
     assert!(argv(&def.steps[0], &values).ends_with(&["--router", "--pinia", "--vitest", "--eslint"].map(String::from)));
+}
+
+#[test]
+fn hono_and_elysia_run_without_prompting() {
+    let hono = def("hono").unwrap();
+    let mut values = with_defaults(hono, "api", &Values::new());
+    assert_eq!(
+        argv(&hono.steps[0], &values),
+        ["npx", "--yes", "create-hono@latest", "api", "--template", "nodejs", "--pm", "npm", "--install"]
+    );
+    values.insert("template".into(), "cloudflare-workers".into());
+    values.insert("pm".into(), "pnpm".into());
+    assert_eq!(
+        argv(&hono.steps[0], &values),
+        ["pnpm", "dlx", "create-hono@latest", "api", "--template", "cloudflare-workers", "--pm", "pnpm", "--install"]
+    );
+
+    let elysia = def("elysia").unwrap();
+    let mut values = with_defaults(elysia, "api", &Values::new());
+    assert_eq!(argv(&elysia.steps[0], &values), ["bun", "create", "--no-install", "--no-git", "elysia", "api"]);
+    assert!(elysia.after[0].applies(&values));
+    values.insert("install".into(), "false".into());
+    assert!(!elysia.after[0].applies(&values));
 }
 
 #[test]
@@ -221,13 +245,13 @@ fn dotnet_templates_see_the_selected_sdk_before_running() {
         step.program = def.requires[0].program.clone();
     }
     let req = request("dotnet", tmp.path(), "Shop", &[("sdk", "10.0.400")]);
-    let project = create_with(&def, &req, &CancellationToken::new(), &|_| {}).unwrap();
+    let project = create_with(&def, &req, None, &CancellationToken::new(), &|_| {}).unwrap();
     let pin: serde_json::Value = serde_json::from_slice(&std::fs::read(project.join("global.json")).unwrap()).unwrap();
     assert_eq!(pin["sdk"]["version"], "10.0.400");
     assert_eq!(std::fs::read_to_string(parent_pin).unwrap(), inherited);
     // A solution named apart from the project names the folder.
     let req = request("dotnet", tmp.path(), "Api", &[("sdk", "10.0.400"), ("solution-name", "Store")]);
-    let project = create_with(&def, &req, &CancellationToken::new(), &|_| {}).unwrap();
+    let project = create_with(&def, &req, None, &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(project, tmp.path().join("Store"));
     assert!(project.join("global.json").is_file());
 }
@@ -241,7 +265,7 @@ fn a_failing_version_command_does_not_meet_a_minimum() {
     let tool = bin.path().join("fake-dotnet");
     std::fs::write(&tool, "#!/bin/sh\necho 'No .NET SDKs were found. Install 8.0 from the site.'\nexit 145\n").unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let search = bin.path().as_os_str().to_owned();
+    let search = Toolchain { search: bin.path().as_os_str().to_owned(), goroot: None };
     let def = |min: &str| -> RequireDef { toml::from_str(&format!("program = \"fake-dotnet\"\n{min}")).unwrap() };
     let req = requirement(&def(r#"min = "8.0""#), &Values::new(), &search);
     assert!(!req.satisfied);
@@ -276,7 +300,8 @@ label = "Fail"
 program = "definitely-not-a-program-openidea"
 "#,
     );
-    let err = create_with(&def, &request("t", tmp.path(), "p", &[]), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let err =
+        create_with(&def, &request("t", tmp.path(), "p", &[]), None, &CancellationToken::new(), &|_| {}).unwrap_err();
     assert!(err.message.contains("not installed"), "{}", err.message);
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
@@ -293,7 +318,7 @@ optional = true
 "#,
     );
     let lines = Mutex::new(Vec::new());
-    let dir = create_with(&def, &request("t", tmp.path(), "p", &[]), &CancellationToken::new(), &|e| {
+    let dir = create_with(&def, &request("t", tmp.path(), "p", &[]), None, &CancellationToken::new(), &|e| {
         lines.lock().unwrap().push(format!("{e:?}"))
     })
     .unwrap();
@@ -307,7 +332,7 @@ fn cancelling_leaves_nothing_behind() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let def = failing_def("");
-    let err = create_with(&def, &request("t", tmp.path(), "p", &[]), &cancel, &|_| {}).unwrap_err();
+    let err = create_with(&def, &request("t", tmp.path(), "p", &[]), None, &cancel, &|_| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled);
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
@@ -318,14 +343,14 @@ fn refuses_a_non_empty_target_and_bad_names() {
     std::fs::create_dir(tmp.path().join("p")).unwrap();
     std::fs::write(tmp.path().join("p/x"), "").unwrap();
     let def = failing_def("");
-    assert!(create_with(&def, &request("t", tmp.path(), "p", &[]), &CancellationToken::new(), &|_| {}).is_err());
+    assert!(create_with(&def, &request("t", tmp.path(), "p", &[]), None, &CancellationToken::new(), &|_| {}).is_err());
     assert!(std::fs::read_dir(tmp.path().join("p")).unwrap().count() == 1);
     for bad in ["", " ", "a/b", "..", ".hidden"] {
         assert!(name_error(bad).is_some(), "{bad:?}");
     }
     // An existing empty folder is used.
     std::fs::create_dir(tmp.path().join("q")).unwrap();
-    let dir = create_with(&def, &request("t", tmp.path(), "q", &[]), &CancellationToken::new(), &|_| {}).unwrap();
+    let dir = create_with(&def, &request("t", tmp.path(), "q", &[]), None, &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(tree(&dir), ["a.txt"]);
 }
 
@@ -613,4 +638,75 @@ fn xcode_builds_and_tests_apple_projects() {
             }
         }
     }
+}
+
+/// A GOROOT holding a fake `go` that fails, like a real one, under another installation's GOROOT.
+#[cfg(unix)]
+fn fake_goroot(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let goroot = dir.join("go-sdk");
+    std::fs::create_dir_all(goroot.join("bin")).unwrap();
+    let go = goroot.join("bin/go");
+    std::fs::write(
+        &go,
+        format!(
+            "#!/bin/sh\n[ \"$GOROOT\" = '{}' ] || exit 2\n\
+             if [ \"$1\" = version ]; then echo 1.99.0; exit 0; fi\n\
+             printf 'module %s\\n' \"$3\" > go.mod\n",
+            goroot.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    goroot
+}
+
+/// Go installed outside the login shell's `PATH`, chosen as GOROOT in Settings.
+#[cfg(unix)]
+#[test]
+fn the_go_chosen_in_settings_is_found_and_runs_the_steps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let goroot = fake_goroot(tmp.path());
+    let reqs = requirements("go", &Values::new(), Some(&goroot)).unwrap();
+    assert_eq!(reqs[0].found.as_deref(), Some("1.99.0"));
+    // A Go on `PATH` would write a `go` line too.
+    let req = request("go", tmp.path(), "hello", &[]);
+    let project = create(&req, Some(&goroot), &CancellationToken::new(), &|_| {}).unwrap();
+    assert_eq!(std::fs::read_to_string(project.join("go.mod")).unwrap(), "module example.com/hello\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_go_chosen_in_settings_stays_out_of_other_generators() {
+    let tmp = tempfile::tempdir().unwrap();
+    let goroot = fake_goroot(tmp.path());
+    let node = source_def("node");
+    let tools = Toolchain::new(&node, &with_defaults(&node, "app", &Values::new()), Some(&goroot));
+    assert_eq!(tools.search, search_path());
+    assert_eq!(tools.goroot, None);
+}
+
+/// A GOROOT whose `go` was removed, or lost its execute bit, leaves the `go` on `PATH` to run
+/// on its own.
+#[cfg(unix)]
+#[test]
+fn an_unusable_go_chosen_in_settings_is_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let go = source_def("go");
+    let values = with_defaults(&go, "app", &Values::new());
+    let tools = Toolchain::new(&go, &values, Some(&tmp.path().join("go1.25")));
+    assert_eq!((tools.search, tools.goroot), (search_path(), None));
+    let goroot = fake_goroot(tmp.path());
+    std::fs::set_permissions(goroot.join("bin/go"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let tools = Toolchain::new(&go, &values, Some(&goroot));
+    assert_eq!((tools.search, tools.goroot), (search_path(), None));
+}
+
+/// New Project asks for a discovered Go only for the generators that run `go`.
+#[test]
+fn only_go_generators_need_go() {
+    assert!(needs_program("go", &Values::new(), "go"));
+    assert!(!needs_program("node", &Values::new(), "go"));
+    assert!(!needs_program("no-such-generator", &Values::new(), "go"));
 }

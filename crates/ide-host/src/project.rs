@@ -20,12 +20,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+type RunConfigsFlight = crate::singleflight::Singleflight<u64, IdeResult<Vec<ide_run::RunConfig>>>;
+type VcsStatusFlight = crate::singleflight::Singleflight<crate::ops::vcs::VcsStatusKey, IdeResult<Vec<FileStatus>>>;
+type LibrariesFlight = crate::singleflight::StreamSingleflight<
+    (u64, String),
+    Vec<ide_sdk::libraries::LibraryGroup>,
+    Vec<ide_sdk::libraries::LibraryGroup>,
+>;
+
 /// Everything bound to one open project folder.
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
     pub(crate) files_events_active: Arc<AtomicBool>,
     /// Cancelled synchronously when this project incarnation begins closing.
     pub(crate) closed: CancellationToken,
+    /// Stops the background unwatched-document sync loop; cancelled with `closed`.
+    unwatched_sync: CancellationToken,
     pub root: PathBuf,
     /// Window-scoped event sink, for commands that emit project events.
     pub sink: SharedSink,
@@ -110,6 +120,14 @@ pub struct Project {
     _db_sources_watch: Option<ide_db::SourcesWatch>,
     /// The Plots tool window's folder watch, started by the first Python run ([`crate::ops::plots`]).
     pub(crate) plots_watch: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Coalesces overlapping `run_configs` detections for this project.
+    pub(crate) run_configs_flight: Arc<RunConfigsFlight>,
+    /// Coalesces overlapping full `vcs_status` walks for this project.
+    pub(crate) vcs_status_flight: Arc<VcsStatusFlight>,
+    /// Coalesces overlapping `sdk_project_libraries` streams for this project.
+    pub(crate) libraries_flight: Arc<LibrariesFlight>,
+    /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
+    pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
     /// nothing indexed, no language servers, repositories or project services.
     pub light: bool,
@@ -254,6 +272,7 @@ impl Host {
         )?;
         mark("index");
         let lsp = LspManager::new(root.clone(), languages.clone(), sink.clone());
+        lsp.set_java_build_coordinator(self.java_build_coordinator.clone());
         crate::plugins::injections::configure_lsp(&lsp);
         lsp.set_execution_allowed(trusted.load(Ordering::Acquire));
         lsp.set_content_roots(language_server_roots(&root, extra_roots.clone()));
@@ -263,6 +282,7 @@ impl Host {
             &settings.effective().languages.java.maven,
             trusted.load(Ordering::Acquire),
         ));
+        lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
         {
             let settings = settings.clone();
@@ -270,6 +290,10 @@ impl Host {
             lsp.set_jdtls_shared_hook(Box::new(move || {
                 !is_workspace && settings.effective().languages.java.jdtls_shared
             }));
+        }
+        {
+            let settings = settings.clone();
+            lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
         }
         {
             let settings = settings.clone();
@@ -393,6 +417,7 @@ impl Host {
                         &effective.inspections,
                         lang_level,
                     );
+                    let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
                     ide_sdk::java::configure_jdtls(
                         cfg,
                         server_root,
@@ -404,6 +429,12 @@ impl Host {
                         &bundles,
                         lombok.jar(),
                     );
+                    if generated_workspace && server_root != window_root {
+                        // The same build can be selected from a containing window and from a
+                        // window opened directly on it. They must not lock the same Eclipse
+                        // metadata directory while keeping independent editor buffers.
+                        scope_java_workspace(cfg, window_root);
+                    }
                     ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
                     let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))
                         .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
@@ -493,8 +524,14 @@ impl Host {
             // Weak: `documents` keeps `lsp` alive through its observers, so a strong handle here would be
             // a cycle that leaks every closed project's documents, registry and language manager.
             let documents = Arc::downgrade(&documents);
+            let replayed_documents = documents.clone();
             lsp.set_apply_edit_hook(Box::new(move |edit| {
-                documents.upgrade().is_some_and(|documents| documents.apply_workspace_edit(&edit).is_ok())
+                documents.upgrade().is_some_and(|documents| documents.apply_server_edit(edit).is_ok())
+            }));
+            lsp.set_java_sources_replayed_hook(Box::new(move || {
+                if let Some(documents) = replayed_documents.upgrade() {
+                    documents.sync_after_disk_change();
+                }
             }));
         }
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
@@ -561,8 +598,16 @@ impl Host {
         // synchronous startup walk and a later batch can both observe it.
         let notify_watch_exhausted = Arc::new(AtomicBool::new(false));
         let files_events_active = Arc::new(AtomicBool::new(true));
+        let run_configs_flight: Arc<RunConfigsFlight> = Arc::default();
+        let vcs_status_flight: Arc<VcsStatusFlight> = Arc::default();
+        let libraries_flight: Arc<LibrariesFlight> = Arc::default();
+        let library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>> = Arc::default();
         let watcher = {
             let files_events_active = files_events_active.clone();
+            let run_configs_flight = run_configs_flight.clone();
+            let vcs_status_flight = vcs_status_flight.clone();
+            let libraries_flight = libraries_flight.clone();
+            let library_watch = library_watch.clone();
             let window = window.to_owned();
             let kotlin_bridge = kotlin_bridge.clone();
             let phpstan = phpstan.clone();
@@ -594,6 +639,23 @@ impl Host {
                 sink.clone(),
                 Box::new(move |batch| {
                     let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
+                    ide_sdk::libraries::invalidate_watched_paths(
+                        &root,
+                        &batch.created,
+                        &batch.modified,
+                        &batch.removed,
+                        !batch.ignore_rules.is_empty() || !batch.excluded_dirs.is_empty(),
+                    );
+                    if !changed.is_empty()
+                        || !batch.removed.is_empty()
+                        || !batch.vcs.is_empty()
+                        || !batch.ignore_rules.is_empty()
+                        || !batch.excluded_dirs.is_empty()
+                    {
+                        run_configs_flight.invalidate();
+                        vcs_status_flight.invalidate();
+                        libraries_flight.invalidate();
+                    }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
                     index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
@@ -601,7 +663,7 @@ impl Host {
                     phpstan.files_removed(batch.removed.iter());
                     swiftlint.files_removed(batch.removed.iter());
                     lsp.project_files_changed(batch.created.iter().chain(&batch.removed));
-                    lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
+                    watched_files_changed(&lsp, batch);
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
                         || ts_config_changed(changed.iter().chain(&batch.removed))
                     {
@@ -801,6 +863,8 @@ impl Host {
                             body: Some(msg),
                         });
                         notify_watch_exhausted.store(true, Ordering::Relaxed);
+                        *library_watch.lock() = None;
+                        libraries_flight.invalidate();
                     }
                 }),
             )?
@@ -824,6 +888,9 @@ impl Host {
                 body: Some(reason),
             });
             notify_watch_exhausted.store(true, Ordering::Relaxed);
+        }
+        if watcher.polling().is_none() && watcher.unwatched_reason().is_none() {
+            *library_watch.lock() = Some(ide_sdk::libraries::watch_library_root(&root));
         }
 
         // Scratch files live outside the project; watch them too so the
@@ -892,10 +959,12 @@ impl Host {
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &root);
         documents.add_observer(plugin_diagnostics.clone());
+        let closed = CancellationToken::new();
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted,
-            closed: CancellationToken::new(),
+            unwatched_sync: closed.child_token(),
+            closed,
             flutter: ide_flutter::FlutterDaemon::new(
                 root.clone(),
                 sink.clone(),
@@ -947,6 +1016,10 @@ impl Host {
             git_metadata,
             _db_sources_watch: db_sources_watch,
             plots_watch: Mutex::default(),
+            run_configs_flight,
+            vcs_status_flight,
+            libraries_flight,
+            _library_watch: library_watch,
             files_events_active,
             light: false,
         });
@@ -1003,6 +1076,17 @@ impl Host {
         for (key, text, dirty) in &carried {
             let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
         }
+        // A module's sources use the encoding of its POM. Reading the build model can take a while in a
+        // large reactor, so it doesn't hold up the window: files it restores before then are decoded again.
+        if project.is_trusted() {
+            let (project, config) = (project.clone(), self.config_dir.clone());
+            self.runtime.spawn_blocking(move || {
+                if let Err(e) = crate::ops::build::load_source_encodings(&project, &config) {
+                    tracing::warn!("build model of {}: {e}", project.root.display());
+                }
+            });
+        }
+        project.start_unwatched_document_sync(&self.runtime);
         project.lsp.prewarm_java_configuration();
         if let Some(bridge) = &project.kotlin_bridge {
             bridge.start(&self.runtime);
@@ -1303,10 +1387,12 @@ impl Host {
         let plugin_diagnostics =
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &dir);
         documents.add_observer(plugin_diagnostics.clone());
+        let closed = CancellationToken::new();
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted: Arc::new(AtomicBool::new(false)),
-            closed: CancellationToken::new(),
+            unwatched_sync: closed.child_token(),
+            closed,
             flutter: ide_flutter::FlutterDaemon::new(
                 dir.clone(),
                 sink.clone(),
@@ -1357,6 +1443,10 @@ impl Host {
             git_metadata: None,
             _db_sources_watch: None,
             plots_watch: Mutex::default(),
+            run_configs_flight: Arc::default(),
+            vcs_status_flight: Arc::default(),
+            libraries_flight: Arc::default(),
+            _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
             root: dir,
@@ -1380,6 +1470,71 @@ impl Project {
 
     pub fn require_trust(&self) -> IdeResult<()> {
         if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_MODE)) }
+    }
+
+    fn is_covered_by_watchers(&self, path: &Path) -> bool {
+        self.watcher.covers_file(path)
+            || self.content_watchers.lock().iter().any(|(_, w)| w.covers_file(path))
+            || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    fn is_covered_by_watchers_nonblocking(&self, path: &Path) -> bool {
+        self.watcher.covers_file(path)
+            || self.content_watchers.try_lock().is_some_and(|w| w.iter().any(|(_, w)| w.covers_file(path)))
+            || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_unwatched_document_sync(&self) {
+        self.unwatched_sync.cancel();
+    }
+
+    /// The project watcher cannot see every open file (for example, dependency sources
+    /// outside its roots or generated sources in excluded build folders). Check only
+    /// those open documents on a blocking worker, rather than scanning those directories.
+    fn start_unwatched_document_sync(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
+        let project = Arc::downgrade(self);
+        let stop = self.unwatched_sync.clone();
+        runtime.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+                let Some(project_arc) = project.upgrade() else { break };
+                if stop.is_cancelled() {
+                    break;
+                }
+                if !project_arc
+                    .documents
+                    .has_unwatched_documents(|path| project_arc.is_covered_by_watchers_nonblocking(path))
+                {
+                    continue;
+                }
+                let stop_blocking = stop.clone();
+                if tokio::task::spawn_blocking(move || {
+                    if stop_blocking.is_cancelled() {
+                        return false;
+                    }
+                    project_arc.documents.sync_unwatched_from_disk(|path| project_arc.is_covered_by_watchers(path));
+                    true
+                })
+                .await
+                .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Bumps per-project scan singleflight epochs so subsequent calls do not join an older
+    /// in-flight scan started before a settings, workspace, or repository change.
+    pub(crate) fn invalidate_scans(&self) {
+        self.run_configs_flight.invalidate();
+        self.vcs_status_flight.invalidate();
+        self.libraries_flight.invalidate();
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).
@@ -1988,6 +2143,7 @@ impl Project {
     pub(crate) fn with_disk_sync<T>(&self, f: impl FnOnce() -> IdeResult<T>) -> IdeResult<T> {
         let result = f();
         // Failed operations can also leave changed files (for example merge conflicts).
+        self.vcs_status_flight.invalidate();
         self.documents.sync_after_disk_change();
         result
     }
@@ -2566,7 +2722,7 @@ impl Project {
             let lsp = Arc::downgrade(&self.lsp);
             let on_change = Box::new(move |batch: &ide_vfs::FsBatch| {
                 if let Some(lsp) = lsp.upgrade() {
-                    lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
+                    watched_files_changed(&lsp, batch);
                 }
             });
             // Not project files: nothing else hears of them.
@@ -2855,6 +3011,23 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
     AGENT_WORKTREE_DIRS.iter().map(|dir| format!("/{dir}"))
 }
 
+/// Tells the language servers of `batch`, generated sources in excluded build output included
+/// (`target/generated-sources/…`): a server that watches `**/*.java` picks up what a code
+/// generator wrote without a restart.
+fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
+    let generated = &batch.generated;
+    if generated.is_empty() {
+        lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
+        return;
+    }
+    lsp.watched_files_changed(
+        &[&batch.created[..], &generated.created].concat(),
+        &[&batch.modified[..], &generated.modified].concat(),
+        &[&batch.removed[..], &generated.removed].concat(),
+        &batch.excluded_dirs,
+    );
+}
+
 fn exclude_globs(
     root: &Path,
     settings: &ide_core::settings::Settings,
@@ -2866,6 +3039,15 @@ fn exclude_globs(
     globs.extend(linked_roots(root, settings, detected).excluded_globs());
     globs.extend(nested_member_globs(root, members));
     globs
+}
+
+fn scope_java_workspace(cfg: &mut ide_language::LanguageServerConfig, window_root: &Path) {
+    if let Some(index) = cfg.args.iter().position(|arg| arg == "-data")
+        && let Some(data) = cfg.args.get_mut(index + 1)
+    {
+        data.push_str("-window-");
+        data.push_str(&project_key(window_root));
+    }
 }
 
 pub(crate) fn project_key(root: &Path) -> String {
@@ -3007,7 +3189,7 @@ impl DocumentObserver for HistoryObserver {
         }
     }
     fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str) {
-        if let Err(e) = self.history.record(path, text, "Saved") {
+        if let Err(e) = self.history.record_saved(path, text, "Saved") {
             tracing::warn!("local history: {e}");
         }
     }
@@ -3106,6 +3288,20 @@ mod vue_release_tests {
 
 #[cfg(test)]
 mod maven_linkage_tests {
+    #[test]
+    fn nested_java_workspaces_have_distinct_metadata_paths() {
+        let mut cfg: ide_language::LanguageServerConfig = serde_json::from_value(serde_json::json!({
+            "name": "jdtls", "command": "jdtls", "args": ["-data", "workspace"]
+        }))
+        .unwrap();
+        let original = cfg.clone();
+        super::scope_java_workspace(&mut cfg, std::path::Path::new("/parent"));
+        assert_ne!(cfg.args, original.args);
+        let mut other = original;
+        super::scope_java_workspace(&mut other, std::path::Path::new("/other"));
+        assert_ne!(cfg.args, other.args);
+    }
+
     #[test]
     fn explicit_gradle_links_preserve_independent_eclipse_projects() {
         let tmp = tempfile::tempdir().unwrap();

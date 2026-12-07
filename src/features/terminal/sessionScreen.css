@@ -25,7 +25,9 @@
   line-height: normal;
   transform: translateY(-50%);
 }
-.xterm-viewport {
+/* xterm draws scrollback in a sibling of this background layer. */
+.xterm .xterm-viewport {
+  overflow-y: hidden;
   background-color: var(--bg-island, var(--bg-app)) !important;
 }
 .xterm-screen {
@@ -38,14 +40,4 @@
 }
 .xterm-decoration-container {
   pointer-events: none;
-}
-.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
-  box-sizing: border-box;
-  border: 2px solid transparent;
-  border-radius: 6px;
-  background: var(--scrollbar-thumb) content-box;
-}
-.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider:hover,
-.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider.xterm-active {
-  background: var(--scrollbar-thumb-hover) content-box;
 }

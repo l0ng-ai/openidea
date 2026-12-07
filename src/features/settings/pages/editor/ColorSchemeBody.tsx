@@ -1110,27 +1110,50 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["public class ", "csharp.keyword"],
         ["Greeter", "csharp.className"],
+        ["<", "csharp.operator"],
+        ["T", "csharp.typeParameter"],
+        ["> : ", "csharp.operator"],
+        ["IGreeter", "csharp.interface"],
       ],
       [["{", "csharp.operator"]],
       [
-        ["    private const int ", "csharp.keyword"],
+        ["    private ", "csharp.keyword"],
+        ["Mode", "csharp.enum"],
+        [" mode", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private ", "csharp.keyword"],
+        ["Point", "csharp.struct"],
+        [" origin", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private const ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["MaxRetries", "csharp.constant"],
         [" = ", "csharp.operator"],
         ["3", "csharp.number"],
         [";", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Name", "csharp.field"],
         [" { ", "csharp.operator"],
         ["get", "csharp.keyword"],
         ["; }", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Greet", "csharp.functionDeclaration"],
         ["(", "csharp.operator"],
-        ["int ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["count", "csharp.parameter"],
         [")", "csharp.operator"],
       ],
@@ -1146,7 +1169,7 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
       [
         ["        return ", "csharp.keyword"],
-        ["string", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
         [".", "csharp.operator"],
         ["Format", "csharp.functionCall"],
         ["(", "csharp.operator"],
@@ -1829,10 +1852,17 @@ export function ColorSchemePage({
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
   }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
+  // The attribute list and its controls sit on the UI's surface: they take the scheme's editor
+  // tokens, not its UI ones (`--fg-strong`, `--bg-app`, `--border-*`), which a scheme other than
+  // the theme's own would turn into unreadable text on the theme's background.
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, redGreen, themeTokens),
+        ...Object.fromEntries(
+          Object.entries(previewVars(id, mine, customs, undefined, redGreen, themeTokens)).filter(
+            ([key]) => !/^--(?:fg|bg|border)-(?!editor)/.test(key),
+          ),
+        ),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
     [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],

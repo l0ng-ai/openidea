@@ -23,6 +23,18 @@ const named = (ranges: Array<{ from: number; to: number; className: string }>) =
   Object.fromEntries(ranges.map((r) => [SRC.slice(r.from, r.to), r.className]));
 
 describe("javaDeclarationRanges", () => {
+  it.each([
+    "class A { void (){} }",
+    "class A { () {} }",
+    "class A { static int = 1; }",
+    "class A { int x, = 2; }",
+    "interface I { int = 1; }",
+    "record R() { void (){} }",
+  ])("does not color zero-width recovery nodes in %j", (source) => {
+    const ranges = javaDeclarationRanges(javaLanguage.parser.parse(source));
+    expect(ranges.filter((range) => range.from >= range.to)).toEqual([]);
+  });
+
   it("colours declaration names as jdtls does, and nothing else", () => {
     expect(named(javaDeclarationRanges(tree))).toEqual({
       count: "cm-sem-property cm-sem-declaration cm-sem-java-instance-field",

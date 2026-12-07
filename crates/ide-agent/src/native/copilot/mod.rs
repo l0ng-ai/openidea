@@ -37,12 +37,13 @@ const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
 
-/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`).
+/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`); an empty value counts as
+/// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)], home: Option<&Path>) -> Option<PathBuf> {
     env.iter()
-        .find(|(key, _)| key == "COPILOT_HOME")
-        .map(|(_, value)| PathBuf::from(value))
-        .or_else(|| std::env::var_os("COPILOT_HOME").map(PathBuf::from))
+        .find(|(key, value)| key == "COPILOT_HOME" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(crate::provider::expand_home(value)))
+        .or_else(|| std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()).map(PathBuf::from))
         .or_else(|| home.map(|home| home.join(".copilot")))
 }
 
@@ -471,38 +472,6 @@ fn apply_skills(params: &Value, req: &mut Value) {
     }
 }
 
-/// Applies `_meta.openidea.memory` to Copilot's `session.create` / `session.resume` payload:
-/// gates `store_memory` when auto-memory is `ReadOnly` or `Off`, disables custom instructions
-/// when all workspace/user instructions are muted, and appends shared OpenIDEA memories.
-fn apply_memory(params: &Value, req: &mut Value) {
-    let Some(mem) = params.pointer("/_meta/openidea/memory") else {
-        return;
-    };
-    if mem.get("copilotExcludeStoreMemory").and_then(Value::as_bool) == Some(true) {
-        let mut excluded: Vec<String> = req
-            .get("excludedTools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        if !excluded.iter().any(|t| t == "store_memory") {
-            excluded.push("store_memory".into());
-        }
-        req["excludedTools"] = json!(excluded);
-    }
-    if mem.get("copilotDisableCustomInstructions").and_then(Value::as_bool) == Some(true) {
-        req["customInstructions"] = json!(false);
-    }
-    if let Some(sys) = mem.get("copilotSystemMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        req["systemMessage"] = json!({
-            "mode": "append",
-            "content": sys,
-        });
-    }
-}
-
 fn invalid(message: impl Into<String>) -> ResponseError {
     error(codes::INVALID_PARAMS, message)
 }
@@ -630,7 +599,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let created = self.call("session.create", req).await?;
         let session_id = created
@@ -701,7 +669,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let resumed = self.call("session.resume", req).await?;
         let actual_id = resumed.get("sessionId").and_then(Value::as_str).unwrap_or(session_id).to_owned();
@@ -1437,8 +1404,7 @@ fn write_temp_image(session_id: &str, mime: &str, base64_data: &str) -> Option<P
     if bytes.is_empty() {
         return None;
     }
-    let dir = std::env::temp_dir().join("openidea-copilot");
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = ide_core::private_temp::dir("copilot").ok()?;
     let safe_sid: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let file = dir.join(format!("{safe_sid}-{}.{ext}", uuid::Uuid::new_v4().simple()));
     std::fs::write(&file, &bytes).ok()?;

@@ -2,8 +2,8 @@
  * Icon set: JetBrains new-UI ("expui") icons from intellij-community / intellij-plugins
  * (Apache-2.0 / MIT, see THIRD_PARTY_LICENSES.md), vendored as-is under
  * `./expui/<group>/<name>.svg` with their `_dark` and `@20x20` variants; `./expui/flutter/`
- * holds the Flutter plugin's tool window icons (BSD-3-Clause). File types
- * whose JetBrains icons are not open source use OpenIDEA's own icons drawn in the same
+ * holds the Flutter plugin's tool window icons (BSD-3-Clause). Additional and customized file types
+ * use OpenIDEA's own icons drawn in the same
  * style, under `./openidea/<group>/<name>.svg` (paths prefixed `openidea/`). Project type
  * logos under `./brands/` come from Simple Icons (CC0-1.0; see THIRD_PARTY_LICENSES.md). Names are the
  * contract used by actions (`Action.icon`) and contributions (`ToolWindowContribution.icon`).
@@ -58,6 +58,7 @@ const ICONS = {
   "project-nextjs": "brands/nextjs",
   "project-node": "brands/node",
   "project-nuxt": "brands/nuxt",
+  "project-odin": "brands/odin",
   "project-phoenix": "brands/phoenix",
   "project-php": "brands/php",
   "project-python": "brands/python",
@@ -112,7 +113,7 @@ const ICONS = {
   "file-code": "fileTypes/anyType",
   "file-text": "fileTypes/text",
   "file-json": "fileTypes/json",
-  "file-md": "fileTypes/markdown",
+  "file-md": "openidea/fileTypes/markdown",
   "file-word": "openidea/fileTypes/word",
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",
@@ -188,6 +189,7 @@ const ICONS = {
   "file-ruby": "openidea/fileTypes/ruby",
   "file-lua": "openidea/fileTypes/lua",
   "file-zig": "openidea/fileTypes/zig",
+  "file-odin": "openidea/fileTypes/odin",
   "file-gdscript": "openidea/fileTypes/gdscript",
   "file-godot": "openidea/fileTypes/godot",
   "file-gdshader": "openidea/fileTypes/gdshader",
@@ -257,6 +259,7 @@ const ICONS = {
   "toolwindow-notifications": "toolwindows/notifications",
   "toolwindow-services": "toolwindows/services",
   "toolwindow-pull-requests": "toolwindows/pullRequests",
+  "toolwindow-github-issues": "openidea/toolwindows/githubIssues",
   "toolwindow-github-actions": "openidea/toolwindows/githubActions",
   "toolwindow-inspection": "toolwindows/toolWindowInspection",
   "toolwindow-duplicates": "toolwindows/toolWindowDuplicates",
@@ -271,6 +274,7 @@ const ICONS = {
   "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
   "toolwindow-nuget": "openidea/toolwindows/nuget",
   "toolwindow-ports": "openidea/toolwindows/ports",
+  "toolwindow-endpoints": "openidea/toolwindows/endpoints",
   // Coding agents (logos via Paseo)
   "agent-claude": "openidea/agents/claude",
   "agent-codex": "openidea/agents/codex",
@@ -396,6 +400,7 @@ const ICONS = {
   eye: "general/show",
   "show-read-access": "actions/showReadAccess",
   "show-write-access": "actions/showWriteAccess",
+  "show-import-statements": "actions/showImportStatements",
   lock: "general/locked",
   unlock: "openidea/general/unlocked",
   scratches: "fileTypes/scratches",
@@ -534,6 +539,8 @@ const ICONS = {
   "gutter-javadoc-edit": "gutter/javadocEdit",
   "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",
   "gutter-spring-to-injection-point": "openidea/gutter/springBeanToInjectionPoint",
+  "gutter-spring-aop-to-advice": "openidea/gutter/springAopToAdvice",
+  "gutter-spring-aop-to-advised": "openidea/gutter/springAopToAdvised",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
@@ -618,6 +625,9 @@ const ICONS = {
   "diff-magic": "diff/magicResolve@14x14",
   "diff-magic-toolbar": "diff/magicResolveToolbar",
   "diff-remove": "diff/remove@14x14",
+  "diff-checkbox": "diff/gutterCheckBox@14x14",
+  "diff-checkbox-selected": "diff/gutterCheckBoxSelected@14x14",
+  "diff-checkbox-indeterminate": "diff/gutterCheckBoxIndeterminate@14x14",
   "diff-revert": "diff/revert@14x14",
   shelve: "vcs/shelve",
   unshelve: "vcs/unshelve",
@@ -1321,6 +1331,7 @@ const EXT_ICONS = table({
   "file-ruby": "rb rake gemspec ru rbi jbuilder podspec erb rhtml",
   "file-lua": "lua luau rockspec",
   "file-zig": "zig zon",
+  "file-odin": "odin",
   "file-gdscript": "gd",
   "file-godot": "tscn tres godot import",
   "file-gdshader": "gdshader gdshaderinc",

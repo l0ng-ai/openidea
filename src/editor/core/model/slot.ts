@@ -58,8 +58,23 @@ export interface SlotHost {
 export interface Reveal {
   anchor: number;
   head?: number;
-  /** Scroll so the target is centred (IDEA navigation) instead of minimally. */
-  center?: boolean;
+  /**
+   * Scroll so the target is centred (IDEA navigation) instead of minimally; `"ifHidden"` leaves
+   * a target already on screen where it is and centres one that is not.
+   */
+  center?: boolean | "ifHidden";
+}
+
+/** Whether the line of `pos` (and, `horizontally`, its column too) is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number, horizontally = false): boolean {
+  const at = view.coordsAtPos(pos);
+  if (!at) return false;
+  const area = view.scrollDOM.getBoundingClientRect();
+  return (
+    at.top >= area.top &&
+    at.bottom <= area.bottom &&
+    (!horizontally || (at.left >= area.left && at.right <= area.right))
+  );
 }
 
 /** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
@@ -102,6 +117,8 @@ export class EditorSlot {
   handle: TextEditorHandle | null = null;
   private scroll: StateEffect<unknown> | null = null;
   private pendingReveal: Reveal | null = null;
+  /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
+  private restoredScroll = false;
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -436,11 +453,14 @@ export class EditorSlot {
       this.pendingReveal = r;
       return;
     }
+    const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
-      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-        y: r.center === false ? "nearest" : "center",
-      }),
+      effects: onScreen
+        ? []
+        : EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
+            y: r.center === false ? "nearest" : "center",
+          }),
       userEvent: "select.reveal",
     });
   }
@@ -467,6 +487,7 @@ export class EditorSlot {
       v.topLine !== undefined
         ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start" })
         : null;
+    this.restoredScroll = !!scroll;
     if (this.view) {
       this.view.dispatch({ selection, effects: scroll ? [scroll] : [] });
       return;
@@ -476,6 +497,15 @@ export class EditorSlot {
       this.scroll = scroll;
       this.savedTopLine = v.topLine;
     }
+  }
+
+  /**
+   * Keeps a restored scroll position through a layout change above it, while the caret is on screen
+   * (reading the caret's coordinates first applies any scroll CodeMirror hasn't measured yet).
+   */
+  keepRestoredScroll(head: number): StateEffect<unknown> | null {
+    const view = this.view;
+    return this.restoredScroll && view && visibleOnScreen(view, head, true) ? view.scrollSnapshot() : null;
   }
 
   /** Updates the state of a hidden tab (its kept view, if any). */

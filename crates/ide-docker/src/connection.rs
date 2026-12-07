@@ -304,13 +304,8 @@ impl TempConfig {
     pub fn new() -> IdeResult<Self> {
         let nanos =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("openidea-docker-{}-{nanos}", std::process::id()));
+        let dir = ide_core::private_temp::dir("docker")?.join(format!("{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
         if let Some(contexts) = user_config_dir().map(|d| d.join("contexts")).filter(|d| d.is_dir()) {
             let _ = copy_dir(&contexts, &dir.join("contexts"));
         }

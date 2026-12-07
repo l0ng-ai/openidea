@@ -12,6 +12,7 @@ import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId } from
 import { openProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import {
+  Button,
   Checkbox,
   Dialog,
   Icon,
@@ -86,6 +87,23 @@ export function validateClone(url: string, dir: string): string | null {
   return null;
 }
 
+const HTTPS_HOSTS = new Set(["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"]);
+
+/** The HTTPS address of an SSH `url` on a hosting service that serves both, or null. */
+export function httpsCloneUrl(url: string): string | null {
+  const u = url.trim();
+  const m = /^ssh:\/\/(?:[\w.-]+@)?([\w.-]+)(?::\d+)?\/(.+)$/i.exec(u) ?? /^[\w.-]+@([\w.-]+):(.+)$/.exec(u);
+  if (!m) return null;
+  const host = (m[1] ?? "").toLowerCase();
+  const path = (m[2] ?? "").replace(/^\/+/, "");
+  return HTTPS_HOSTS.has(host) && path ? `https://${host}/${path}` : null;
+}
+
+/** Whether git's `message` says the SSH key it used was refused or cannot see the repository. */
+export function isSshAccessError(message: string): boolean {
+  return /Repository not found|Permission denied \(publickey|Could not read from remote repository/i.test(message);
+}
+
 /** A valid `git clone --depth` value, or null while the field is invalid. */
 export function parseCloneDepth(value: string): number | null {
   const text = value.trim();
@@ -149,7 +167,11 @@ export const CLONED = "openidea://clone/cloned";
 
 export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subversion") {
   if (!isTauri()) {
-    notifications().notify({ group: "vcs", level: "warning", title: "Cloning requires the desktop app" });
+    notifications().notify({
+      group: "vcs",
+      level: "warning",
+      title: "Cloning requires the desktop app",
+    });
     return;
   }
   const inPage = () =>
@@ -294,6 +316,7 @@ export function CloneDialog({
   const [svnOptions, setSvnOptions] = useState<{ url: string; dir: string; relativePath: string } | null>(null);
   const [progress, setProgress] = useState<{ line: string; fraction: number | null }>({ line: "", fraction: null });
   const [error, setError] = useState<string | null>(null);
+  const [httpsRetry, setHttpsRetry] = useState<string | null>(null);
   const request = useRef<number | null>(null);
   const urlField = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
@@ -330,7 +353,11 @@ export function CloneDialog({
     if (!rect || !recentUrls.length) return;
     showContextMenu(
       { x: rect.left, y: rect.bottom },
-      recentUrls.map((item) => ({ label: item, verbatim: true, run: () => setUrl(item) })),
+      recentUrls.map((item) => ({
+        label: item,
+        verbatim: true,
+        run: () => setUrl(item),
+      })),
     );
   };
 
@@ -375,6 +402,7 @@ export function CloneDialog({
   const run = async (target: string, start: (request: number, onOutput: Channel<string>) => Promise<unknown>) => {
     setBusy(true);
     setError(null);
+    setHttpsRetry(null);
     const id = nextRequestId();
     request.current = id;
     const channel = new Channel<string>();
@@ -392,7 +420,11 @@ export function CloneDialog({
       await openCloned(target);
     } catch (e) {
       if (isCancelled(e)) setError("Clone cancelled");
-      else setError(e instanceof Error ? e.message : String(e));
+      else {
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message);
+        if (!svn && isSshAccessError(message)) setHttpsRetry(httpsCloneUrl(url));
+      }
     } finally {
       request.current = null;
       setBusy(false);
@@ -602,6 +634,19 @@ export function CloneDialog({
           </div>
         )}
         {error && <div className={styles.error}>{error}</div>}
+        {!svn && !busy && error && httpsRetry && httpsRetry === httpsCloneUrl(url) && (
+          <div className={styles.httpsRetry}>
+            <span className={styles.hint}>
+              <T>
+                The SSH key may belong to another account. HTTPS uses the credentials of your Git credential helper,
+                such as GitHub CLI.
+              </T>
+            </span>
+            <Button size="small" onClick={() => void clone(httpsRetry)}>
+              <T>Clone with HTTPS</T>
+            </Button>
+          </div>
+        )}
         {!svn && !busy && !error && url.trim() && invalid && (
           <div className={styles.hint}>
             <T>{invalid}</T>

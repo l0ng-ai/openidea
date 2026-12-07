@@ -243,3 +243,32 @@ it("indexes the first files of a large project and says how many it covers, in o
     await setLocale(locale);
   }
 });
+
+it("dispatches large queues in 128-file batches without per-batch invalidation and prioritizes active views", async () => {
+  const bulk = Array.from({ length: 300 }, (_, i) => `/project/Bulk${i}.java`);
+  mocks.files.mockResolvedValue({
+    status: "ok",
+    data: { paths: bulk, indexing: false, extensions: ["java"], total: 300, truncated: false },
+  });
+  off = startPluginNavigation();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(mocks.index).toHaveBeenCalledTimes(3);
+  expect(mocks.index.mock.calls[0]?.[0]).toHaveLength(128);
+  expect(mocks.index.mock.calls[1]?.[0]).toHaveLength(128);
+  expect(mocks.index.mock.calls[2]?.[0]).toHaveLength(44);
+  expect(mocks.invalidate).not.toHaveBeenCalledWith(expect.any(Array));
+
+  mocks.index.mockClear();
+  const nextBulk = Array.from({ length: 200 }, (_, i) => `/project/Next${i}.java`);
+  mocks.events.get("fsChanged")?.({ created: nextBulk, modified: [], removed: [] });
+  const ctx = { doc: 2, path: "/project/Active.java", language: "java", uiMode: "Java", readOnly: false };
+  const extension = useEditorRegistry.getState().contributions.get("plugins.navigation")!;
+  view = new EditorView({
+    state: EditorState.create({ doc: "class Active {}", extensions: [lspDoc.of(ctx), extension.extensions(ctx)] }),
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(mocks.index).toHaveBeenCalledTimes(2);
+  expect(mocks.index.mock.calls[0]?.[0][0]).toBe("/project/Active.java");
+  expect(mocks.index.mock.calls[0]?.[0]).toHaveLength(128);
+  expect(mocks.index.mock.calls[1]?.[0]).toHaveLength(73);
+});

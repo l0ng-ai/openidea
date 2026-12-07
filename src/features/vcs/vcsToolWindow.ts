@@ -1,7 +1,7 @@
 /**
- * The version control tool window (Log, Console…). Its title and stripe icon name the
- * selected root's system: "Git" with the VCS icon, or "SVN" with Subversion's icon. In a
- * project with both, they follow the selected root, as the actions do.
+ * The version control tool window (Log, Console…). Its title names the selected root's
+ * system, "Git" or "SVN", under the version control icon. In a project with both, it
+ * follows the selected root, as the actions do.
  */
 import { lazyComponent } from "@/ui";
 import { registerToolWindow } from "@/workbench/contributions";

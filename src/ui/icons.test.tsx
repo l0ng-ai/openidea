@@ -303,6 +303,7 @@ describe("fileIconName", () => {
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
+    ["main.odin", "file-odin"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],

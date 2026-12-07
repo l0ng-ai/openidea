@@ -12,6 +12,11 @@ const ipc = vi.hoisted(() => ({
   webCssVariables: vi.fn(),
   isTauri: vi.fn(() => false),
 }));
+const nav = vi.hoisted(() => ({ navigateTo: vi.fn() }));
+vi.mock("@/editor/lsp/navigation", async (original) => ({
+  ...(await original<typeof import("@/editor/lsp/navigation")>()),
+  navigateTo: nav.navigateTo,
+}));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: ipc,
@@ -41,7 +46,7 @@ async function openCssPicker() {
     }),
     parent: document.body,
   });
-  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span")!;
+  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
   await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
   return view;
 }
@@ -116,7 +121,7 @@ it("samples a screen color and offers it again as a recent color", async () => {
     parent: document.body,
   });
   const open = async () => {
-    const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span")!;
+    const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
     await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
   };
   await open();
@@ -136,7 +141,7 @@ it("samples a screen color and offers it again as a recent color", async () => {
   expect(view.state.doc.toString()).toBe("color: #4c78ce;");
 });
 
-it("ignores color-like Vue template text while previewing embedded styles", () => {
+it("ignores color-like Vue template text while previewing embedded styles", async () => {
   view = new EditorView({
     state: EditorState.create({
       doc: '<template>\n<h1>Issue #1811: ConfigProvider z-index</h1>\n<div style="color: #abc">Text</div>\n</template>\n<style>\nh1 { color: #ff0080; }\n</style>',
@@ -147,8 +152,32 @@ it("ignores color-like Vue template text while previewing embedded styles", () =
     }),
     parent: document.body,
   });
-  const swatches = [...view.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement span[title]")];
-  expect(swatches.map((swatch) => swatch.getAttribute("title"))).toEqual(["#abc", "#ff0080"]);
+  // Shown once the background parse reaches the styles (it may finish after the editor opened).
+  await vi.waitFor(() => {
+    const swatches = [...view!.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement span[title]")];
+    expect(swatches.map((swatch) => swatch.getAttribute("title"))).toEqual(["#abc", "#ff0080"]);
+  });
+});
+
+it("shows a markup file's style colors once a parse that outlasted opening the editor finishes", async () => {
+  const styles = Array.from({ length: 4000 }, (_, i) => `.c${i} { margin: ${i}px; }`).join("\n");
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `<style>\n${styles}\n.last { color: #ff0080; }\n</style>`,
+      extensions: [
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  view.scrollDOM.style.height = "100px";
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.length) });
+  // The parse runs in idle time, which a busy machine gives out slowly.
+  await vi.waitFor(
+    () => expect(view!.dom.querySelector('.cm-openidea-gutter-colors span[title="#ff0080"]')).not.toBeNull(),
+    { timeout: 10_000 },
+  );
 });
 
 it("ignores color-like HTML text while previewing inline styles", () => {
@@ -218,7 +247,7 @@ it("updates a CSS literal from alpha and hex fields and ignores invalid input", 
     }),
     parent: document.body,
   });
-  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span")!;
+  const swatch = view.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
   await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
 
   const field = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
@@ -253,10 +282,10 @@ it("edits a Java int color through the picker in its 0x form", async () => {
   expect(view.state.doc.toString()).toBe("Color c = new Color(0x123456);");
 });
 
-const variable = (name: string, value: string) => ({
+const variable = (name: string, value: string, line = 0) => ({
   name,
   value,
-  location: { path: "/p/tokens.css", range: { start: { line: 0, col: 0 }, end: { line: 0, col: name.length + 2 } } },
+  location: { path: "/p/tokens.css", range: { start: { line, col: 2 }, end: { line, col: name.length + 2 } } },
 });
 const titles = (v: EditorView) =>
   [...v.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement span[title]")].map((s) =>
@@ -281,10 +310,6 @@ it("resolves var() usages to project colors with one swatch per fallback member"
   await vi.advanceTimersByTimeAsync(300);
   expect(ipc.webCssVariables).toHaveBeenCalledWith(1);
   expect(titles(view!)).toEqual(["var(--surface) = #112233", "var(--accent) = #abcdef"]);
-  // Resolved variables show no picker on click:
-  const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
-  await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
-  expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
   // Editing a declaration refreshes the usages after the debounced refetch:
   ipc.webCssVariables.mockResolvedValue({ status: "ok", data: [variable("--surface", "#445566")] });
   view!.dispatch({ changes: { from: 0, insert: " " }, userEvent: "input.type" });
@@ -330,4 +355,49 @@ it("fills a color function with var() inside from the project's values, never th
   expect(titles(view!)).toEqual([
     "color-mix(in srgb, var(--accent) 50%, blue) = color-mix(in srgb, #ff0000 50%, blue)",
   ]);
+});
+
+it("opens the declaration of a resolved variable on click instead of a picker, also in read-only editors", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("CSS", { supports: (_p: string, value: string) => /^#/.test(value) });
+  ipc.isTauri.mockReturnValue(true);
+  ipc.webCssVariables.mockResolvedValue({
+    status: "ok",
+    data: [variable("--surface", "#112233", 4), variable("--ref", "var(--surface)", 9)],
+  });
+  view = new EditorView({
+    state: EditorState.create({
+      doc: "color: var(--missing, var(--ref));",
+      extensions: [
+        EditorState.readOnly.of(true),
+        colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: true }),
+      ],
+    }),
+    parent: document.body,
+  });
+  await vi.advanceTimersByTimeAsync(300);
+  const swatch = view!.dom.querySelector('.cm-openidea-gutter-colors span[title="var(--ref) = #112233"]')!;
+  expect(swatch).toHaveClass(/editable/);
+  await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
+  expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
+  // The variable written at the usage, not the end of its chain:
+  expect(nav.navigateTo).toHaveBeenCalledWith(variable("--ref", "", 9).location);
+});
+
+it("opens neither a picker nor a declaration from a color function with var() inside", async () => {
+  vi.useFakeTimers();
+  ipc.isTauri.mockReturnValue(true);
+  ipc.webCssVariables.mockResolvedValue({ status: "ok", data: [variable("--accent", "#ff0000")] });
+  view = new EditorView({
+    state: EditorState.create({
+      doc: "a { color: color-mix(in srgb, var(--accent) 50%, blue); }",
+      extensions: colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false }),
+    }),
+    parent: document.body,
+  });
+  await vi.advanceTimersByTimeAsync(300);
+  const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
+  await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
+  expect(nav.navigateTo).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
 });

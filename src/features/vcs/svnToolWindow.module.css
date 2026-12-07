@@ -1,0 +1,238 @@
+/* The Subversion tabs of the version control tool window, laid out as IntelliJ's panels. */
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  padding: var(--space-4);
+  color: var(--fg-secondary);
+}
+/* A panel with IntelliJ's vertical toolbar at its left. */
+.withSideToolbar {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+.sideToolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
+  border-right: 1px solid var(--border);
+}
+.copies {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: auto;
+  padding: var(--space-3) var(--space-4);
+}
+/* WorkingCopyInfoPanel: label, value and link columns. */
+.copy {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.copyPath {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.revision {
+  font-weight: 400;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.label {
+  color: var(--fg-secondary);
+}
+.value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.copyError {
+  min-width: 0;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.italicRow {
+  grid-column: 1 / -1;
+  font-style: italic;
+}
+.links {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+.boldLink {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.boldLink:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.boldLink:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+/* Incoming (CommittedChangesTreeBrowser): revisions at the left, their files at the right. */
+.incoming {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.topToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.toolbarSeparator {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  background: var(--border-strong);
+}
+.toolbarSelect {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline: var(--space-1);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.revisionsArea {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+.userFilter {
+  flex: 0 0 160px;
+  overflow: auto;
+  padding: var(--space-1);
+  border-right: 1px solid var(--border);
+}
+.userRow,
+.changeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-small);
+  cursor: default;
+  white-space: nowrap;
+}
+.userRow:hover,
+.changeRow:hover {
+  background: var(--bg-hover);
+}
+.userRow[data-selected],
+.changeRow[data-selected] {
+  background: var(--bg-list-selected);
+}
+.revisionTree {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.groupRow {
+  font-weight: 600;
+}
+.revisionRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.revisionNumber,
+.revisionDate,
+.noComment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  color: var(--fg-secondary);
+}
+.revisionMessage {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.revisionAuthor {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.revisionDate {
+  margin-left: calc(-1 * var(--space-2));
+  white-space: nowrap;
+}
+.details {
+  max-height: 40%;
+  overflow: auto;
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.detailsTitle {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.detailsMessage {
+  margin: var(--space-1) 0 var(--space-2);
+  white-space: pre-wrap;
+  font: inherit;
+}
+.changeList {
+  flex: 1 1 0;
+  overflow: auto;
+  padding: var(--space-1);
+}
+.changePath {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.added {
+  color: var(--vcs-added);
+  font-family: var(--font-mono);
+}
+.deleted {
+  color: var(--vcs-deleted);
+  font-family: var(--font-mono);
+}
+.modified {
+  color: var(--vcs-modified);
+  font-family: var(--font-mono);
+}
+.treeStatus {
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+  color: var(--fg-secondary);
+}

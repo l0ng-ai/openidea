@@ -412,6 +412,7 @@ describe("language pages", () => {
     expect(tree.map((n) => n.title)).toEqual(["Languages & Frameworks"]);
     const langs = tree.find((n) => n.title === "Languages & Frameworks")!;
     expect(langs.children.map((n) => n.title)).toEqual([
+      ".NET",
       "Flutter",
       "Go",
       "Java",

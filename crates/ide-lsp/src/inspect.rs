@@ -368,7 +368,28 @@ impl LspManager {
         timeout: Duration,
     ) -> IdeResult<Vec<lsp::Diagnostic>> {
         let params = json!({ "textDocument": { "uri": uri } });
-        let report: Value = self.call(t, "textDocument/diagnostic", params, Some(cancel), timeout).await?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let report: Value = loop {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            match self.call(t, "textDocument/diagnostic", params.clone(), Some(cancel), left()).await {
+                // Parallel snapshot opens and closes can withdraw an in-flight pull
+                // (ContentModified/ServerCancelled). Retry within the original deadline.
+                Err(e)
+                    if e.kind == ErrorKind::Cancelled
+                        && !cancel.is_cancelled()
+                        && left() > crate::STALE_RETRY_DELAY =>
+                {
+                    tokio::select! {
+                        _ = tokio::time::sleep(crate::STALE_RETRY_DELAY) => {},
+                        () = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    }
+                }
+                result => break result?,
+            }
+        };
         let items = report.get("items").cloned().unwrap_or(Value::Array(Vec::new()));
         serde_json::from_value(items).map_err(|e| {
             IdeError::new(ErrorKind::Protocol, format!("{}: bad textDocument/diagnostic report: {e}", t.server.name))

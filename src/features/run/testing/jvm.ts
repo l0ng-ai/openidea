@@ -22,6 +22,18 @@ const SUREFIRE_TOTAL_RE = /^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Er
 // `at org.junit…`, also behind a class loader or module (`at app//org.junit…`, `at java.base@21/java.lang…`).
 const LIBRARY_FRAME_RE =
   /^\s*at\s+(?:\S*\/)?(?:org\.junit|junit\.|org\.opentest4j|org\.testng|kotlin\.|jdk\.internal|java\.|javax\.|sun\.|org\.gradle)/;
+// A JUnit name's parameter types right after the method (`add(int, String[])`, `parse (empty input)()`), and
+// an invocation's indexes (`add(int)[1]`). Not the parentheses of a Kotlin or Spock name: `parse (empty input)`.
+const PARAMETER_TYPES_RE =
+  /^(.*[^\s(])\((?:[\w$.]+(?:\[\])*(?:\.{3})?(?:,\s?[\w$.]+(?:\[\])*(?:\.{3})?)*)?\)(?:\[\d+\])*$/;
+
+/**
+ * The method a JVM test name stands for, as the XML reports name it (ide-run's `junit::method_name`) and test
+ * filters select it: `add(int, int)` → `add`, `parse (empty input)()` → `parse (empty input)`.
+ */
+export function jvmMethodName(name: string): string {
+  return PARAMETER_TYPES_RE.exec(name)?.[1] ?? name;
+}
 
 /** The source position of a stack frame in the project's code, null for library frames. */
 function frameLocation(line: string): TestLocation | null {
@@ -44,7 +56,7 @@ function initScriptEvents({ kind, attrs }: ServiceMessage, outcomes: Map<string,
   };
   // A class's own output (`@BeforeAll`, `@AfterAll`) belongs to the class.
   if (!attrs.name) return kind === "testStdOut" || kind === "testStdErr" ? printed([attrs.className]) : [];
-  const path = [attrs.className, attrs.name.split("(")[0]!.trim() || attrs.name];
+  const path = [attrs.className, jvmMethodName(attrs.name)];
   if (attrs.invocation) path.push(attrs.invocation);
   const key = path.join("\0");
   // Invocations without a name of their own share the method's node: one failure fails the method.
@@ -59,7 +71,7 @@ function initScriptEvents({ kind, attrs }: ServiceMessage, outcomes: Map<string,
     case "testFailed": {
       outcomes.set(key, "failed");
       const lines = (attrs.details || attrs.message || "").split("\n");
-      const events: TestEvent[] = lines.map((line) => ({ type: "output", path, line }));
+      const events: TestEvent[] = lines.map((line) => ({ type: "output", path, line, failure: true }));
       const location = lines.map(frameLocation).find((l) => l);
       if (location) events.push({ type: "location", path, location });
       return events;
@@ -70,7 +82,17 @@ function initScriptEvents({ kind, attrs }: ServiceMessage, outcomes: Map<string,
     case "testFinished": {
       const status = outcomes.get(key) ?? "passed";
       const durationMs = attrs.duration ? Number(attrs.duration) : undefined;
-      return [{ type: "result", path, status, ...(durationMs === undefined ? {} : { durationMs }) }];
+      // Match the normalization of the XML testcase name in ide-run::junit.
+      const reportName = attrs.reportName && jvmMethodName(attrs.reportName);
+      return [
+        {
+          type: "result",
+          path,
+          status,
+          ...(durationMs === undefined ? {} : { durationMs }),
+          ...(reportName ? { reportName } : {}),
+        },
+      ];
     }
   }
   return [];
@@ -131,13 +153,15 @@ export function jvmParser(): TestOutputParser {
         const failed = Number(m[2]) + Number(m[3]);
         const run = Number(m[1]);
         const skipped = Number(m[4]);
+        failure = null;
+        // Surefire reports empty suites (e.g. containers of nested tests); they are not ignored tests.
+        if (run === 0 && failed === 0 && skipped === 0) return events;
         events.push({
           type: "result",
           path: [m[6]!],
           status: failed > 0 ? "failed" : skipped === run ? "skipped" : "passed",
           durationMs: parseDuration(m[5]),
         });
-        failure = null;
         return events;
       }
       if ((m = SUREFIRE_TOTAL_RE.exec(line))) {
@@ -153,7 +177,7 @@ export function jvmParser(): TestOutputParser {
           failure = null;
           return events;
         }
-        events.push({ type: "output", path: failure, line });
+        events.push({ type: "output", path: failure, line, failure: true });
         const location = located ? null : frameLocation(line);
         if (location) {
           located = true;

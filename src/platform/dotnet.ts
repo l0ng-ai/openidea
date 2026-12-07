@@ -56,6 +56,9 @@ export function dotnetConfig(args: string[], cwd: string): RunConfig {
   };
 }
 
+/** How long to wait for the rest of the output after the process has exited. */
+const OUTPUT_GRACE_MS = 2000;
+
 /** Uses the same trusted, remote-aware process host and cancellation as the Run window. */
 export async function dotnet(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
@@ -68,6 +71,11 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   const exited = new Promise<number | null>((resolve) => {
     finish = resolve;
   });
+  // `runExited` can overtake the output channel; the exit message is the last chunk it delivers.
+  let drained!: () => void;
+  const delivered = new Promise<void>((resolve) => {
+    drained = resolve;
+  });
   const off = onIdeEvent("runExited", (event) => {
     if (id === undefined) exits.set(event.run, event.code);
     else if (event.run === id) finish(event.code);
@@ -77,6 +85,7 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   };
   const channel = new Channel<OutputChunk>();
   channel.onmessage = (chunk) => {
+    if (chunk.kind === "system" && /^\s*Process finished/.test(chunk.text)) drained();
     if (output.length + chunk.text.length > 8_000_000) {
       overflow = true;
       stop();
@@ -89,6 +98,11 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
     if (signal?.aborted || overflow) stop();
     if (exits.has(id)) finish(exits.get(id)!);
     const code = await exited;
+    if (!signal?.aborted && !overflow) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([delivered, new Promise((resolve) => (timer = setTimeout(resolve, OUTPUT_GRACE_MS)))]);
+      clearTimeout(timer);
+    }
     signal?.throwIfAborted();
     if (overflow) throw new Error(tx(".NET output exceeded the size limit"));
     if (code !== 0) throw new Error(output.trim() || tx`dotnet exited with code ${code}`);
@@ -373,17 +387,24 @@ export function dotnetTestArgs(
 export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
-  let project = await evaluateProject(
-    dotnetAbsolutePath(root, config.params.project),
-    config.params.configuration,
-    config.params.framework,
-  );
+  const path = dotnetAbsolutePath(root, config.params.project);
+  if (!/\.(?:cs|fs|vb)proj$/i.test(path)) {
+    const runner = await runnerMode(dirname(path));
+    return { ...config, params: { ...config.params, runner } };
+  }
+  let project = await evaluateProject(path, config.params.configuration, config.params.framework);
   if (project.runner !== "vstest" && !project.platformVersion) {
     await dotnet(["restore", project.path], dirname(project.path));
     project = await evaluateProject(project.path, config.params.configuration, config.params.framework);
   }
   return {
     ...config,
-    params: { ...config.params, runner: project.runner, adapter: project.adapter, trx: String(project.trx) },
+    params: {
+      ...config.params,
+      ...(config.params.frameworks || !project.frameworks.length ? {} : { frameworks: project.frameworks.join(";") }),
+      runner: project.runner,
+      adapter: project.adapter,
+      trx: String(project.trx),
+    },
   };
 }

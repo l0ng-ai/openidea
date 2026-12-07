@@ -7,7 +7,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { commands, emitLocalIdeEvent, type ProjectInfo, type Settings, type TrustStatus } from "@/platform/ipc";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrlModule from "@/platform/openUrl";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { MDX_FRAME_CSP, MDX_FRAME_HOST_PATH, SANDBOX_FRAME_TAG } from "@/platform/sandboxFrame";
 import { FRAME_CSP } from "@/features/plugins/views/frame";
@@ -586,6 +588,16 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
 
     // 3. External link after a frame pointer event opens confirmation showing parsed scheme+host prominently.
     const spoofedUrl = "https://trusted.com@evil.example/docs?q=1";
+    // The pointer over the frame without it having the focus is no click of the user's.
+    fireEvent.pointerEnter(iframe);
+    await act(async () => {
+      guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: "https://evil.example/hover", clickId: 50 });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+
+    // A real click in the frame also gives it the focus.
+    act(() => iframe.focus());
     fireEvent.pointerDown(iframe);
     guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: spoofedUrl, clickId: 2 });
     expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
@@ -627,6 +639,73 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
         mime: null,
       });
     });
+
+    // 4b. Forwarded navigation shortcuts over the MessagePort invoke allowed actions (Back/Forward).
+    const prevOs = usePlatform.getState().os;
+    const prevKeymap = useKeymap.getState();
+    const backSpy = vi.fn();
+    const forwardSpy = vi.fn();
+    usePlatform.setState({ os: "macos" });
+    useKeymap.setState({ preset: "intellij-macos", overrides: {}, extensions: {} });
+    const offBack = registerAction({ id: "navigate.back", title: "Back", category: "Navigate", run: backSpy });
+    const offForward = registerAction({
+      id: "navigate.forward",
+      title: "Forward",
+      category: "Navigate",
+      run: forwardSpy,
+    });
+    const offDispatcher = installKeyboardDispatcher(window);
+    try {
+      // A key the guest posts while the frame doesn't have the focus is not the user's.
+      const outside = document.body.appendChild(document.createElement("button"));
+      act(() => outside.focus());
+      await act(async () => {
+        guestPort.postMessage({
+          tag: MDX_FRAME_TAG,
+          op: "keydown",
+          key: "ArrowLeft",
+          code: "ArrowLeft",
+          metaKey: true,
+          altKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+        });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(backSpy).not.toHaveBeenCalled();
+      outside.remove();
+      act(() => iframe.focus());
+      guestPort.postMessage({
+        tag: MDX_FRAME_TAG,
+        op: "keydown",
+        key: "ArrowLeft",
+        code: "ArrowLeft",
+        metaKey: true,
+        altKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      });
+      guestPort.postMessage({
+        tag: MDX_FRAME_TAG,
+        op: "keydown",
+        key: "ArrowRight",
+        code: "ArrowRight",
+        metaKey: true,
+        altKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      });
+      await waitFor(() => {
+        expect(backSpy).toHaveBeenCalledTimes(1);
+        expect(forwardSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      offDispatcher();
+      offBack();
+      offForward();
+      usePlatform.setState({ os: prevOs });
+      useKeymap.setState(prevKeymap);
+    }
 
     // 5. Reloading the host frame closes the previous MessagePort and rotates the bootstrap nonce.
     windowPosted.length = 0;

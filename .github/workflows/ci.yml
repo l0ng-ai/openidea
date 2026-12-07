@@ -117,14 +117,7 @@ jobs:
     # SELFHOSTED_RUNNERS repository variable is 'true': runs-on cannot fall back when none is online.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
-        with: { version: 11 }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 22
-          cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
-          package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { components: "clippy, rustfmt" }
       # Self-hosted runners keep persistent local Cargo caches; GitHub-hosted runners use Actions cache
@@ -146,8 +139,13 @@ jobs:
             echo "$CARGO_TARGET_DIR is ${size} MB; clearing it"
             rm -rf "$CARGO_TARGET_DIR"
           fi
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with: { tool: nextest }
+      # ide-sdk's .NET status test and crates/ide-coverage/tests/dotnet_cli.rs run the real `dotnet`
+      # CLI; with CI set they fail, not skip, when it is missing.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
@@ -164,17 +162,20 @@ jobs:
         shell: bash
         run: svn --version --quiet && svnadmin --version --quiet && svnserve --version --quiet && sqlite3 --version
       # tauri-build checks that frontendDist exists.
-      - run: pnpm install --frozen-lockfile && mkdir -p dist
+      - run: mkdir -p dist
         shell: bash
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # On PRs, run clippy on Linux only; macOS/Windows still compile and test all targets
+      # via nextest, and run clippy on main/merge_group so platform-only lints are still caught.
+      - if: runner.os == 'Linux' || github.event_name != 'pull_request'
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # Test fixtures write LF files; keep Git from converting them on checkout.
       - run: git config --global core.autocrlf false
       - name: Restore Maven artifacts for Java build tests
         id: jbuild-maven-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: jbuild-maven-v2-${{ runner.os }}-${{ hashFiles('crates/ide-build/tests/fixtures/jbuild-maven/**/pom.xml') }}
@@ -208,18 +209,51 @@ jobs:
           exit 1
       - name: Save Maven artifacts for Java build tests
         if: steps.jbuild-maven.outputs.prepared == 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: ${{ steps.jbuild-maven-cache.outputs.cache-primary-key }}
+      # python_yappi.rs profiles real runs. Self-hosted runners have no setup-python; without
+      # YAPPI_PYTHON those tests return early.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.environment == 'github-hosted'
+        id: yappi-python
+        with: { python-version: "3.12", update-environment: false }
+      - name: Install yappi for the Python profiler tests
+        if: steps.yappi-python.outputs.python-path != ''
+        shell: bash
+        env:
+          PYTHON: ${{ steps.yappi-python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/yappi-venv"
+          venv_py="$RUNNER_TEMP/yappi-venv/bin/python"
+          [ -x "$venv_py" ] || venv_py="$RUNNER_TEMP/yappi-venv/Scripts/python.exe"
+          "$venv_py" -m pip install yappi==1.7.6
+          echo "YAPPI_PYTHON=$venv_py" >> "$GITHUB_ENV"
+      # python_memray.rs profiles real runs. memray has no Windows build.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os != 'Windows' && runner.environment == 'github-hosted'
+        id: memray-python
+        with: { python-version: "3.12", update-environment: false }
+      - name: Install memray for the Python profiler tests
+        # Self-hosted runners have no setup-python; without MEMRAY_PYTHON those tests return early.
+        if: steps.memray-python.outputs.python-path != ''
+        shell: bash
+        env:
+          PYTHON: ${{ steps.memray-python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/memray-venv"
+          "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray==1.21.0
+          echo "MEMRAY_PYTHON=$RUNNER_TEMP/memray-venv/bin/python" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
       - name: Remote backend with Docker Compose
         # Self-hosted runner containers do not mount /var/run/docker.sock (scripts/selfhost-runner/README.md).
         if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: |
           docker pull busybox:latest
-          cargo nextest run -p ide-host --test remote_daemon --run-ignored only \
-            -E 'test(=compose_service_survives_disconnect_and_is_removed_on_stop)'
+          # --workspace, not -p ide-host: -p would rebuild instead of reusing the test build above.
+          cargo nextest run --workspace --run-ignored only \
+            -E 'package(=ide-host) & binary(=integration) & test(=remote_daemon::compose_service_survives_disconnect_and_is_removed_on_stop)'
       # nextest skips doctests; ide-command's are its compile-fail tests.
       - if: runner.os == 'Linux'
         run: cargo test --doc -p ide-command
@@ -253,12 +287,14 @@ jobs:
     timeout-minutes: 40
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: x86_64-unknown-linux-musl }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment != 'self-hosted'
-        with: { key: server-musl }
+        with:
+          key: server-musl
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Persistent Cargo target dir
         if: runner.environment == 'self-hosted'
         shell: bash
@@ -282,7 +318,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: wasm32-wasip2, components: "clippy, rustfmt" }
       - if: runner.environment != 'self-hosted'
@@ -318,9 +354,9 @@ jobs:
             cargo test --locked --manifest-path "$dir/Cargo.toml"
             echo "::endgroup::"
           done
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 11 }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, package-manager-cache: false }
       # Plugin web pages (`web-src/`, their own pnpm projects): typecheck and test.
       - name: Web pages typecheck and test
@@ -347,9 +383,9 @@ jobs:
     timeout-minutes: 15
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with: { tool: cargo-deny }
       - run: cargo deny check
 
@@ -360,19 +396,19 @@ jobs:
     timeout-minutes: 30
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # scripts/smoke-paths.test.ts runs `cargo metadata`, which is not preinstalled in the runner container.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: runner.environment == 'self-hosted'
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 11 }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
           package-manager-cache: ${{ runner.environment != 'self-hosted' }}
       # src/features/dotnet/edit.test.ts and *.cli.test.ts run the real `dotnet` CLI; with CI set they fail, not skip, when it is missing.
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             10.0.x
@@ -393,10 +429,10 @@ jobs:
     timeout-minutes: 15
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 11 }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
@@ -415,10 +451,10 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 11 }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
@@ -426,7 +462,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm e2e --shard=${{ matrix.shard }}/4
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: playwright-report-${{ matrix.shard }}

@@ -317,7 +317,9 @@ export function setLogBranches(branches: readonly string[]) {
  * other repositories keeps its branch of the same name.
  */
 export function renameBranchInLogFilters(repo: string, from: string, to: string) {
-  const rename = (branches: readonly string[]) => branches.map((b) => (b === from ? to : b));
+  // git's longer names for the branch where another ref shares its name (the Branches pane's filter).
+  const forms = (name: string) => [name, `heads/${name}`, `refs/heads/${name}`];
+  const rename = (branches: readonly string[]) => branches.map((b) => forms(to)[forms(from).indexOf(b)] ?? b);
   const remembered = rememberedLogBranches(repo);
   if (remembered?.includes(from)) rememberLogBranches(repo, rename(remembered));
   // Linked worktrees share their main repository's branches. A repository the project does not
@@ -331,7 +333,7 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
   const tabRoots = (tab: LogTab | undefined) =>
     tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
   const renamed = (filters: LogFilters, tab: LogTab | undefined): LogFilters | null => {
-    if (!filters.branches.includes(from)) return null;
+    if (!filters.branches.some((b) => forms(from).includes(b))) return null;
     // The repositories the view queries, as logRepositoryScope picks them.
     const roots = tabRoots(tab).length ? tabRoots(tab) : (filters.repositories ?? []);
     const queried = filters.repositories?.length ? roots.filter((r) => filters.repositories!.includes(r)) : roots;

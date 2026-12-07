@@ -5,6 +5,7 @@ import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
 import { executeAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
+import { gitBranchActions } from "@/workbench/gitActions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
@@ -162,11 +163,97 @@ describe("plugin keymaps", () => {
 });
 
 describe("plugin menus", () => {
+  it("projects Git menu declarations and dispatches the captured branch to the plugin command", async () => {
+    const runGitCommand = vi.fn().mockResolvedValue(null);
+    const runCommand = vi.fn().mockResolvedValue(null);
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), runGitCommand, runCommand });
+    const plugin = { id: "p", name: "P", enabled: true, status: "active" } as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.branch.context/compare",
+          decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
+        },
+      ],
+      [plugin],
+    );
+    expect(gitBranchActions("git.branch.context")).toMatchObject([
+      { id: "plugin.p.compare", title: "Compare Revisions", when: "workspaceOpen" },
+    ]);
+    const gitAction = {
+      repositories: ["/repo/a", "/repo/b"],
+      branch: { name: "origin/release", fullRef: "refs/remotes/origin/release", remote: true },
+    };
+    await executeAction("plugin.p.compare", { gitAction });
+    expect(runGitCommand).toHaveBeenCalledWith("p", "compare", gitAction, null);
+    expect(runCommand).not.toHaveBeenCalled();
+    await executeAction("plugin.p.compare");
+    expect(runCommand).toHaveBeenCalledWith("p", "compare", null, null, []);
+  });
+
   it("unpacks command arguments", () => {
     expect(commandArgs("x")).toEqual(["x", []]);
     expect(commandArgs({ path: "/a", paths: ["/a", "/b"] })).toEqual(["/a", ["/a", "/b"]]);
     expect(commandArgs(undefined)).toEqual([null, []]);
     expect(commandArgs({ path: 3 })).toEqual([null, []]);
+  });
+
+  it("passes project view metadata to commands that opt in and keeps their selected paths", () => {
+    const offRich = registerAction({ id: "plugin.p.rich", title: "Rich", run: () => {} });
+    const offLegacy = registerAction({ id: "plugin.p.legacy", title: "Legacy", run: () => {} });
+    const plugin = { id: "p", name: "P", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "projectView.context/rich",
+          decl: {
+            menu: "projectView.context",
+            command: "rich",
+            projectViewContext: true,
+            when: "projectViewId == 'plugin:p:groups'",
+          },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "projectView.context/legacy",
+          decl: { menu: "projectView.context", command: "legacy" },
+        },
+      ],
+      [plugin],
+    );
+    try {
+      const context = {
+        viewId: "plugin:p:groups",
+        nodes: [{ id: "/p/mod_A_1.go", kind: "file" as const, path: "/p/mod_A_1.go" }],
+      };
+      const physical = pluginMenuItems("projectView", ["/p/mod_A_1.go"], undefined, [false], context);
+      expect(physical).toMatchObject([
+        { action: "plugin.p.rich", arg: { projectView: context } },
+        { action: "plugin.p.legacy", arg: { path: "/p/mod_A_1.go" } },
+      ]);
+      expect(commandArgs(physical[0] && "arg" in physical[0] ? physical[0].arg : undefined)).toEqual([
+        JSON.stringify(context),
+        ["/p/mod_A_1.go"],
+      ]);
+
+      const virtual = { viewId: context.viewId, nodes: [{ id: "mod/A", kind: "virtualFolder" as const }] };
+      expect(pluginMenuItems("projectView", [], undefined, [], virtual)).toMatchObject([
+        { action: "plugin.p.rich", arg: { projectView: virtual, paths: [] } },
+      ]);
+    } finally {
+      offLegacy();
+      offRich();
+    }
   });
 
   it("projects context menu entries for their command's action", () => {
@@ -231,6 +318,76 @@ describe("plugin menus", () => {
       { kind: "action", action: "plugin.b.show", arg: { path: "/p/a.bpmn", paths: ["/p/a.bpmn"], line: 3, column: 0 } },
     ]);
     expect(pluginMenuItems("projectView", ["/p/a.bpmn"])).toEqual([]);
+    off();
+  });
+
+  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+    const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
+    const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "projectView.context/xml",
+          decl: {
+            menu: "projectView.context",
+            command: "gen",
+            when: "resourceExtname == .xml && !resourceIsDir && resourceSelectionCount == 1",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editorTab.context/mapper",
+          decl: {
+            menu: "editorTab.context",
+            command: "gen",
+            when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "openIn/mapper",
+          decl: {
+            menu: "openIn",
+            command: "gen",
+            when: "resourcePath == /p/mappers/UserMapper.xml",
+          },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [true])).toEqual([]);
+    expect(
+      pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml", "/p/mappers/Other.xml"], undefined, [false, false]),
+    ).toEqual([]);
+    expect(pluginMenuItems("editorTab", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    expect(pluginMenuItems("openIn", ["/p/mappers/UserMapper.xml"], { line: 1, column: 0 }, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"], line: 1, column: 0 },
+      },
+    ]);
+    expect(pluginMenuItems("openIn", ["/p/mappers/Other.xml"], { line: 1, column: 0 }, [false])).toEqual([]);
     off();
   });
 

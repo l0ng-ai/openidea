@@ -43,6 +43,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 `PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
 
+### SDK 与 global.json
+
+**设置 › 语言和框架 › .NET** 显示 `dotnet` 在项目目录中使用的 SDK（即 `dotnet --version`，`global.json` 及其 `rollForward` 都会生效）、已安装的 SDK，以及它读取的 `global.json`（包括上级目录中的）。选择 **SDK 版本** 会把 `sdk.version` 写入项目目录的 `global.json`，文件不存在时创建，其他内容保持不变。固定的版本未安装，或 `global.json` 不是有效 JSON（视 SDK 版本，`dotnet` 会不作提示地忽略它或无法启动）时，页面会指出。
+
 ## 格式化
 
 **Reformat Code** 和保存时格式化默认使用语言服务器。项目使用 [CSharpier](https://csharpier.com) 时改用它格式化 `.cs` 文件，判断依据是：文件所在目录或上级目录（直到项目根目录）有 `.csharpierrc*` 或 `.csharpierignore`，或者 `dotnet` 工具清单（`.config/dotnet-tools.json` 或 `dotnet-tools.json`）里有 `csharpier`。
@@ -108,9 +112,32 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 测试树和重新运行失败测试等内容见[测试](/zh/guide/testing)。
 
+### 覆盖率
+
+`dotnet test` 配置支持**带覆盖率运行**（包括从行号栏运行单个测试），结果显示在[覆盖率视图](/zh/guide/coverage)中。每个测试项目都需要一个收集器包：
+
+| 测试运行器                 | 包                                          |
+| -------------------------- | ------------------------------------------- |
+| VSTest（默认）             | `coverlet.collector`                        |
+| Microsoft.Testing.Platform | `Microsoft.Testing.Extensions.CodeCoverage` |
+
+xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配置所测试的项目缺少对应的包，会弹出带**安装**按钮的通知（执行 `dotnet add <项目> package …`）。测试解决方案的配置不做检查：没有引用包的项目不会出现在报告中。
+
+每次运行的结果写入单独的临时目录，因此不会混入 `TestResults` 里的旧报告；多个测试项目的报告会合并。中途停止的运行不显示覆盖率。带覆盖率运行前，请从测试参数中去掉自己指定的 `--results-directory`。
+
 ## 调试
 
-以 **调试** 方式运行 .NET 项目配置或项目视图中的项目文件时，IDE 会先构建项目，再向 MSBuild 查询输出程序集（Debug 配置下的 `TargetPath`），然后在 netcoredbg 下启动。缺少 netcoredbg 时会弹出通知提供安装。
+以 **调试** 方式运行 .NET 项目配置或项目视图中的项目文件时，IDE 会先构建项目，再向 MSBuild 查询输出程序集（Debug 配置下的 `TargetPath`），然后在 netcoredbg 下启动。
+
+`dotnet test` 配置、C# 测试行号栏图标以及测试树中的测试项也支持 **调试**：VSTest 通过 `VSTEST_HOST_DEBUG=1` 暂停测试宿主进程并由 netcoredbg 附加（支持多目标框架运行），单项目的 Microsoft.Testing.Platform 测试会先构建测试程序集再以 `--debug` 启动并附加调试器；测试树与输出控制台仍保留在 **运行** 窗口中。缺少 netcoredbg 时会弹出通知提供安装。
+
+### 外部代码
+
+**不要步入库脚本**（设置 › 构建、执行、部署 › 调试器 › 单步执行）即 .NET 的“仅我的代码”，默认开启：单步步入会跳过 NuGet 包和框架代码，它们的栈帧显示**无符号**。
+
+关闭它即可调试进去。启动前，IDE 会从 Microsoft 和 NuGet 符号服务器下载输出目录中 NuGet 程序集以及应用所用框架程序集的 PDB，缓存后放到各自 DLL 旁边，因为 netcoredbg 只从那里读取符号。控制台会说明加载了哪些、服务器上没有哪些，以及无法连接服务器的情况。框架符号需要 .NET 安装目录可写（例如 `~/.dotnet`）；在 `/usr/share/dotnet` 这类只读目录中会跳过框架代码。首次在无符号状态下加载的框架程序集，从下一次调试会话起获得符号。重新开启该设置时，IDE 会移除它放置的 PDB（缓存保留），因为 netcoredbg 会把所有带符号的程序集都当作你的代码。
+
+栈帧的源文件不在磁盘上时，按其 PDB 中的 Source Link 得到下载地址：文件下载后缓存（切换到其他栈帧时取消下载），以只读方式在该帧所在行打开。暂不支持需要登录的源（例如私有仓库）；帧面板会说明栈帧没有源代码的原因。
 
 详见[调试](/zh/guide/debugging)。
 
@@ -118,8 +145,9 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 - Visual Basic 没有语言支持：VB 项目有运行、调试和测试配置，但在 `.vb` 文件里打行断点需要开启 **Allow placing breakpoints in any file**。单个测试的行号栏图标只支持 C#。
 - 构建始终使用 `Debug` 配置，项目视图中无法选择构建 `Release`。
-- 测试配置不带调试器运行，.NET 测试没有调试入口。
+- 调试 Microsoft.Testing.Platform 测试需要指向单个项目文件（`.csproj`、`.fsproj` 或 `.vbproj`），不支持直接调试解决方案。
 - 没有 Visual Basic 语言服务器。
 - 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
 - netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
+- 没有符号的程序集不会反编译，也还不能在下载的源代码或反编译代码中设置断点。附加到运行中的进程时不会下载符号。
 - 没有 WinForms、WPF 或 XAML 设计器。

@@ -79,7 +79,13 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         )?;
     }
     let label = window;
-    let (sink, flush_output) = output::coalescing_sink(host.window_sink(label));
+    let mut window_sink = host.window_sink(label);
+    if let (Ok(project), Some(plugins)) = (host.project(label), host.plugin_host())
+        && project.require_trust().is_ok()
+    {
+        window_sink = plugins.wrap_debug_output_sink(label, None, window_sink);
+    }
+    let (sink, flush_output) = output::coalescing_sink(window_sink);
     let owner = SessionOwner::new(host.owner_window(label), sink);
     let settings = match host.project(label) {
         Ok(project) => project.settings.effective(),
@@ -520,6 +526,24 @@ pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Ve
     host.debugger.threads(session).await
 }
 
+/// Downloads a frame's Source Link file into the source cache (once) and returns its path;
+/// cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn debug_fetch_source(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<PathBuf> {
+    let token = host.begin_project_request(window, request);
+    let result = tokio::select! {
+        _ = token.cancelled() => Err(ide_core::IdeError::cancelled()),
+        r = ide_dap::fetch_source(&url) => r,
+    };
+    host.end_request(request);
+    result
+}
+
 #[command(trust = trusted)]
 pub async fn debug_stack_trace(host: &Host, session: DebugSessionId, thread_id: i64) -> IdeResult<Vec<StackFrame>> {
     host.debugger.stack_trace(session, thread_id).await
@@ -885,10 +909,17 @@ pub async fn debug_listen_for_jvm(
     result
 }
 
-/// HotSwap (Reload Changed Classes) in a java-debug session.
+/// HotSwap (Reload Changed Classes) in a java-debug or java-analyzer session. java-analyzer
+/// reloads `class_files` when the build reported them, else the changed files under
+/// `output_dirs`; java-debug takes neither.
 #[command(trust = trusted)]
-pub async fn debug_redefine_classes(host: &Host, session: DebugSessionId) -> IdeResult<HotSwapResult> {
-    host.debugger.redefine_classes(session).await
+pub async fn debug_redefine_classes(
+    host: &Host,
+    session: DebugSessionId,
+    output_dirs: Option<Vec<String>>,
+    class_files: Option<Vec<String>>,
+) -> IdeResult<HotSwapResult> {
+    host.debugger.redefine_classes(session, output_dirs, class_files).await
 }
 
 /// The debuggee JVM's loaded classes (instances and shallow bytes), or why they cannot be read.
@@ -1191,6 +1222,7 @@ ide_command::domain!(
     debug_evaluate,
     debug_evaluate_in,
     debug_exception_filters,
+    debug_fetch_source,
     debug_force_step_over,
     debug_free_port,
     debug_js_custom_breakpoints,

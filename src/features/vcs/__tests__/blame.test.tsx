@@ -94,7 +94,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  closeBlamePopup();
+  // Inside act: the popup's root renders the close now, not after the test environment is gone.
+  act(() => closeBlamePopup());
   view?.destroy();
   view = undefined;
   vi.useRealTimers();
@@ -240,6 +241,7 @@ describe("git blame gutter and commit popup", () => {
 
     items[1]!.run!();
     await vi.waitFor(() => expect(mocks.openDiff).toHaveBeenCalled());
+    expect(mocks.log).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ follow: true }));
     expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, origin.slice("/repo/".length));
     expect(mocks.openDiff).toHaveBeenCalledWith(
       expect.objectContaining({

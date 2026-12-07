@@ -52,6 +52,7 @@ test("Debug launches the app suspended and attaches lldb-dap to its pid once", a
     runConfig: config,
     show: false,
     extra: {
+      __openideaXcodeAttach: true,
       sourceMap: [
         ["/tmp", "/private/tmp"],
         ["/var", "/private/var"],

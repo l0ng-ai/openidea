@@ -7,7 +7,7 @@ import {
   type ExecutorLaunch,
   type RunExecutorContribution,
 } from "@/workbench/contributions";
-import { allocationProfilerSupports, profilerSupports, treeNotice } from "./model";
+import { allocationProfilerSupports, liveObjectProfilerSupports, profilerSupports, treeNotice } from "./model";
 import { addSnapshot } from "./store";
 import { tx } from "@/platform/i18n";
 
@@ -91,7 +91,13 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       void (async () => {
         try {
           const profile = await call(commands.profilerCollect(spec));
-          addSnapshot(config.name, profile, mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile));
+          addSnapshot(
+            config.name,
+            profile,
+            mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile),
+            undefined,
+            spec,
+          );
           try {
             toolWindowService().show("profiler", true);
           } catch {
@@ -140,14 +146,14 @@ const EXECUTORS: Record<
     label: (name) => tx`Profile '${name}' Allocations`,
     action: "run.profileAllocations",
     order: 21,
-    supports: allocationProfilerSupports,
+    supports: (c) => allocationProfilerSupports(c),
   },
   liveObjects: {
     id: "profilerLiveObjects",
     label: (name) => tx`Profile '${name}' Live Objects`,
     action: "run.profileLiveObjects",
     order: 22,
-    supports: allocationProfilerSupports,
+    supports: liveObjectProfilerSupports,
   },
 };
 

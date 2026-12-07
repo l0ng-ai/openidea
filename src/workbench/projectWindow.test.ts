@@ -106,8 +106,9 @@ describe("a recent project opened with a modifier key", () => {
     const here = vi.fn(async () => {});
     useProject.setState({ settings: { general: { openProjectIn: "tab" } } as never });
     expect(await openRemoteProject(target, "/home/me/app", here)).toBe(true);
-    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true);
-    expect(windowGroupJoin).toHaveBeenCalledWith("w2");
+    expect(windowOpenRemote).toHaveBeenNthCalledWith(1, target, "/home/me/app", false, false);
+    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true, true);
+    expect(windowGroupJoin).not.toHaveBeenCalled();
     expect(here).not.toHaveBeenCalled();
   });
 
@@ -116,11 +117,11 @@ describe("a recent project opened with a modifier key", () => {
     const here = vi.fn(async () => {});
     useProject.setState({ settings: { general: { openProjectIn: "same" } } as never });
     expect(await openRemoteProject(target, "/home/me/app", here, "new")).toBe(true);
-    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true);
+    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true, false);
     expect(here).not.toHaveBeenCalled();
     useProject.setState({ settings: { general: { openProjectIn: "new" } } as never });
     expect(await openRemoteProject(target, "/home/me/app", here, "same")).toBe(true);
-    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", false);
+    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", false, false);
     expect(here).toHaveBeenCalledOnce();
     expect(ask).not.toHaveBeenCalled();
   });

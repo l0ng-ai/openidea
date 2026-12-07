@@ -28,6 +28,9 @@ pub struct FileDefaults {
     /// naming the file itself is the user's choice for it; one naming a folder above it
     /// covers the files inside.
     pub mappings: Vec<(PathBuf, String)>,
+    /// Source folder of a Maven module (absolute) and the `project.build.sourceEncoding` of
+    /// its POM as a WHATWG label. Comes from the build model, not from settings.
+    pub pom_encodings: Vec<(PathBuf, String)>,
 }
 
 /// Where the encoding configured for a file comes from, strongest first.
@@ -84,6 +87,7 @@ impl FileDefaults {
             editorconfig: style.editorconfig,
             root: root.map(Path::to_path_buf),
             mappings: root.map(|root| mappings(root, &enc.mappings)).unwrap_or_default(),
+            pom_encodings: Vec::new(),
         }
     }
 
@@ -107,9 +111,20 @@ impl FileDefaults {
             ConfiguredEncoding { label: &self.properties_fallback, source: EncodingSource::Properties }
         } else if let Some((_, label)) = folder() {
             ConfiguredEncoding { label, source: EncodingSource::Folder }
+        } else if let Some(label) = self.pom_encoding_for(path) {
+            ConfiguredEncoding { label, source: EncodingSource::Folder }
         } else {
             self.project_encoding_for(path)
         }
+    }
+
+    /// The encoding of the innermost Maven source folder containing `path`.
+    fn pom_encoding_for(&self, path: &Path) -> Option<&String> {
+        self.pom_encodings
+            .iter()
+            .filter(|(dir, _)| path.starts_with(dir))
+            .max_by_key(|(dir, _)| dir.components().count())
+            .map(|(_, label)| label)
     }
 
     /// The project's encoding for a file inside it, the global one for any other.
@@ -260,6 +275,23 @@ mod tests {
         assert_eq!(source("src/legacy/b.properties"), EncodingSource::Properties);
         assert_eq!(source("other/C.java"), EncodingSource::Project);
         assert_eq!(d.configured_encoding_for(Path::new("/elsewhere/C.java")).source, EncodingSource::Global);
+    }
+
+    #[test]
+    fn pom_encodings_cover_sources_below_user_mappings_and_above_the_project_default() {
+        let root = Path::new("/p");
+        let mut d = mapped(&[("app/src/main", "koi8-r")], root);
+        d.pom_encodings = vec![(root.join("app/src"), "iso-8859-15".into()), (root.join("utf/src"), "utf-8".into())];
+        let fallback = |rel: &str| d.fallback_for(&root.join(rel));
+        assert_eq!(fallback("app/src/main/A.java"), Some(ide_vfs::Fallback { encoding: "koi8-r", ascii: true }));
+        assert_eq!(fallback("app/src/test/A.java"), Some(ide_vfs::Fallback { encoding: "iso-8859-15", ascii: true }));
+        assert_eq!(fallback("utf/src/A.java"), None, "UTF-8 in a POM does not fall through to the project");
+        assert_eq!(
+            fallback("app/src/test/messages.properties"),
+            Some(ide_vfs::Fallback { encoding: "iso-8859-1", ascii: false }),
+            "properties keep their own encoding"
+        );
+        assert_eq!(fallback("other/A.java"), Some(ide_vfs::Fallback { encoding: "gbk", ascii: true }));
     }
 
     #[test]

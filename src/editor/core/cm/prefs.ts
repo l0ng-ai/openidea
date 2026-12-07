@@ -65,6 +65,7 @@ import {
   enterInStringLiteral,
   semicolonAtStatementEnd,
   skipClosingQuote,
+  tripleQuotePairs,
   smartAngleBrackets,
   smartBackspace,
   smartBackspaceApplies,
@@ -90,6 +91,7 @@ export {
 } from "./localAppearance";
 import { GUTTER_ICON_GROUPS, type EffectiveAppearance, type LocalAppearanceOverride } from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
+import { languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -879,7 +881,13 @@ const PYTHON_PREFIXES = ["f", "r", "u", "b", "fr", "rf", "br", "rb"].flatMap((p)
 /** The quotes that pair in `language`, and the string prefixes that may come before them. */
 function languageQuotes(language: string | undefined): { quotes: string[]; prefixes?: string[] } {
   if (language === "python") return { quotes: ["'", '"', "'''", '"""'], prefixes: PYTHON_PREFIXES };
-  return { quotes: BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'] };
+  const quotes = BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'];
+  // A definition's `[editing]` pairs (plugin languages): triple quotes and string prefixes.
+  const editing = language ? languageInfo(language)?.editing : undefined;
+  if (!editing?.pairs?.length && !editing?.stringPrefixes?.length) return { quotes };
+  const extra = (editing.pairs ?? []).filter((q) => !quotes.includes(q));
+  const prefixes = editing.stringPrefixes?.length ? editing.stringPrefixes : undefined;
+  return { quotes: [...quotes, ...extra], prefixes };
 }
 
 export function prefsExtension(o: PrefsOptions): Extension {
@@ -942,6 +950,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);

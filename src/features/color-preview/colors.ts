@@ -63,13 +63,17 @@ const JAVA_INT =
   /\bnew\s+(?:(?:java\.awt|javax\.swing\.plaf)\.)?(?:Color|ColorUIResource)\s*\(\s*(0[xX][0-9a-fA-F]{1,8})\s*\)/g;
 
 /**
- * Whether `line` before `from` reads `property: value…` (`/:\s*(?:\S+\s+)*$/`). Only the text after
- * the last colon is tested: a line of markup has many words, and testing the whole prefix for each
- * was quadratic.
+ * Whether `line` before `from` reads `property: value…` (`/:\s*(?:\S+\s+)*$/`) within one
+ * declaration: a `;`, `{` or `}` after the colon starts the next one, whose property name is no value
+ * (`color: var(--a); background: …` must not read `background` as WebKit's system color). Only the
+ * text after the last colon is tested: a line of markup has many words, and testing the whole prefix
+ * for each was quadratic.
  */
 function afterPropertyColon(line: string, from: number): boolean {
   const colon = line.lastIndexOf(":", from - 1);
-  return colon >= 0 && /^\s*(?:\S+\s+)*$/.test(line.slice(colon + 1, from));
+  if (colon < 0) return false;
+  const value = line.slice(colon + 1, from);
+  return !/[;{}]/.test(value) && /^\s*(?:\S+\s+)*$/.test(value);
 }
 
 /** Global keywords and words that are valid colors but say nothing about one. */

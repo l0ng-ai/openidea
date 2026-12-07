@@ -215,3 +215,47 @@ pub trait Providers {
         Vec::new()
     }
 }
+
+/// Completion item carrying an opaque token resolved lazily on focus (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvableCompletionItem {
+    pub item: CompletionItem,
+    pub data: Option<String>,
+}
+
+/// Completion list returned by [`CompletionResolveProvider::completion`] (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvableCompletionList {
+    pub items: Vec<ResolvableCompletionItem>,
+    pub incomplete: bool,
+}
+
+/// Lazy completion resolution provider (API 1.21): register with `register_plugin!(T, completion_resolve)`.
+pub trait CompletionResolveProvider {
+    fn completion(&mut self, _doc: &Document, _at: Position, _trigger: Option<&str>) -> ResolvableCompletionList;
+
+    fn resolve(&mut self, _doc: &Document, item: ResolvableCompletionItem) -> Result<CompletionItem, crate::Error> {
+        Ok(item.item)
+    }
+}
+
+/// Target range and optional placeholder for inline/dialog rename (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareRename {
+    pub range: Range,
+    pub placeholder: Option<String>,
+}
+
+/// Cross-language rename provider (API 1.21): register with `register_plugin!(T, rename)`.
+pub trait RenameProvider {
+    fn prepare_rename(&mut self, _doc: &Document, _at: Position) -> Option<PrepareRename> {
+        None
+    }
+
+    fn rename(
+        &mut self,
+        _doc: &Document,
+        _at: Position,
+        _new_name: &str,
+    ) -> Result<Vec<(String, Vec<TextEdit>)>, crate::Error>;
+}

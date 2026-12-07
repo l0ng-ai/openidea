@@ -9,6 +9,7 @@ import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
 import { byScore, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 export type SeTab = "all" | "classes" | "files" | "symbols" | "endpoints" | "actions" | "text" | SearchCategoryId;
@@ -296,9 +297,11 @@ const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${
  * index doesn't know are scored locally and appended (or interleaved when they
  * clearly match better, e.g. an exact name hit).
  */
-/** A library class (`jdt://`, `jar:`) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
+/** A library class (`jdt://`, `jar:`, or java-analyzer cache) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
 function libraryLocation(path: string): string {
-  return isVirtualUri(path) ? (virtualContainer(path).split(" › ")[0] ?? path) : path;
+  if (isVirtualUri(path)) return virtualContainer(path).split(" › ")[0] ?? path;
+  const container = materializedLibraryContainer(path);
+  return container ? (container.split(" › ")[0] ?? container) : path;
 }
 
 export function mergeSymbols(
@@ -502,15 +505,44 @@ const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints",
  */
 export const TEXT_WEIGHT = 350;
 
+/**
+ * A Files, Classes or Symbols query without IDEA's `*` wildcard, when it has one and a name is
+ * left to search for. Those searches match a subsequence already, so `*` needs no character of its
+ * own; the query as typed is searched first, so a name that really contains `*` is still found.
+ */
+export function withoutWildcards(query: string, root?: string | null): string | null {
+  if (!query.includes("*")) return null;
+  const q = query.replaceAll("*", "");
+  // What the index would search for (`normalize_file_query`): an empty query lists recent files instead.
+  let rest = q.replace(/\s+/g, "").replace(/(:\d+)+$/, "");
+  // A drive-letter root compares like Windows, where case does not matter.
+  const base = root?.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (base && rest.toLowerCase().startsWith(base.toLowerCase())) rest = rest.slice(base.length);
+  return rest.replace(/^(\.?\/)+/, "") ? q : null;
+}
+
 /** Comparable match degree of an item's name against the query (IDEA's `MatchingDegree`). */
 export function itemWeight(item: SeItem, query: string): number {
-  const name = (text: string) => matchText(text, query)?.score;
   switch (item.kind) {
-    case "file":
-      return name(item.name) ?? (name(item.rel) ?? 0) - 200;
-    case "symbol":
+    case "file": {
+      // As file search does: the query as typed, else without its `*` wildcards.
+      const weigh = (q: string) => {
+        const byName = matchText(item.name, q)?.score;
+        if (byName !== undefined) return byName;
+        const byPath = matchText(item.rel, q)?.score;
+        return byPath === undefined ? undefined : byPath - 200;
+      };
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? -200;
+    }
+    case "symbol": {
       if (item.score !== undefined) return item.score;
-      return name(item.name) ?? (item.container ? name(`${item.container}.${item.name}`) : undefined) ?? 0;
+      const weigh = (q: string) =>
+        matchText(item.name, q)?.score ??
+        (item.container ? matchText(`${item.container}.${item.name}`, q)?.score : undefined);
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? 0;
+    }
     case "action":
     case "setting":
       return item.score;

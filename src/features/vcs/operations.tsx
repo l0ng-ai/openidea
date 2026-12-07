@@ -21,6 +21,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
+import type { RevisionComparison } from "@/workbench/gitActions";
 import { ask } from "@/workbench/messages";
 import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } from "./diffInput";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
@@ -53,6 +54,7 @@ import {
   repoOf,
   selectRepo,
   useVcs,
+  vcsKindOf,
 } from "./store";
 import styles from "./common.module.css";
 import resetStyles from "./ResetDialog.module.css";
@@ -1062,6 +1064,14 @@ export function showCompareRevisions(from: string, to: string, fromLabel = from,
   showComparison({ rev: from, label: fromLabel }, { rev: to, label: toLabel }, undefined, repo);
 }
 
+/** A plugin's comparison of two commits (`views.open-revision-comparison`), opened like Compare Versions. */
+export function openGitRevisionComparison({ repository, left, right, leftLabel, rightLabel }: RevisionComparison) {
+  const repo = ipcPath(repository);
+  if (!useVcs.getState().roots.includes(repo) || vcsKindOf(repo) !== "git")
+    throw new Error(tx("Could not open comparison"));
+  showCompareRevisions(left, right, leftLabel ?? short(left), rightLabel ?? short(right), repo);
+}
+
 export function showPathComparison(paths: string[], rev: string, repositories: string[] | null) {
   showComparison({ rev, label: rev }, null, { paths, repositories });
 }
@@ -1357,6 +1367,8 @@ export function ChangesBetweenDialog({
           renderFileIcon={listOnly && !to ? renderWorktreeFileIcon : undefined}
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
           ariaLabel="Changed files"
+          // In its own window the tree is where keyboard focus starts.
+          autoFocus={native}
           inlineDiff={!listOnly}
           openOnActivate={listOnly}
           onShowDiff={showFileDiff}

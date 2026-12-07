@@ -1,5 +1,6 @@
 //! Maven / Gradle tool windows (the build model and its background sync) and
 //! Build › Build Project (compiling with the project's build system).
+mod source_encoding;
 pub(super) mod workspace;
 
 use super::dependencies::{MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions};
@@ -135,8 +136,33 @@ fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     )
 }
 
+/// Report directories are searched only in the projects of the launched build, not
+/// every nested build under the opened project. Maven's reactor may include siblings.
+pub(super) fn junit_report_modules(scope: &workspace::Scope, cwd: &Path, tool: BuildTool) -> Vec<PathBuf> {
+    let cwd = ide_core::project_roots::resolve(&scope.root, cwd);
+    match tool {
+        BuildTool::Maven => {
+            let activation = ide_build::maven::ProfileActivation::new(
+                &scope.root,
+                &scope.settings.languages.java.maven,
+                &ide_build::maven_profiles(&scope.cache),
+                maven_jdk_version(&scope.root, &scope.settings),
+            );
+            ide_build::maven::reactor_member_dirs(&cwd, &activation)
+        }
+        BuildTool::Gradle => {
+            let model = load_synced(&scope.root, &scope.cache, &scope.settings);
+            model
+                .gradle_for_module(&scope.root, &cwd)
+                .into_iter()
+                .flat_map(|build| build.projects.iter().map(|p| scope.root.join(&p.dir)))
+                .collect()
+        }
+    }
+}
+
 /// The JDK `<activation><jdk>` profiles are matched against.
-fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
+pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
     ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major)
 }
 
@@ -168,7 +194,8 @@ fn sync_options(
 /// POM navigation follows the same profile choices as the last Maven sync and
 /// resolves JDK-activated profiles with the project's selected Maven runtime.
 fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigationOptions {
-    let mut profiles = settings.languages.java.maven.profiles(&[]);
+    let maven = &settings.languages.java.maven;
+    let mut profiles = ide_build::maven::ProfileActivation::new(&project.root, maven, &[], None).profiles;
     for profile in ide_build::maven_profiles(&project.build_cache_dir()) {
         if !profiles.contains(&profile) {
             profiles.push(profile);
@@ -182,13 +209,51 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
     }
 }
 
+/// Applies a CMake configuration's Visual Studio toolchain, when the toolchain it names
+/// (empty = the default) is one. vcvarsall runs here, at launch time, not during detection.
+pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
+    let Some(name) = config.extras.params.get("cmakeToolchain") else { return Ok(()) };
+    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name) else { return Ok(()) };
+    if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        ide_sdk::msvc::apply_toolchain(&mut config.env, toolchain)?;
+    }
+    Ok(())
+}
+
+/// Build Project of a CMake project builds with its active profile, so with that profile's
+/// Visual Studio environment when its toolchain is one.
+fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<()> {
+    if plan.system != compile::BuildSystem::CMake {
+        return Ok(());
+    }
+    let Some(profile) =
+        ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next())
+    else {
+        return Ok(());
+    };
+    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, &profile.toolchain) else {
+        return Ok(());
+    };
+    if toolchain.kind != ide_core::settings::ToolchainKind::VisualStudio {
+        return Ok(());
+    }
+    for step in &mut plan.steps {
+        ide_sdk::msvc::apply_toolchain(&mut step.env, toolchain)?;
+    }
+    Ok(())
+}
+
 /// Build and Run use the same selected toolchain and module-local runtime discovery.
-fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) -> compile::BuildPlan {
+fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<compile::BuildPlan> {
+    if plan.system == compile::BuildSystem::CMake {
+        apply_cmake_profile_toolchain(&mut plan, root, settings)?;
+        return Ok(plan);
+    }
     let kind = match plan.system {
         compile::BuildSystem::Cargo => "cargo",
         compile::BuildSystem::Go => "go",
         compile::BuildSystem::TypeScript => "npm",
-        _ => return plan,
+        _ => return Ok(plan),
     };
     for step in &mut plan.steps {
         let mut config = ide_run::RunConfig {
@@ -215,7 +280,7 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
         step.args = config.args;
         step.env = config.env;
     }
-    plan
+    Ok(plan)
 }
 
 /// `model` building with the Maven profiles of the last sync (`-P`), as Maven runs from
@@ -236,7 +301,30 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let config = host.config_dir.clone();
-    blocking(move || workspace::load_project(&project, &config)).await
+    blocking(move || load_project(&project, &config)).await
+}
+
+/// The project's build model. Each load hands the source encodings of its Maven modules
+/// to the document layer, so the editor follows the POMs as they are now.
+fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
+    let model = workspace::load_project(project, config)?;
+    apply_source_encodings(project, &model);
+    Ok(model)
+}
+
+/// The source encodings for a project that is opening. A project without a Maven build
+/// has none, so its build model is not loaded for them.
+pub(crate) fn load_source_encodings(project: &Project, config: &Path) -> IdeResult<()> {
+    let scopes = workspace::scopes(project, config)?;
+    let maven = |s: &workspace::Scope| ide_build::maven::has_projects(&s.root, &s.settings.languages.java.maven);
+    if scopes.iter().any(maven) {
+        apply_source_encodings(project, &workspace::load_scopes(&project.root, &scopes));
+    }
+    Ok(())
+}
+
+fn apply_source_encodings(project: &Project, model: &BuildModel) {
+    project.documents.set_pom_encodings(source_encoding::pom_encodings(&project.root, model));
 }
 
 /// Settings › Build Tools › Maven: the local repository the field's placeholder shows —
@@ -403,15 +491,32 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
             _ => tools.debugger.clone(),
         }
     };
-    let search = match &tools.path {
-        Some(bin) => std::env::join_paths(
-            std::iter::once(bin.clone()).chain(std::env::split_paths(&ide_core::tool_path::search_path())),
-        )
-        .unwrap_or_else(|_| ide_core::tool_path::search_path()),
-        None => ide_core::tool_path::search_path(),
+    let system_path = ide_core::tool_path::search_path();
+    let visual_studio_path = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        let tc = toolchain.clone();
+        blocking(move || {
+            let mut env = std::collections::BTreeMap::new();
+            Ok(ide_sdk::msvc::apply_toolchain(&mut env, &tc)
+                .ok()
+                .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v)))
+        })
+        .await?
+    } else {
+        None
+    };
+    let search = match (&tools.path, visual_studio_path) {
+        (Some(bin), _) => std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path)))
+            .unwrap_or_else(|_| system_path.clone()),
+        (None, Some(path)) => std::ffi::OsString::from(path),
+        (None, None) => system_path.clone(),
+    };
+    let fallbacks = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        ide_run::cmake_toolchain::VISUAL_STUDIO_FALLBACKS
+    } else {
+        ide_run::cmake_toolchain::FALLBACKS
     };
     let mut out = ToolchainCheck::new();
-    for (key, names) in ide_run::cmake_toolchain::FALLBACKS {
+    for (key, names) in fallbacks {
         let path = chosen(key)
             .map(|p| {
                 // A bare name ("clang++") is looked up like CMake would.
@@ -427,11 +532,11 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
     Ok(out)
 }
 
-/// Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows).
+/// Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows).
 #[command(trust = always)]
 pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>> {
     blocking(|| {
-        Ok(ide_run::cmake_toolchain::detect_mingw()
+        let mut found: Vec<_> = ide_run::cmake_toolchain::detect_mingw()
             .into_iter()
             .map(|dir| {
                 let name = match dir.parent().and_then(|p| p.file_name()) {
@@ -448,7 +553,9 @@ pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>
                     ..Default::default()
                 }
             })
-            .collect())
+            .collect();
+        found.extend(ide_sdk::msvc::detect_toolchains());
+        Ok(found)
     })
     .await
 }
@@ -643,6 +750,7 @@ pub async fn build_sync(
         }
         let scopes = workspace::scopes(&p, &config)?;
         let model = workspace::load_scopes(&p.root, &scopes);
+        apply_source_encodings(&p, &model);
         let updates = workspace::update_files(&p.root, &scopes, &model, tool);
         let snapshots = if tool == BuildTool::Maven && !offline {
             cached_maven_sources(&model, scopes, &p.root, build_dir.as_deref())
@@ -667,6 +775,11 @@ pub async fn build_sync(
             && let Some(bridge) = &project.kotlin_bridge
         {
             bridge.configure_maven(offline, bridge_profiles.clone());
+        }
+        if tool == BuildTool::Maven && model.maven.is_some() {
+            // Sources a generator wrote since the language server last heard of them.
+            let (lsp, root) = (project.lsp.clone(), project.root.clone());
+            tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
         }
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
@@ -1159,12 +1272,19 @@ pub(crate) fn structure_inputs(
     (ps, roots, jdk)
 }
 
-fn cmake_plan(root: &Path, kind: BuildKind, configs: &[ide_run::RunConfig], id: &str) -> IdeResult<compile::BuildPlan> {
+fn cmake_plan(
+    root: &Path,
+    kind: BuildKind,
+    configs: &[ide_run::RunConfig],
+    id: &str,
+    settings: &Settings,
+) -> IdeResult<compile::BuildPlan> {
     let commands = ide_run::cmake_build_configs(configs, id)?;
     let title = commands.last().map(|c| c.name.clone()).unwrap_or_default();
     let mut steps = Vec::new();
     for mut config in commands {
         let cwd = ide_core::project_roots::resolve(root, config.cwd.as_deref().unwrap_or(Path::new("")));
+        apply_cmake_toolchain(&mut config, settings)?;
         ide_run::prepare_cmake(&config, &cwd)?;
         if kind == BuildKind::Rebuild && config.args.first().is_some_and(|a| a == "--build") {
             config.args.insert(2, "--clean-first".into());
@@ -1247,7 +1367,7 @@ pub async fn build_run(
                     )?,
                     &root,
                     &settings,
-                );
+                )?;
                 let _ = on_event.send(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
                 let _ = on_event.send(BuildEvent::Output {
                     text: "Up to date: no changes, build skipped.\n".into(),
@@ -1275,7 +1395,7 @@ pub async fn build_run(
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
             let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id)?
+            cmake_plan(&root, kind, &configs, &id, &settings)?
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
@@ -1295,7 +1415,7 @@ pub async fn build_run(
                     )?,
                     member,
                     &settings,
-                );
+                )?;
                 match &mut combined {
                     Some(combined) => combined.steps.extend(plan.steps),
                     None => combined = Some(plan),
@@ -1316,7 +1436,7 @@ pub async fn build_run(
                 Some(&cache),
                 &token,
             ) {
-                Ok(plan) => prepare_plan(plan, &root, &settings),
+                Ok(plan) => prepare_plan(plan, &root, &settings)?,
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
@@ -1657,6 +1777,128 @@ async fn run_dotnet_plan(
 }
 
 #[cfg(test)]
+mod junit_report_module_tests {
+    use super::*;
+
+    #[test]
+    fn maven_reports_use_the_declared_reactor_not_every_nested_pom() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings: Settings::default() };
+        let write = |dir: &Path, contents: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("pom.xml"), format!("<project><artifactId>demo</artifactId>{contents}</project>"))
+                .unwrap();
+        };
+        let module = root.join("module");
+        let nested = module.join("nested");
+        let sibling = base.join("sibling");
+        let profile = root.join("profile");
+        write(
+            &root,
+            "<modules><module>module</module><module>../sibling</module></modules>
+            <profiles><profile><id>extra</id><modules><module>profile</module></modules></profile></profiles>",
+        );
+        write(&module, "<modules><module>nested</module></modules>");
+        for dir in [&nested, &sibling, &profile, &root.join("unrelated")] {
+            write(dir, "");
+        }
+        let modules = |dir: &Path| {
+            let mut modules = junit_report_modules(&scope, dir, BuildTool::Maven);
+            modules.sort();
+            modules
+        };
+        assert_eq!(modules(&root), [sibling.clone(), root.clone(), module.clone(), nested.clone()]);
+        assert_eq!(modules(&module), [module.clone(), nested.clone()]);
+        ide_build::save_maven_profiles(&scope.cache, &["extra".into()]).unwrap();
+        assert_eq!(modules(&root), [sibling, root, module, nested, profile]);
+    }
+
+    #[test]
+    fn maven_reports_cover_the_modules_of_profiles_maven_turns_on_by_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let jdk = base.join("jdk-21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }), "").unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.4\"\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.maven.runner_jre = jdk.to_string_lossy().into_owned();
+        settings.languages.java.maven.user_settings = base.join("settings.xml").to_string_lossy().into_owned();
+        let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings };
+        let family = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "unix"
+        };
+        let profile = |id: &str, activation: &str| {
+            format!("<profile><id>{id}</id>{activation}<modules><module>{id}</module></modules></profile>")
+        };
+        let profiles = [
+            profile("extras", "<activation><property><name>!quick</name></property></activation>"),
+            profile("native", &format!("<activation><os><family>{family}</family></os></activation>")),
+            profile("docs", "<activation><file><exists>${basedir}/docs-src</exists></file></activation>"),
+            profile("modern", "<activation><jdk>[17,)</jdk></activation>"),
+            profile("it", ""),
+        ];
+        std::fs::create_dir_all(root.join("docs-src")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            format!(
+                "<project><artifactId>root</artifactId><modules><module>core</module></modules><profiles>{}</profiles></project>",
+                profiles.concat()
+            ),
+        )
+        .unwrap();
+        for module in ["core", "extras", "native", "docs", "modern", "it"] {
+            std::fs::create_dir_all(root.join(module)).unwrap();
+            std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pit\n").unwrap();
+
+        let mut modules = junit_report_modules(&scope, &root, BuildTool::Maven);
+        modules.sort();
+        let mut expected: Vec<PathBuf> =
+            ["core", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
+        expected.push(root);
+        expected.sort();
+        assert_eq!(modules, expected);
+    }
+
+    #[test]
+    fn gradle_reports_use_the_owning_build_not_independent_linked_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let independent = root.join("independent");
+        let child = root.join("child");
+        let nested = child.join("nested");
+        for dir in [&root, &independent, &child, &nested] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("build.gradle"), "").unwrap();
+        }
+        std::fs::write(root.join("settings.gradle"), "include ':child', ':child:nested'").unwrap();
+        std::fs::write(independent.join("settings.gradle"), "rootProject.name = 'other'").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.gradle.linked_projects =
+            Some(vec![root.to_string_lossy().into_owned(), independent.to_string_lossy().into_owned()]);
+        let scope = workspace::Scope { root: root.clone(), cache: root.join("cache"), settings };
+        let modules = |dir: &Path| {
+            let mut modules = junit_report_modules(&scope, dir, BuildTool::Gradle);
+            modules.sort();
+            modules
+        };
+        assert_eq!(modules(&root), [root.clone(), child.clone(), nested.clone()]);
+        assert_eq!(modules(&child), [root, child, nested]);
+        assert_eq!(modules(&independent), [independent]);
+    }
+}
+
+#[cfg(test)]
 mod build_tool_settings_tests {
     use super::*;
 
@@ -1683,7 +1925,7 @@ mod build_tool_settings_tests {
         });
         let configs = [configure, build];
         for kind in [BuildKind::Build, BuildKind::Rebuild] {
-            let plan = cmake_plan(root.path(), kind, &configs, "target").unwrap();
+            let plan = cmake_plan(root.path(), kind, &configs, "target", &Settings::default()).unwrap();
             assert_eq!(plan.system, compile::BuildSystem::CMake);
             assert_eq!(plan.steps.len(), 2);
             assert_eq!(plan.steps[0].args, configs[0].args);
@@ -1740,7 +1982,8 @@ mod build_tool_settings_tests {
                 .unwrap(),
                 root,
                 &settings,
-            );
+            )
+            .unwrap();
             assert_eq!(plan.steps[0].program, program);
             assert_eq!(plan.steps[0].cwd, dir);
             if marker == "go.mod" {

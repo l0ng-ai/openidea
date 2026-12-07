@@ -77,6 +77,56 @@ interface CurrentSettings {
   };
   customKeymaps?: Record<string, CustomKeymap>;
   inspections?: unknown;
+  languages?: { java?: { addedJdks?: string[] } };
+}
+
+/** The JDK home at `path` as Add JDK from Disk would add it; null when it is not one. */
+export type JdkAt = (path: string) => Promise<string | null>;
+
+const jdkHome: JdkAt = (path) =>
+  call(commands.sdkJdkAt(path)).then(
+    (sdk) => sdk?.path ?? null,
+    () => null,
+  );
+
+/** The Java SDKs of `options/jdk.table.xml`: name and home. */
+function jdkTable(xml: string | undefined): { name: string; home: string }[] {
+  if (!xml) return [];
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.querySelector("parsererror")) return [];
+  const value = (jdk: Element, tag: string) =>
+    Array.from(jdk.children)
+      .find((c) => c.tagName === tag)
+      ?.getAttribute("value") ?? "";
+  return Array.from(doc.querySelectorAll('component[name="ProjectJdkTable"] > jdk')).flatMap((jdk) =>
+    value(jdk, "type") === "JavaSDK" && value(jdk, "homePath")
+      ? [{ name: value(jdk, "name") || value(jdk, "homePath"), home: value(jdk, "homePath") }]
+      : [],
+  );
+}
+
+/**
+ * The default project's Maven settings in `options/project.default.xml`. The home counts only
+ * when it is a folder: the wrapper and the bundled Mavens are what OpenIDEA does with no home.
+ */
+function mavenDefaults(xml: string | undefined): { home?: string; userSettings?: string; localRepository?: string } {
+  if (!xml) return {};
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.querySelector("parsererror")) return {};
+  const general = optionValues(
+    doc.querySelector('defaultProject > component[name="MavenImportPreferences"] MavenGeneralSettings'),
+  );
+  const type = general.get("mavenHomeTypeForPersistence");
+  const legacy = general.get("mavenHome");
+  const home =
+    type === undefined || type === "CUSTOM"
+      ? general.get("customMavenHome") || (legacy && /^([/~]|[A-Za-z]:[\\/])/.test(legacy) ? legacy : undefined)
+      : undefined;
+  return {
+    home: home || undefined,
+    userSettings: general.get("userSettingsFile") || undefined,
+    localRepository: general.get("localRepository") || undefined,
+  };
 }
 
 const USER_PREFIX = "_@user_";
@@ -168,6 +218,7 @@ export async function planJetBrainsImport(
   current: CurrentSettings,
   fontHeight: FontHeight = measuredFontHeight,
   languages?: readonly LanguageInfo[],
+  jdkAt: JdkAt = jdkHome,
 ): Promise<JetBrainsImportPlan> {
   const { editor } = current;
   const plan: JetBrainsImportPlan = {
@@ -382,6 +433,54 @@ export async function planJetBrainsImport(
 
   const general = options(bundle.files["options/ide.general.xml"], "GeneralSettings");
   add("general.confirmExit", bool(general.get("confirmExit")), tx("Confirm before exiting the IDE"));
+
+  const jdks = jdkTable(bundle.files["options/jdk.table.xml"]);
+  if (jdks.length) {
+    const added = current.languages?.java?.addedJdks ?? [];
+    const found: string[] = [];
+    const homes = [...added];
+    for (const jdk of jdks) {
+      // oxlint-disable-next-line no-await-in-loop -- a handful of homes, checked in order so the first name wins
+      const home = await jdkAt(jdk.home);
+      if (!home) plan.skipped.push(tx`${jdk.name} (JDK home not found)`);
+      else if (!homes.includes(home)) {
+        homes.push(home);
+        found.push(jdk.name);
+      }
+    }
+    if (found.length) {
+      plan.writes.push(["languages.java.addedJdks", homes]);
+      plan.rows.push({ label: tx("JDKs"), value: found.join(", ") });
+    }
+  }
+  const maven = mavenDefaults(bundle.files["options/project.default.xml"]);
+  add("languages.java.maven.home", maven.home, tx("Maven home path"));
+  add("languages.java.maven.userSettings", maven.userSettings, tx("User settings file"));
+  add("languages.java.maven.localRepository", maven.localRepository, tx("Local repository"));
+
+  // Gradle settings for new projects; values IDEA leaves at their defaults are not written.
+  const gradle = options(bundle.files["options/gradle.default.xml"], "GradleDefaultProjectSettings");
+  const gradleHome = gradle.get("gradleHome");
+  if (gradle.get("distributionType") === "LOCAL" && gradleHome) {
+    add("languages.java.gradle.distribution", "local", tx("Distribution"), tx("Local installation"));
+    add("languages.java.gradle.home", gradleHome, tx("Gradle home"));
+  }
+  const delegated = bool(gradle.get("delegatedBuild"));
+  if (delegated !== undefined)
+    add(
+      "languages.java.gradle.runUsing",
+      delegated ? "gradle" : "ide",
+      tx("Build and run using"),
+      delegated ? "Gradle" : "OpenIDEA",
+    );
+  // A JDK by name; `#USE_PROJECT_JDK`, `#JAVA_HOME` and the like are what each build resolves.
+  const gradleJvm = jdks.find((jdk) => jdk.name === gradle.get("gradleJvm"));
+  const gradleJvmHome = gradleJvm && (await jdkAt(gradleJvm.home));
+  if (gradleJvm && gradleJvmHome) add("languages.java.gradle.jvm", gradleJvmHome, tx("Gradle JVM"), gradleJvm.name);
+  const gradleUserHome = options(bundle.files["options/gradle.settings.xml"], "GradleSystemSettings").get(
+    "serviceDirectoryPath",
+  );
+  add("languages.java.gradle.userHome", gradleUserHome || undefined, tx("Gradle user home"));
 
   const templateFiles = Object.fromEntries(
     Object.entries(bundle.files).filter(([file]) => /^templates\/[^/]+\.xml$/.test(file)),

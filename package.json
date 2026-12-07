@@ -2,7 +2,7 @@
   "name": "openidea",
   "private": true,
   "description": "An open-source IDE inspired by IntelliJ IDEA",
-  "version": "0.1.57",
+  "version": "0.1.58",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -37,6 +37,7 @@
     "release:prepare": "node scripts/release-prepare.ts",
     "dogfood:local": "node scripts/dogfood.ts local",
     "dogfood:remote": "node scripts/dogfood-remote.ts",
+    "dogfood:servers": "node scripts/dogfood.ts servers",
     "dogfood:all": "node scripts/dogfood.ts all"
   },
   "simple-git-hooks": {

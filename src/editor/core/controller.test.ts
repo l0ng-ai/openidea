@@ -208,6 +208,36 @@ describe("EditorController", () => {
     }
   });
 
+  it("preserves explicitly clicked Markdown preview lines over subsequent passive shownLine scroll updates", async () => {
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.md": text }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.md", { focus: false });
+    const slot = ctrl.activeSlot!;
+    const host = document.createElement("div");
+    const view = slot.mount(host);
+    try {
+      setShownLine("/p/a.md", 15);
+      view.dispatch({
+        selection: EditorSelection.cursor(view.state.doc.line(21).from),
+        userEvent: "select.pointer",
+      });
+      setShownLine("/p/a.md", 50);
+      view.dispatch({
+        selection: EditorSelection.cursor(view.state.doc.line(56).from),
+        userEvent: "select.pointer",
+      });
+      // Passive scroll after clicking must not overwrite the clicked entry on Back/Forward.
+      setShownLine("/p/a.md", 50);
+      await ctrl.back();
+      expect(slot.caret().line).toBe(20);
+      await ctrl.forward();
+      expect(slot.caret().line).toBe(55);
+    } finally {
+      setShownLine("/p/a.md", null);
+    }
+  });
+
   it("goes back to the file whose last tab was just closed, then to the place before it", async () => {
     const text = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
     ctrl = new EditorController(createMemoryBackend({ "/p/x.ts": "x\n", "/p/a.ts": text }));

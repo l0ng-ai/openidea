@@ -201,9 +201,9 @@ export const openideaTheme = EditorView.theme({
     fontWeight: "var(--fw-code, 400)",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-    fontVariantLigatures: "none",
   },
-  ".cm-scroller": { overscrollBehavior: "contain" },
+  // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
+  ".cm-scroller": { overscrollBehavior: "contain", backgroundColor: "inherit" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",
@@ -213,9 +213,6 @@ export const openideaTheme = EditorView.theme({
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
   ".cm-line": { padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 ${LINE_INSET}px` },
   ...caretStyles,
-  "&.cm-openidea-ligatures :is(.cm-scroller, .cm-openidea-sticky, .cm-openidea-scopeContext)": {
-    fontVariantLigatures: "normal",
-  },
   "&.cm-openidea-methodSeparators .cm-openidea-methodSeparator": {
     boxShadow: "inset 0 1px 0 var(--border-method-separator, var(--border))",
   },
@@ -361,6 +358,11 @@ export const openideaTheme = EditorView.theme({
     // 1px strips per guide; Fill indent levels widens them via --openidea-guide-sizes.
     backgroundSize: "var(--openidea-guide-sizes, 1px 100%)",
     backgroundRepeat: "no-repeat",
+  },
+  // Filled steps are wide, so they go with the row backgrounds, under the selection layer:
+  // a selection, a search match and the caret row keep their own colours across the indentation.
+  ".cm-openidea-guidesFill .cm-openidea-guides::after, .cm-openidea-guidesFill .cm-openidea-lens::after": {
+    zIndex: "-1000",
   },
 
   // Rainbow brackets (cm/rainbowBrackets.ts); `*` too: the syntax highlighter's span sits inside and would win.
