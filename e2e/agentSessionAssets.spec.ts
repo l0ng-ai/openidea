@@ -91,17 +91,18 @@ test("surfaces session pull requests, issues, references, and artifacts above th
     { task: TASK, entries: ENTRIES },
   );
 
-  const bar = page.getByRole("toolbar", { name: "Session references and artifacts" });
+  const bar = page.getByRole("toolbar", { name: "Session resources" });
   await expect(bar).toBeVisible();
   await expect(bar.getByRole("button", { name: "2 Pull Requests" })).toBeVisible();
-  await expect(bar.getByRole("button", { name: "1 Issue" })).toHaveText("#512");
-  await expect(bar.getByRole("button", { name: "3 References" })).toBeVisible();
-  await expect(bar.getByRole("button", { name: "4 Artifacts" })).toBeVisible();
+  await expect(bar.getByRole("button", { name: /Reference/ })).toHaveCount(0);
+  await expect(bar.getByRole("button", { name: "5 Resources" })).toBeVisible();
 
-  // Open Artifacts popup, insert a Markdown artifact mention into the CodeMirror composer, then dismiss one item.
-  await bar.getByRole("button", { name: "4 Artifacts" }).click();
-  const dialog = page.getByRole("dialog", { name: "Artifacts" });
+  // Open Resources popup (Issues + Websites + Files), insert a Markdown artifact mention into the CodeMirror composer, then dismiss one item.
+  await bar.getByRole("button", { name: "5 Resources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resources" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Issues")).toBeVisible();
+  await expect(dialog.getByText("#512")).toBeVisible();
   await expect(dialog.getByText("Websites")).toBeVisible();
   await expect(dialog.getByText("Files")).toBeVisible();
 
@@ -121,12 +122,12 @@ test("surfaces session pull requests, issues, references, and artifacts above th
     )
     .toBe("@docs/architecture-overview.md ");
 
-  await bar.getByRole("button", { name: "4 Artifacts" }).click();
-  const dialogAfter = page.getByRole("dialog", { name: "Artifacts" });
+  await bar.getByRole("button", { name: "5 Resources" }).click();
+  const dialogAfter = page.getByRole("dialog", { name: "Resources" });
   const webRow = dialogAfter.getByRole("button", { name: /Datadog Dashboard: Pool Latency/ }).locator("..");
   await webRow.hover();
   await webRow.getByRole("button", { name: "Remove" }).click();
-  await expect(bar.getByRole("button", { name: "3 Artifacts" })).toBeVisible();
+  await expect(bar.getByRole("button", { name: "4 Resources" })).toBeVisible();
 });
 
 test("shows the open error instead of a blank preview when opening an unreadable out-of-workspace SKILL.md", async ({
