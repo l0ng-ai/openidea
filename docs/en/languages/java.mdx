@@ -94,6 +94,8 @@ jdtls imports Maven and Gradle projects (including the Gradle wrapper) automatic
 
 The IDE passes its proxy settings to jdtls, so dependency resolution works behind a proxy. See [Build tools](/en/guide/build-tools) for the tool windows.
 
+The IDE's own Java build (without Maven delegation) is incremental even in modules with annotation processors: when javac names the originating source of a generated source (JDK 18+), the generated files are recompiled together with that source. A processor that writes output without naming an originating source (an aggregating processor) makes that module rebuild from scratch, as others do after a compiler option or classpath change. Spring Boot's configuration processor is the exception: it merges its metadata with the previous build's, so its modules stay incremental.
+
 ### Kotlin in Maven projects
 
 In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the background after you save. It uses the project's own Maven configuration and writes to a private output folder. The compiled Kotlin classes are then added to jdtls as libraries, so Java code can call Kotlin code from the same or another module. Errors from this build appear in **Problems** under `kotlin-bridge`. The last good build stays in use until the next build succeeds. The bridge covers compiled Kotlin APIs only. Navigating from Java into Kotlin sources, analysis of unsaved Kotlin edits and cross-language refactoring are not part of it.
@@ -126,7 +128,7 @@ Java debugging uses Microsoft java-debug inside jdtls, and Kotlin debugging uses
 - Maven and Gradle configurations that start a JVM (tests, `spring-boot:run`, `bootRun`, `run`): the IDE adds a JDWP agent and attaches when the JVM is ready, while output and the test tree stay in the Run tool window.
 - Any process started elsewhere, with a **Remote JVM Debug** configuration.
 
-**Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
+**Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. It works with the java-analyzer debugger too: saving a Java file offers the reload, and the module is built with the IDE's Java build only when you accept; the class files that build reports it wrote are reloaded. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
 
 See [Debugging](/en/guide/debugging).
 

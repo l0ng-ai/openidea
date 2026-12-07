@@ -506,9 +506,9 @@ const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints",
 export const TEXT_WEIGHT = 350;
 
 /**
- * A Files query without IDEA's `*` wildcard, when it has one and a name is left to search for.
- * File search matches a subsequence already, so `*` needs no character of its own; the query as
- * typed is searched first, so a name that really contains `*` is still found.
+ * A Files, Classes or Symbols query without IDEA's `*` wildcard, when it has one and a name is
+ * left to search for. Those searches match a subsequence already, so `*` needs no character of its
+ * own; the query as typed is searched first, so a name that really contains `*` is still found.
  */
 export function withoutWildcards(query: string, root?: string | null): string | null {
   if (!query.includes("*")) return null;
@@ -523,7 +523,6 @@ export function withoutWildcards(query: string, root?: string | null): string | 
 
 /** Comparable match degree of an item's name against the query (IDEA's `MatchingDegree`). */
 export function itemWeight(item: SeItem, query: string): number {
-  const name = (text: string) => matchText(text, query)?.score;
   switch (item.kind) {
     case "file": {
       // As file search does: the query as typed, else without its `*` wildcards.
@@ -536,9 +535,14 @@ export function itemWeight(item: SeItem, query: string): number {
       const bare = withoutWildcards(query);
       return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? -200;
     }
-    case "symbol":
+    case "symbol": {
       if (item.score !== undefined) return item.score;
-      return name(item.name) ?? (item.container ? name(`${item.container}.${item.name}`) : undefined) ?? 0;
+      const weigh = (q: string) =>
+        matchText(item.name, q)?.score ??
+        (item.container ? matchText(`${item.container}.${item.name}`, q)?.score : undefined);
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? 0;
+    }
     case "action":
     case "setting":
       return item.score;

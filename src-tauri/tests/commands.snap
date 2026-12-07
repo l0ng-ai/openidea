@@ -227,6 +227,7 @@ debug_disassemble                            trusted            project_host bin
 debug_evaluate                               trusted            project_host bindings async
 debug_evaluate_in                            trusted            project_host bindings async
 debug_exception_filters                      trusted            project_host bindings sync
+debug_fetch_source                           trusted            project_host bindings async
 debug_force_step_over                        trusted            project_host bindings async
 debug_free_port                              trusted            project_host bindings async
 debug_heap_capture                           trusted            project_host bindings async
@@ -321,6 +322,7 @@ docker_container_op                          trusted            project_host bin
 docker_container_stats                       trusted            project_host bindings async
 docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
+docker_devcontainer_set_limits               trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
 docker_events                                trusted            project_host bindings async
@@ -501,6 +503,7 @@ lsp_snapshot_completion                      trusted            project_host bin
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
 lsp_source_definition                        trusted            project_host bindings async
+lsp_spring_aop_advised                       trusted            project_host bindings async
 lsp_spring_aop_markers                       trusted            project_host bindings async
 lsp_spring_bean_markers                      trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async
@@ -587,6 +590,7 @@ plugin_finish_operation                      trusted            project_host bin
 plugin_forget_net_setting                    outside_restricted desktop      bindings async
 plugin_formatters                            trusted            project_host bindings sync
 plugin_grant                                 outside_restricted desktop      bindings async
+plugin_gutter_actions                        trusted            project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted            project_host bindings async
@@ -622,7 +626,7 @@ plugin_run_git_command                       trusted            project_host bin
 plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
 plugin_search                                trusted            project_host bindings async
-plugin_secrets                               trusted            desktop      bindings async
+plugin_secrets                               outside_restricted desktop      bindings async
 plugin_select_tests                          trusted            project_host bindings async
 plugin_service_detail                        trusted            project_host bindings async
 plugin_service_log                           trusted            project_host bindings async
@@ -630,7 +634,7 @@ plugin_set_active_file                       always             project_host bin
 plugin_set_capability                        outside_restricted desktop      bindings async
 plugin_set_enabled                           outside_restricted desktop      bindings async
 plugin_set_market_url                        always             desktop      bindings sync
-plugin_set_secret                            trusted            desktop      bindings async
+plugin_set_secret                            outside_restricted desktop      bindings async
 plugin_set_theme                             always             desktop      bindings sync
 plugin_set_theme_frame                       always             desktop      bindings sync
 plugin_set_ui_locale                         always             project_host bindings async
@@ -688,6 +692,7 @@ remote_current                               always             desktop      bin
 remote_delete                                trusted            project_host bindings async
 remote_devcontainer_check_requirements       always             desktop      bindings async
 remote_devcontainer_resources                always             desktop      bindings async
+remote_devcontainer_set_limits               trusted            desktop      bindings async
 remote_disconnect                            always             desktop      bindings sync
 remote_download_into                         trusted            project_host bindings async
 remote_download_local                        trusted            desktop      bindings async

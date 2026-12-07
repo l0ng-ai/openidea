@@ -2329,17 +2329,17 @@ async fn flutter_events_need_a_flutter_app() {
 }
 
 #[tokio::test]
-async fn hot_swap_only_for_java_debug() {
+async fn hot_swap_needs_an_adapter_that_can_redefine_classes() {
     let h = harness(Script::default());
     let id = h.start(config()).await.unwrap();
     assert!(!h.manager.capabilities(id).unwrap().hot_code_replace);
-    let err = h.manager.redefine_classes(id).await.unwrap_err();
+    let err = h.manager.redefine_classes(id, None, None).await.unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
 
     let java = LaunchConfig { adapter: "java-debug".into(), extra_json: None, ..config() };
     let id = h.start(java).await.unwrap();
     assert!(h.manager.capabilities(id).unwrap().hot_code_replace);
-    let result = h.manager.redefine_classes(id).await.unwrap();
+    let result = h.manager.redefine_classes(id, None, None).await.unwrap();
     assert_eq!(result, HotSwapResult { changed_classes: vec!["com.x.App".into()], error_message: None });
     match h
         .wait_event(|e| matches!(e, DebugEvent::HotCodeReplace { change_type, .. } if change_type == "BUILD_COMPLETE"))
@@ -2350,6 +2350,39 @@ async fn hot_swap_only_for_java_debug() {
     }
     let failed = hot_swap_result(&json!({"changedClasses": [], "errorMessage": "boom"}));
     assert_eq!(failed.error_message.as_deref(), Some("boom"));
+}
+
+#[tokio::test]
+async fn java_analyzer_hot_swap_passes_the_output_directories() {
+    let h = harness(Script::default());
+    let analyzer = LaunchConfig { adapter: "java-analyzer".into(), extra_json: None, ..config() };
+    let id = h.start(analyzer).await.unwrap();
+    assert!(h.manager.capabilities(id).unwrap().hot_code_replace);
+
+    // The adapter finds what changed in these directories itself.
+    h.manager.redefine_classes(id, Some(vec!["/p/app/target/classes".into()]), None).await.unwrap();
+    assert_eq!(requests(&h, "redefineClasses").last(), Some(&json!({"outputDirs": ["/p/app/target/classes"]})));
+
+    // Without directories it falls back to the ones it recorded when the session started.
+    h.manager.redefine_classes(id, None, None).await.unwrap();
+    assert_eq!(requests(&h, "redefineClasses").last(), Some(&json!({})));
+
+    // The class files the build wrote are reloaded as they are.
+    h.manager.redefine_classes(id, None, Some(vec!["/p/app/out/A.class".into()])).await.unwrap();
+    assert_eq!(requests(&h, "redefineClasses").last(), Some(&json!({"classFiles": ["/p/app/out/A.class"]})));
+}
+
+#[test]
+fn java_analyzer_hot_swap_reports_redefined_and_failed_classes() {
+    let result = java_analyzer_hot_swap_result(&json!({
+        "classes": [
+            {"name": "com.x.A", "status": "redefined"},
+            {"name": "com.x.B", "status": "failed", "message": "ADD_METHOD_NOT_IMPLEMENTED"},
+        ],
+        "notLoaded": 1,
+    }));
+    assert_eq!(result.changed_classes, ["com.x.A"]);
+    assert_eq!(result.error_message.as_deref(), Some("com.x.B: ADD_METHOD_NOT_IMPLEMENTED"));
 }
 
 /// A loopback port nothing listens on until `listen` is called on the socket, and that no parallel
@@ -2398,6 +2431,7 @@ fn godot_registry(port: u16, command: &str, args: &[&str]) -> Arc<LanguageRegist
         formatter: None,
         scratch_template: None,
         rainbow_brackets: Default::default(),
+        editing: Default::default(),
         tree_sitter: None,
         language_servers: vec![],
         debugger: Some(ide_language::DebuggerConfig {

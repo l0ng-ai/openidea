@@ -128,6 +128,30 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    /// Windows whose current connect attempt is still running (`remote_connect` in flight).
+    connecting: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+/// Tracks an in-flight `remote_connect` attempt and clears it when the connect finishes or aborts.
+pub struct ConnectAttempt {
+    id: u64,
+    window: String,
+    connecting: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+impl ConnectAttempt {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Drop for ConnectAttempt {
+    fn drop(&mut self) {
+        let mut connecting = self.connecting.lock();
+        if connecting.get(&self.window).copied() == Some(self.id) {
+            connecting.remove(&self.window);
+        }
+    }
 }
 
 impl Connection {
@@ -200,14 +224,24 @@ impl Connections {
     }
 
     /// Starts a connect for `window`. An older attempt can no longer publish.
-    pub fn begin(&self, window: &str) -> u64 {
-        self.bump(window)
+    pub fn begin(&self, window: &str) -> ConnectAttempt {
+        let mut attempts = self.attempts.lock();
+        let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
+        attempts.insert(window.to_owned(), next);
+        self.connecting.lock().insert(window.to_owned(), next);
+        ConnectAttempt { id: next, window: window.to_owned(), connecting: self.connecting.clone() }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub fn is_connecting(&self, window: &str) -> bool {
+        self.connecting.lock().contains_key(window)
     }
 
     fn bump(&self, window: &str) -> u64 {
         let mut attempts = self.attempts.lock();
         let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
         attempts.insert(window.to_owned(), next);
+        self.connecting.lock().remove(window);
         next
     }
 
@@ -875,7 +909,7 @@ pub async fn remote_connect(
     if let RemoteTarget::DevContainer { folder, config } = &target {
         forward_configured_ports(&connection, folder, config).await;
     }
-    if !state.remote_dev.publish(&label, attempt, connection.clone()) {
+    if !state.remote_dev.publish(&label, attempt.id(), connection.clone()) {
         tracing::debug!("{label}: remote connection superseded");
         connection.peer.kill();
         connection.forwards.lock().clear();
@@ -904,7 +938,8 @@ pub async fn remote_connect(
             auth_plugins.forget_remote_loopbacks(&auth_window);
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);
-                let oom = if !taken_over { inspect_devcontainer_oom(&connection).await } else { None };
+                let local_data_dir = app.state::<AppState>().host.local_data_dir.clone();
+                let oom = if !taken_over { inspect_devcontainer_oom(&connection, &local_data_dir).await } else { None };
                 let current = app.state::<AppState>().remote_dev.get(&auth_window);
                 if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
                     return;
@@ -1056,8 +1091,9 @@ pub async fn remote_devcontainer_check_requirements(
     .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// Live limits, `docker stats` usage, configured limits and OOM state for a dev container window.
-/// Runs on the desktop where the local Docker daemon lives; returns `None` for SSH / WSL windows.
+/// Live limits, `docker stats` usage, configured limits, local override, pending limit removals,
+/// and OOM state for a dev container window. Runs on the desktop where the local Docker daemon
+/// lives; returns `None` for SSH / WSL windows.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1072,8 +1108,10 @@ pub async fn remote_devcontainer_resources(
         return Ok(None);
     };
     let container_id = c.exec.as_ref().map(|e| e.container().to_owned());
+    let local_data_dir = state.host.local_data_dir.clone();
     let status = tokio::task::spawn_blocking(move || {
         ide_host::ops::devcontainer::inspect_status(
+            &local_data_dir,
             &ide_docker::DockerEndpoint::Default,
             std::path::Path::new(&folder),
             &config,
@@ -1085,12 +1123,50 @@ pub async fn remote_devcontainer_resources(
     Ok(Some(status))
 }
 
+/// Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
+/// override and applies any positive limit changes live via `docker update` without touching
+/// `devcontainer.json` or Docker Compose files.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_set_limits(
+    window: Window,
+    state: State<'_, AppState>,
+    cpus: Option<f64>,
+    memory_bytes: Option<u64>,
+) -> IdeResult<ide_host::ops::devcontainer::DevContainerResourceStatus> {
+    let label = AppState::owner_window(window.label());
+    let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
+    let RemoteTarget::DevContainer { folder, config } = c.target.clone() else {
+        return Err(IdeError::invalid("Resource limits can only be changed for a dev container window."));
+    };
+    let container_id = c.exec.as_ref().map(|e| e.container().to_owned());
+    let local_data_dir = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        ide_host::ops::devcontainer::set_limits(
+            &local_data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+            container_id.as_deref(),
+            cpus,
+            memory_bytes,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 /// Checks Docker's OOM flag after a disconnect, retrying once if the container is still running.
-async fn inspect_devcontainer_oom(c: &Connection) -> Option<ide_host::ops::devcontainer::DevContainerOomReport> {
+async fn inspect_devcontainer_oom(
+    c: &Connection,
+    local_data_dir: &std::path::Path,
+) -> Option<ide_host::ops::devcontainer::DevContainerOomReport> {
     let RemoteTarget::DevContainer { folder, config } = &c.target else { return None };
     let container_id = c.exec.as_ref()?.container().to_owned();
     let folder = std::path::PathBuf::from(folder);
     let config = config.clone();
+    let local_data = local_data_dir.to_path_buf();
     for attempt in 0..2 {
         if attempt == 1 {
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1098,10 +1174,12 @@ async fn inspect_devcontainer_oom(c: &Connection) -> Option<ide_host::ops::devco
         let f = folder.clone();
         let cfg = config.clone();
         let cid = container_id.clone();
+        let ld = local_data.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             let inspected = ide_docker::container_resource_inspect(&ide_docker::DockerEndpoint::Default, &cid).ok();
             let running = inspected.as_ref().is_some_and(|i| i.oom.running);
             let report = ide_host::ops::devcontainer::inspect_container_oom(
+                &ld,
                 &ide_docker::DockerEndpoint::Default,
                 &f,
                 &cfg,
@@ -1767,14 +1845,14 @@ mod tests {
         let first = connections.begin("main");
         let second = connections.begin("main");
         let older = Arc::new(connected(RemoteTarget::Wsl { distro: "Ubuntu".into() }, "/home/me/old"));
-        assert!(!connections.publish("main", first, older.clone()));
+        assert!(!connections.publish("main", first.id(), older.clone()));
         assert!(connections.get("main").is_none());
         let newer = Arc::new(connected(RemoteTarget::Wsl { distro: "Ubuntu".into() }, "/home/me/new"));
-        assert!(connections.publish("main", second, newer.clone()));
+        assert!(connections.publish("main", second.id(), newer.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &newer));
         connections.disconnect("main");
         assert!(connections.get("main").is_none());
-        assert!(!connections.publish("main", second, newer.clone()));
+        assert!(!connections.publish("main", second.id(), newer.clone()));
         older.peer.kill();
         newer.peer.kill();
     }
@@ -1784,18 +1862,47 @@ mod tests {
         let connections = Connections::default();
         let active_attempt = connections.begin("main");
         let active = Arc::new(connected(RemoteTarget::Ssh { config: "a".into() }, "/srv/a"));
-        assert!(connections.publish("main", active_attempt, active.clone()));
+        assert!(connections.publish("main", active_attempt.id(), active.clone()));
 
         let replacement_attempt = connections.begin("main");
         connections.cancel("main");
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
         let replacement = Arc::new(connected(RemoteTarget::Ssh { config: "b".into() }, "/srv/b"));
-        assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
+        assert!(!connections.publish("main", replacement_attempt.id(), replacement.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
         active.peer.kill();
         replacement.peer.kill();
+    }
+
+    #[test]
+    fn tracks_in_flight_connect_attempts_until_dropped_or_cancelled() {
+        let connections = Connections::default();
+        assert!(!connections.is_connecting("main"));
+
+        let first = connections.begin("main");
+        assert!(connections.is_connecting("main"));
+
+        // Dropping a superseded attempt must not clear the newer attempt's connecting state.
+        let second = connections.begin("main");
+        drop(first);
+        assert!(connections.is_connecting("main"));
+
+        drop(second);
+        assert!(!connections.is_connecting("main"));
+
+        let third = connections.begin("main");
+        assert!(connections.is_connecting("main"));
+        connections.cancel("main");
+        assert!(!connections.is_connecting("main"));
+        drop(third);
+
+        let fourth = connections.begin("main");
+        assert!(connections.is_connecting("main"));
+        connections.disconnect("main");
+        assert!(!connections.is_connecting("main"));
+        drop(fourth);
     }
 
     #[tokio::test]
@@ -1867,6 +1974,7 @@ ide_command::desktop_domain!(
     remote_current,
     remote_devcontainer_check_requirements,
     remote_devcontainer_resources,
+    remote_devcontainer_set_limits,
     remote_disconnect,
     remote_download_local,
     remote_forward_port,

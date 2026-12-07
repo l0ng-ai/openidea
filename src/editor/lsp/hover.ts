@@ -346,23 +346,30 @@ export async function quickDocumentation(view: EditorView) {
     return;
   }
   const pos = view.state.selection.main.head;
+  // The Documentation tool window needs no anchor in the editor, so a tab left meanwhile still feeds it.
+  const gone = () => !view.dom.isConnected && !docWindowVisible();
+  // Only the popup needs the caret offset inside the text; a save trimming lines above can leave it past the end.
+  const stale = () => gone() || (pos > view.state.doc.length && !docWindowVisible());
   const lookup = showLookupDocs(view);
   if (lookup === "shown") return;
   if (lookup === "showing") {
+    // The item's documentation doesn't depend on the text typed while it loads.
     const doc = await selectedLookupDoc(view).catch(() => null);
+    if (gone()) return;
     if (!doc) showHint(view, "No documentation found");
-    else showDoc(view, { markup: doc.markup, language: doc.language }, pos);
+    else showDoc(view, { markup: doc.markup, language: doc.language }, Math.min(pos, view.state.doc.length));
     return;
   }
   try {
     const hover = await requestHover(view, pos);
+    if (stale()) return;
     if (!hover) {
       showHint(view, "No documentation found");
       return;
     }
     showDoc(view, docEntry(view, pos, hover), hover.range ? rangeToOffsets(view.state.doc, hover.range).from : pos);
   } catch (e) {
-    reportLspError(view, e, true);
+    if (!stale()) reportLspError(view, e, true);
   }
 }
 

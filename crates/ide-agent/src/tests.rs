@@ -5245,6 +5245,45 @@ async fn a_failed_probe_is_retried_instead_of_remembered() {
     assert!(!mgr.shared.probes.lock().contains_key("claude"));
 }
 
+/// A provider that dies during `initialize` says why over several stderr lines (mise's shim prints
+/// three, the useful one first): the new-task page shows them all, with the command that ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_failure_shows_the_whole_stderr_tail_and_the_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let connector: Connector = Arc::new(|_spec, _cwd, client, on_stderr| {
+        on_stderr("mise-shim: failed to execute mise: program not found".into());
+        on_stderr("Ensure `mise` is installed and available on your PATH.".into());
+        on_stderr("See https://mise.jdx.dev for installation instructions.".into());
+        // The process exits without answering `initialize`.
+        let (ours, theirs) = duplex(1 << 20);
+        drop(theirs);
+        let (r, w) = tokio::io::split(ours);
+        Ok(Peer::connect_framed(r, w, client, Framing::Lines))
+    });
+    let mgr = AgentManager::with_connector(
+        AgentPaths {
+            project_root: tmp.path().to_path_buf(),
+            store_dir: tmp.path().join("store"),
+            worktrees_dir: tmp.path().join("worktrees"),
+            models_file: tmp.path().join("models.json"),
+            cli_dir: tmp.path().join("agent-cli"),
+            custom_agents_dir: None,
+            home_dir: None,
+            env_secrets: None,
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+        connector,
+    );
+
+    let error = mgr.probe("claude", false).await.unwrap().error.expect("the probe reports why it failed");
+    assert!(error.contains("program not found"), "the line naming the failure: {error}");
+    assert!(error.contains("available on your PATH"), "the hint after it: {error}");
+    assert!(error.contains("mise.jdx.dev"), "and the last one: {error}");
+    assert!(error.contains("claude"), "the command that ran: {error}");
+    assert!(error.lines().count() >= 3, "each line on its own: {error}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_agents_stop_and_resume_their_session_on_the_next_message() {
     let new = || NewAgentTask {

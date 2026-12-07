@@ -4179,7 +4179,7 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError> {
         let declared = super::ui_points::WEB_POINTS
             .iter()
             .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
@@ -4187,7 +4187,7 @@ impl HostApi for PluginApi {
             return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
         }
         let event = PluginEvent::ViewMessage { plugin_id: self.id().to_owned(), view: view.to_owned(), message };
-        self.shared.sink.emit(None, event);
+        self.shared.sink.emit(client, event);
         Ok(())
     }
 

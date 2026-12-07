@@ -94,6 +94,8 @@ jdtls 会自动导入 Maven 和 Gradle 项目（包括 Gradle wrapper）。没�
 
 IDE 会把代理设置传给 jdtls，所以在代理环境下也能解析依赖。工具窗口的用法见[构建工具](/zh/guide/build-tools)。
 
+IDE 自己的 Java 构建（不委托 Maven 时）在带注解处理器的模块里也是增量的：javac 能给出生成源码的来源源码时（JDK 18+），生成的文件会和该来源一起重新编译。处理器写出的文件没有来源源码时（聚合型处理器），该模块会像编译器选项或类路径变化后一样从头构建。Spring Boot 的配置处理器例外：它会把元数据与上次构建的结果合并，所以这类模块仍是增量编译。
+
 ### Maven 项目中的 Kotlin
 
 在含 Kotlin 源码的 Maven 项目里，每次保存后 OpenIDEA 会在后台用项目自己的 Maven 配置构建 Kotlin 代码，输出到一个私有目录，再把编译好的 Kotlin 类作为库交给 jdtls。这样同一模块或其他模块的 Java 代码就能调用 Kotlin 代码。这次构建的错误会以 `kotlin-bridge` 的名义出现在 **问题** 中；在下一次构建成功之前，继续使用上一次成功的结果。这个桥接只覆盖编译后的 Kotlin API，从 Java 跳转到 Kotlin 源码、分析未保存的 Kotlin 修改以及跨语言重构都不在其中。
@@ -124,7 +126,7 @@ Java 调试使用 jdtls 内的 Microsoft java-debug，Kotlin 调试使用 Kotlin
 - 会启动 JVM 的 Maven 和 Gradle 配置（测试、`spring-boot:run`、`bootRun`、`run`）：IDE 会加上 JDWP agent，等 JVM 就绪后自动附加，输出和测试树仍留在运行工具窗口里。
 - 在别处启动的进程：使用 **远程 JVM 调试** 配置。
 
-**运行 › 调试操作 › 重新加载已更改的类**（HotSwap）会编译你的修改并加载到正在运行的会话中。Spring Boot 和 Tomcat 配置还支持 **运行 › 更新应用**（`⌘F10` / `Ctrl+F10`），行为由 **执行“更新”操作时** 选项决定。
+**运行 › 调试操作 › 重新加载已更改的类**（HotSwap）会编译你的修改并加载到正在运行的会话中，java-analyzer 调试器同样支持：保存 Java 文件后会提示是否重新加载，确认后才由 IDE 的 Java 构建编译该模块，并重新加载该次构建报告的 class 文件。Spring Boot 和 Tomcat 配置还支持 **运行 › 更新应用**（`⌘F10` / `Ctrl+F10`），行为由 **执行“更新”操作时** 选项决定。
 
 另见[调试](/zh/guide/debugging)。
 

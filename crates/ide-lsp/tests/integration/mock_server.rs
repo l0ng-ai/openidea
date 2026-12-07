@@ -315,7 +315,14 @@ type MockLanguage<'a> = (&'a str, &'a str, &'a [(&'a str, Value)]);
 
 /// Several languages; documents open as the first.
 fn harness_languages(languages: &[MockLanguage<'_>], adjust: impl Fn(&mut LanguageServerConfig)) -> Harness {
-    let dir = tempfile::tempdir().unwrap();
+    harness_languages_in(tempfile::tempdir().unwrap(), languages, adjust)
+}
+
+fn harness_languages_in(
+    dir: tempfile::TempDir,
+    languages: &[MockLanguage<'_>],
+    adjust: impl Fn(&mut LanguageServerConfig),
+) -> Harness {
     // Edits and references report canonical paths.
     let root = dunce::canonicalize(dir.path()).unwrap();
     let configs = languages
@@ -335,6 +342,7 @@ fn harness_languages(languages: &[MockLanguage<'_>], adjust: impl Fn(&mut Langua
             formatter: None,
             scratch_template: None,
             rainbow_brackets: Default::default(),
+            editing: Default::default(),
             tree_sitter: None,
             language_servers: servers
                 .iter()
@@ -3342,6 +3350,91 @@ async fn java_build_waits_for_a_reconfigured_server_to_restart() {
     assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
     assert_eq!(state.launches.load(Ordering::SeqCst), 2);
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_overlapping_windows_coordinate_autobuild_and_explicit_builds() {
+    let configure = |cfg: &mut LanguageServerConfig| {
+        cfg.settings = Some(json!({"java": {"autobuild": {"enabled": true}}}));
+    };
+    let parent = harness_configured("java", "java", &[("jdtls", incremental_caps())], configure);
+    let child = harness_languages_in(
+        tempfile::tempdir_in(&parent.root).unwrap(),
+        &[("java", "java", &[("jdtls", incremental_caps())])],
+        configure,
+    );
+    let coordinator = Arc::new(ide_lsp::JavaBuildCoordinator::default());
+    parent.mgr.set_java_build_coordinator(coordinator.clone());
+    child.mgr.set_java_build_coordinator(coordinator);
+    parent.open("Parent.java", "class Parent {}");
+    parent.wait_status("jdtls", ServerStatus::Ready).await;
+    child.open("Child.java", "class Child {}");
+    child.wait_status("jdtls", ServerStatus::Ready).await;
+    let (primary, secondary) = (parent.launcher.state("jdtls"), child.launcher.state("jdtls"));
+    assert_eq!(
+        primary.requested("initialize")[0]["initializationOptions"]["settings"]["java"]["autobuild"]["enabled"],
+        true
+    );
+    assert_eq!(
+        secondary.requested("initialize")[0]["initializationOptions"]["settings"]["java"]["autobuild"]["enabled"],
+        false
+    );
+    child.mgr.reconfigure().await;
+    assert_eq!(secondary.launches.load(Ordering::SeqCst), 1);
+
+    primary.respond("workspace/executeCommand", json!({}));
+    primary.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    secondary.respond("java/buildWorkspace", json!(1));
+    assert_eq!(
+        child.mgr.java_build(&child.root, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    assert!(primary.requested("workspace/executeCommand").iter().any(|p| p["command"] == "java.project.getClasspaths"));
+    eventually(|| {
+        primary
+            .notified("workspace/didChangeConfiguration")
+            .last()
+            .is_some_and(|p| p["settings"]["java"]["autobuild"]["enabled"] == true)
+    })
+    .await;
+    assert!(
+        primary
+            .notified("workspace/didChangeConfiguration")
+            .iter()
+            .any(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
+    );
+    assert!(
+        secondary
+            .notified("workspace/didChangeConfiguration")
+            .iter()
+            .all(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
+    );
+    // Down is published before the JVM has exited. A child build must wait
+    // for the old writer to release the workspace, not just for that status.
+    let exit = Arc::new(Gate::default());
+    *primary.held.lock() = Some(("exit".into(), exit.clone()));
+    let shutdown = tokio::spawn({
+        let mgr = parent.mgr.clone();
+        async move { mgr.shutdown_all().await }
+    });
+    eventually(|| exit.entered()).await;
+    let mut build = tokio::spawn({
+        let (mgr, root) = (child.mgr.clone(), child.root.clone());
+        async move { mgr.java_build(&root, false, &Default::default()).await }
+    });
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut build).await;
+    exit.open();
+    shutdown.await.unwrap();
+    assert!(early.is_err(), "the child must wait for the first writer to exit: {early:?}");
+    assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
+    eventually(|| {
+        secondary
+            .notified("workspace/didChangeConfiguration")
+            .last()
+            .is_some_and(|p| p["settings"]["java"]["autobuild"]["enabled"] == true)
+    })
+    .await;
+    child.mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -11094,32 +11187,32 @@ async fn spring_aop_markers_come_from_the_server_that_declares_them() {
     aop.respond(
         "java-analyzer/springAopMarkers",
         json!({ "markers": [
-            { "range": at(0, 6, 11), "name": "clock", "direction": "toAdvice", "targets": [
+            { "range": at(0, 6, 11), "name": "clock", "direction": "toAdvice", "targetCount": 2, "targets": [
                 { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "logBefore", "adviceKind": "before", "order": 1 },
                 { "location": { "uri": uri_of(&path), "range": at(0, 0, 2) }, "label": "é", "adviceKind": "around", "order": null },
             ] },
-            { "range": at(1, 6, 9), "name": "App", "direction": "toAdvised", "targets": [
-                { "location": { "uri": uri_of(&path), "range": at(0, 3, 8) }, "label": "clock", "adviceKind": null, "order": null },
-            ] },
-            { "range": at(1, 0, 3), "name": "App", "direction": "toAdvised", "targets": [] },
+            { "range": at(1, 6, 9), "name": "App", "direction": "toAdvised", "targetCount": 1, "targets": [] },
+            { "range": at(1, 0, 3), "name": "App", "direction": "toAdvised", "targetCount": 0, "targets": [] },
         ] }),
     );
     let markers = h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap().unwrap();
     assert_eq!(aop.requested("java-analyzer/springAopMarkers")[0], json!({ "textDocument": { "uri": uri_of(&path) } }));
     assert!(plain.requested("java-analyzer/springAopMarkers").is_empty());
-    // The marker without targets is dropped; positions are UTF-16 in every file.
+    // A marker with no targets is dropped; positions are UTF-16 in every file.
     assert_eq!(markers.len(), 2);
     assert_eq!(markers[0].range, rng(0, 3, 0, 8));
     assert_eq!(markers[0].direction, SpringAopDirection::ToAdvice);
+    assert_eq!(markers[0].target_count, 2);
     assert_eq!(markers[0].targets[0].location.range, rng(1, 6, 1, 9));
     assert_eq!(markers[0].targets[0].advice_kind, Some(SpringAopAdviceKind::Before));
     assert_eq!(markers[0].targets[0].order, Some(1));
     assert_eq!(markers[0].targets[1].location.range, rng(0, 0, 0, 1));
     assert_eq!(markers[0].targets[1].advice_kind, Some(SpringAopAdviceKind::Around));
     assert_eq!(markers[0].targets[1].order, None);
+    // A `toAdvised` marker is kept by its count, though its targets are fetched lazily.
     assert_eq!(markers[1].direction, SpringAopDirection::ToAdvised);
-    assert_eq!(markers[1].targets[0].advice_kind, None);
-    assert_eq!(markers[1].targets[0].order, None);
+    assert_eq!(markers[1].target_count, 1);
+    assert!(markers[1].targets.is_empty());
 
     let refreshes = || {
         h.events
@@ -11157,4 +11250,110 @@ async fn spring_aop_markers_follow_the_servers_features() {
     eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
     assert_eq!(h.mgr.spring_aop_markers(doc, Default::default()).await.unwrap(), None);
     assert!(aop.requested("java-analyzer/springAopMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_advised_fetches_the_advised_methods_lazily() {
+    let mut caps = incremental_caps();
+    caps["positionEncoding"] = json!("utf-8");
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true, "java-analyzer/springAopAdvised": true });
+    let h = harness(&[("aop", caps), ("plain", incremental_caps())]);
+    // "é😀" is 3 UTF-16 units and 6 bytes before `clock`.
+    let (doc, path) = h.open("a.mk", "é😀clock;\nclass App {}\n");
+    for name in ["aop", "plain"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (aop, plain) = (h.launcher.state("aop"), h.launcher.state("plain"));
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    let at = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    aop.respond(
+        "java-analyzer/springAopAdvised",
+        json!({ "targets": [
+            { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "App.clock", "adviceKind": null, "order": null },
+        ] }),
+    );
+    // The IDE position is UTF-16; the negotiated encoding is UTF-8.
+    let targets = h.mgr.spring_aop_advised(doc, Pos::new(0, 3), Default::default()).await.unwrap().unwrap();
+    assert_eq!(
+        aop.requested("java-analyzer/springAopAdvised")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 0, "character": 6 } })
+    );
+    assert!(plain.requested("java-analyzer/springAopAdvised").is_empty());
+    // Locations are converted back to UTF-16.
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].label, "App.clock");
+    assert_eq!(targets[0].location.path, path);
+    assert_eq!(targets[0].location.range, rng(1, 6, 1, 9));
+    assert_eq!(targets[0].advice_kind, None);
+    assert_eq!(targets[0].order, None);
+    // A position that is not an advice method's name answers no targets.
+    aop.respond("java-analyzer/springAopAdvised", json!({ "targets": [] }));
+    let empty = h.mgr.spring_aop_advised(doc, Pos::new(1, 6), Default::default()).await.unwrap();
+    assert_eq!(empty, Some(Vec::new()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_advised_drops_an_answer_for_older_text() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopAdvised": true });
+    let h = harness(&[("aop", caps)]);
+    let (doc, path) = h.open("a.mk", "class App {}\n");
+    h.wait_status("aop", ServerStatus::Ready).await;
+    let aop = h.launcher.state("aop");
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    // The answer is held until the test has edited the document under the request.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let uri = uri_of(&path);
+    *aop.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "java-analyzer/springAopAdvised").then(|| {
+            released.lock().recv().unwrap();
+            json!({ "targets": [{
+                "location": { "uri": uri, "range": { "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5} } },
+                "label": "App",
+                "adviceKind": null,
+                "order": null,
+            }] })
+        })
+    }));
+    let pending = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.spring_aop_advised(doc, Pos::new(0, 6), Default::default()).await }
+    });
+    eventually(|| !aop.requested("java-analyzer/springAopAdvised").is_empty()).await;
+    // Targets are read against the text the request was made for: an edit since drops them.
+    h.mgr.did_change(doc, 2, &[change(rng(0, 6, 0, 9), "AppTwo")], &|| "class AppTwo {}\n".to_owned());
+    release.send(()).unwrap();
+    let err = pending.await.unwrap().unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_advised_asks_no_server_without_the_capability() {
+    // Markers without the lazy request: the marker capability alone does not opt in.
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopMarkers": true });
+    let h = harness(&[("plain", caps)]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    // Not ready yet: no wait for it to start.
+    assert_eq!(h.mgr.spring_aop_advised(doc, Pos::new(0, 0), Default::default()).await.unwrap(), None);
+    h.wait_status("plain", ServerStatus::Ready).await;
+    let plain = h.launcher.state("plain");
+    eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_advised(doc, Pos::new(0, 0), Default::default()).await.unwrap(), None);
+    assert!(plain.requested("java-analyzer/springAopAdvised").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_aop_advised_follows_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springAopAdvised": true });
+    // Used for diagnostics only: no navigation from it, the lazy request included.
+    let h = harness_configured("mock", "mk", &[("aop", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("aop", ServerStatus::Ready).await;
+    let aop = h.launcher.state("aop");
+    eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_aop_advised(doc, Pos::new(0, 0), Default::default()).await.unwrap(), None);
+    assert!(aop.requested("java-analyzer/springAopAdvised").is_empty());
 }

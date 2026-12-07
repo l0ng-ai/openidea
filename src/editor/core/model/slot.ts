@@ -38,6 +38,7 @@ import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } fro
 import { openideaHighlightStyle } from "../cm/highlight";
 import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
+import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
 import { restoresVcsText, type DocModel } from "./document";
@@ -65,12 +66,16 @@ export interface Reveal {
   center?: boolean | "ifHidden";
 }
 
-/** Whether the line of `pos` is fully inside the editor's visible area. */
-function visibleOnScreen(view: EditorView, pos: number): boolean {
+/** Whether the line of `pos` (and, `horizontally`, its column too) is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number, horizontally = false): boolean {
   const at = view.coordsAtPos(pos);
   if (!at) return false;
   const area = view.scrollDOM.getBoundingClientRect();
-  return at.top >= area.top && at.bottom <= area.bottom;
+  return (
+    at.top >= area.top &&
+    at.bottom <= area.bottom &&
+    (!horizontally || (at.left >= area.left && at.right <= area.right))
+  );
 }
 
 /** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
@@ -113,6 +118,8 @@ export class EditorSlot {
   handle: TextEditorHandle | null = null;
   private scroll: StateEffect<unknown> | null = null;
   private pendingReveal: Reveal | null = null;
+  /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
+  private restoredScroll = false;
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -251,6 +258,7 @@ export class EditorSlot {
         }
       }),
       Prec.highest(keymap.of([{ key: "Escape", run: () => this.host.onEscape?.(this) ?? false }])),
+      revealAnchor,
       // Ahead of the shared `document.body` parent (the tooltip space still comes from it).
       this.tooltipLayer ? Prec.highest(tooltips({ parent: this.tooltipLayer })) : [],
       EditorView.domEventObservers({
@@ -448,13 +456,13 @@ export class EditorSlot {
       return;
     }
     const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
+    const y = r.center === false ? "nearest" : "center";
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
+      // The line stays there while inlays, code vision and rendered docs arrive (`revealAnchor`).
       effects: onScreen
         ? []
-        : EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-            y: r.center === false ? "nearest" : "center",
-          }),
+        : [EditorView.scrollIntoView(EditorSelection.range(anchor, head), { y }), keepRevealed.of({ pos: head, y })],
       userEvent: "select.reveal",
     });
   }
@@ -481,6 +489,7 @@ export class EditorSlot {
       v.topLine !== undefined
         ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start" })
         : null;
+    this.restoredScroll = !!scroll;
     if (this.view) {
       this.view.dispatch({ selection, effects: scroll ? [scroll] : [] });
       return;
@@ -490,6 +499,15 @@ export class EditorSlot {
       this.scroll = scroll;
       this.savedTopLine = v.topLine;
     }
+  }
+
+  /**
+   * Keeps a restored scroll position through a layout change above it, while the caret is on screen
+   * (reading the caret's coordinates first applies any scroll CodeMirror hasn't measured yet).
+   */
+  keepRestoredScroll(head: number): StateEffect<unknown> | null {
+    const view = this.view;
+    return this.restoredScroll && view && visibleOnScreen(view, head, true) ? view.scrollSnapshot() : null;
   }
 
   /** Updates the state of a hidden tab (its kept view, if any). */

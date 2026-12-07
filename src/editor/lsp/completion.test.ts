@@ -248,6 +248,14 @@ describe("completion helpers", () => {
     expect(triggerCharacter("if (", "java")).toBeNull();
     expect(triggerCharacter("foo(", "kotlin")).toBeNull();
     expect(triggerCharacter("foo(")).toBeNull();
+    // `new ` opens the class lookup in Java, as in IDEA.
+    expect(triggerCharacter("Foo foo = new ", "java")).toBe(" ");
+    expect(triggerCharacter("return new ", "java")).toBe(" ");
+    expect(triggerCharacter("new ", "java")).toBe(" ");
+    expect(triggerCharacter("renew ", "java")).toBeNull();
+    expect(triggerCharacter("a.new ", "java")).toBeNull();
+    expect(triggerCharacter("new  ", "java")).toBeNull();
+    expect(triggerCharacter("x = new ", "kotlin")).toBeNull();
   });
 
   it("finds identifier ends", () => {

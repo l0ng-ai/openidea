@@ -10,6 +10,7 @@ import { dedupeLocations } from "@/editor/lsp/navigation";
 import { overriddenMethods, overriddenReferences } from "@/editor/lsp/overriddenReferences";
 import { commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
 import { synchronizeDocumentIndexes, toolWindowService } from "@/workbench/contributions";
 import {
@@ -279,10 +280,33 @@ export async function fetchUsages(
     return { groups: groupUsages(contributed, lines, []), note: null, librariesSkipped: false };
   }
   let settled = false;
+  // Partial results repeat those found before: lines read from disk are kept for the search.
+  const fromDisk = new Map<string, string[]>();
+  let reading: Promise<unknown> | null = null;
+  const readLines = (paths: readonly string[]) => {
+    const unique = [...new Set(paths)];
+    // Virtual documents are read as before: their own requests are shared while in flight.
+    const virtual = readManyFileLines(unique.filter(isVirtualUri));
+    // One result at a time, so each reads only what those before it did not.
+    const read = (reading ?? Promise.resolve()).then(async () => {
+      const files = await readManyFileLines(unique.filter((p) => !isVirtualUri(p) && !fromDisk.has(p)));
+      for (const [p, lines] of files) if (lines && !editorsFor(p)[0]) fromDisk.set(p, lines);
+      const out = new Map([...(await virtual), ...files]);
+      // An open editor's text is taken afresh: it may have changed since the last result.
+      for (const p of unique) {
+        if (out.has(p)) continue;
+        const editor = editorsFor(p)[0];
+        out.set(p, editor ? editor.view.state.doc.toJSON() : (fromDisk.get(p) ?? null));
+      }
+      return out;
+    });
+    reading = read.catch(() => {});
+    return read;
+  };
   const channel = new Channel<References>();
   channel.onmessage = (refs) => {
     if (!onPartial) return;
-    void readManyFileLines(pathsToRead(refs.locations, refs.classified ?? [])).then((files) => {
+    void readLines(pathsToRead(refs.locations, refs.classified ?? [])).then((files) => {
       if (settled) return;
       onPartial({
         groups: groupUsages(refs.locations, files, refs.classified ?? []),
@@ -298,6 +322,8 @@ export async function fetchUsages(
       commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, channel),
     ).finally(() => {
       settled = true;
+      // Partial results that come later are dropped; a remote channel may keep this callback (and the cache).
+      channel.onmessage = () => {};
     });
     locs = refs.locations;
     classified = refs.classified ?? [];
@@ -325,7 +351,8 @@ export async function fetchUsages(
     note = fb.note;
   }
   if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
-  const files = await readManyFileLines(pathsToRead(locs, classified));
+  const paths = pathsToRead(locs, classified);
+  const files = await (reading ? readLines(paths) : readManyFileLines(paths));
   return { groups: groupUsages(locs, files, classified), note, librariesSkipped };
 }
 

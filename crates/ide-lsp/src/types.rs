@@ -850,7 +850,10 @@ pub struct SpringAopMarker {
     pub range: Range,
     pub name: String,
     pub direction: SpringAopDirection,
-    /// Never empty.
+    /// The number of targets: non-zero.
+    pub target_count: u32,
+    /// Never empty on a `ToAdvice` marker: the advices applied to the method, inline. Empty on a
+    /// `ToAdvised` marker, whose targets are fetched on click with `spring_aop_advised`.
     pub targets: Vec<SpringAopTarget>,
 }
 
@@ -859,7 +862,8 @@ pub struct SpringAopMarker {
 pub enum SpringAopDirection {
     /// On an advised method: its targets are the advices applied to it.
     ToAdvice,
-    /// On an advice method: its targets are the methods it advises.
+    /// On an advice method: the methods it advises, counted in `target_count`; `targets` is
+    /// empty and the methods are fetched on click.
     ToAdvised,
 }
 
