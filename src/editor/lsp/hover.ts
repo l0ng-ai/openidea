@@ -57,7 +57,11 @@ const COMMENT_DOC_MAX_LINES = 20;
 /** One comment line's text without its markers (empty for pure open / close lines). */
 function commentText(t: string): string | null {
   if (t === "*/") return "";
-  if (t.startsWith("/*")) return t.slice(2).replace(/\*\/\s*$/, "").trim();
+  if (t.startsWith("/*"))
+    return t
+      .slice(2)
+      .replace(/\*\/\s*$/, "")
+      .trim();
   if (t.startsWith("*")) return t.slice(1).trim();
   if (t.startsWith("//")) return t.slice(2).trim();
   return null;
@@ -84,7 +88,13 @@ export function leadingCommentDoc(doc: Text, line: number, maxLines = COMMENT_DO
       let j = i;
       while (j >= 0 && !doc.line(j + 1).text.includes("/*")) j--;
       if (j < 0) break;
-      if (doc.line(j + 1).text.trim().startsWith("/**")) break; // JSDoc: the server already returned it
+      if (
+        doc
+          .line(j + 1)
+          .text.trim()
+          .startsWith("/**")
+      )
+        break; // JSDoc: the server already returned it
       const inner: string[] = [];
       for (let k = j; k <= i; k++) {
         const s = commentText(doc.line(k + 1).text.trim());
