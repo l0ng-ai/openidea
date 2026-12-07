@@ -41,6 +41,7 @@ import { FRAME_HOST_PATH, FRAME_TAG, frameDocument, frameTheme, frameThemeMessag
 import { localizeView, usePluginT } from "../pluginText";
 import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
 import { ServicePane } from "./ServicePane";
+import { useTableColumnWidths } from "./useTableColumnWidths";
 import styles from "./PluginView.module.css";
 
 export interface PluginViewProps {
@@ -337,7 +338,16 @@ function Body({ content, send, pluginId, view, onViewport, itemMenu, selectedKey
         </div>
       );
     case "table":
-      return <TableBody table={body.value} send={send} onViewport={onViewport} itemMenu={itemMenu} />;
+      return (
+        <TableBody
+          table={body.value}
+          send={send}
+          onViewport={onViewport}
+          itemMenu={itemMenu}
+          pluginId={pluginId}
+          view={view}
+        />
+      );
     case "html":
       return <HtmlBody html={body.value} send={send} pluginId={pluginId} view={view} />;
   }
@@ -495,12 +505,17 @@ function TableBody({
   send,
   onViewport,
   itemMenu,
+  pluginId,
+  view,
 }: {
   table: ViewTable;
   send: (e: ViewEvent) => void;
   onViewport: (v: Viewport) => void;
   itemMenu?: (key: string) => MenuItem[];
+  pluginId: string;
+  view: string;
 }) {
+  const { widthOf, divider } = useTableColumnWidths(pluginId, view, table.columns.length);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(400);
@@ -609,6 +624,7 @@ function TableBody({
             key={c}
             role="gridcell"
             className={styles.cell}
+            style={{ flexBasis: widthOf(c) }}
             title={cells[c]}
             onDoubleClick={() => table.editable && setEditing({ row: r, column: c })}
           >
@@ -648,6 +664,8 @@ function TableBody({
                 key={i}
                 role="columnheader"
                 className={table.sortable ? `${styles.cell} ${styles.headerCell}` : styles.cell}
+                style={{ flexBasis: widthOf(i) }}
+                aria-label={c}
                 title={c}
                 aria-sort={sorted ? (sort.descending ? "descending" : "ascending") : undefined}
                 tabIndex={table.sortable ? 0 : undefined}
@@ -662,6 +680,7 @@ function TableBody({
                 {sorted && (
                   <Icon name={sort.descending ? "chevron-down" : "chevron-up"} size={12} className={styles.sortIcon} />
                 )}
+                <span className={styles.columnDivider} {...divider(i, c)} />
               </div>
             );
           })}

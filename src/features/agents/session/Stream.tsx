@@ -83,9 +83,13 @@ function useOffscreenRows(
     measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
     unmark();
   }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  const visibleRef = useRef(visible);
+  useLayoutEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
   useEffect(() => {
     const el = ref.current;
-    if (!el || !enabled || !visible) return;
+    if (!el || !enabled) return;
     let frame = 0;
     let timer: number | undefined;
     const unmark = () => {
@@ -94,10 +98,13 @@ function useOffscreenRows(
       }
     };
     const mark = () => {
+      if (!visibleRef.current) return;
       cancelAnimationFrame(frame);
       // The next frame lays the new rows out (and remembers their size); mark them after it.
       frame = requestAnimationFrame(() => {
+        if (!visibleRef.current) return;
         frame = requestAnimationFrame(() => {
+          if (!visibleRef.current) return;
           for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
             row.setAttribute("data-measured", "");
           }
@@ -105,6 +112,7 @@ function useOffscreenRows(
       });
     };
     const remeasure = () => {
+      if (!visibleRef.current) return;
       if (
         measured.current?.width === el.clientWidth &&
         measured.current.fitWindowWidth === fitWindowWidth &&
@@ -123,9 +131,13 @@ function useOffscreenRows(
         ? null
         : new IntersectionObserver(
             (records) => {
+              if (!visibleRef.current) return;
               for (const { target, isIntersecting } of records) {
-                if (isIntersecting) target.setAttribute("data-near", "");
-                else target.removeAttribute("data-near");
+                if (isIntersecting) {
+                  if (!target.hasAttribute("data-near")) target.setAttribute("data-near", "");
+                } else if (target.hasAttribute("data-near")) {
+                  target.removeAttribute("data-near");
+                }
               }
             },
             { root: el, rootMargin: "100% 0px" },
@@ -138,8 +150,9 @@ function useOffscreenRows(
         near.unobserve(row);
         watched.delete(row);
       }
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) {
-        if (watched.has(row)) continue;
+      for (let i = 0; i < el.children.length; i++) {
+        const row = el.children[i]!;
+        if (!row.classList.contains(styles.conversationRow!) || watched.has(row)) continue;
         watched.add(row);
         near.observe(row);
       }
@@ -161,6 +174,7 @@ function useOffscreenRows(
     });
     authors.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-author"] });
     const resize = new ResizeObserver(() => {
+      if (!visibleRef.current) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         remeasure();
@@ -177,7 +191,19 @@ function useOffscreenRows(
       authors.disconnect();
       resize.disconnect();
     };
-  }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, enabled, fitWindowWidth, fontZoom]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !enabled || !visible) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
+          row.setAttribute("data-measured", "");
+        }
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ref, enabled, visible]);
   // Keep independent of `visible`: when a kept-alive tab hides, `data-selection` must stay until
   // the selection leaves and WebKit clears off-screen rows' highlights before skipping again.
   useSelectionVisibility(ref, enabled, `.${styles.conversationRow}`);
@@ -200,12 +226,15 @@ export function revealRowsAt(el: HTMLElement, top: number) {
   if (Math.abs(target - el.scrollTop) <= view) return;
   const origin = el.getBoundingClientRect().top - el.scrollTop;
   const rows = el.querySelectorAll(`:scope > .${styles.conversationRow}`);
+  const toMark: Element[] = [];
   for (let i = rows.length - 1; i >= 0; i--) {
-    const box = rows[i]!.getBoundingClientRect();
+    const row = rows[i]!;
+    const box = row.getBoundingClientRect();
     if (box.top - origin > target + 2 * view) continue;
     if (box.bottom - origin < target - view) break;
-    rows[i]!.setAttribute("data-near", "");
+    if (!row.hasAttribute("data-near")) toMark.push(row);
   }
+  for (const row of toMark) row.setAttribute("data-near", "");
 }
 
 /** The first row the view shows and its box in the view; the rows are laid out in order. */
@@ -649,8 +678,15 @@ export function Stream({
       holdShownRow();
       followGrowth();
     });
+    const observed = new WeakSet<Element>();
     const watch = () => {
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
+      for (let i = 0; i < el.children.length; i++) {
+        const row = el.children[i]!;
+        if (row.classList.contains(styles.conversationRow!) && !observed.has(row)) {
+          observed.add(row);
+          resize.observe(row);
+        }
+      }
     };
     watch();
     const rows = new MutationObserver(watch);

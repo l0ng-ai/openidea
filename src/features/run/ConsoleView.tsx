@@ -394,7 +394,7 @@ export function ConsoleView({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
-    overscan: 30,
+    overscan: 10,
     getItemKey: (i) => {
       const r = rows[i];
       if (!r) return "input";
@@ -410,11 +410,15 @@ export function ConsoleView({
   useLayoutEffect(() => {
     if (!follow || count === 0) return;
     programmatic.current = true;
-    virtualizer.scrollToIndex(count - 1, { align: "end" });
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (softWrap) {
+      virtualizer.scrollToIndex(count - 1, { align: "end" });
+      if (el) el.scrollTop = el.scrollHeight;
+    } else if (el) {
+      el.scrollTop = virtualizer.getTotalSize();
+    }
     requestAnimationFrame(() => (programmatic.current = false));
-  }, [version, count, follow, virtualizer]);
+  }, [version, count, follow, softWrap, virtualizer]);
 
   const onScroll = () => {
     const el = scrollRef.current;

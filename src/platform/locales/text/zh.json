@@ -8051,6 +8051,7 @@
   "File Templates": "文件模板",
   "Cannot show {label}": "无法显示 {label}",
   "{title} layout": "{title} 布局",
+  "Resize {title}": "调整{title}大小",
   "Editor and {title}": "编辑器和{title}",
   "{title} Only": "仅{title}",
   "File icon theme": "文件图标主题",
