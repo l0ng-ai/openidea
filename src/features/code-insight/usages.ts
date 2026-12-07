@@ -378,8 +378,7 @@ export function resetUsages() {
   popupTarget = null;
 }
 
-export async function findUsages() {
-  const c = caretContext();
+export async function findUsages(c: CaretContext | null = caretContext()) {
   if (!c) {
     hint("Open a file to find usages");
     return;
@@ -520,14 +519,13 @@ const HINT_MS = 4000;
  */
 let popupTarget: { c: CaretContext; widenable: boolean; hintUntil: number } | null = null;
 
-export async function showUsagesPopup() {
+export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
   const target = popupTarget;
   const popup = useUsagesPopup.getState();
   if (target?.widenable && ((popup.open && popup.scope === "project") || Date.now() < target.hintUntil)) {
     await searchPopup(target.c, true, true);
     return;
   }
-  const c = caretContext();
   if (!c) {
     hint("Open a file to show usages");
     return;
@@ -561,7 +559,8 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
   const openEarly = () => {
     if (popupRequest !== request) return;
     pending();
-    if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
+    if (!early && !reopened)
+      useUsagesPopup.setState({ open: true, anchor: caretPoint(true, c.view ?? undefined), symbol: c.word });
     early = true;
     shown ||= !!found;
     const so = found ?? { groups: [], note: null };
@@ -590,7 +589,8 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
     const total = usageCount(groups);
     if (shown || reopened || total > 1) {
-      if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
+      if (!early && !reopened)
+        useUsagesPopup.setState({ open: true, anchor: caretPoint(true, c.view ?? undefined), symbol: c.word });
       useUsagesPopup.setState({ groups, note, loading: false, scope });
       return;
     }

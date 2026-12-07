@@ -2,6 +2,7 @@
 import { openCodeLocation } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
 import { activeEditor, editorsFor, whenSynced } from "@/editor/api";
+import { docOf } from "@/editor/lsp/lsp";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import { executeAction } from "@/platform/actions";
 import { IpcError, call, commands, isCancelled, isTauri, unavailableText } from "@/platform/ipc";
@@ -72,6 +73,15 @@ export function caretContext(): CaretContext | null {
   };
 }
 
+/** The context of a given editor (a diff's focused pane), from its own caret. */
+export function viewContext(view: EditorView): CaretContext | null {
+  const doc = docOf(view);
+  if (!doc) return null;
+  const head = view.state.selection.main.head;
+  const line = view.state.doc.lineAt(head);
+  return { doc: doc.doc, path: doc.path, line: line.number - 1, col: head - line.from, word: wordAt(view, head), view };
+}
+
 /** Language servers answer from the backend's copy: the caret's position is only valid there once the editor's edits reached it. */
 export function caretSynced(c: CaretContext): Promise<void> {
   return c.view ? whenSynced(c.view) : Promise.resolve();
@@ -83,18 +93,17 @@ function wordAt(view: EditorView, offset: number): string | null {
 }
 
 /** Screen point below the caret of the active editor. */
-export function caretPoint(preferVisible = false): { x: number; y: number } {
-  const ed = activeEditor();
-  if (ed) {
-    const c = ed.view.coordsAtPos(ed.view.state.selection.main.head);
+export function caretPoint(preferVisible = false, view = activeEditor()?.view): { x: number; y: number } {
+  if (view) {
+    const c = view.coordsAtPos(view.state.selection.main.head);
     if (preferVisible) {
-      const visible = ed.view.scrollDOM.getBoundingClientRect();
+      const visible = view.scrollDOM.getBoundingClientRect();
       if (c && c.left >= visible.left && c.left <= visible.right && c.bottom >= visible.top && c.top <= visible.bottom)
         return { x: c.left, y: c.bottom };
       return { x: visible.left + visible.width / 3, y: visible.top + visible.height / 2 };
     }
     if (c) return { x: c.left, y: c.bottom };
-    const r = ed.view.dom.getBoundingClientRect();
+    const r = view.dom.getBoundingClientRect();
     return { x: r.left + 40, y: r.top + 40 };
   }
   return { x: window.innerWidth / 2 - 200, y: window.innerHeight / 3 };

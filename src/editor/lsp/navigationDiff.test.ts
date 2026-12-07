@@ -10,6 +10,7 @@ import { setContext } from "@/platform/context";
 
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
 const docOutline = vi.hoisted(() => vi.fn<typeof commands.docOutline>());
+const lspReferences = vi.hoisted(() => vi.fn<typeof commands.lspReferences>());
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   const lspGotoImplementation: typeof commands.lspGotoImplementation = (_request, doc, pos) =>
@@ -22,6 +23,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       lspGoto,
       lspGotoImplementation,
       docOutline,
+      lspReferences,
       lspHighlights: vi.fn(async () => ({ status: "ok", data: [] })),
     },
   };
@@ -37,14 +39,17 @@ const { navigationExtension } = await import("./navigation");
 const { lspDoc } = await import("./lsp");
 const { registerLspActions } = await import("./actions");
 const { registerNavigationActions } = await import("@/editor/navigation");
-const { provideEditorService } = await import("@/workbench/contributions");
+const { activate: activateCodeInsight } = await import("@/features/code-insight");
+const { provideEditorService, provideToolWindowService } = await import("@/workbench/contributions");
 const openFile = vi.fn(async () => {});
 provideEditorService({ openFile } as never);
+provideToolWindowService({ show: vi.fn(), hide: vi.fn() } as never);
 
 const DOC = { doc: 7, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false };
 let uninstall: () => void;
 let unregister: () => void;
 let unregisterNav: () => void;
+let deactivateInsight: () => void;
 let wrapper: HTMLElement;
 
 beforeEach(() => {
@@ -54,6 +59,8 @@ beforeEach(() => {
   useKeymap.setState({ preset: "intellij-macos", overrides: {} });
   unregister = registerLspActions();
   unregisterNav = registerNavigationActions();
+  deactivateInsight = activateCodeInsight();
+  lspReferences.mockResolvedValue({ status: "ok", data: { locations: [], incomplete: null } });
   uninstall = installKeyboardDispatcher(window);
   lspGoto.mockResolvedValue({
     status: "ok",
@@ -71,6 +78,7 @@ afterEach(() => {
   uninstall();
   unregister();
   unregisterNav();
+  deactivateInsight();
   setContext("diffEditorFocus", false);
   setContext("textEditorActive", false);
   wrapper.remove();
@@ -152,4 +160,39 @@ describe("navigation in a focused diff pane", () => {
     expect(view.state.selection.main.head).toBe(9);
     expect(view.hasFocus).toBe(true);
   });
+});
+
+describe("usages in a focused diff pane", () => {
+  it.each(["find.usages", "find.showUsages"])("%s searches from the caret of the pane's document", async (id) => {
+    pane(true).contentDOM.focus();
+    await executeAction(id);
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalled());
+    expect(lspReferences.mock.calls[0]![1]).toBe(7);
+    expect(lspReferences.mock.calls[0]![2]).toEqual({ line: 0, col: 9 });
+  });
+
+  it("shows the usages of a declaration's own name on Command+B", async () => {
+    lspGoto.mockResolvedValue({
+      status: "ok",
+      data: [{ path: DOC.path, range: { start: { line: 0, col: 8 }, end: { line: 0, col: 11 } }, uri: null }],
+    });
+    pane(true).contentDOM.focus();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyB", key: "b", metaKey: true, bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalled());
+    expect(lspReferences.mock.calls[0]![1]).toBe(7);
+    expect(lspReferences.mock.calls[0]![2]).toEqual({ line: 0, col: 9 });
+  });
+
+  it.each(["find.usages", "find.showUsages"])(
+    "%s does nothing in a revision pane, even with a text editor active",
+    async (id) => {
+      setContext("textEditorActive", true);
+      pane(false).contentDOM.focus();
+      expect(await executeAction(id)).toBe(false);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lspReferences).not.toHaveBeenCalled();
+    },
+  );
 });
