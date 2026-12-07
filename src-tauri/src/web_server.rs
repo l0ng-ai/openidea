@@ -15,7 +15,13 @@ pub struct DesktopWebServer {
     error: Arc<Mutex<Option<String>>>,
     /// Guards start against check-then-act races across the launch await.
     starting: Arc<AtomicBool>,
+    /// A stop that arrived while `starting` was up; `start_at` applies it before returning.
+    stop_requested: Arc<AtomicBool>,
 }
+
+/// Delays `launch` in tests so a stop can arrive while a start is observably in flight.
+#[cfg(test)]
+static TEST_SLOW_START: AtomicBool = AtomicBool::new(false);
 
 impl DesktopWebServer {
     pub fn is_running(&self) -> bool {
@@ -53,11 +59,33 @@ impl DesktopWebServer {
         }
         let result = self.launch(settings, base, web_dir).await;
         self.starting.store(false, Ordering::SeqCst);
+        if self.apply_pending_stop().await {
+            return Ok(self.status());
+        }
         result
+    }
+
+    /// Applies a stop requested while a start was in flight, so it cannot be lost.
+    /// Returns whether a stop had been requested.
+    async fn apply_pending_stop(&self) -> bool {
+        if !self.stop_requested.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        let server = self.running.lock().take();
+        if let Some(server) = server {
+            server.shutdown().await;
+            *self.error.lock() = None;
+            tracing::info!("embedded web server stopped (stop requested during start)");
+        }
+        true
     }
 
     /// The launch itself; the caller clears `starting` on every exit path.
     async fn launch(&self, settings: &WebServerSettings, base: &Path, web_dir: &Path) -> IdeResult<WebServerStatus> {
+        #[cfg(test)]
+        if TEST_SLOW_START.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         if !web_dir.join("index.html").is_file() {
             let message = format!(
                 "built web UI assets not found at {} (build the frontend with `pnpm build` or set OPENIDEA_WEB_DIR)",
@@ -81,11 +109,23 @@ impl DesktopWebServer {
         }
     }
 
-    /// Stops the embedded server. Idempotent: stopping when not running is fine.
+    /// Stops the embedded server. Idempotent: stopping when not running is fine. A stop
+    /// that arrives while a start is in flight is recorded and applied by the start before
+    /// it returns; the wait is bounded so this always returns.
     pub async fn stop(&self) -> IdeResult<()> {
         if self.starting.load(Ordering::SeqCst) {
-            tracing::warn!("ignoring web server stop while a start is still in flight");
-            return Ok(());
+            self.stop_requested.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while self.starting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Start finished (or is about to apply the stop itself): the flag must not leak
+            // into a future start. A timed-out wait leaves it for `start_at` to apply.
+            if !self.starting.load(Ordering::SeqCst) {
+                self.stop_requested.store(false, Ordering::SeqCst);
+            }
+        } else {
+            self.stop_requested.store(false, Ordering::SeqCst);
         }
         // Bind first: an `if let` scrutinee temporary would hold the guard across the await.
         let server = self.running.lock().take();
@@ -101,8 +141,16 @@ impl DesktopWebServer {
     /// and a timeout is logged and survived rather than blocking exit.
     pub fn stop_within(&self, runtime: &tokio::runtime::Handle, timeout: Duration) {
         if self.starting.load(Ordering::SeqCst) {
-            tracing::warn!("skipping bounded web server stop: a start is still in flight");
-            return;
+            self.stop_requested.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while self.starting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !self.starting.load(Ordering::SeqCst) {
+                self.stop_requested.store(false, Ordering::SeqCst);
+            }
+        } else {
+            self.stop_requested.store(false, Ordering::SeqCst);
         }
         if let Some(server) = self.running.lock().take() {
             // Bounded: quit must not hang on a stuck shutdown; the runtime drops with the process.
@@ -114,11 +162,18 @@ impl DesktopWebServer {
 
     /// The config for the embedded server: sign-in credentials from settings, plus a
     /// token. Both paths (sign-in form and `?token=`/Bearer) authenticate against the
-    /// token; a per-run random token is generated when none is configured.
+    /// token; a per-run random token is generated when none is configured. `OPENIDEA_HOST` /
+    /// `OPENIDEA_PORT` override the settings, matching the standalone server's chain.
     fn config(settings: &WebServerSettings, web_dir: PathBuf) -> WebServerConfig {
+        if let Ok(raw) = std::env::var("OPENIDEA_PORT")
+            && !raw.trim().is_empty()
+            && raw.trim().parse::<u16>().is_err()
+        {
+            tracing::warn!("invalid OPENIDEA_PORT value {raw:?}; using the configured port");
+        }
         WebServerConfig {
-            host: settings.host_or_default().into(),
-            port: settings.port_or_default(),
+            host: settings.host_effective(),
+            port: settings.port_effective(),
             base_path: None,
             web_dir,
             project: None,
@@ -154,6 +209,11 @@ mod tests {
 
     #[test]
     fn config_uses_defaults_when_settings_are_empty() {
+        // env is process-global: only one env-touching test runs at a time
+        unsafe {
+            std::env::remove_var("OPENIDEA_HOST");
+            std::env::remove_var("OPENIDEA_PORT");
+        }
         let config = DesktopWebServer::config(&settings(), PathBuf::from("dist"));
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 8787);
@@ -167,6 +227,10 @@ mod tests {
 
     #[test]
     fn config_honors_custom_settings() {
+        unsafe {
+            std::env::remove_var("OPENIDEA_HOST");
+            std::env::remove_var("OPENIDEA_PORT");
+        }
         let mut s = settings();
         s.username = "alice".into();
         s.password = "secret".into();
@@ -193,6 +257,57 @@ mod tests {
         server.stop().await.unwrap();
         assert!(!server.is_running());
         assert_eq!(server.status(), WebServerStatus::default());
+    }
+
+    #[tokio::test]
+    async fn stop_during_start_stops_the_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let web_dir = tmp.path().join("dist");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body></body></html>").unwrap();
+        let server = DesktopWebServer::default();
+        let mut s = settings();
+        s.port = Some(0);
+
+        TEST_SLOW_START.store(true, Ordering::SeqCst);
+        let starter = tokio::spawn({
+            let server = server.clone();
+            let s = s.clone();
+            let base = base.clone();
+            let web_dir = web_dir.to_owned();
+            async move { server.start_at(&s, &base, &web_dir).await }
+        });
+        // The slow launch keeps `starting` up long enough for the stop to land inside it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !server.starting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(server.starting.load(Ordering::SeqCst), "start must still be in flight");
+        server.stop().await.unwrap();
+        TEST_SLOW_START.store(false, Ordering::SeqCst);
+
+        let status = starter.await.unwrap().unwrap();
+        assert!(!status.running, "a stop during start must not leave the server running");
+        assert!(!server.is_running());
+        assert!(server.running.lock().is_none());
+        assert!(!server.stop_requested.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn config_honors_env_host_and_port() {
+        // env is process-global: only one env-touching test runs at a time
+        unsafe {
+            std::env::set_var("OPENIDEA_HOST", "0.0.0.1");
+            std::env::set_var("OPENIDEA_PORT", "9998");
+        }
+        let config = DesktopWebServer::config(&settings(), PathBuf::from("dist"));
+        unsafe {
+            std::env::remove_var("OPENIDEA_HOST");
+            std::env::remove_var("OPENIDEA_PORT");
+        }
+        assert_eq!(config.host, "0.0.0.1");
+        assert_eq!(config.port, 9998);
     }
 
     #[tokio::test]

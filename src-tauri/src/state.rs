@@ -97,7 +97,10 @@ impl AppState {
             tracing::warn!(%error, "cannot initialize the UI language");
         }
         let runtime = tauri::async_runtime::handle().inner().clone();
-        let global_sink = coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone());
+        let global_sink = with_tray_sync(
+            app.clone(),
+            coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone()),
+        );
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
         let sink_app = app.clone();
         let sink_runtime = runtime.clone();
@@ -114,9 +117,12 @@ impl AppState {
                     if let Some(sink) = sink_mobile.sink(window) {
                         return sink;
                     }
-                    coalescing_sink(
-                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
-                        sink_runtime.clone(),
+                    with_tray_sync(
+                        sink_app.clone(),
+                        coalescing_sink(
+                            Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
+                            sink_runtime.clone(),
+                        ),
                     )
                 }),
                 owner: Self::owner_window,
@@ -220,6 +226,20 @@ impl AppState {
         self.remote_dev.disconnect(window);
         self.host.close_project_detached_with(window, reason);
     }
+}
+
+/// Emits through `sink`, then refreshes the tray when automations changed: a run that
+/// ends in the background flips `keep_alive` with no window event to sync the icon.
+/// After the emit, so no coalescing-sink lock is held (`tray::sync` runs from worker
+/// threads like the web server commands already do).
+fn with_tray_sync(app: AppHandle, sink: SharedSink) -> SharedSink {
+    Arc::new(move |event| {
+        let automations_changed = matches!(event, IdeEvent::AutomationsChanged);
+        sink.emit(event);
+        if automations_changed {
+            crate::tray::sync(&app);
+        }
+    })
 }
 
 /// The OS's preferred UI language as a BCP 47 / POSIX locale tag.
