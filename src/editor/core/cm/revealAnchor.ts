@@ -28,7 +28,8 @@ export const revealAnchor = ViewPlugin.fromClass(
     private readonly events = ["wheel", "mousedown", "touchstart", "keydown"] as const;
 
     constructor(readonly view: EditorView) {
-      for (const type of this.events) view.scrollDOM.addEventListener(type, this.release, { passive: true });
+      // The overview scrollbar is outside scrollDOM and consumes the thumb press.
+      for (const type of this.events) view.dom.addEventListener(type, this.release, { passive: true, capture: true });
     }
 
     update(update: ViewUpdate) {
@@ -52,7 +53,7 @@ export const revealAnchor = ViewPlugin.fromClass(
     }
 
     destroy() {
-      for (const type of this.events) this.view.scrollDOM.removeEventListener(type, this.release);
+      for (const type of this.events) this.view.dom.removeEventListener(type, this.release, true);
     }
   },
 );

@@ -137,3 +137,35 @@ test("a revealed line stays put while block widgets arrive above it (#7433)", as
   await page.waitForTimeout(300);
   expect(Math.abs((await top()) - before)).toBeLessThan(2);
 });
+
+test("user scrollbar drag releases a pending reveal", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await stubDesktop(page);
+  await openFile(page, "/dev/acme-api/Orders.java", javaFile, 200);
+  const content = page.locator(".cm-editor .cm-content:visible").first();
+  const editor = page.locator(".cm-editor:visible").first();
+  const thumb = editor.locator(".cm-openidea-overviewThumb");
+  await expect(thumb).toBeVisible();
+  const top = () => content.evaluate((el) => (el as CmContent).cmTile.view.scrollDOM.scrollTop);
+  await page.waitForTimeout(200);
+  const start = await top();
+  const after = await thumb.evaluate((el) => {
+    const r = el.getBoundingClientRect(),
+      x = r.left + r.width / 2,
+      y = r.top + r.height / 2;
+    el.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1 }),
+    );
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y + 65, buttons: 1 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { clientX: x, clientY: y + 65, button: 0 }));
+    return el.closest(".cm-editor")!.querySelector(".cm-scroller")!.scrollTop;
+  });
+  expect(after - start).toBeGreaterThan(250);
+  await content.evaluate(async (el, fixture) => {
+    const { addBlockWidgets } = await import(/* @vite-ignore */ fixture);
+    addBlockWidgets((el as CmContent).cmTile.view, [190, 192, 194, 196, 198]);
+  }, FIXTURE);
+  await page.waitForTimeout(300);
+  const final = await top();
+  expect(final).toBeGreaterThanOrEqual(after - 10);
+});
