@@ -475,6 +475,7 @@ impl WorkingCopy {
                 if parents.contains(path) && !own_change(e) && !e.copied && !gone.contains(&path) {
                     return None;
                 }
+                let dir = path.is_dir() || gone.contains(&path) || parents.contains(path);
                 let path = PathBuf::from(&e.path);
                 Some(FileStatus {
                     rel_path: self.rel(&path),
@@ -482,6 +483,7 @@ impl WorkingCopy {
                     staged: None,
                     unstaged: Some(kind),
                     renamed_from: e.moved_from.as_deref().map(|from| self.rel(Path::new(from))),
+                    dir,
                 })
             })
             .collect())
