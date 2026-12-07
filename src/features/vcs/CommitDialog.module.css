@@ -23,8 +23,21 @@
   flex-direction: column;
   border-top: 1px solid var(--border);
 }
-.options {
+/* The changes and message on the left, the options column beside both (IDEA's MyOptionsLayout). */
+.main {
   height: 100%;
+  display: flex;
+  min-height: 0;
+}
+.main > .split {
+  min-width: 0;
+}
+/* Its own width, as IDEA clamps the options' preferred width to 150–400px. */
+.options {
+  flex: 0 0 auto;
+  width: max-content;
+  min-width: 150px;
+  max-width: 400px;
   overflow: auto;
   padding: 4px 16px 12px;
   border-left: 1px solid var(--border);

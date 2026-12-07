@@ -107,3 +107,53 @@ async fn reactor_module_beside_a_trusted_project_is_a_content_root_until_removed
     assert!(service.join("pom.xml").is_file());
     host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn linked_maven_project_outside_the_root_gets_its_source_roots_detected() {
+    use ide_workspace::roots::{RootKind, normalize};
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("base-lib");
+    let sdk = base.join("common-sdk");
+    std::fs::create_dir_all(root.join("src/main/java")).unwrap();
+    for dir in ["src/main/java", "src/test/java", "src/main/resources", "target"] {
+        std::fs::create_dir_all(sdk.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("pom.xml"), "<project><artifactId>base-lib</artifactId></project>").unwrap();
+    std::fs::write(sdk.join("pom.xml"), "<project><artifactId>common-sdk</artifactId></project>").unwrap();
+    let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    let project = || host.project("main").unwrap();
+    let kind = |rel: &str| {
+        let path = normalize(&sdk.join(rel).to_string_lossy());
+        project().roots().roots.into_iter().find(|r| r.path == path).map(|r| (r.kind, r.detected_from))
+    };
+    assert_eq!(kind("src/main/java"), None);
+
+    let linked = serde_json::to_string(&vec![sdk.join("pom.xml").to_string_lossy().into_owned()]).unwrap();
+    ops::project::set_settings(&host, "main", SettingsScope::Project, "languages.java.maven.linkedProjects", &linked)
+        .unwrap();
+    let pom = Some(format!("{}/pom.xml", sdk.to_string_lossy().replace('\\', "/")));
+    // The settings change refreshes the roots in the background.
+    let settled = |want: bool| async move {
+        for _ in 0..600 {
+            if kind("src/main/java").is_some() == want {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
+    settled(true).await;
+    assert_eq!(kind("src/main/java"), Some((RootKind::Source, pom.clone())));
+    assert_eq!(kind("src/test/java"), Some((RootKind::Test, pom.clone())));
+    assert_eq!(kind("src/main/resources"), Some((RootKind::Resources, pom.clone())));
+    assert_eq!(kind("target"), Some((RootKind::Excluded, pom)));
+    let own = project().roots().roots.into_iter().find(|r| r.path == "src/main/java").map(|r| r.kind);
+    assert_eq!(own, Some(RootKind::Source));
+
+    ops::project::set_settings(&host, "main", SettingsScope::Project, "languages.java.maven.linkedProjects", "[]")
+        .unwrap();
+    settled(false).await;
+    assert_eq!(kind("src/main/java"), None);
+    host.shutdown().await;
+}

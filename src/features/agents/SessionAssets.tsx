@@ -1,17 +1,19 @@
 /**
- * Session Pull Requests, created Issues, References (Issues, Commits, Discussions), and
- * Artifacts (Websites, Files) surfaced as interactive pills right above the composer.
+ * Session Pull Requests and Resources (created Issues, Websites, Files) surfaced as compact
+ * controls in the session header instead of stacked pills above the composer.
+ * References (mentioned issues/commits/discussions) are no longer auto-collected as pills.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, AgentTask, PullRequestSummary } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { openWithSystemApp } from "@/platform/fileManager";
-import { useTx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { editorService } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
 import { mentionOf, type FileRef } from "./composerModel";
+import { useAgentsHomeDir } from "./home";
 import { branchLabel, isBusy } from "./model";
 import {
   extractSessionAssets,
@@ -24,7 +26,6 @@ import {
   type SessionArtifact,
   type SessionIssue,
   type SessionPullRequest,
-  type SessionReference,
 } from "./sessionAssetsModel";
 import { composerDraft, updateComposer } from "./store";
 import styles from "./SessionAssets.module.css";
@@ -32,7 +33,7 @@ import styles from "./SessionAssets.module.css";
 const MAX_REMOTE_FETCHES = 10;
 const NO_BRANCH_PRS: readonly PullRequestSummary[] = [];
 
-type CategoryId = "prs" | "issues" | "references" | "artifacts";
+type CategoryId = "prs" | "resources";
 
 interface PopupItem {
   key: string;
@@ -150,8 +151,16 @@ function issueIcon(state: IssueAssetState | undefined): IconName {
 }
 
 async function openFileArtifact(artifact: Extract<SessionArtifact, { kind: "file" }>) {
-  if (artifact.externalBinary && (await openWithSystemApp(artifact.path))) return;
-  await editorService().openFile(artifact.path, { focus: true });
+  try {
+    if (artifact.externalBinary && (await openWithSystemApp(artifact.path))) return;
+    await editorService().openFile(artifact.path, { focus: true });
+  } catch (error) {
+    notifications().notify({
+      level: "warning",
+      title: tx`Cannot open file`,
+      body: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 function insertTextIntoComposer(taskId: string, token: string, fileRef?: FileRef) {
@@ -170,9 +179,11 @@ export interface SessionAssetsProps {
   entries: readonly AgentEntry[] | null;
   head: string | null;
   onFocusComposer?: () => void;
+  /** Popup placement when rendered inside the session header (default) vs above the composer. */
+  placement?: "bottom-end" | "top-start";
 }
 
-export function SessionAssets({ task, entries, head, onFocusComposer }: SessionAssetsProps) {
+export function SessionAssets({ task, entries, head, onFocusComposer, placement = "bottom-end" }: SessionAssetsProps) {
   const tx = useTx();
   const workspace = useProject((s) => !!s.project?.workspace);
   const projectRoot = useProject((s) => s.project?.root ?? null);
@@ -194,9 +205,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
   const [openCategory, setOpenCategory] = useState<CategoryId | null>(null);
 
   const prsAnchor = useRef<HTMLButtonElement>(null);
-  const issuesAnchor = useRef<HTMLButtonElement>(null);
-  const refsAnchor = useRef<HTMLButtonElement>(null);
-  const artifactsAnchor = useRef<HTMLButtonElement>(null);
+  const resourcesAnchor = useRef<HTMLButtonElement>(null);
 
   // Read `origin` (with any `~/.ssh/config` host alias resolved) so `gh pr checks 123` /
   // `gh issue view 456` resolve to `<owner>/<repo>`.
@@ -248,6 +257,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
     };
   }, [repoRoot, activeBranch, busy]);
 
+  const home = useAgentsHomeDir();
   const effectiveBranchPrs = isFeatureBranch(activeBranch) ? branchPrs : NO_BRANCH_PRS;
 
   const assets = useMemo(
@@ -255,12 +265,13 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
       extractSessionAssets({
         task,
         entries,
+        home,
         remoteUrl,
         branchPullRequests: effectiveBranchPrs,
         remoteMeta,
         dismissed,
       }),
-    [task, entries, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
+    [task, entries, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
   );
 
   // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
@@ -283,16 +294,6 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
         targets.push({ key: issue.key, repo: issue.githubRepo, kind: "issue", number: issue.number });
       }
     }
-    for (const ref of assets.references) {
-      if (ref.githubIssue && (!ref.hasExplicitTitle || !ref.hasExplicitState) && !ghResolvedMeta.has(ref.key)) {
-        targets.push({
-          key: ref.key,
-          repo: ref.githubIssue.repo,
-          kind: "issue",
-          number: ref.githubIssue.number,
-        });
-      }
-    }
     const batch = targets.slice(0, MAX_REMOTE_FETCHES);
     if (!batch.length) return;
     void Promise.all(batch.map((t) => fetchGithubMeta(repoRoot, t.key, t.repo, t.kind, t.number))).then((results) => {
@@ -303,7 +304,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
     return () => {
       alive = false;
     };
-  }, [assets.pullRequests, assets.createdIssues, assets.references, repoRoot]);
+  }, [assets.pullRequests, assets.createdIssues, repoRoot]);
 
   const dismissItem = useCallback(
     (key: string) => {
@@ -352,20 +353,6 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
     onInsert: () => insertAndFocus(issue.url),
   });
 
-  const referenceItem = (ref: SessionReference): PopupItem => ({
-    key: ref.key,
-    icon: ref.kind === "issue" ? issueIcon(ref.state) : ref.kind === "commit" ? "commit" : "review-comment",
-    idLabel: ref.idLabel,
-    title: ref.title,
-    tooltip: `${ref.repo} ${ref.idLabel} — ${ref.title}\n${ref.url}`,
-    copyValue: ref.url,
-    onOpen: () => {
-      setOpenCategory(null);
-      void openExternalUrl(ref.url);
-    },
-    onInsert: () => insertAndFocus(ref.url),
-  });
-
   const artifactItem = (artifact: SessionArtifact): PopupItem => {
     if (artifact.kind === "website") {
       return {
@@ -405,69 +392,39 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
       ? [{ id: "prs", header: tx("Pull Requests"), items: assets.pullRequests.map(prItem) }]
       : [];
 
-  const createdIssueSections: PopupSection[] =
-    assets.createdIssues.length > 0
-      ? [{ id: "issues", header: tx("Issues"), items: assets.createdIssues.map(issueItem) }]
-      : [];
-
-  const refIssues = assets.references.filter((r) => r.kind === "issue").map(referenceItem);
-  const refCommits = assets.references.filter((r) => r.kind === "commit").map(referenceItem);
-  const refDiscussions = assets.references.filter((r) => r.kind === "discussion").map(referenceItem);
-  const referenceSections: PopupSection[] = [
-    ...(refIssues.length > 0 ? [{ id: "ref-issues", header: tx("Issues"), items: refIssues }] : []),
-    ...(refCommits.length > 0 ? [{ id: "ref-commits", header: tx("Commits"), items: refCommits }] : []),
-    ...(refDiscussions.length > 0 ? [{ id: "ref-discussions", header: tx("Discussions"), items: refDiscussions }] : []),
-  ];
-
+  const createdIssueItems = assets.createdIssues.map(issueItem);
   const websites = assets.artifacts
     .filter((a): a is Extract<SessionArtifact, { kind: "website" }> => a.kind === "website")
     .map(artifactItem);
   const files = assets.artifacts
     .filter((a): a is Extract<SessionArtifact, { kind: "file" }> => a.kind === "file")
     .map(artifactItem);
-  const artifactSections: PopupSection[] = [
+  const resourceSections: PopupSection[] = [
+    ...(createdIssueItems.length > 0 ? [{ id: "issues", header: tx("Issues"), items: createdIssueItems }] : []),
     ...(websites.length > 0 ? [{ id: "websites", header: tx("Websites"), items: websites }] : []),
     ...(files.length > 0 ? [{ id: "files", header: tx("Files"), items: files }] : []),
   ];
 
-  const hasAny =
-    prSections.length > 0 ||
-    createdIssueSections.length > 0 ||
-    referenceSections.length > 0 ||
-    artifactSections.length > 0;
-  if (!hasAny) return null;
+  const resourceCount = createdIssueItems.length + websites.length + files.length;
+  const prCount = assets.pullRequests.length;
+  if (prCount === 0 && resourceCount === 0) return null;
 
   const activeCategory =
-    (openCategory === "prs" && prSections.length > 0) ||
-    (openCategory === "issues" && createdIssueSections.length > 0) ||
-    (openCategory === "references" && referenceSections.length > 0) ||
-    (openCategory === "artifacts" && artifactSections.length > 0)
+    (openCategory === "prs" && prSections.length > 0) || (openCategory === "resources" && resourceSections.length > 0)
       ? openCategory
       : null;
 
   const toggle = (cat: CategoryId) => setOpenCategory((prev) => (prev === cat ? null : cat));
 
-  const prCount = assets.pullRequests.length;
   const prPillLabel =
     prCount === 1 ? assets.pullRequests[0]!.idLabel : tx("{count} Pull Requests").replace("{count}", String(prCount));
   const prAriaLabel =
     prCount === 1 ? tx("1 Pull Request") : tx("{count} Pull Requests").replace("{count}", String(prCount));
-
-  const issueCount = assets.createdIssues.length;
-  const issuePillLabel =
-    issueCount === 1 ? assets.createdIssues[0]!.idLabel : tx("{count} Issues").replace("{count}", String(issueCount));
-  const issueAriaLabel = issueCount === 1 ? tx("1 Issue") : tx("{count} Issues").replace("{count}", String(issueCount));
-
-  const refCount = assets.references.length;
-  const refPillLabel =
-    refCount === 1 ? tx("1 Reference") : tx("{count} References").replace("{count}", String(refCount));
-
-  const artifactCount = assets.artifacts.length;
-  const artifactPillLabel =
-    artifactCount === 1 ? tx("1 Artifact") : tx("{count} Artifacts").replace("{count}", String(artifactCount));
+  const resourceAriaLabel =
+    resourceCount === 1 ? tx("1 Resource") : tx("{count} Resources").replace("{count}", String(resourceCount));
 
   return (
-    <div className={styles.bar} role="toolbar" aria-label={tx("Session references and artifacts")}>
+    <div className={styles.bar} role="toolbar" aria-label={tx("Session resources")}>
       {prCount > 0 && (
         <>
           <button
@@ -489,6 +446,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
           <AssetPopup
             open={activeCategory === "prs"}
             anchor={prsAnchor}
+            placement={placement}
             label={tx("Pull Requests")}
             sections={prSections}
             onDismiss={dismissItem}
@@ -497,83 +455,28 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
         </>
       )}
 
-      {issueCount > 0 && (
+      {resourceCount > 0 && (
         <>
           <button
-            ref={issuesAnchor}
+            ref={resourcesAnchor}
             type="button"
             className={styles.pill}
-            aria-label={issueAriaLabel}
+            aria-label={resourceAriaLabel}
             aria-haspopup="dialog"
-            aria-expanded={activeCategory === "issues"}
-            title={
-              issueCount === 1
-                ? `${assets.createdIssues[0]!.idLabel} — ${assets.createdIssues[0]!.title}`
-                : issueAriaLabel
-            }
-            onClick={() => toggle("issues")}
+            aria-expanded={activeCategory === "resources"}
+            title={resourceAriaLabel}
+            onClick={() => toggle("resources")}
           >
-            <Icon name={issueCount === 1 ? issueIcon(assets.createdIssues[0]!.state) : "issue-open"} size={13} />
-            <span className={styles.pillLabel}>{issuePillLabel}</span>
-            <Icon name="chevron-down" size={11} className={styles.chevron} />
+            <Icon name="resources" size={13} className={styles.pillIcon} />
+            <span className={styles.pillLabel}>{tx("Resources")}</span>
+            <span className={styles.pillCount}>{resourceCount}</span>
           </button>
           <AssetPopup
-            open={activeCategory === "issues"}
-            anchor={issuesAnchor}
-            label={tx("Issues")}
-            sections={createdIssueSections}
-            onDismiss={dismissItem}
-            onClose={() => setOpenCategory(null)}
-          />
-        </>
-      )}
-
-      {refCount > 0 && (
-        <>
-          <button
-            ref={refsAnchor}
-            type="button"
-            className={styles.pill}
-            aria-label={refPillLabel}
-            aria-haspopup="dialog"
-            aria-expanded={activeCategory === "references"}
-            onClick={() => toggle("references")}
-          >
-            <Icon name="toolwindow-bookmarks" size={13} className={styles.pillIcon} />
-            <span className={styles.pillLabel}>{refPillLabel}</span>
-            <Icon name="chevron-down" size={11} className={styles.chevron} />
-          </button>
-          <AssetPopup
-            open={activeCategory === "references"}
-            anchor={refsAnchor}
-            label={tx("References")}
-            sections={referenceSections}
-            onDismiss={dismissItem}
-            onClose={() => setOpenCategory(null)}
-          />
-        </>
-      )}
-
-      {artifactCount > 0 && (
-        <>
-          <button
-            ref={artifactsAnchor}
-            type="button"
-            className={styles.pill}
-            aria-label={artifactPillLabel}
-            aria-haspopup="dialog"
-            aria-expanded={activeCategory === "artifacts"}
-            onClick={() => toggle("artifacts")}
-          >
-            <Icon name="artifact" size={13} className={styles.pillIcon} />
-            <span className={styles.pillLabel}>{artifactPillLabel}</span>
-            <Icon name="chevron-down" size={11} className={styles.chevron} />
-          </button>
-          <AssetPopup
-            open={activeCategory === "artifacts"}
-            anchor={artifactsAnchor}
-            label={tx("Artifacts")}
-            sections={artifactSections}
+            open={activeCategory === "resources"}
+            anchor={resourcesAnchor}
+            placement={placement}
+            label={tx("Resources")}
+            sections={resourceSections}
             onDismiss={dismissItem}
             onClose={() => setOpenCategory(null)}
           />
@@ -586,6 +489,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer }: SessionA
 function AssetPopup({
   open,
   anchor,
+  placement,
   label,
   sections,
   onDismiss,
@@ -593,6 +497,7 @@ function AssetPopup({
 }: {
   open: boolean;
   anchor: React.RefObject<HTMLElement | null>;
+  placement: "bottom-end" | "top-start";
   label: string;
   sections: readonly PopupSection[];
   onDismiss: (key: string) => void;
@@ -602,7 +507,7 @@ function AssetPopup({
     <Popup
       open={open}
       anchor={anchor}
-      placement="top-start"
+      placement={placement}
       offset={6}
       aria-label={label}
       className={styles.popup}

@@ -4,7 +4,7 @@ import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange }
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
-import { isReassignedAt } from "./reassigned";
+import { reassignedAt } from "./reassigned";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -92,7 +92,8 @@ const javaSemantics: LanguageSemantics = {
     if (type === "property") classes.push(javaFieldClass(modifiers.includes("static"), modifiers.includes("readonly")));
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
-    if (tree && isReassignedAt(tree, doc, from)) classes.push("cm-sem-mutable");
+    const reassigned = tree && reassignedAt(tree, doc, from);
+    if (reassigned) classes.push(`cm-sem-java-reassigned-${reassigned}`);
   },
   intentions: javaCopyStringIntentions,
 };
