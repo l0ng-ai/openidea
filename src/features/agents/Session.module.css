@@ -618,9 +618,23 @@
 .codeCopy:hover {
   background: var(--bg-toolbar-hover);
 }
-/* Mermaid diagrams: the source stays until the diagram is drawn (and next to an
-   error), and the Copy button lives on the block — the drawn diagram hides the
-   code block that would otherwise carry it. */
+.diagramPending {
+  display: none;
+  color: var(--fg-muted);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.markdown[data-streaming] .codeBlock:has(> .diagramPending),
+.markdown :global([data-mermaid-state="pending"]):has(> .diagramPending) {
+  > .diagramPending {
+    display: block;
+  }
+  > :global(pre),
+  > .codeCopy {
+    display: none;
+  }
+}
+/* Keep the source copyable beside an error and after the diagram hides the code. */
 .markdown :global([data-mermaid]) {
   position: relative;
   margin: 0 0 8px;

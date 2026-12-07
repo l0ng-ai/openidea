@@ -37,9 +37,13 @@ const marked = new Marked({
   gfm: true,
   breaks: true,
   renderer: {
-    code({ text, lang }) {
+    code({ text, lang, raw }) {
       if (lang?.trim().split(/\s+/)[0]?.toLowerCase() !== "mermaid") return false;
-      return `<div data-mermaid=""><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+      // Marked emits a code token even while its closing fence is still arriving.
+      const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+      const closing = /\n {0,3}(`{3,}|~{3,}) *\n?$/.exec(raw)?.[1];
+      const source = `<pre><code class="language-mermaid">${escapeHtml(text)}</code></pre>`;
+      return opening && closing?.startsWith(opening) ? `<div data-mermaid="">${source}</div>\n` : `${source}\n`;
     },
   },
 }).use(mathExtension());
@@ -316,7 +320,12 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
     const block = pre.parentElement!;
     block.appendChild(copy);
     copies.push(copy);
-    if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
+    if (lang === "mermaid") {
+      const pending = document.createElement("span");
+      pending.className = styles.diagramPending!;
+      pending.textContent = tx("Generating diagram…");
+      block.append(pending);
+    } else if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
   });
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
     if (code.parentElement?.tagName === "PRE" || code.closest("a")) return;
@@ -386,10 +395,12 @@ function paintBlocks(
 
 export function Markdown({
   text,
+  streaming = false,
   cwd,
   onDiagramDrawn,
 }: {
   text: string;
+  streaming?: boolean;
   cwd: string;
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
@@ -476,6 +487,7 @@ export function Markdown({
     <div
       ref={ref}
       className={styles.markdown}
+      data-streaming={streaming || undefined}
       onClick={(e) => {
         const target = e.target as HTMLElement;
         const copy = target.closest<HTMLElement>("button[data-copy]");

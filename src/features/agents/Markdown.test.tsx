@@ -304,6 +304,37 @@ it("drops a reply attribute that names another host, so nothing fetches on rende
 });
 
 describe("mermaid diagrams in a reply", () => {
+  it.each(["````", "~~~~"])("waits for a matching %s fence even when the partial diagram is valid", async (fence) => {
+    const start = `> ${fence}mermaid\n> ${DIAGRAM.replaceAll("\n", "\n> ")}`;
+    const reply = (text: string) => <Markdown text={text} streaming cwd="/repo" />;
+    const { container, rerender } = render(reply(start));
+    for (const tail of ["", "[", "[label]", `[label]\n> ${fence.slice(1)}`]) {
+      rerender(reply(start + tail));
+      expect(container.querySelector("[data-mermaid]")).toBeNull();
+    }
+    await act(async () => {});
+    expect(mermaid.render).not.toHaveBeenCalled();
+    const closed = `${start}[label]\n> ${fence}${fence[0]}`;
+    rerender(reply(closed));
+    await waitFor(() => expect(container.querySelector(".mermaid-output svg")).not.toBeNull());
+    rerender(reply(closed + "\n\nMore text"));
+    await act(async () => {});
+    expect(mermaid.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps interrupted source copyable and reports a syntax error only for a closed diagram", async () => {
+    mermaid.render.mockRejectedValue(new Error("Invalid diagram"));
+    const partial = "```mermaid\nflowchart LR\nA --> B[";
+    const { rerender } = render(<Markdown text={partial} streaming cwd="/repo" />);
+    rerender(<Markdown text={partial} cwd="/repo" />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Code" }));
+    expect(copyText).toHaveBeenCalledWith("flowchart LR\nA --> B[");
+    await act(async () => {});
+    expect(mermaid.render).not.toHaveBeenCalled();
+    rerender(<Markdown text={partial + "\n```"} streaming cwd="/repo" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid diagram");
+  });
+
   it("renders the fence as a placeholder holding the source, then draws the diagram", async () => {
     const { container } = render(
       <Markdown text={`Before\n\n${FENCE}\n\n\`\`\`ts\nconst a = 1;\n\`\`\``} cwd="/repo" />,

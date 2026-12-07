@@ -92,6 +92,7 @@ function AgentMessage({
       <div className={styles.agentCard}>
         <AgentReply
           text={shown}
+          streaming={working}
           cwd={task.cwd}
           task={task}
           reply={reply}
