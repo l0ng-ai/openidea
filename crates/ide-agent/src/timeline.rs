@@ -152,8 +152,39 @@ impl Timeline {
                         let s = str_field(update, "severity");
                         if s.is_empty() { "info".to_owned() } else { s }
                     },
+                    meta: update.get("_meta").filter(|m| m.is_object()).cloned(),
                 };
                 out.changed.push(self.push(entry));
+            }
+            // A user message steered into the running turn from outside it (jcode's peer
+            // messages): appended as the entry the turn's history replay shows it as.
+            "user_message_chunk" => {
+                let content = update.get("content");
+                let image = content.and_then(crate::images::from_content);
+                let text = if image.is_some() { String::new() } else { content_text(content).unwrap_or_default() };
+                if text.is_empty() && image.is_none() {
+                    return out;
+                }
+                let index = match self.entries.last_mut() {
+                    // The chunks of one message arrive in a row.
+                    Some(AgentEntry::User { text: shown, images, .. }) => {
+                        shown.push_str(&text);
+                        images.extend(image);
+                        self.entries.len() - 1
+                    }
+                    _ => self.push(AgentEntry::User {
+                        text,
+                        attachments: Vec::new(),
+                        images: image.into_iter().collect(),
+                        sent_ms: Some(crate::now_ms()),
+                        done_ms: None,
+                        steered: true,
+                        recovery: None,
+                        retry_attempt: None,
+                        turn_summary: None,
+                    }),
+                };
+                out.changed.push(index);
             }
             _ => {}
         }
@@ -526,13 +557,36 @@ mod tests {
     }
 
     #[test]
+    fn live_user_message_chunks_append_steered_user_entries() {
+        let mut t = Timeline::default();
+        t.push(AgentEntry::Agent { text: "working".into() });
+        let chunk = |s: &str| json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": s}});
+        // Two chunks of one message make one steered user entry.
+        assert_eq!(t.apply(&chunk("peer ")).changed, vec![1]);
+        assert_eq!(t.apply(&chunk("report")).changed, vec![1]);
+        // Empty content is not a message.
+        assert!(t.apply(&json!({"sessionUpdate": "user_message_chunk"})).changed.is_empty());
+        let AgentEntry::User { text, steered, sent_ms, .. } = &t.entries[1] else { panic!("{:?}", t.entries) };
+        assert_eq!(text, "peer report");
+        assert!(*steered, "a live chunk rides along in the running turn, it does not start one");
+        assert!(sent_ms.is_some());
+        // A chunk after another entry makes an entry of its own.
+        t.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}));
+        assert_eq!(t.apply(&chunk("next")).changed, vec![3]);
+        assert!(matches!(&t.entries[3], AgentEntry::User { text, steered: true, .. } if text == "next"));
+        // Chunks survive serialization, like the history replay shows them.
+        let saved = serde_json::to_string(&t.entries).unwrap();
+        assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
+    }
+
+    #[test]
     fn notice_updates_get_their_own_entries_and_unknown_kinds_stay_empty() {
         let mut t = Timeline::default();
         assert_eq!(t.apply(&json!({"sessionUpdate": "future_kind", "x": 1})).changed, Vec::<usize>::new());
         assert_eq!(t.apply(&json!({"sessionUpdate": "notice"})).changed, vec![0]);
         assert!(matches!(
             &t.entries[0],
-            AgentEntry::Notice { title, description, severity }
+            AgentEntry::Notice { title, description, severity, .. }
                 if title.is_empty() && description.is_empty() && severity == "info"
         ));
         // A non-string field is not one: the entry keeps the defaults.
@@ -542,9 +596,27 @@ mod tests {
         );
         assert!(matches!(
             &t.entries[1],
-            AgentEntry::Notice { title, description, severity }
+            AgentEntry::Notice { title, description, severity, .. }
                 if title.is_empty() && description.is_empty() && severity == "info"
         ));
+        // jcode's cache-miss and memory-injection notices keep their `_meta` payloads.
+        let miss = json!({"sessionUpdate": "notice", "title": "KV cache miss", "severity": "warning",
+            "description": "The cache missed 1200 tokens",
+            "_meta": {"com.jcode/kvCacheMiss": {"reason": "edited file", "harness_caused": false,
+                "missed_tokens": 1200, "expected_tokens": 1200, "read_tokens": 0}}});
+        assert_eq!(t.apply(&miss).changed, vec![2]);
+        let memory = json!({"sessionUpdate": "notice", "title": "Memory injected", "severity": "info",
+            "description": "2 memories injected",
+            "_meta": {"com.jcode/memoryInjection": {"count": 2, "prompt_chars": 900, "computed_age_ms": 50,
+                "prompt": "...", "entries": [{"id": "m1", "scope": "project"}, {"id": "m2", "scope": "global"}]}}});
+        assert_eq!(t.apply(&memory).changed, vec![3]);
+        let entries = serde_json::to_string(&t.entries[2..]).unwrap();
+        let parsed: Vec<AgentEntry> = serde_json::from_str(&entries).unwrap();
+        assert!(parsed.iter().any(|e| matches!(e, AgentEntry::Notice { meta: Some(m), .. }
+                if m.get("com.jcode/kvCacheMiss").and_then(|k| k.get("harness_caused")) == Some(&Value::Bool(false)))));
+        assert!(parsed.iter().any(|e| matches!(e, AgentEntry::Notice { meta: Some(m), .. }
+            if m.get("com.jcode/memoryInjection").and_then(|k| k.pointer("/entries/1/scope"))
+                .and_then(Value::as_str) == Some("global"))));
         let saved = serde_json::to_string(&t.entries).unwrap();
         assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
     }

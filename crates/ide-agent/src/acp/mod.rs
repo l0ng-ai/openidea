@@ -80,11 +80,10 @@ fn client_capabilities() -> Value {
         "subagents": {},
         // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
         "elicitation": { "form": {} },
-        // Notices the agent sends as `session/update` `notice`s (jcode's memory publishing)
-        // are part of the v1 `session` capabilities.
         "session": {
             "notices": {},
             "promptSuggestions": {},
+            "compaction": {},
             "booleanConfig": true,
             "configOptions": { "boolean": {} },
         },
@@ -104,6 +103,7 @@ fn session_capabilities() -> Value {
         "booleanConfig": true,
         "configOptions": { "boolean": {} },
         "notices": {},
+        "compaction": {},
     })
 }
 

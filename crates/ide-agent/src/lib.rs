@@ -38,6 +38,7 @@ pub mod skills;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
+mod turn_stats;
 mod worktree;
 
 pub use automation::*;
@@ -203,6 +204,11 @@ const SESSION_STATE: [&str; 6] = [
     "usage_update",
     "prompt_suggestions_update",
 ];
+
+/// Whether a `session/update` kind is one of [`SESSION_STATE`].
+fn is_session_state(kind: &str) -> bool {
+    SESSION_STATE.contains(&kind)
+}
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -1016,6 +1022,9 @@ struct TaskState {
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
+    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
+    /// the `usage_update`s of the running turn.
+    turn_stats: HashMap<String, turn_stats::TurnStats>,
 }
 
 impl TaskState {
@@ -5373,6 +5382,7 @@ impl Task {
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
+                turn_stats: HashMap::new(),
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -7088,6 +7098,8 @@ impl Task {
     async fn turn(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> Result<String, Failure> {
         self.turns.fetch_add(1, Ordering::AcqRel);
         self.turn_started.store(false, Ordering::Release);
+        // A new turn measures afresh: the previous turn's samples are not its speed.
+        self.state.lock().turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
         self.state.lock().task.resets_ms = None;
         let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
         if self.shared.shut_down_since(epoch) {
@@ -8098,7 +8110,10 @@ impl Task {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         // A subagent's title, settings and usage are its own, not the task's.
         if self.state.lock().history.conversation.owner(session).is_some() {
-            if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
+            if kind == "usage_update" {
+                self.turn_stats_of(session, update);
+            }
+            if !is_session_state(kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
             return;
@@ -8209,6 +8224,7 @@ impl Task {
                             u
                         })
                         .or(s.task.usage.take());
+                    s.task.stats.turn = s.turn_stats.entry(String::new()).or_default().sample(update, now_ms());
                     true
                 }
                 "prompt_suggestions_update" => {
@@ -8268,6 +8284,24 @@ impl Task {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
         }
         self.apply(session, kind, update, epoch);
+    }
+
+    /// A subagent's own `usage_update`: its turn stats live on its card, keyed by session.
+    fn turn_stats_of(self: &Arc<Self>, session: Option<&str>, update: &Value) {
+        if self.replaying.load(Ordering::Acquire) {
+            return;
+        }
+        let stats = {
+            let mut s = self.state.lock();
+            s.turn_stats.entry(session.unwrap_or_default().to_owned()).or_default().sample(update, now_ms())
+        };
+        if let Some(stats) = stats {
+            self.shared.emit(AgentEvent::TurnStats {
+                task: self.id.clone(),
+                session: session.map(str::to_owned),
+                stats: Box::new(stats),
+            });
+        }
     }
 
     fn adopts_replay(&self) -> bool {
