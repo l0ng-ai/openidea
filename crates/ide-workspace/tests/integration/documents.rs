@@ -2565,11 +2565,13 @@ fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after(
     f.docs.edit(info.id, info.version, change(9, 9, "echo two\n")).unwrap();
     f.docs.save(info.id).unwrap();
     f.docs.close(info.id);
+    // The watcher records the other program's write as its own revision.
+    history.record_file(&path, "External change", false).unwrap();
 
+    // Reverting the deleted file to the saved revision writes back what that save wrote.
     fs::remove_file(&path).unwrap();
     history.note_removed(std::slice::from_ref(&path)).unwrap();
-    let deleted =
-        history.list(&path).unwrap().into_iter().find(|e| e.label == ide_workspace::history::DELETED).unwrap();
-    assert!(history.restore_deleted(&path, &deleted.id).unwrap());
+    let saved = history.list(&path).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
+    assert!(history.restore_deleted(&path, &saved.id).unwrap());
     assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
 }
