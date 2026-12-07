@@ -4,6 +4,7 @@
  * list (self / total). Double-click opens a frame's source when known.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { call, commands, type Profile } from "@/platform/ipc";
 import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
@@ -255,6 +256,8 @@ function CallTree({ profile }: { profile: Profile }) {
 
 type MethodSort = "self" | "total" | "name" | "calls";
 const MAX_METHODS = 2000;
+/** Height of a method row, matching `.table td` in Profiler.module.css. */
+const METHOD_ROW = 22;
 
 function MethodList({ profile, query }: { profile: Profile; query: string }) {
   const tx = useTx();
@@ -272,14 +275,36 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
     return list.slice(0, MAX_METHODS);
   }, [profile, query, sort]);
   const sites = useMemo(() => (selected === null ? null : callSites(profile, selected)), [profile, selected]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Rows have a fixed height, so the body is windowed and two spacer rows keep the scrollbar honest.
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => METHOD_ROW,
+    overscan: 8,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+  const first = virtualRows[0];
+  const last = virtualRows[virtualRows.length - 1];
+  const padTop = first?.start ?? 0;
+  const padBottom = last ? virtualizer.getTotalSize() - last.end : 0;
+  const columns = counted ? 4 : 3;
   // Picking a caller or callee selects it in the list, even when the search hides it.
+  const pendingReveal = useRef<number | null>(null);
   const select = (frame: number) => {
+    pendingReveal.current = frame;
     setSelected(frame);
     if (!rows.some((m) => m.frame === frame)) useProfiler.setState({ query: "" });
   };
+  // The selected method may be outside the window: scroll it in once it is in `rows`.
   useEffect(() => {
-    if (selected !== null) document.getElementById(`method-${selected}`)?.scrollIntoView?.({ block: "nearest" });
-  }, [selected]);
+    const frame = pendingReveal.current;
+    if (frame === null) return;
+    const index = rows.findIndex((m) => m.frame === frame);
+    if (index < 0) return;
+    pendingReveal.current = null;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+  }, [rows, selected, virtualizer]);
   const header = (key: MethodSort, label: string) => (
     <th aria-sort={sort === key ? (key === "name" ? "ascending" : "descending") : "none"}>
       <button type="button" className={styles.headerCell} onClick={() => setSort(key)}>
@@ -289,8 +314,8 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
   );
   return (
     <div className={styles.methodPane}>
-      <div className={styles.tableScroll}>
-        <table className={styles.table} aria-label={tx("Method list")}>
+      <div className={styles.tableScroll} ref={scrollRef}>
+        <table className={styles.table} aria-label={tx("Method list")} aria-rowcount={rows.length + 1}>
           <thead>
             <tr>
               {header("name", "Method")}
@@ -300,12 +325,19 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((m) => {
+            {padTop > 0 && (
+              <tr aria-hidden="true" className={styles.spacer}>
+                <td colSpan={columns} style={{ height: padTop, padding: 0 }} />
+              </tr>
+            )}
+            {virtualRows.map((v) => {
+              const m = rows[v.index]!;
               const location = frameLocation(profile, m.frame);
               return (
                 <tr
                   key={m.frame}
                   id={`method-${m.frame}`}
+                  aria-rowindex={v.index + 2}
                   aria-selected={m.frame === selected}
                   className={clsx(m.frame === selected && styles.selectedRow)}
                   onClick={() => setSelected(m.frame)}
@@ -330,6 +362,11 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
                 </tr>
               );
             })}
+            {padBottom > 0 && (
+              <tr aria-hidden="true" className={styles.spacer}>
+                <td colSpan={columns} style={{ height: padBottom, padding: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
