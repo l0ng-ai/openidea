@@ -30,7 +30,7 @@ import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
 import { progressFraction } from "./model";
 import { SVN_DEPTH_OPTIONS, pickSvnRemoteTarget, validateSvnRevision } from "./svnBrowser";
-import logo from "@/assets/openidea-logo.png";
+import logo from "@/assets/openidea-logo.svg";
 import styles from "./clone.module.css";
 
 const PARENT_KEY = "openidea.vcs.cloneParent";
