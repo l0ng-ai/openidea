@@ -5996,5 +5996,6 @@
   "Cloning": "Cloning",
   "Checkout failed": "Checkout failed",
   "Clone failed": "Clone failed",
-  "Cloned {name}": "Cloned {name}"
+  "Cloned {name}": "Cloned {name}",
+  "{done}/{total} steps": "{done}/{total} steps"
 }

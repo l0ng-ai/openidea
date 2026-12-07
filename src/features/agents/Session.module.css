@@ -2814,3 +2814,71 @@
   overflow-wrap: anywhere;
   color: var(--fg-secondary);
 }
+
+/* Inline semantic entities inside Markdown replies: file/folder icons, PR/Issue status pills, Commit SHA chips. */
+.inlineEntityIcon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -2px;
+  margin-right: 4px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.entityPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--fg-strong);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+  text-decoration: none;
+  vertical-align: baseline;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.entityPill:hover {
+  background: var(--bg-toolbar-hover);
+  border-color: var(--border-strong);
+  text-decoration: none;
+}
+.entityPill[data-gh-state="open"] .inlineEntityIcon {
+  color: var(--success);
+}
+.entityPill[data-gh-state="merged"] .inlineEntityIcon {
+  color: var(--accent);
+}
+.entityPill[data-gh-state="closed"] .inlineEntityIcon {
+  color: var(--danger);
+}
+.entityPill[data-gh-state="draft"] .inlineEntityIcon {
+  color: var(--fg-muted);
+}
+
+.commitChip {
+  cursor: pointer;
+  color: var(--link);
+}
+.commitChip:hover {
+  text-decoration: underline;
+}
+
+.toolDirIcon {
+  flex: none;
+  margin-right: 3px;
+  vertical-align: -1px;
+  color: var(--fg-muted);
+}
+
+.processSteps {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

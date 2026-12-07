@@ -846,6 +846,32 @@ export function Stream({
     ),
     [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
+  // Latest plan progress for each process row's turn, shown as `done/total steps` on the fold summary.
+  const runPlans = useMemo(() => {
+    const map = new Map<number, { done: number; total: number }>();
+    if (!entries?.length) return map;
+    let latestPlan: { done: number; total: number } | null = null;
+    const pendingRuns: number[] = [];
+    const flushTurn = () => {
+      if (latestPlan) {
+        for (const idx of pendingRuns) map.set(idx, latestPlan);
+      }
+      latestPlan = null;
+      pendingRuns.length = 0;
+    };
+    for (const row of rows) {
+      if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
+        flushTurn();
+      } else if (row.kind === "entry" && row.entry.type === "plan" && row.entry.items.length > 0) {
+        const done = row.entry.items.filter((i) => i.status === "completed").length;
+        latestPlan = { done, total: row.entry.items.length };
+      } else if (row.kind === "process") {
+        pendingRuns.push(row.index);
+      }
+    }
+    flushTurn();
+    return map;
+  }, [entries, rows]);
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
@@ -855,12 +881,13 @@ export function Stream({
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
+          planSteps={runPlans.get(row.index) ?? null}
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
+    [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
