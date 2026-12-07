@@ -140,6 +140,36 @@ impl Repos {
         Ok(Self::new(repos, project_root))
     }
 
+    /// [`Self::discover`], also leaving out the folders that the repository containing
+    /// `project_root` ignores (`.gitignore`, `info/exclude`): clones kept there are the user's,
+    /// not the project's. Rules that can't be read leave every folder searched.
+    pub fn discover_unignored(project_root: &Path, skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
+        let Some(outer) = Repo::discover(project_root)? else { return Self::discover(project_root, skip) };
+        let gix = match outer.gix() {
+            Ok(gix) => gix,
+            Err(e) => {
+                tracing::debug!(root = %outer.root().display(), error = %e.message, "cannot read ignore rules");
+                return Self::discover(project_root, skip);
+            }
+        };
+        let index = gix.index_or_empty().ok();
+        let excludes = index.as_ref().and_then(|index| {
+            gix.excludes(index, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped)
+                .ok()
+        });
+        let Some(excludes) = excludes.map(std::cell::RefCell::new) else { return Self::discover(project_root, skip) };
+        let ignored = |path: &Path| {
+            let Ok(rel) = outer.given_rel_path(path) else { return false };
+            excludes
+                .borrow_mut()
+                .at_entry(gix::bstr::BStr::new(rel.as_bytes()), Some(gix::index::entry::Mode::DIR))
+                .is_ok_and(|platform| platform.is_excluded())
+        };
+        // The walk skips an ignored folder before descending, so a folder's parents are never
+        // ignored and its own rule decides.
+        Self::discover(project_root, &|path| skip(path) || ignored(path))
+    }
+
     /// Only the repository containing `project_root` (the quick lookup on project open).
     pub fn enclosing(project_root: &Path) -> IdeResult<Self> {
         Ok(Self::new(Repo::discover(project_root)?.into_iter().collect(), project_root))
