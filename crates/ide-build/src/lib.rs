@@ -123,7 +123,9 @@ pub fn load_linked_with_jdk(
             g
         })
         .collect();
-    BuildModel { maven, gradle, sbt: sbt::load(root) }
+    let mut sbt = sbt::load(root);
+    sync::apply_sbt_dependencies(cache_dir, &mut sbt);
+    BuildModel { maven, gradle, sbt }
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):

@@ -16999,6 +16999,16 @@ export type SbtBuild = {
 	projects: SbtProject[],
 };
 
+/**  A module of a project's compile or test classpath, as sbt resolved it. */
+export type SbtDependency = {
+	/**  The Maven group / Ivy organisation. */
+	group: string,
+	/**  The artifact name, with the Scala version suffix when cross-versioned (`core_2.13`). */
+	name: string,
+	/**  The resolved version. */
+	version: string,
+};
+
 export type SbtProject = {
 	/**  The project id tasks are scoped with (`core/compile`). */
 	id: string,
@@ -17006,6 +17016,8 @@ export type SbtProject = {
 	dir: string,
 	/**  The build's root project: its tasks run unscoped (and aggregate when sbt does). */
 	root: boolean,
+	/**  The external libraries of the last sbt sync; empty until one ran with dependencies. */
+	dependencies?: SbtDependency[],
 };
 
 /**  Progress of `scaffold_create`. */
