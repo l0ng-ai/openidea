@@ -23,7 +23,8 @@ const FIELD_THEME = EditorView.theme({
     fontWeight: "inherit",
     lineHeight: "inherit",
   },
-  ".cm-content": { padding: "6px var(--pad, 10px)" },
+  ".cm-content": { padding: "6px var(--pad, 10px)", caretColor: "var(--caret)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--caret)" },
   ".cm-line": { padding: "0" },
   ".cm-placeholder": {
     color: "var(--fg-subtle)",
