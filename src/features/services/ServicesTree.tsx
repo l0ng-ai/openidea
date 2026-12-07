@@ -102,6 +102,7 @@ function Row({
               iconSize={13}
               tone={a.tone}
               title={a.title}
+              shortcut={a.shortcut}
               disabled={a.disabled}
               tabIndex={-1}
               className={styles.rowActionBtn}
@@ -247,6 +248,7 @@ export function ServicesTreeView() {
             iconSize={16}
             tone={a.tone}
             title={a.title}
+            shortcut={a.shortcut}
             disabled={a.disabled}
             onClick={a.run}
           />

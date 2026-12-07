@@ -1,7 +1,7 @@
 import type { AgentEntry } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
-import { Icon, IconButton, Spinner, T } from "@/ui";
+import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
 import { memo, useLayoutEffect } from "react";
@@ -119,6 +119,89 @@ function ToolOutput({ text }: { text: string }) {
   ));
 }
 
+/** Renders unified diff lines from tool output with theme diff tokens; falls back to plain output. */
+function InlineDiffOutput({ text }: { text: string }) {
+  const lines = text.split("\n");
+  const looksLikeDiff = lines.some((l) => l.startsWith("@@ ") || l.startsWith("+++ ") || l.startsWith("--- "));
+  if (!looksLikeDiff) {
+    return (
+      <pre className={styles.toolCardOutput}>
+        <ToolOutput text={text} />
+      </pre>
+    );
+  }
+  return (
+    <div className={styles.inlineDiff}>
+      {lines.map((line, i) => {
+        const isAdd = line.startsWith("+") && !line.startsWith("+++");
+        const isDel = line.startsWith("-") && !line.startsWith("---");
+        const isHunk = line.startsWith("@@ ");
+        return (
+          <div
+            // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
+            key={i}
+            className={clsx(
+              styles.inlineDiffLine,
+              isAdd && styles.inlineDiffAdd,
+              isDel && styles.inlineDiffDel,
+              isHunk && styles.inlineDiffHunk,
+            )}
+          >
+            {line || " "}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Parses `path:line:snippet` search output lines into clickable IDE jump rows when structured. */
+function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
+  const rawLines = text.split("\n").filter((l) => l.trim().length > 0);
+  const parsed: Array<{ path: string; line: number; snippet: string }> = [];
+  for (const raw of rawLines.slice(0, 200)) {
+    const m = /^([^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
+    if (!m) break;
+    parsed.push({ path: m[1]!, line: Number(m[2]), snippet: m[3]!.trim() });
+  }
+  // Lines past the parsed matches (a summary, a cap, an unparsable tail) stay as plain output.
+  const rest = rawLines.slice(parsed.length).join("\n");
+  if (parsed.length === 0 || parsed.length < Math.min(rawLines.length, 3)) {
+    return (
+      <pre className={styles.output}>
+        <ToolOutput text={text} />
+      </pre>
+    );
+  }
+  return (
+    <div className={styles.searchMatches}>
+      {parsed.map((item, i) => {
+        const full = isAbsolute(item.path) ? item.path : `${cwd}/${item.path}`;
+        return (
+          <button
+            // oxlint-disable-next-line react/no-array-index-key -- search results follow output order.
+            key={`${item.path}:${item.line}:${i}`}
+            type="button"
+            className={styles.searchMatchRow}
+            title={`${item.path}:${item.line}`}
+            onClick={() => openPathLink({ path: full, line: item.line })}
+          >
+            <span className={styles.searchMatchLoc}>
+              {basename(item.path)}:{item.line}
+            </span>
+            <span className={styles.searchMatchText}>{item.snippet}</span>
+          </button>
+        );
+      })}
+      {rest && (
+        <pre className={styles.searchMatchRest}>
+          <ToolOutput text={rest} />
+        </pre>
+      )}
+    </div>
+  );
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
@@ -139,24 +222,184 @@ export const ToolEntry = memo(function ToolEntry({
     entry.kind === "execute"
       ? commandTitle(task, fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
-  const locations = entry.kind === "execute" ? [] : entry.locations.slice(0, 3);
-  // A title that already names a file ("Read src/pom.xml") links that name instead of repeating it.
-  const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
-  const inTitle = named.find((n) => n.span);
-  const links = named.filter((n) => !n.span).map((n) => n.path);
+  const isExecuteCard = entry.kind === "execute";
+  const isEditCard = entry.diffs.length > 0;
+  const isCard = isExecuteCard || isEditCard;
+  const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
   const openLocation = (path: string) =>
     openPathLink({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
     });
+
+  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, Open Diff button, inline diff body).
+  if (isEditCard) {
+    const primary = entry.diffs[0]!;
+    const primaryName = basename(primary.path);
+    const relFull = shortTitle(task, primary.path);
+    const slash = relFull.lastIndexOf("/");
+    const relDir = slash > 0 ? relFull.slice(0, slash) : "";
+    const cardHead = (
+      <>
+        <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
+        <button
+          type="button"
+          className={styles.toolCardFile}
+          title={primary.path}
+          onClick={(e) => {
+            e.preventDefault();
+            openLocation(primary.path);
+          }}
+        >
+          {primaryName}
+        </button>
+        {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
+        {entry.diffs.map((d) => (
+          <button
+            key={d.path}
+            type="button"
+            className={styles.toolDiff}
+            title={d.path}
+            onClick={(e) => {
+              e.preventDefault();
+              void openChangeDiff(task, d.path);
+            }}
+          >
+            {entry.diffs.length > 1 && <span className={styles.toolCardMultiName}>{basename(d.path)} </span>}
+            {d.added > 0 && <span className={styles.added}>+{d.added}</span>}{" "}
+            {d.removed > 0 && <span className={styles.removed}>−{d.removed}</span>}
+          </button>
+        ))}
+        <span className={styles.toolEnd}>
+          {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+          {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
+          <span className={styles.toolCardAction}>
+            <IconButton
+              size="small"
+              icon="external-link"
+              title="Open Diff"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void openChangeDiff(task, primary.path);
+              }}
+            />
+          </span>
+        </span>
+      </>
+    );
+    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+    if (!entry.output) {
+      return (
+        <div className={cardClass}>
+          <div className={styles.toolCardHeader}>{cardHead}</div>
+        </div>
+      );
+    }
+    return (
+      <div className={cardClass}>
+        <Fold
+          className={styles.toolDetails}
+          open={live || expandToolOutput}
+          summary={
+            <summary className={styles.toolCardHeader}>
+              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+              {cardHead}
+            </summary>
+          }
+        >
+          <InlineDiffOutput text={entry.output} />
+        </Fold>
+      </div>
+    );
+  }
+
+  // Weight 2B: Execute / Terminal card (command header, exit code, duration, Open in Terminal action).
+  if (isExecuteCard) {
+    const termHead = (
+      <>
+        <Icon name="terminal" size={14} className={styles.toolKindIcon} />
+        {dir && (
+          <span className={styles.toolDir} title={dir}>
+            {basename(dir)}
+          </span>
+        )}
+        <span className={clsx(styles.toolTitle, styles.toolCardCommand)} title={fullTitle}>
+          {title}
+        </span>
+        {run?.exitCode != null && run.exitCode !== 0 && (
+          <span className={styles.exitCode} title={tx("Exit code")}>
+            {run.exitCode}
+          </span>
+        )}
+        <span className={styles.toolEnd}>
+          {took != null && took >= 1000 && <span className={styles.muted}>{formatDuration(took)}</span>}
+          {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+          {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
+          <span className={styles.toolCardAction}>
+            <IconButton
+              size="small"
+              icon="copy"
+              title="Copy Command"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void copyText(fullTitle);
+              }}
+            />
+          </span>
+        </span>
+      </>
+    );
+    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+    if (!entry.output) {
+      return (
+        <div className={cardClass}>
+          <div className={styles.toolCardHeader}>{termHead}</div>
+        </div>
+      );
+    }
+    return (
+      <div className={cardClass}>
+        <Fold
+          className={styles.toolDetails}
+          open={live || expandToolOutput}
+          // A `!` command the user ran from the composer: its output is what they asked for.
+          defaultOpen={entry.id.startsWith("shell-")}
+          summary={
+            <summary className={styles.toolCardHeader}>
+              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+              {termHead}
+            </summary>
+          }
+        >
+          <div className={styles.terminalBlock}>
+            {commandText && (
+              <pre className={styles.terminalCommand}>
+                <span className={styles.prompt}>$</span> {commandText}
+              </pre>
+            )}
+            {(run?.output || entry.output) && (
+              <pre className={styles.terminalOutput}>
+                <ToolOutput text={run?.output || entry.output} />
+              </pre>
+            )}
+          </div>
+        </Fold>
+      </div>
+    );
+  }
+
+  // Weight 1: Quiet single-line tool (read, search, fetch, think, other).
+  // No completed checkmark, duration tucked into tooltip, hover-only chevron.
+  const locations = entry.locations.slice(0, 3);
+  const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
+  const inTitle = named.find((n) => n.span);
+  const links = named.filter((n) => !n.span).map((n) => n.path);
+  const rowTooltip = took != null ? `${fullTitle} (${formatDuration(took)})` : fullTitle;
   const head = (
     <>
-      <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={14} className={styles.toolKindIcon} />
-      {dir && (
-        <span className={styles.toolDir} title={dir}>
-          {basename(dir)}
-        </span>
-      )}
-      <span className={styles.toolTitle} title={fullTitle}>
+      <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={13} className={styles.toolKindIcon} />
+      <span className={styles.toolTitle} title={rowTooltip}>
         {inTitle?.span ? (
           <>
             {title.slice(0, inTitle.span.from)}
@@ -191,38 +434,13 @@ export const ToolEntry = memo(function ToolEntry({
           {basename(path)}
         </button>
       ))}
-      {entry.diffs.map((d) => (
-        <button
-          key={d.path}
-          type="button"
-          className={styles.toolDiff}
-          title={d.path}
-          onClick={(e) => {
-            e.preventDefault();
-            void openChangeDiff(task, d.path);
-          }}
-        >
-          <span className={styles.added}>+{d.added}</span> <span className={styles.removed}>−{d.removed}</span>
-        </button>
-      ))}
-      {run?.exitCode != null && run.exitCode !== 0 && (
-        <span className={styles.exitCode} title={tx("Exit code")}>
-          {run.exitCode}
-        </span>
-      )}
       <span className={styles.toolEnd}>
-        {took != null && <span className={styles.muted}>{formatDuration(took)}</span>}
-        {live ? (
-          <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />
-        ) : entry.status === "failed" ? (
-          <Icon name="error" size={12} />
-        ) : (
-          entry.status === "completed" && <Icon name="check" size={12} className={styles.toolDone} />
-        )}
+        {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+        {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
       </span>
     </>
   );
-  const className = clsx(styles.process, styles.toolEntry);
+  const className = clsx(styles.process, styles.toolEntry, !isCard && styles.toolQuiet);
   if (!entry.output)
     return (
       <div className={className}>
@@ -237,26 +455,15 @@ export const ToolEntry = memo(function ToolEntry({
       <Fold
         className={styles.toolDetails}
         open={live || expandToolOutput}
-        // A `!` command the user ran from the composer: its output is what they asked for.
-        defaultOpen={entry.id.startsWith("shell-")}
         summary={
           <summary className={styles.tool}>
-            <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+            <Icon name="chevron-right" size={12} className={clsx(styles.toolChevron, styles.toolChevronHover)} />
             {head}
           </summary>
         }
       >
-        {commandText ? (
-          <div className={styles.terminalBlock}>
-            <pre className={styles.terminalCommand}>
-              <span className={styles.prompt}>$</span> {commandText}
-            </pre>
-            {run?.output && (
-              <pre className={styles.terminalOutput}>
-                <ToolOutput text={run.output} />
-              </pre>
-            )}
-          </div>
+        {entry.kind === "search" ? (
+          <SearchOutput text={entry.output} cwd={task.cwd} />
         ) : (
           <pre className={styles.output}>
             <ToolOutput text={entry.output} />

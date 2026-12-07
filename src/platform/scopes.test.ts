@@ -150,6 +150,26 @@ describe("scope expressions", () => {
     expect(inScope("Non-Project Files", "/scratches/a.sql", c)).toBe(false);
     expect(inScope("Non-Project Files", "/p/a.ts", c)).toBe(false);
   });
+
+  it("counts a linked build's module outside the project folder as project files", () => {
+    const c = ctx([], {
+      roots: [
+        { path: "sdk/src/main/java", kind: "source", detectedFrom: "/sdk/pom.xml" },
+        { path: "sdk/src/test/java", kind: "test", detectedFrom: "/sdk/pom.xml" },
+        { path: "sdk/target", kind: "excluded", detectedFrom: "/sdk/pom.xml" },
+      ] as never,
+      modules: [
+        { name: "p", path: "" },
+        { name: "sdk", path: "/sdk" },
+      ],
+    });
+    expect(inScope("Non-Project Files", "/sdk/pom.xml", c)).toBe(false);
+    expect(inScope("Project Files", "/sdk/pom.xml", c)).toBe(true);
+    expect(inScope("Production", "/sdk/src/main/java/A.java", c)).toBe(true);
+    expect(inScope("Tests", "/sdk/src/test/java/ATest.java", c)).toBe(true);
+    expect(inScope("Project Files", "/sdk/target/A.class", c)).toBe(false);
+    expect(inScope("Non-Project Files", "/sdkx/a.ts", c)).toBe(true);
+  });
 });
 
 describe("file colors", () => {

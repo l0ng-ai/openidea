@@ -7,7 +7,6 @@
  */
 import { useEffect } from "react";
 import clsx from "clsx";
-import type { FileStatus } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { activeList, useChangelists } from "./changelists";
@@ -22,7 +21,7 @@ import {
   useCommitRunner,
   useIncludedFiles,
 } from "./CommitView";
-import { effectiveKind } from "./model";
+import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
 import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
@@ -49,32 +48,6 @@ export function showCommitDialog() {
       }}
     />
   ));
-}
-
-/**
- * The included changes by kind, as IDEA's CommitLegendComponent counts them: added (new
- * files + unversioned ones, "1+2" when both), modified, deleted; only those there are.
- */
-export function commitLegend(
-  included: readonly FileStatus[],
-): { kind: "added" | "modified" | "deleted"; text: string }[] {
-  let created = 0;
-  let unversioned = 0;
-  let modified = 0;
-  let deleted = 0;
-  for (const f of included) {
-    const kind = effectiveKind(f);
-    if (kind === "untracked") unversioned++;
-    else if (kind === "added") created++;
-    else if (kind === "deleted") deleted++;
-    else modified++;
-  }
-  const added = created && unversioned ? `${created}+${unversioned}` : Math.max(created, unversioned);
-  return [
-    ...(added ? [{ kind: "added" as const, text: tx`${added} added` }] : []),
-    ...(modified ? [{ kind: "modified" as const, text: tx`${modified} modified` }] : []),
-    ...(deleted ? [{ kind: "deleted" as const, text: tx`${deleted} deleted` }] : []),
-  ];
 }
 
 /** Changelist: the list the dialog shows and commits, as IDEA's chooser above its changes. */
@@ -148,45 +121,42 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
           storageKey={diff ? "openidea.vcs.commitDialogDiffSplit" : undefined}
         >
           <SplitPanel id="main" defaultSize={diff ? "60%" : "100%"} minSize="45%">
-            <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitDialogSplit">
-              <SplitPanel id="top" defaultSize="58%" minSize="25%">
-                <SplitGroup
-                  orientation="horizontal"
-                  className={styles.split}
-                  storageKey="openidea.vcs.commitDialogOptionsSplit"
-                >
-                  <SplitPanel id="changes" defaultSize="64%" minSize="35%">
-                    <div className={styles.changes}>
-                      <ChangelistChooser />
-                      <div className={styles.tree}>
-                        <ChangesTree mode="dialog" />
+            {/* IDEA's CommitChangeListDialog: the changes over the message (a splitter, half and half),
+                the commit options in a column of their own width (150–400px) beside both. */}
+            <div className={styles.main}>
+              <SplitGroup
+                orientation="vertical"
+                className={styles.split}
+                storageKey="openidea.vcs.commitDialogMessageSplit"
+              >
+                <SplitPanel id="changes" defaultSize="50%" minSize="25%">
+                  <div className={styles.changes}>
+                    <ChangelistChooser />
+                    <div className={styles.tree}>
+                      <ChangesTree mode="dialog" />
+                    </div>
+                    {legend.length > 0 && (
+                      <div className={styles.legend} role="status" aria-label={tx("Included changes")}>
+                        {legend.map(({ kind, text }) => (
+                          <span key={kind} className={styles[kind]}>
+                            {text}
+                          </span>
+                        ))}
                       </div>
-                      {legend.length > 0 && (
-                        <div className={styles.legend} role="status" aria-label={tx("Included changes")}>
-                          {legend.map(({ kind, text }) => (
-                            <span key={kind} className={styles[kind]}>
-                              {text}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </SplitPanel>
-                  <SplitHandle />
-                  <SplitPanel id="options" defaultSize="36%" minSize="200px">
-                    <div className={styles.options} role="group" aria-label={tx("Commit Options")}>
-                      <CommitOptionsBody />
-                    </div>
-                  </SplitPanel>
-                </SplitGroup>
-              </SplitPanel>
-              <SplitHandle />
-              <SplitPanel id="message" defaultSize="42%" minSize="120px">
-                <div className={viewStyles.commit}>
-                  <CommitMessageField runner={runner} onOpenToolWindow={onClose} />
-                </div>
-              </SplitPanel>
-            </SplitGroup>
+                    )}
+                  </div>
+                </SplitPanel>
+                <SplitHandle />
+                <SplitPanel id="message" defaultSize="50%" minSize="120px">
+                  <div className={viewStyles.commit}>
+                    <CommitMessageField runner={runner} onOpenToolWindow={onClose} />
+                  </div>
+                </SplitPanel>
+              </SplitGroup>
+              <div className={styles.options} role="group" aria-label={tx("Commit Options")}>
+                <CommitOptionsBody />
+              </div>
+            </div>
           </SplitPanel>
           {diff && (
             <>
