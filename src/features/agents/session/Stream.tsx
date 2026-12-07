@@ -37,7 +37,7 @@ import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
-import { Entry } from "./messages";
+import { Entry, UserMessage } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
 import { useRowTask } from "./shared";
@@ -359,6 +359,8 @@ export function Stream({
   const positions = useAgents.getState().scrollPositions;
   const position = useRef(positions.get(key) ?? { top: 0, stick: true });
   const restored = useRef(false);
+  const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
+  const previousPending = useRef(pending);
   const previousLength = useRef(entries?.length ?? 0);
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
@@ -596,7 +598,13 @@ export function Stream({
     if (!el || entries === null || !visible) return;
     const truncated = entries.length < previousLength.current;
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
-    const sent = previousLength.current > 0 && entries.slice(previousLength.current).some((e) => e.type === "user");
+    const sent =
+      (pending && pending !== previousPending.current) ||
+      (previousLength.current > 0 &&
+        entries
+          .slice(previousLength.current)
+          .some((e) => e.type === "user" && e.text !== previousPending.current?.text));
+    previousPending.current = pending;
     previousLength.current = entries.length;
     if (sent) {
       scrollingUp.current = false;
@@ -615,7 +623,7 @@ export function Stream({
       positions.set(key, position.current);
       setAway(false);
     }
-  }, [entries, visible, key, positions, setSlack]);
+  }, [entries, pending, visible, key, positions, setSlack]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -1004,10 +1012,15 @@ export function Stream({
             )}
             {entries === null ? (
               !loadError && <Spinner />
-            ) : entries.length === 0 && !busy && !loadError ? (
+            ) : entries.length === 0 && !busy && !loadError && !pending ? (
               <EmptyState title="No conversation history" />
             ) : (
               renderedRows
+            )}
+            {pending && (
+              <div className={styles.conversationRow} data-message>
+                <UserMessage task={rowTask} entry={pending} turn={null} turnCount={0} pending />
+              </div>
             )}
             <WorkingRow task={task} entries={entries} subagent={subagent} />
           </div>
