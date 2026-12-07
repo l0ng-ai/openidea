@@ -480,8 +480,11 @@ const folders = (v: unknown): string[] =>
     : [];
 
 /** Settings store the content root itself as `.`; roots use `""`. */
-const folderKey = (stored: string) => (stored === "." ? "" : stored);
-const storedFolder = (rel: string) => normalizeFolder(rel) || ".";
+// A folder outside the project (in a linked Maven or Gradle module) is stored by its absolute
+// path; roots compare it, like the backend, without the leading `/`.
+const folderKey = (stored: string) => (stored === "." ? "" : normalizeFolder(stored));
+const storedFolder = (rel: string) =>
+  rel.trim().startsWith("/") ? `/${normalizeFolder(rel)}` : normalizeFolder(rel) || ".";
 
 function validateFormatter(raw: unknown, d = DEFAULT_FORMATTER): ExternalFormatterValid {
   const f = obj(raw);

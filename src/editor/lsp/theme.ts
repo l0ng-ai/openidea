@@ -135,6 +135,17 @@ function fallbackStyle(token: string, parents: string[]) {
   };
 }
 
+/** A reassigned variable: `parents`' style while its own is unset, underlined unless its effect is set. */
+function reassignedStyle(token: string, parents: string[]) {
+  const effect = `var(--syn-${token}-effect, underline var(--fg-faint))`;
+  return {
+    ...fallbackStyle(token, parents),
+    textDecoration: effect,
+    WebkitTextDecoration: effect,
+    textUnderlineOffset: "3px",
+  };
+}
+
 /** A static field kind: unset, the Language Defaults static field (italic by default), then the instance field. */
 function staticFieldStyle(tokens: string[]) {
   const v = (names: string[], suffix: string, fallback: string) =>
@@ -720,6 +731,9 @@ export const lspTheme = EditorView.theme({
     textDecorationColor: "var(--fg-faint)",
     textUnderlineOffset: "3px",
   },
+  // Java › Reassigned local variable / parameter (Color Scheme): unset, the variable's own style, underlined.
+  ".cm-sem-java-reassigned-local": reassignedStyle("java-reassigned-local", ["variable"]),
+  ".cm-sem-java-reassigned-parameter": reassignedStyle("java-reassigned-parameter", ["param", "variable"]),
   ".cm-sem-python-local-variable": semanticStyle("python-local-variable", "variable"),
   ".cm-sem-global.cm-sem-python-global-variable": semanticStyle("python-global-variable", "global"),
   ".cm-sem-python-instance-attribute": semanticStyle("python-instance-attribute", "property"),

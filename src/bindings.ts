@@ -831,6 +831,12 @@ export const commands = {
 	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
+	/**
+	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
+	 *  override and applies any positive limit changes live via `docker update` without touching
+	 *  `devcontainer.json` or Docker Compose files.
+	 */
+	dockerDevcontainerSetLimits: (endpoint: DockerEndpoint, folder: string, config: string, containerId: string | null, cpus: number | null, memoryBytes: number | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("docker_devcontainer_set_limits", { endpoint, folder, config, containerId, cpus, memoryBytes })),
 	/**  Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state. */
 	dockerDevcontainerStatus: (endpoint: DockerEndpoint, folder: string, config: string, containerId: string | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("docker_devcontainer_status", { endpoint, folder, config, containerId })),
 	/**
@@ -2034,18 +2040,29 @@ export const commands = {
 	 */
 	remoteDevcontainerCheckRequirements: (folder: string, config: string) => typedError<HostRequirementsCheck, IdeError>(__TAURI_INVOKE("remote_devcontainer_check_requirements", { folder, config })),
 	/**
-	 *  Live limits, `docker stats` usage, configured limits and OOM state for a dev container window.
-	 *  Runs on the desktop where the local Docker daemon lives; returns `None` for SSH / WSL windows.
+	 *  Live limits, `docker stats` usage, configured limits, local override, pending limit removals,
+	 *  and OOM state for a dev container window. Runs on the desktop where the local Docker daemon
+	 *  lives; returns `None` for SSH / WSL windows.
 	 */
 	remoteDevcontainerResources: () => typedError<{
 	configPath: string | null,
 	container: DevContainerContainerSummary | null,
 	limits: DockerContainerLimits,
 	configuredLimits: ConfiguredResourceLimits | null,
+	/**  Active per-project, per-machine override saved by OpenIDEA, if any. */
+	localOverride: LocalResourceOverride | null,
+	/**  Applied container limits that are no longer wanted and will clear on the next Rebuild Container. */
+	pendingLimitRemoval: PendingLimitRemoval | null,
 	usage: DockerContainerStats | null,
 	oom: DevContainerOomReport | null,
 	hostRequirements: HostRequirementsCheck,
 } | null, IdeError>(__TAURI_INVOKE("remote_devcontainer_resources")),
+	/**
+	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
+	 *  override and applies any positive limit changes live via `docker update` without touching
+	 *  `devcontainer.json` or Docker Compose files.
+	 */
+	remoteDevcontainerSetLimits: (cpus: number | null, memoryBytes: number | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("remote_devcontainer_set_limits", { cpus, memoryBytes })),
 	remoteDisconnect: () => __TAURI_INVOKE<void>("remote_disconnect"),
 	remoteDownloadInto: (connection: FsConnection, paths: string[], target: IpcPath, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_download_into", { connection, paths, target, request })),
 	/**
@@ -8665,13 +8682,17 @@ export type DevContainerOomReport = {
 
 /**
  *  Unified resource snapshot for a project's dev container: effective limits, read-only configured
- *  limits, live usage (`docker stats`), OOM report, and `hostRequirements` check.
+ *  limits, per-machine local override, live usage (`docker stats`), OOM report, and `hostRequirements` check.
  */
 export type DevContainerResourceStatus = {
 	configPath: string | null,
 	container: DevContainerContainerSummary | null,
 	limits: DockerContainerLimits,
 	configuredLimits: ConfiguredResourceLimits | null,
+	/**  Active per-project, per-machine override saved by OpenIDEA, if any. */
+	localOverride: LocalResourceOverride | null,
+	/**  Applied container limits that are no longer wanted and will clear on the next Rebuild Container. */
+	pendingLimitRemoval: PendingLimitRemoval | null,
 	usage: DockerContainerStats | null,
 	oom: DevContainerOomReport | null,
 	hostRequirements: HostRequirementsCheck,
@@ -8947,7 +8968,10 @@ export type DockerContainerLimits = {
 	cpus: number | null,
 	/**  Memory limit in bytes (`HostConfig.Memory`), `None` if unlimited (`0`). */
 	memoryBytes: number | null,
-	/**  Memory + swap limit in bytes (`HostConfig.MemorySwap`, if > 0). */
+	/**
+	 *  Memory + swap limit in bytes (`HostConfig.MemorySwap`): positive for a total cap,
+	 *  `-1` for unlimited swap, or `None` when unset (`0`).
+	 */
 	memorySwapBytes: number | null,
 };
 
@@ -12951,6 +12975,12 @@ export type LocalKind = "var" | "parameter" | "function" | "type" | "import" | "
 /**  Plain `@local.definition` or a kind without a better mapping. */
 "other";
 
+/**  Per-project, per-machine CPU / memory limit override persisted locally by OpenIDEA. */
+export type LocalResourceOverride = {
+	cpus: number | null,
+	memoryBytes: number | null,
+};
+
 /**  A variable / parameter / nested function defined in a function-level scope. */
 export type LocalSymbol = {
 	name: string,
@@ -14431,6 +14461,16 @@ export type PathCompletion = {
 export type PendingCommitApply = {
 	source: CommitApplySource,
 	paths: IpcPath[],
+};
+
+/**
+ *  Applied container limits that are no longer wanted (neither in the local override nor in
+ *  `devcontainer.json` / Compose). Because `docker update` cannot remove a limit once set,
+ *  these remain on the current container until the next Rebuild Container.
+ */
+export type PendingLimitRemoval = {
+	cpus: boolean,
+	memory: boolean,
 };
 
 /**  A PHP version and where it comes from. */
@@ -16456,6 +16496,8 @@ export type ResourceEnvironment = {
 
 /**  Where a dev container's CPU / memory limit is configured. */
 export type ResourceLimitSource = "none" | 
+/**  Per-project, per-machine override saved locally by OpenIDEA (never written to `devcontainer.json`). */
+"localOverride" | 
 /**  `runArgs` in `devcontainer.json` (`--cpus`, `--memory`, `-m`, `--cpu-quota`). */
 "devcontainerRunArgs" | 
 /**  `deploy.resources.limits` (or `cpus` / `mem_limit`) in a Docker Compose file. */

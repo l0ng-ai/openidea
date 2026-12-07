@@ -229,6 +229,15 @@ describe(".icls schemes", () => {
     expect(scheme.attributes.staticField).toEqual({ foreground: "#9876aa", bold: false, italic: true });
   });
 
+  it("imports IntelliJ's reassigned local variable and parameter attributes", () => {
+    const value = '<value><option name="EFFECT_COLOR" value="aa1122"/><option name="EFFECT_TYPE" value="2"/></value>';
+    const { scheme } = parseIcls(
+      `<scheme name="R"><attributes><option name="REASSIGNED_LOCAL_VARIABLE_ATTRIBUTES">${value}</option><option name="REASSIGNED_PARAMETER_ATTRIBUTES">${value}</option></attributes></scheme>`,
+    );
+    expect(scheme.attributes["java.reassignedLocal"]?.effectColor).toBe("#aa1122");
+    expect(scheme.attributes["java.reassignedParameter"]?.effectColor).toBe("#aa1122");
+  });
+
   it("reads colours written with a leading # or 0x, as IntelliJ does (#5619)", () => {
     // One Dark writes most of its values as `#rrggbb`.
     const { scheme } = parseIcls(`<scheme name="One" parent_scheme="Darcula"><colors>

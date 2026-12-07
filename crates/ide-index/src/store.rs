@@ -499,7 +499,11 @@ impl Store {
             }
         }
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
-            dirs.insert(e.dir().trim_end_matches('/').to_owned());
+            // Siblings share a directory: allocate only when it is not already known.
+            let dir = e.dir().trim_end_matches('/');
+            if !dirs.contains(dir) {
+                dirs.insert(dir.to_owned());
+            }
             snap.rels.push_str(&e.rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
             for s in data.symbols_of(e) {

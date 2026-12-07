@@ -143,6 +143,8 @@ Object.assign(ATTRIBUTE_NAMES, {
   INSTANCE_FINAL_FIELD_ATTRIBUTES: "java.instanceFinalField",
   STATIC_FIELD_ATTRIBUTES: "java.staticField",
   STATIC_FINAL_FIELD_ATTRIBUTES: "java.staticFinalField",
+  REASSIGNED_LOCAL_VARIABLE_ATTRIBUTES: "java.reassignedLocal",
+  REASSIGNED_PARAMETER_ATTRIBUTES: "java.reassignedParameter",
   // IDEA DiffColors (Diff & Merge page): Import/export the four change types by their
   // exchange names, so a scheme exported here carries the same keys IDEA reads.
   DIFF_MODIFIED: "diffChanged",

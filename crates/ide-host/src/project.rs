@@ -74,6 +74,9 @@ pub struct Project {
     pub structure: Arc<StructureService>,
     /// Roots auto-detected from build files; see [`Project::roots`].
     pub detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    /// Roots detected in the Maven modules outside the project (linked POMs, `../` reactor
+    /// modules); see [`external_maven_roots`].
+    external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
     /// Last reported trust state of attached workspace members, so trust changes on an
@@ -240,8 +243,19 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default();
-        let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
         let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
+        let external_roots = Arc::new(RwLock::new(external_maven_roots(
+            &root,
+            &settings.effective(),
+            &build_cache,
+            trusted.load(Ordering::Acquire),
+        )));
+        let excludes = exclude_globs(
+            &root,
+            &settings.effective(),
+            &with_external(&detected_roots.read(), &external_roots.read()),
+            &member_excludes.read(),
+        );
         let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
         mark("roots");
 
@@ -621,6 +635,7 @@ impl Host {
             let sink = sink.clone();
             let root = root.clone();
             let detected_roots = detected_roots.clone();
+            let external_roots = external_roots.clone();
             let member_excludes = member_excludes.clone();
             let history = history.clone();
             let remote = self.remote.clone();
@@ -770,7 +785,12 @@ impl Host {
                             // leave the index and watcher too.
                             let effective = settings.effective();
                             let members = member_excludes.read();
-                            let fresh_excludes = exclude_globs(&root, &effective, &fresh, &members);
+                            let fresh_excludes = exclude_globs(
+                                &root,
+                                &effective,
+                                &with_external(&fresh, &external_roots.read()),
+                                &members,
+                            );
                             index.set_scope(
                                 index_roots(
                                     &root,
@@ -994,6 +1014,7 @@ impl Host {
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
             detected_roots,
+            external_roots,
             member_excludes,
             member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -1421,6 +1442,7 @@ impl Host {
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
             detected_roots: Arc::default(),
+            external_roots: Arc::default(),
             member_excludes: Arc::default(),
             member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -2210,7 +2232,7 @@ impl Project {
             &self.root,
             &self.build_cache_dir(),
             &settings.languages.java.gradle,
-            &self.detected_roots.read(),
+            &with_external(&self.detected_roots.read(), &self.external_roots.read()),
         );
         linked_roots(&self.root, &settings, &detected)
     }
@@ -2291,7 +2313,12 @@ impl Project {
 
     /// `files.exclude`, the ignored names and the effective excluded roots (user-marked and detected).
     pub fn exclude_globs(&self) -> Vec<String> {
-        exclude_globs(&self.root, &self.settings.effective(), &self.detected_roots.read(), &self.member_excludes.read())
+        exclude_globs(
+            &self.root,
+            &self.settings.effective(),
+            &with_external(&self.detected_roots.read(), &self.external_roots.read()),
+            &self.member_excludes.read(),
+        )
     }
 
     /// The exclude globs below `dir` (the project folder or a content root), relative to it: a
@@ -2353,6 +2380,12 @@ impl Project {
             return;
         }
         *self.member_excludes.write() = member_excludes(&self.settings, &self.root);
+        let external =
+            external_maven_roots(&self.root, &self.settings.effective(), &self.build_cache_dir(), self.is_trusted());
+        if *self.external_roots.read() != external {
+            *self.external_roots.write() = external;
+            self.sink.emit(IdeEvent::ProjectRootsChanged { root: self.root.clone().into() });
+        }
         let (roots, excludes) = (self.content_roots(), self.exclude_globs());
         self.lsp.set_content_roots(language_server_roots(&self.root, roots.clone()));
         self.lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
@@ -2951,6 +2984,42 @@ fn with_gradle_roots(
         }
     }
     out.extend(detected.iter().filter(|d| !out.iter().any(|o| o.path == d.path)).cloned().collect::<Vec<_>>());
+    out
+}
+
+/// Roots detected in the Maven modules outside `root` that the project links (linked POMs and,
+/// when trusted, `../` reactor modules), as IDEA gives such modules source folders of their own.
+/// Paths are absolute in `normalize` form (`Users/me/svc/src/main/java`), the form the UI
+/// compares; `detected_from` keeps the absolute POM path, like [`with_gradle_roots`] owners.
+fn external_maven_roots(
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+    build_cache: &Path,
+    trusted: bool,
+) -> Vec<SourceFolder> {
+    let mut out: Vec<SourceFolder> = Vec::new();
+    for dir in ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted) {
+        let dir = dunce::canonicalize(&dir).unwrap_or(dir);
+        if dir.starts_with(root) || root.starts_with(&dir) {
+            continue;
+        }
+        let base = dir.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned();
+        for folder in ide_workspace::roots::detect(&dir) {
+            let abs = if folder.path.is_empty() { base.clone() } else { format!("{base}/{}", folder.path) };
+            let path = ide_workspace::roots::normalize(&abs);
+            if !out.iter().any(|o| o.path == path) {
+                let detected_from = folder.detected_from.map(|from| format!("{base}/{from}"));
+                out.push(SourceFolder { path, kind: folder.kind, detected_from });
+            }
+        }
+    }
+    out
+}
+
+/// `detected` followed by the external roots it doesn't already have.
+fn with_external(detected: &[SourceFolder], external: &[SourceFolder]) -> Vec<SourceFolder> {
+    let mut out = detected.to_vec();
+    out.extend(external.iter().filter(|e| !detected.iter().any(|d| d.path == e.path)).cloned());
     out
 }
 
