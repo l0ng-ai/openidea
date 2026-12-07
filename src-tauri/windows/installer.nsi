@@ -695,6 +695,14 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  ; Register Explorer entries for the current user in both installation modes.
+  WriteRegStr HKCU "Software\Classes\Directory\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\*\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
+  WriteRegStr HKCU "Software\Classes\*\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\*\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -830,6 +838,12 @@ Section Uninstall
     ${EndIf}
   {{/each}}
 
+
+  ; Remove Explorer entries unless this is an in-place update.
+  ${If} $UpdateMode <> 1
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\OpenIDEA"
+    DeleteRegKey HKCU "Software\Classes\*\shell\OpenIDEA"
+  ${EndIf}
 
   ; Delete uninstaller
   Delete "$INSTDIR\uninstall.exe"
