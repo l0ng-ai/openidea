@@ -300,7 +300,7 @@ export function ChangeLimitsDialog({
               disabled={busy}
               aria-label={tx("Memory")}
               aria-invalid={validation.memoryError !== null}
-              placeholder={vmMemText ? tx`Up to ${vmMemText}` : "4 GB"}
+              placeholder={vmMemText ? tx`Up to ${vmMemText}` : tx("e.g. 4 GB")}
               value={memoryInput}
               onChange={(e) => {
                 setMemoryInput(e.target.value);
