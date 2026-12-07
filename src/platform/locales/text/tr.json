@@ -2126,7 +2126,6 @@
   "The selected directory is not a valid home for JDK: {path}": "Seçili dizin geçerli bir JDK ana dizini değil: {path}",
   "Add SDK": "SDK Ekle",
   "Remove SDK": "SDK'yı Kaldır",
-  "{rel} is added to your request": "{rel} isteğinize eklendi",
   "Thymeleaf": "Thymeleaf",
   "sbt": "sbt",
   "sbt actions": "sbt eylemleri",

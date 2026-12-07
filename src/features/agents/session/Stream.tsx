@@ -1,6 +1,6 @@
 import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 import {
   Button,
   copyMenuFor,
@@ -891,15 +891,78 @@ export function Stream({
   );
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
+  const userTurns = useMemo<TurnMarker[]>(() => {
+    const list: TurnMarker[] = [];
+    for (const row of rows) {
+      if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
+        const clean = row.entry.text.trim().replace(/\s+/g, " ");
+        list.push({
+          rowIndex: row.index,
+          turnNumber: list.length + 1,
+          preview: clean.length > 80 ? `${clean.slice(0, 79)}…` : clean,
+        });
+      }
+    }
+    return list;
+  }, [rows]);
+  const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
+  const effectiveActiveTurn =
+    activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
+      ? activeTurnRow
+      : (userTurns[userTurns.length - 1]?.rowIndex ?? null);
+  const syncActiveTurn = useCallback(
+    (el: HTMLElement) => {
+      if (userTurns.length < 3) return;
+      if (el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
+        const last = userTurns[userTurns.length - 1]!.rowIndex;
+        setActiveTurnRow((prev) => (prev === last ? prev : last));
+        return;
+      }
+      const threshold = el.scrollTop + 64;
+      let current = userTurns[0]!.rowIndex;
+      for (const node of el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]")) {
+        const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
+        if (top <= threshold) {
+          const idx = Number(node.getAttribute("data-turn-row"));
+          if (Number.isFinite(idx)) current = idx;
+        } else {
+          break;
+        }
+      }
+      setActiveTurnRow((prev) => (prev === current ? prev : current));
+    },
+    [userTurns],
+  );
+  const jumpToTurn = useCallback(
+    (rowIndex: number) => {
+      const el = ref.current;
+      if (!el) return;
+      const node = el.querySelector<HTMLElement>(`:scope > [data-turn-row="${rowIndex}"]`);
+      if (!node) return;
+      markUserScroll();
+      scrollingUp.current = false;
+      const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
+      const targetTop = Math.max(0, top - 16);
+      position.current = { top: targetTop, stick: false };
+      positions.set(key, position.current);
+      shownRow.current = null;
+      scrollStreamTo(el, targetTop);
+      setActiveTurnRow(rowIndex);
+      updateJumpVisibility(el);
+    },
+    [key, markUserScroll, positions, updateJumpVisibility],
+  );
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
       rows.map((row) => {
         const images = toolImages(row);
+        const isUserTurn = row.kind === "entry" && row.entry.type === "user" && !row.entry.steered;
         return (
           <div
             key={row.index}
             className={styles.conversationRow}
+            data-turn-row={isUserTurn ? row.index : undefined}
             data-message={
               (row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined
             }
@@ -995,6 +1058,7 @@ export function Stream({
               position.current = { top: el.scrollTop, stick };
               positions.set(key, position.current);
               updateJumpVisibility(el);
+              syncActiveTurn(el);
               // Reached the top of what is painted: fetch the earlier entries, but only
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
@@ -1051,10 +1115,62 @@ export function Stream({
             )}
             <WorkingRow task={task} entries={entries} subagent={subagent} />
           </div>
+          {userTurns.length >= 3 && <TurnRail turns={userTurns} activeRow={effectiveActiveTurn} onJump={jumpToTurn} />}
           {away && !!entries?.length && <JumpToLatest onJump={jumpToLatest} />}
         </div>
       </KeepFoldHeader.Provider>
     </OpenFolds.Provider>
+  );
+}
+
+interface TurnMarker {
+  rowIndex: number;
+  turnNumber: number;
+  preview: string;
+}
+
+/** Minimal right-edge turn navigation ticks for long multi-turn conversations. */
+function TurnRail({
+  turns,
+  activeRow,
+  onJump,
+}: {
+  turns: readonly TurnMarker[];
+  activeRow: number | null;
+  onJump: (rowIndex: number) => void;
+}) {
+  const tx = useTx();
+  const [previewRow, setPreviewRow] = useState<number | null>(null);
+  return (
+    <nav className={styles.turnRail} aria-label={tx("Conversation turns")}>
+      {turns.map((turn) => {
+        const active = turn.rowIndex === activeRow;
+        const showingPreview = turn.rowIndex === previewRow;
+        const label = turn.preview ? `#${turn.turnNumber} ${turn.preview}` : tx`Turn ${turn.turnNumber}`;
+        return (
+          <button
+            key={turn.rowIndex}
+            type="button"
+            className={clsx(styles.turnRailTick, active && styles.turnRailTickActive)}
+            aria-label={label}
+            aria-current={active ? "location" : undefined}
+            onClick={() => onJump(turn.rowIndex)}
+            onMouseEnter={() => setPreviewRow(turn.rowIndex)}
+            onMouseLeave={() => setPreviewRow((prev) => (prev === turn.rowIndex ? null : prev))}
+            onFocus={() => setPreviewRow(turn.rowIndex)}
+            onBlur={() => setPreviewRow((prev) => (prev === turn.rowIndex ? null : prev))}
+          >
+            <span className={styles.turnRailBar} aria-hidden="true" />
+            {showingPreview && (
+              <span className={styles.turnRailLabel} aria-hidden="true">
+                <span className={styles.turnRailNum}>#{turn.turnNumber}</span>
+                {turn.preview && <span className={styles.turnRailPreview}>{turn.preview}</span>}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 

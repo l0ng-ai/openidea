@@ -384,6 +384,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               <ConfigPickers
                 key={provider?.id}
                 config={config}
+                provider={provider?.id}
                 onChange={setDraftOption}
                 modelRefresh={
                   provider?.installed
