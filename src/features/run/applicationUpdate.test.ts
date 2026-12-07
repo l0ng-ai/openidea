@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(async () => ({ status: "ok", data: null })),
   resolve: vi.fn(async () => ({
     status: "ok",
-    data: { build: "succeeded", classPaths: ["/p/app/bin/main"], pathListSeparator: ":" },
+    data: { build: "succeeded", classPaths: ["/p/app/bin/main"], pathListSeparator: ":", writtenClasses: [] },
   })),
   runBuild: vi.fn(async () => {}),
   buildListeners: new Set<(event: unknown) => void>(),
@@ -172,7 +172,11 @@ describe("Spring Boot application updates", () => {
   it("compiles and invokes the existing scoped HotSwap action in debug", async () => {
     await updateTomcat(boot, "classes");
     expect(mocks.resolve).toHaveBeenCalledWith("app", false, true, "make", 1, expect.anything());
-    expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", { configId: "boot" });
+    expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", {
+      configId: "boot",
+      built: true,
+      classFiles: [],
+    });
   });
   it("explains compiled classes require restart without a debugger", async () => {
     mocks.debug = false;

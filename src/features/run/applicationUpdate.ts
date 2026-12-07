@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId, type RunConfig } from "@/platform/ipc";
+import { setContext } from "@/platform/context";
 import { parseJavaArgs, resolveJavaLaunch, resolveJavaModule } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/features/build/store";
 import {
@@ -62,7 +63,17 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
   await runUpdateBuild(await call(commands.runApplicationBuild(config, module)));
   const classPaths = parsed.explicitClasspath?.split(info.pathListSeparator) ?? info.classPaths;
   await call(commands.runApplicationPublish(config, classPaths, parsed.mainClass));
-  if (mode === "classes" && debugging && (await executeAction("debug.reloadChangedClasses", { configId: config.id })))
+  // The module was just compiled to the launch outputs: java-analyzer sessions reload those
+  // instead of building again; java-debug sessions still ask jdtls to build its workspace.
+  if (
+    mode === "classes" &&
+    debugging &&
+    (await executeAction("debug.reloadChangedClasses", {
+      configId: config.id,
+      built: true,
+      classFiles: info.writtenClasses,
+    }))
+  )
     return;
   notifications().notify({
     group: "run",
@@ -79,6 +90,9 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
 export async function updateApplication(session: UpdateSession, mode: string): Promise<void> {
   if (!updateAllowed(session.config, mode) || updatingConfigs.has(session.config.id)) return;
   updatingConfigs.add(session.config.id);
+  // The update saves and then compiles its modules: a save-triggered HotSwap prompt would
+  // duplicate it, so java-analyzer's save hook stands down until the update finishes.
+  setContext("run.applicationUpdating", true);
   useApplicationUpdates.setState((s) => ({ ids: new Set([...s.ids, session.id]) }));
   try {
     const debugging =
@@ -95,7 +109,14 @@ export async function updateApplication(session: UpdateSession, mode: string): P
       } else await startRun(config, session.id);
       return;
     }
-    await maybeEditorService()?.saveAll();
+    // The update's own save is not a user save: a HotSwap prompt for it would duplicate the
+    // update's reload, so the debugger's save hook ignores it.
+    setContext("run.savingForUpdate", true);
+    try {
+      await maybeEditorService()?.saveAll();
+    } finally {
+      setContext("run.savingForUpdate", false);
+    }
     if (session.config.kind === "spring-boot") {
       await updateSpringBoot(session.config, mode, debugging);
     } else {
@@ -129,6 +150,7 @@ export async function updateApplication(session: UpdateSession, mode: string): P
     });
   } finally {
     updatingConfigs.delete(session.config.id);
+    setContext("run.applicationUpdating", updatingConfigs.size > 0);
     useApplicationUpdates.setState((s) => ({ ids: new Set([...s.ids].filter((id) => id !== session.id)) }));
   }
 }

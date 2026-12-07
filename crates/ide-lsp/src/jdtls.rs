@@ -317,6 +317,13 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
+    /// Class directories the IDE's Java build wrote for this launch (empty when it built
+    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
+    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    pub output_dirs: Vec<String>,
+    /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
+    /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.
+    pub written_classes: Vec<String>,
     /// Path list separator of the host that runs the JVM.
     pub path_list_separator: String,
     /// JDK home jdtls compiles the project against.
@@ -1337,6 +1344,8 @@ impl LspManager {
             project_root: cp.project_root,
             class_paths: cp.class_paths,
             module_paths: cp.module_paths,
+            output_dirs: Vec::new(),
+            written_classes: Vec::new(),
             path_list_separator: if cfg!(windows) { ";" } else { ":" }.into(),
             java_home: java_home.map(Into::into),
             java_exec: None,

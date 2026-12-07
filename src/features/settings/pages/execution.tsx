@@ -401,7 +401,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
               { value: "ask", label: "Ask" },
               { value: "never", label: "Never" },
             ],
-            hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds.",
+            hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.",
           },
         ],
       },
