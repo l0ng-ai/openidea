@@ -758,7 +758,7 @@ function ModelLimitsFooter({ provider }: { provider: string }) {
   if (!showUsageLimits || !limits?.length) return null;
   const items = limits.map((limit) => ({ window: limit.window, ...limitParts(limit, now) }));
   return (
-    <div className={styles.modelLimitsFooter} aria-label={tx("Usage limits")}>
+    <div className={styles.modelLimitsFooter} role="group" aria-label={tx("Usage limits")}>
       {items.map((item) => {
         const tone = meterTone(item.percent);
         return (

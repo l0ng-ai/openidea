@@ -146,5 +146,11 @@ describe("Stream TurnRail", () => {
     expect(ticks).toHaveLength(3);
     expect(ticks[0]).toHaveAttribute("aria-label", "#1 First question");
     expect(ticks[2]).toHaveAttribute("aria-current", "location");
+    // Preview tooltip mounts only on hover/focus so turn text is not duplicated in the DOM.
+    expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
+    fireEvent.mouseEnter(ticks[0]!);
+    expect(within(nav).getByText("First question")).toBeVisible();
+    fireEvent.mouseLeave(ticks[0]!);
+    expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
   });
 });

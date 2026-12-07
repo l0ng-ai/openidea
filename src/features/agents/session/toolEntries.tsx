@@ -268,7 +268,7 @@ export const ToolEntry = memo(function ToolEntry({
     const liveChange = liveChanges?.find(
       (c) => c.path === primary.path || c.path === primaryFull || c.relPath === relFull,
     );
-    const canQuickReview = !live && !isFailed && !!liveChange;
+    const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
     const cardHead = (
       <>
         <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
@@ -362,7 +362,10 @@ export const ToolEntry = memo(function ToolEntry({
             </summary>
           }
         >
-          <InlineDiffOutput text={entry.output} onOpenLine={(line) => openLocation(primary.path, line)} />
+          <InlineDiffOutput
+            text={entry.output}
+            onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(primary.path, line) : undefined}
+          />
         </Fold>
       </div>
     );

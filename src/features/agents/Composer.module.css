@@ -502,7 +502,7 @@
   color: var(--warning);
 }
 .modelLimitRow[data-tone="danger"] .modelLimitPercent {
-  color: var(--error);
+  color: var(--danger);
 }
 .modelLimitTrack {
   height: 3px;
@@ -520,7 +520,7 @@
   background: var(--warning);
 }
 .modelLimitDanger {
-  background: var(--error);
+  background: var(--danger);
 }
 .quickSettings {
   display: flex;
