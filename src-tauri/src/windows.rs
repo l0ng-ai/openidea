@@ -908,6 +908,25 @@ pub fn state_key(label: &str) -> &str {
     auxiliary(label).map_or(label, |(kind, _)| kind.name())
 }
 
+/// Whether `label` is a main/project window rather than an auxiliary dialog or tool window.
+pub fn is_main_window(label: &str) -> bool {
+    auxiliary_parent(label).is_none() && !AuxKind::ALL.iter().any(|k| k.name() == label)
+}
+
+/// A live main/project window to receive app-wide completion notices (last-focused main window, else any).
+pub fn primary_main_window(app: &AppHandle) -> Option<String> {
+    let windows = app.webview_windows();
+    if let Some(focused) = app.try_state::<WindowsState>().and_then(|s| s.last_focused())
+        && is_main_window(&focused)
+        && windows.contains_key(&focused)
+    {
+        return Some(focused);
+    }
+    let mut main: Vec<String> = windows.into_keys().filter(|l| is_main_window(l)).collect();
+    main.sort();
+    main.into_iter().next()
+}
+
 /// `parent`'s auxiliary windows that show its project's documents.
 pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
     app.webview_windows()

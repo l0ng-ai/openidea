@@ -3,18 +3,24 @@ import { Icon } from "@/ui";
 import clsx from "clsx";
 import { memo } from "react";
 import styles from "../Session.module.css";
-import { summarizeWork, workParts, type WorkSummary } from "../timeline";
+import { formatDuration } from "../conversation";
+import { runDuration, summarizeWork, workParts, type WorkSummary } from "../timeline";
 import { liveTool, sameRow, type IndexedEntry, type ProcessRow, type ToolEntryData } from "./conversationRows";
 import { Fold } from "./Folds";
 import { commandTitle, type RowTask, samePropsExcept, shortTitle } from "./shared";
 import { ThoughtEntry, ToolEntry } from "./toolEntries";
 
-/** "Edited 2 files · Ran 3 commands": what a run of work did; "Reasoning" when it only thought. */
+/** "Edited 2 files · Ran 3 commands": top 2 most telling clauses, capped so the summary stays scannable. */
 function workSummaryText(work: WorkSummary, tx: ReturnType<typeof useTx>, toolCalls: number): string[] {
-  const parts = workParts(work).map((p) => tx(p.text).replace("{count}", String(p.count)));
-  if (!parts.length && toolCalls) parts.push(`${toolCalls} ${tx(toolCalls === 1 ? "tool call" : "tool calls")}`);
-  if (!parts.length && work.thoughts) parts.push(tx("Reasoning"));
-  return parts;
+  const all = workParts(work);
+  const top = all.slice(0, 2).map((p) => tx(p.text).replace("{count}", String(p.count)));
+  if (all.length > 2) {
+    const restCount = all.slice(2).reduce((sum, p) => sum + p.count, 0);
+    top.push(tx(restCount === 1 ? "1 other action" : "{count} other actions").replace("{count}", String(restCount)));
+  }
+  if (!top.length && toolCalls) top.push(`${toolCalls} ${tx(toolCalls === 1 ? "tool call" : "tool calls")}`);
+  if (!top.length && work.thoughts) top.push(tx("Reasoning"));
+  return top;
 }
 
 interface ProcessRunProps {
@@ -55,7 +61,9 @@ export const ProcessRun = memo(function ProcessRun({
   const tools = row.entries.filter(
     (item): item is IndexedEntry & { entry: ToolEntryData } => item.entry.type === "tool",
   );
-  const work = summarizeWork(row.entries.map(({ entry }) => entry));
+  const rawEntries = row.entries.map(({ entry }) => entry);
+  const work = summarizeWork(rawEntries);
+  const elapsed = runDuration(rawEntries);
   const { added, removed } = work;
   const working = busy && row.entries.some(({ index }) => index === lastIndex);
   const parts = workSummaryText(work, tx, tools.length);
@@ -69,6 +77,11 @@ export const ProcessRun = memo(function ProcessRun({
     : working && last.type === "thought"
       ? tx("Thinking")
       : null;
+  const durationLabel =
+    !working && !live && elapsed != null && elapsed >= 1000
+      ? tx("Worked {duration}").replace("{duration}", formatDuration(elapsed))
+      : null;
+  const summaryLabel = durationLabel ? `${durationLabel} · ${parts.join(" · ")}` : parts.join(" · ");
   return (
     <Fold
       id={`run:${row.index}`}
@@ -77,7 +90,7 @@ export const ProcessRun = memo(function ProcessRun({
         <summary className={styles.processSummary}>
           <Icon name="chevron-right" size={12} className={styles.processChevron} />
           <span className={clsx(styles.processParts, (working || live) && !current && styles.shimmer)}>
-            {parts.join(" · ")}
+            {summaryLabel}
           </span>
           {added > 0 && <span className={styles.added}>+{added}</span>}
           {removed > 0 && <span className={styles.removed}>−{removed}</span>}

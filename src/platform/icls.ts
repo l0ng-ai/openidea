@@ -271,6 +271,7 @@ const COLOR_NAMES: Record<string, [string, "foreground" | "background"]> = {
   WHITESPACES: ["whitespaces", "foreground"],
   INDENT_GUIDE: ["indentGuide", "foreground"],
   RIGHT_MARGIN_COLOR: ["rightMargin", "foreground"],
+  DOC_COMMENT_GUIDE: ["docCommentGuide", "foreground"],
   METHOD_SEPARATORS_COLOR: ["methodSeparator", "foreground"],
   CONSOLE_BACKGROUND_KEY: ["consoleBackground", "background"],
   DIFF_SEPARATOR_WAVE: ["diffSeparatorWave", "foreground"],

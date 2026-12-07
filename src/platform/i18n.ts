@@ -322,6 +322,12 @@ function rebuild(texts: Catalog, text: string): string | undefined {
 
 type Template = { pattern: RegExp; names: string[]; translation: string; literal: number };
 
+/**
+ * Placeholders that only ever hold a number: they match digits, so `"{total} found"` doesn't
+ * turn an uncatalogued "No implementations found" into "找到 No implementations 项".
+ */
+const NUMERIC_PLACEHOLDERS = new Set(["count", "n", "total", "shown", "done", "limit", "max"]);
+
 const templateCache = new WeakMap<Catalog, Template[]>();
 
 /** Source-text entries with `{name}` placeholders, e.g. `"{name} is not installed"`. */
@@ -334,7 +340,11 @@ function templatesOf(texts: Catalog): Template[] {
     const parts = source.split(/\{(\w+)\}/);
     if (parts.length < 2) continue;
     const pattern = parts
-      .map((part, i) => (i % 2 ? (names.push(part), "(.+?)") : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+      .map((part, i) =>
+        i % 2
+          ? (names.push(part), NUMERIC_PLACEHOLDERS.has(part) ? "(\\d[\\d,.\\s]*?)" : "(.+?)")
+          : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      )
       .join("");
     templates.push({
       pattern: new RegExp(`^${pattern}$`),

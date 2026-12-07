@@ -4,7 +4,7 @@ import "./styles/global.css";
 import { installRepeatedDoubleClick } from "./platform/doubleClick";
 import { installErrorLogging, logError } from "./platform/errorLog";
 import { installImeKeyGuard } from "./platform/ime";
-import { installMiddleClickLinks } from "./platform/openUrl";
+import { installLinkClicks } from "./platform/openUrl";
 import { call, commands, isTauri } from "./platform/ipc";
 import { installPageSwipeTracking } from "./platform/pageSwipe";
 import { guessOs } from "./platform/platformInfo";
@@ -71,7 +71,7 @@ export async function installCommonWindowBoot(): Promise<void> {
     if (os !== "macos") installFullscreenDragGuard(fullscreen);
   }
   installPointerFocus();
-  installMiddleClickLinks();
+  installLinkClicks();
   installImeKeyGuard();
   installErrorLogging();
   installPageSwipeTracking(window);
