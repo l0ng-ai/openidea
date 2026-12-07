@@ -45,6 +45,18 @@ test.describe("phone", () => {
     await page.screenshot({ path: test.info().outputPath("phone-project.png"), animations: "disabled" });
 
     await page.getByRole("button", { name: "Back" }).tap();
-    await expect(page.getByRole("heading", { name: "Tool Windows" })).toBeVisible();
+    const editTabs = page.getByRole("button", { name: "Edit Tab Bar", exact: true });
+    await expect(editTabs).toBeVisible();
+    await editTabs.tap();
+    const more = page.getByRole("main");
+    const database = more.getByRole("button", { name: "Database", exact: true });
+    await expect(database).toHaveAttribute("aria-pressed", "true");
+    await database.tap();
+    const projectTab = more.getByRole("button", { name: "Project", exact: true });
+    await projectTab.tap();
+    await expect(projectTab).toHaveAttribute("aria-pressed", "true");
+    await more.getByRole("button", { name: "Done", exact: true }).tap();
+    await expect(bar.getByRole("button", { name: "Project", exact: true })).toBeVisible();
+    await expect(bar.getByRole("button", { name: "Database", exact: true })).toHaveCount(0);
   });
 });

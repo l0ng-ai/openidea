@@ -15,6 +15,7 @@ use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{self, Dispatcher};
 use ide_jsonrpc::Peer;
+use ide_language::LanguageInfo;
 use ide_pair::{DeviceStore, Listener, Session, SessionHandler};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -120,6 +121,9 @@ async fn serve(app: AppHandle, session: Session) {
     let peer = Arc::new(OnceLock::new());
     state.mobile.peers.lock().insert(scope.clone(), peer.clone());
     let mut dispatcher = Dispatcher::standard();
+    dispatcher.add("languages", TrustClass::Always, |c| async move {
+        Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
+    });
     let listing = app.clone();
     dispatcher.add(PROJECTS_COMMAND, TrustClass::Always, move |_| {
         let app = listing.clone();

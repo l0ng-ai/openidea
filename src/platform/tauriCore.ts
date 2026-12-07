@@ -33,6 +33,11 @@ export function setMachineRoute(next: InvokeRoute | null) {
   machineRoute = next;
 }
 
+/** Whether even this machine's commands run on a paired backend. */
+export function hasMachineRoute(): boolean {
+  return machineRoute !== null;
+}
+
 /** Runs `cmd` on this machine rather than a remote-development server. */
 export function invokeLocal<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   return (machineRoute?.(cmd, args, options) ?? invokeRuntime<T>(cmd, args, options)) as Promise<T>;
