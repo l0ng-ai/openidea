@@ -344,13 +344,10 @@ impl LocalHistory {
 
     /// [`record`](Self::record) for a document just saved to `path` as `content`, with the bytes
     /// the save wrote, which Revert writes back if the file is deleted. They come from the save:
-    /// reading the file back could pick up another program's write that followed it. Bytes over
-    /// the snapshot limit are not kept, so the file is read as before.
+    /// reading the file back could pick up another program's write that followed it.
     pub fn record_saved(&self, path: &Path, content: &str, label: &str, bytes: &[u8]) -> IdeResult<()> {
-        if bytes.len() as u64 > AUTO_SNAPSHOT_LIMIT {
-            return self.store(path, content, label, false, read_snapshot_bytes(path).as_deref()).map(|_| ());
-        }
-        self.store(path, content, label, false, Some(bytes)).map(|_| ())
+        let bytes = (bytes.len() as u64 <= AUTO_SNAPSHOT_LIMIT).then_some(bytes);
+        self.store(path, content, label, false, bytes).map(|_| ())
     }
 
     /// Records a snapshot even when the content did not change, so the event
@@ -852,17 +849,17 @@ mod tests {
     }
 
     #[test]
-    fn a_save_over_the_snapshot_limit_keeps_the_bytes_on_disk() {
+    fn a_save_over_the_snapshot_limit_keeps_no_bytes_even_when_the_file_shrank() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
         fs::create_dir_all(&root).unwrap();
         let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
         let a = root.join("a.txt");
-        fs::write(&a, b"one\r\n").unwrap();
+        // Another program emptied the file after the save wrote more than the limit.
+        fs::write(&a, b"").unwrap();
         let written = vec![b'x'; AUTO_SNAPSHOT_LIMIT as usize + 1];
-        h.record_saved(&a, "one\n", "Saved", &written).unwrap();
-        let entry = &h.list(&a).unwrap()[0];
-        assert_eq!(entry.undo_blob.as_ref().map(|b| b.size), Some(5));
+        h.record_saved(&a, "x\n", "Saved", &written).unwrap();
+        assert!(h.list(&a).unwrap()[0].undo_blob.is_none());
     }
 
     #[test]
