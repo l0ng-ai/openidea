@@ -106,6 +106,9 @@ for line in sys.stdin:
         continue
     if method == 'initialize':
         result = {}
+    elif method == 'configRequirements/read':
+        result = {'requirements': {'allowedSandboxModes': ['workspace-write', 'read-only'],
+            'allowedApprovalPolicies': ['on-request', 'untrusted']}}
     elif method == 'model/list':
         cursor = request['params']['cursor']
         model = 'one' if cursor is None else 'two'
@@ -149,10 +152,10 @@ for line in sys.stdin:
     let requests: Vec<Value> = requests.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(
         requests.iter().map(|r| r["method"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["initialize", "initialized", "model/list", "model/list"]
+        ["initialize", "initialized", "configRequirements/read", "model/list", "model/list"]
     );
-    assert_eq!(requests[2]["params"]["cursor"], Value::Null);
-    assert_eq!(requests[3]["params"]["cursor"], "second-page");
+    assert_eq!(requests[3]["params"]["cursor"], Value::Null);
+    assert_eq!(requests[4]["params"]["cursor"], "second-page");
     let pid = std::fs::read_to_string(tmp.path().join("pid")).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -180,20 +183,26 @@ fn fast_is_offered_only_when_the_model_advertises_it() {
         model.as_object_mut().unwrap().extend(capability.as_object().unwrap().clone());
         let models = models_of(&json!({ "data": [model, { "id": "unsupported" }] }));
         let mut settings = Settings::of(&json!({}), &models);
-        let options = config_options(&models, &settings);
+        let options = config_options_allowed(&models, &settings, None);
         let fast = options.as_array().unwrap().iter().find(|o| o["id"] == "service_tier").expect("Fast option");
         assert_eq!(fast["category"], "model_config");
         assert_eq!(fast["currentValue"], "false");
-        assert!(settings.set(&models, "service_tier", "true").is_ok());
-        assert!(settings.set(&models, "service_tier", "invalid").is_err());
+        assert!(settings.set_allowed(&models, "service_tier", "true", None).is_ok());
+        assert!(settings.set_allowed(&models, "service_tier", "invalid", None).is_err());
         let selected = settings.service_tier_override(&models).map(str::to_owned);
-        settings.set(&models, "model", "unsupported").unwrap();
-        assert!(config_options(&models, &settings).as_array().unwrap().iter().all(|o| o["id"] != "service_tier"));
-        assert!(settings.set(&models, "service_tier", "true").is_err());
+        settings.set_allowed(&models, "model", "unsupported", None).unwrap();
+        assert!(
+            config_options_allowed(&models, &settings, None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["id"] != "service_tier")
+        );
+        assert!(settings.set_allowed(&models, "service_tier", "true", None).is_err());
         assert_eq!(settings.service_tier_override(&models), Some("default"));
-        settings.set(&models, "model", "supported").unwrap();
+        settings.set_allowed(&models, "model", "supported", None).unwrap();
         assert_eq!(settings.service_tier_override(&models), selected.as_deref());
-        let options = config_options(&models, &settings);
+        let options = config_options_allowed(&models, &settings, None);
         assert_eq!(
             options.as_array().unwrap().iter().find(|o| o["id"] == SERVICE_TIER).unwrap()["currentValue"],
             "true"
@@ -204,7 +213,13 @@ fn fast_is_offered_only_when_the_model_advertises_it() {
         model.as_object_mut().unwrap().extend(capability.as_object().unwrap().clone());
         let models = models_of(&json!({ "data": [model] }));
         let settings = Settings::of(&json!({}), &models);
-        assert!(config_options(&models, &settings).as_array().unwrap().iter().all(|o| o["id"] != "service_tier"));
+        assert!(
+            config_options_allowed(&models, &settings, None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["id"] != "service_tier")
+        );
     }
 }
 
@@ -222,17 +237,123 @@ fn fast_defaults_do_not_become_user_overrides() {
         (json!({ "serviceTier": "default" }), "false"),
     ] {
         let mut settings = Settings::of(&reported, &models);
-        let options = config_options(&models, &settings);
+        let options = config_options_allowed(&models, &settings, None);
         assert_eq!(
             options.as_array().unwrap().iter().find(|o| o["id"] == SERVICE_TIER).unwrap()["currentValue"],
             current
         );
         assert_eq!(settings.service_tier_override(&models), None);
-        settings.set(&models, SERVICE_TIER, "true").unwrap();
+        settings.set_allowed(&models, SERVICE_TIER, "true", None).unwrap();
         assert_eq!(settings.service_tier_override(&models), Some("fast"));
-        settings.set(&models, SERVICE_TIER, "false").unwrap();
+        settings.set_allowed(&models, SERVICE_TIER, "false", None).unwrap();
         assert_eq!(settings.service_tier_override(&models), Some("default"));
     }
+}
+
+fn modes_of(options: &Value) -> Vec<String> {
+    options
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == MODE)
+        .unwrap()
+        .pointer("/options")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["value"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn enterprise_requirements_hide_forbidden_modes() {
+    // What a configRequirements/read reply carries on an enterprise-managed baseline.
+    let enterprise = Requirements::of(&json!({"requirements": {
+        "allowedSandboxModes": ["workspace-write", "read-only"],
+        "allowedApprovalPolicies": ["on-request", "untrusted"]
+    }}));
+    assert_eq!(
+        enterprise,
+        Requirements {
+            sandbox_modes: Some(["workspace-write".into(), "read-only".into()].into()),
+            approval_policies: Some(["on-request".into(), "untrusted".into()].into()),
+        }
+    );
+    for mode in [Mode::ReadOnly, Mode::Ask, Mode::Auto] {
+        assert!(enterprise.allows(mode));
+    }
+    assert!(!enterprise.allows(Mode::FullAccess));
+
+    let models = models();
+    let mut s = Settings::of(&json!({"sandbox": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}), &models);
+    assert_eq!(s.mode, Mode::FullAccess);
+    assert!(s.set_allowed(&models, MODE, "full-access", Some(&enterprise)).is_err());
+    s.fit_mode(&enterprise);
+    assert_eq!(s.mode, Mode::Auto, "a forbidden mode falls back to the closest allowed one");
+    let options = config_options_allowed(&models, &s, Some(&enterprise));
+    assert_eq!(modes_of(&options), ["read-only", "ask", "auto"], "Full Access is hidden");
+    assert_eq!(options.as_array().unwrap().iter().find(|o| o["id"] == MODE).unwrap()["currentValue"], "auto");
+}
+
+#[test]
+fn missing_or_null_requirements_leave_modes_unrestricted() {
+    let models = models();
+    let mut s = Settings::of(&json!({}), &models);
+    for reply in [
+        json!({"requirements": null}),
+        json!({}),
+        // Null lists inside the requirements object are not restrictions either.
+        json!({"requirements": {"allowedSandboxModes": null, "allowedApprovalPolicies": null}}),
+        json!({"error": {"code": -32601, "message": "unsupported"}}),
+    ] {
+        let r = Requirements::of(&reply);
+        assert!(r.allows(Mode::FullAccess), "{reply}");
+        s.set_allowed(&models, MODE, "full-access", None).unwrap();
+        s.fit_mode(&r);
+        assert_eq!(s.mode, Mode::FullAccess, "{reply}");
+        let options = config_options_allowed(&models, &s, Some(&r));
+        assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "full-access"], "{reply}");
+        assert!(!s.set_allowed(&models, MODE, "full-access", Some(&r)).is_err(), "{reply}");
+    }
+}
+
+#[test]
+fn partial_requirements_restrict_only_the_dimension_they_name() {
+    let models = models();
+    let mut s = Settings::of(&json!({}), &models);
+    // Only the sandbox list is set: the approval dimension stays unrestricted.
+    let sandbox_only = Requirements::of(&json!({"requirements": {"allowedSandboxModes": ["read-only"]}}));
+    let options = config_options_allowed(&models, &s, Some(&sandbox_only));
+    assert_eq!(modes_of(&options), ["read-only"], "only read-only's sandbox is allowed");
+    assert!(s.set_allowed(&models, MODE, "full-access", Some(&sandbox_only)).is_err());
+    // Only the approval list is set: the sandbox dimension stays unrestricted.
+    let approval_only = Requirements::of(&json!({"requirements": {"allowedApprovalPolicies": ["never"]}}));
+    let options = config_options_allowed(&models, &s, Some(&approval_only));
+    assert_eq!(modes_of(&options), ["full-access"], "only never's approvals are allowed");
+}
+
+#[test]
+fn an_allowed_set_without_modes_keeps_the_picker_full() {
+    let models = models();
+    // Empty-but-nonnull lists allow nothing; the picker must never end up empty.
+    let none = Requirements::of(&json!({"requirements": {"allowedSandboxModes": [], "allowedApprovalPolicies": []}}));
+    assert!(!none.allows(Mode::ReadOnly));
+    let mut s = Settings::of(&json!({}), &models);
+    s.set_allowed(&models, MODE, "auto", None).unwrap();
+    s.fit_mode(&none);
+    assert_eq!(s.mode, Mode::Auto, "nothing allowed keeps the current mode");
+    let options = config_options_allowed(&models, &s, Some(&none));
+    assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "full-access"]);
+    // Unknown wire values are ignored: only modes named by the lists are offered.
+    let unknown = Requirements::of(&json!({"requirements": {
+        "allowedSandboxModes": ["read-only", "made-up"],
+        "allowedApprovalPolicies": ["never", "on-request", "untrusted"]
+    }}));
+    let options = config_options_allowed(&models, &s, Some(&unknown));
+    assert_eq!(modes_of(&options), ["read-only"]);
+    assert!(s.set_allowed(&models, MODE, "full-access", Some(&unknown)).is_err());
+    s.set_allowed(&models, MODE, "read-only", Some(&unknown)).unwrap();
 }
 
 fn models() -> Vec<ModelInfo> {
@@ -266,7 +387,7 @@ fn settings_follow_the_thread_and_the_models() {
         }
     );
 
-    let options = config_options(&models, &s);
+    let options = config_options_allowed(&models, &s, None);
     let ids: Vec<&str> = options.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [MODEL, EFFORT, MODE, COLLABORATION_MODE]);
     assert_eq!(options[0]["options"].as_array().unwrap().len(), 2, "hidden models are left out");
@@ -276,22 +397,22 @@ fn settings_follow_the_thread_and_the_models() {
     assert_eq!(options[3]["currentValue"], "default");
 
     // A model without efforts drops the option; its slug is what codex gets.
-    s.set(&models, MODEL, "plain").unwrap();
+    s.set_allowed(&models, MODEL, "plain", None).unwrap();
     assert_eq!((s.effort.as_deref(), s.model_slug(&models).as_str()), (None, "plain-slug"));
-    assert_eq!(config_options(&models, &s).as_array().unwrap().len(), 3);
-    assert!(s.set(&models, EFFORT, "low").is_err());
-    assert!(s.set(&models, MODEL, "nope").is_err());
-    s.set(&models, MODE, "full-access").unwrap();
+    assert_eq!(config_options_allowed(&models, &s, None).as_array().unwrap().len(), 3);
+    assert!(s.set_allowed(&models, EFFORT, "low", None).is_err());
+    assert!(s.set_allowed(&models, MODEL, "nope", None).is_err());
+    s.set_allowed(&models, MODE, "full-access", None).unwrap();
     assert_eq!((s.mode.approval_policy(), s.mode.sandbox_policy()), ("never", json!({"type": "dangerFullAccess"})));
-    s.set(&models, COLLABORATION_MODE, PLAN_COLLABORATION_MODE).unwrap();
+    s.set_allowed(&models, COLLABORATION_MODE, PLAN_COLLABORATION_MODE, None).unwrap();
     assert_eq!(collaboration_mode(&s, &models)["mode"], PLAN_COLLABORATION_MODE);
-    s.set(&models, COLLABORATION_MODE, DEFAULT_COLLABORATION_MODE).unwrap();
+    s.set_allowed(&models, COLLABORATION_MODE, DEFAULT_COLLABORATION_MODE, None).unwrap();
     assert_eq!(collaboration_mode(&s, &models)["mode"], DEFAULT_COLLABORATION_MODE);
 
     // A model codex runs that it doesn't list is still offered.
     let s = Settings::of(&json!({"model": "custom", "sandbox": {"type": "readOnly"}}), &models);
     assert_eq!(s.mode, Mode::ReadOnly);
-    let options = config_options(&models, &s);
+    let options = config_options_allowed(&models, &s, None);
     assert_eq!(options[0]["options"][2], json!({"value": "custom", "name": "custom"}));
 }
 
@@ -1024,8 +1145,9 @@ async fn play<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 // Older recordings predate config inspection, skill discovery, thread naming and
                 // background terminals; play an unsupported server.
                 let method = actual["method"].as_str().unwrap_or_default();
-                let unrecorded = matches!(method, "config/read" | "skills/list" | "thread/sample")
-                    || method.starts_with("thread/backgroundTerminals/");
+                let unrecorded =
+                    matches!(method, "config/read" | "configRequirements/read" | "skills/list" | "thread/sample")
+                        || method.starts_with("thread/backgroundTerminals/");
                 if unrecorded && frame["method"] != method {
                     let reply = json!({ "id": actual["id"], "error": { "code": -32601, "message": "unsupported" } });
                     write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
@@ -1097,6 +1219,56 @@ fn sent<'a>(frames: &'a [Value], method: &str) -> Vec<&'a Value> {
 
 fn session_of(results: &Results, label: &str) -> String {
     result(results, label).as_ref().unwrap()["sessionId"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forbidden_mode_falls_back_with_a_notice() {
+    let transcript = Transcript {
+        meta: Value::Null,
+        frames: vec![
+            (true, json!({"id": 1, "method": "initialize"})),
+            (false, json!({"id": 1, "result": {}})),
+            (true, json!({"method": "initialized"})),
+            (true, json!({"id": 2, "method": "configRequirements/read"})),
+            (
+                false,
+                json!({"id": 2, "result": {"requirements": {
+                    "allowedSandboxModes": ["workspace-write", "read-only"],
+                    "allowedApprovalPolicies": ["on-request", "untrusted"]
+                }}}),
+            ),
+            (true, json!({"id": 3, "method": "model/list"})),
+            (false, json!({"id": 3, "result": {"data": []}})),
+            (true, json!({"id": 4, "method": "thread/resume"})),
+            (
+                false,
+                json!({"id": 4, "result": {"thread": {"id": "s", "cwd": "/work", "turns": []}, "cwd": "/work",
+                    "approvalPolicy": "never", "sandbox": {"type": "dangerFullAccess"}}}),
+            ),
+        ],
+    };
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let client = Arc::new(Client::default());
+    let acp = attach(client.clone(), |events| {
+        let (read, write) = tokio::io::split(ours);
+        Ok(Peer::connect_framed(read, write, events, Framing::Lines))
+    })
+    .unwrap();
+    let (read, write) = tokio::io::split(theirs);
+    let player = tokio::spawn(async move { play(&transcript, read, write).await });
+    request(&acp, "initialize", json!({})).await.unwrap();
+    let loaded =
+        request(&acp, "session/load", json!({"sessionId": "s", "cwd": "/work", "mcpServers": []})).await.unwrap();
+    let mode = loaded["configOptions"].as_array().unwrap().iter().find(|o| o["id"] == MODE).unwrap();
+    assert_eq!(mode["currentValue"], "auto");
+    assert!(!mode["options"].as_array().unwrap().iter().any(|o| o["value"] == "full-access"));
+    let (frames, _read, _write) = player.await.unwrap();
+    assert!(sent(&frames, "configRequirements/read").len() == 1);
+    assert_eq!(
+        client.text("s", "agent_message_chunk"),
+        "Mode fell back to auto: full-access is not allowed on this machine"
+    );
+    acp.kill();
 }
 
 #[tokio::test(flavor = "multi_thread")]

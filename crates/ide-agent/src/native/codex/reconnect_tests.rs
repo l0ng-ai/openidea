@@ -9,6 +9,9 @@ struct Runtime {
     turns: Mutex<Vec<Value>>,
     tiers: Mutex<HashMap<String, Value>>,
     servers: Mutex<Vec<Peer>>,
+    /// Once set, every connection gets these requirements (unset = unrestricted).
+    requirements: Mutex<Option<Value>>,
+    threads: Mutex<HashMap<String, Value>>,
 }
 struct Connection {
     runtime: Arc<Runtime>,
@@ -19,6 +22,9 @@ impl Handler for Connection {
     fn on_request(&self, method: &str, p: Value) -> Result<Value, (i64, String)> {
         match method {
             "initialize" => Ok(json!({})),
+            "configRequirements/read" => {
+                Ok(self.runtime.requirements.lock().clone().unwrap_or_else(|| json!({"requirements": null})))
+            }
             "model/list" => {
                 let mut data = vec![json!({"id":"b", "model":"b", "serviceTiers":[]})];
                 if !self.runtime.hide_a.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -32,8 +38,11 @@ impl Handler for Connection {
                 let mut models = self.runtime.models.lock();
                 let id = p["threadId"].as_str().map(str::to_owned).unwrap_or_else(|| format!("s{}", models.len()));
                 let model = models.entry(id.clone()).or_insert_with(|| "a".into()).clone();
-                Ok(json!({"thread":{"id":id,"name":"fixture","turns":[]}, "model":model,
-                    "serviceTier":self.runtime.tiers.lock().get(&id).cloned().unwrap_or(json!("fast"))}))
+                let thread = json!({"thread":{"id":id.clone(),"name":"fixture","turns":[]}, "model":model,
+                    "serviceTier":self.runtime.tiers.lock().get(&id).cloned().unwrap_or(json!("fast")),
+                    "approvalPolicy":"never", "sandbox":{"type":"dangerFullAccess"}});
+                self.runtime.threads.lock().insert(id, thread.clone());
+                Ok(thread)
             }
             "turn/start" => {
                 let id = p["threadId"].as_str().unwrap();
@@ -113,6 +122,43 @@ async fn send(mgr: &AgentManager, id: &str) {
     mgr.prompt(id, prompt(), false).await.unwrap();
     ready(mgr, id).await;
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnected_session_hides_full_access_under_restrictive_requirements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(Runtime::default());
+    let mgr = manager(tmp.path(), runtime.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            provider: "codex".into(),
+            prompt: prompt(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    ready(&mgr, &task.id).await;
+    mgr.set_config(&task.id, "mode", "full-access".into()).await.unwrap();
+    let offered = |mgr: &AgentManager| mgr.task(&task.id).unwrap().state.lock().task.config.clone();
+    {
+        let mode = offered(&mgr).iter().find(|o| o.id == "mode").unwrap().clone();
+        assert_eq!(mode.current.as_deref(), Some("full-access"));
+        assert!(mode.values.iter().any(|v| v.value == "full-access"), "unrestricted connections offer it");
+    }
+    // Every connection from now on is enterprise-managed.
+    *runtime.requirements.lock() = Some(json!({"requirements": {
+        "allowedSandboxModes": ["workspace-write", "read-only"],
+        "allowedApprovalPolicies": ["on-request", "untrusted"]
+    }}));
+    mgr.shutdown();
+    drop(mgr);
+    let mgr = manager(tmp.path(), runtime.clone());
+    send(&mgr, &task.id).await; // A prompt forces the reopen against the restricted codex.
+    let mode = offered(&mgr).iter().find(|o| o.id == "mode").unwrap().clone();
+    assert!(!mode.values.iter().any(|v| v.value == "full-access"), "Full Access is hidden");
+    assert_eq!(mode.current.as_deref(), Some("auto"), "the mode fell back");
+    mgr.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_tier_survives_standard_only_reconnect_before_immediate_prompt() {
     for late_model in [0, 1, 2, 3] {

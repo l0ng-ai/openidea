@@ -86,6 +86,48 @@ impl Mode {
     }
 }
 
+/// What `configRequirements/read` allows: enterprise or locally managed requirements
+/// restricting the session's settings. `None` lists mean the dimension is unrestricted;
+/// a `Requirements` of `None` (the whole reply missing) means everything is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Requirements {
+    /// `SandboxMode` values (`Mode::sandbox_mode`), or all when `None`.
+    pub sandbox_modes: Option<Vec<String>>,
+    /// `AskForApproval` values (`Mode::approval_policy`), or all when `None`.
+    pub approval_policies: Option<Vec<String>>,
+}
+
+impl Requirements {
+    /// From a `configRequirements/read` result.
+    pub fn of(result: &Value) -> Requirements {
+        fn list(v: &Value, key: &str) -> Option<Vec<String>> {
+            let list = v.get(key)?.as_array()?;
+            Some(list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        }
+        let requirements = result.get("requirements").unwrap_or(&Value::Null);
+        Requirements {
+            sandbox_modes: list(requirements, "allowedSandboxModes"),
+            approval_policies: list(requirements, "allowedApprovalPolicies"),
+        }
+    }
+
+    /// Whether a mode's sandbox and approval are both allowed (an empty list allows nothing,
+    /// but filtering must never leave the picker without modes).
+    pub fn allows(&self, mode: Mode) -> bool {
+        let listed = |allowed: &Option<Vec<String>>, value: &str| {
+            allowed.as_ref().is_none_or(|list| list.iter().any(|a| a == value))
+        };
+        listed(&self.sandbox_modes, mode.sandbox_mode()) && listed(&self.approval_policies, mode.approval_policy())
+    }
+
+    /// The modes the requirements allow, in `Mode::ALL` order; when nothing is allowed, all
+    /// of them, so the picker is never left empty and a session keeps its mode.
+    pub fn allowed_modes(&self) -> Vec<Mode> {
+        let allowed: Vec<Mode> = Mode::ALL.iter().copied().filter(|m| self.allows(*m)).collect();
+        if allowed.is_empty() { Mode::ALL.to_vec() } else { allowed }
+    }
+}
+
 /// A model `model/list` offers.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ModelInfo {
@@ -215,8 +257,15 @@ impl Settings {
         models.iter().find(|m| m.id == self.model).map_or_else(|| self.model.clone(), |m| m.model.clone())
     }
 
-    /// Applies `session/set_config_option`; `Err` names what is wrong.
-    pub fn set(&mut self, models: &[ModelInfo], option: &str, value: &str) -> Result<(), String> {
+    /// Applies `session/set_config_option`; `Err` names what is wrong. Modes
+    /// `requirements` does not allow are rejected.
+    pub fn set_allowed(
+        &mut self,
+        models: &[ModelInfo],
+        option: &str,
+        value: &str,
+        requirements: Option<&Requirements>,
+    ) -> Result<(), String> {
         match option {
             MODEL => {
                 if !models.iter().any(|m| m.id == value) && value != self.model {
@@ -242,7 +291,15 @@ impl Settings {
                     _ => return Err(format!("unknown Fast mode {value}")),
                 });
             }
-            MODE => self.mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?,
+            MODE => {
+                let mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?;
+                if let Some(r) = requirements
+                    && !r.allows(mode)
+                {
+                    return Err(format!("mode {value} is not allowed here"));
+                }
+                self.mode = mode;
+            }
             COLLABORATION_MODE => {
                 if !matches!(value, DEFAULT_COLLABORATION_MODE | PLAN_COLLABORATION_MODE) {
                     return Err(format!("unknown collaboration mode {value}"));
@@ -253,6 +310,19 @@ impl Settings {
             _ => return Err(format!("unknown setting {option}")),
         }
         Ok(())
+    }
+
+    /// The first allowed mode of the preference order Auto > ReadOnly > Ask > FullAccess.
+    /// The current mode survives when it is allowed, and when the requirements allow no mode
+    /// at all (an empty picker would be worse than a rejected turn).
+    pub fn fit_mode(&mut self, requirements: &Requirements) {
+        if requirements.allows(self.mode) {
+            return;
+        }
+        let preference = [Mode::Auto, Mode::ReadOnly, Mode::Ask, Mode::FullAccess];
+        if let Some(mode) = preference.into_iter().find(|m| requirements.allows(*m)) {
+            self.mode = mode;
+        }
     }
 
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
@@ -279,8 +349,9 @@ fn is_fast_tier(tier: &str) -> bool {
     matches!(tier, "fast" | "priority")
 }
 
-/// ACP `configOptions`: model, its supported settings and session modes.
-pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
+/// ACP `configOptions`: model, its supported settings and session modes. `requirements`
+/// drops modes the codex baseline forbids; without any allowed, all are offered.
+pub(super) fn config_options_allowed(models: &[ModelInfo], s: &Settings, requirements: Option<&Requirements>) -> Value {
     let mut model_values: Vec<Value> = models
         .iter()
         .filter(|m| !m.hidden || m.id == s.model)
@@ -316,9 +387,15 @@ pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
             "options": [select_value("false", "Standard", None), select_value("true", "Fast", None)],
         }));
     }
+    let modes: Vec<Value> = requirements
+        .map(|r| r.allowed_modes())
+        .unwrap_or_else(|| Mode::ALL.to_vec())
+        .into_iter()
+        .map(|m| select_value(m.id(), m.name(), Some(m.description())))
+        .collect();
     out.push(json!({
         "id": MODE, "name": "Mode", "category": "mode", "type": "select", "currentValue": s.mode.id(),
-        "options": Mode::ALL.iter().map(|m| select_value(m.id(), m.name(), Some(m.description()))).collect::<Vec<_>>(),
+        "options": modes,
     }));
     out.push(json!({
         "id": COLLABORATION_MODE,
