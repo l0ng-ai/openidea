@@ -12826,6 +12826,7 @@
   "'{title}' failed: {reason}": "“{title}”失败：{reason}",
   "Hidden": "已隐藏",
   "Not listed in Search Everywhere or the Keymap": "不在随处搜索和键位映射中列出",
+  "Sync with Local…": "与本地同步…",
   "Change Limits…": "更改限制…",
   "Change Limits — {containerName}": "更改限制 — {containerName}",
   "Change Dev Container Limits": "更改开发容器限制",
@@ -12874,5 +12875,11 @@
   "Session resources": "会话资源",
   "1 other action": "另有 1 项操作",
   "{count} other actions": "另有 {count} 项操作",
-  "Worked {duration}": "工作了 {duration}"
+  "Worked {duration}": "工作了 {duration}",
+  "Run in Background": "后台运行",
+  "Checking out": "正在签出",
+  "Cloning": "正在克隆",
+  "Checkout failed": "签出失败",
+  "Clone failed": "克隆失败",
+  "Cloned {name}": "已克隆 {name}"
 }
