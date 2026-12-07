@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, AgentTask, PullRequestSummary } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { openWithSystemApp } from "@/platform/fileManager";
-import { useTx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -157,7 +157,7 @@ async function openFileArtifact(artifact: Extract<SessionArtifact, { kind: "file
   } catch (error) {
     notifications().notify({
       level: "warning",
-      title: "Cannot open file",
+      title: tx`Cannot open file`,
       body: error instanceof Error ? error.message : String(error),
     });
   }

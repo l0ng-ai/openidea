@@ -467,8 +467,8 @@ describe("SessionAssets binary file artifacts", () => {
       },
     ];
     render(<SessionAssets task={makeTask()} entries={externalEntries} head="feat/session" />);
-    fireEvent.click(await screen.findByRole("button", { name: "1 Artifact" }));
-    const dialog = await screen.findByRole("dialog", { name: "Artifacts" });
+    fireEvent.click(await screen.findByRole("button", { name: "1 Resource" }));
+    const dialog = await screen.findByRole("dialog", { name: "Resources" });
     fireEvent.click(within(dialog).getByText("SKILL.md"));
     await waitFor(() =>
       expect(notifyMock).toHaveBeenCalledWith(

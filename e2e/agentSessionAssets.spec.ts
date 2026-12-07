@@ -199,9 +199,9 @@ test("shows the open error instead of a blank preview when opening an unreadable
     store.openTask(task.id);
   });
 
-  const bar = page.getByRole("toolbar", { name: "Session references and artifacts" });
-  await bar.getByRole("button", { name: "1 Artifact" }).click();
-  const dialog = page.getByRole("dialog", { name: "Artifacts" });
+  const bar = page.getByRole("toolbar", { name: "Session resources" });
+  await bar.getByRole("button", { name: "1 Resource" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resources" });
   await dialog.getByRole("button", { name: "SKILL.md" }).click();
 
   await expect(page.getByText("Cannot open file")).toBeVisible();
