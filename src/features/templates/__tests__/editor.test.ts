@@ -350,6 +350,18 @@ describe("Java .var", () => {
     }
   });
 
+  it("doesn't expand with the caret inside a longer name", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  sink(obj.variant);\n} }";
+      const v = await editor("java", doc, doc.indexOf("iant"));
+      expect(expandPostfixAtCaret(v)).toBe(false);
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
   it("isn't offered inside an expression without Introduce Variable", async () => {
     const v = await editor(
       "java",

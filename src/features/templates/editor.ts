@@ -603,6 +603,8 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
 export function expandPostfixAtCaret(view: EditorView): boolean {
   const sel = view.state.selection.main;
   if (!sel.empty || !usePostfixSettings.getState().expandWithTab) return false;
+  // `obj.var|iant`: the caret is inside a longer name, not after a template key.
+  if (/[\p{L}\p{N}_$]/u.test(view.state.sliceDoc(sel.head, sel.head + 1))) return false;
   const found = postfixAt(view.state, sel.head);
   if (!found || !found.target.key) return false;
   const t = found.templates.find((x) => x.key === found.target.key);
