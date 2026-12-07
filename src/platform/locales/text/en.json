@@ -6015,5 +6015,6 @@
   "Cached from {time} · Refreshing…": "Cached from {time} · Refreshing…",
   "Opens when connected": "Opens when connected",
   "Cached · Connecting…": "Cached · Connecting…",
-  "Cached · Refreshing…": "Cached · Refreshing…"
+  "Cached · Refreshing…": "Cached · Refreshing…",
+  "Cached from {time} · Not connected": "Cached from {time} · Not connected"
 }

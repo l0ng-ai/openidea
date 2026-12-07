@@ -321,3 +321,6 @@ export function deploymentConnectable(server: DeploymentServerValid): boolean {
   if (server.kind === "ftp" || server.kind === "ftps") return !!server.ftp.host.trim();
   return true;
 }
+
+/** The tree-cache key prefix of every Remote Host tree of deployment server `server` (#8688). */
+export const deploymentCachePrefix = (server: string) => `deploy:${server}:`;

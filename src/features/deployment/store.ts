@@ -34,6 +34,11 @@ export interface RemoteTreeState {
   listings: Record<string, RemoteEntry[]>;
   folderErrors: Record<string, string>;
   expanded: ReadonlySet<string>;
+  /**
+   * The listings come from the desktop's tree cache (#8688) and are read again once the server
+   * answers: when they were saved. File operations wait for the live tree.
+   */
+  cached: { savedAtMs: number } | null;
 }
 
 interface DeploymentState {
@@ -69,6 +74,7 @@ export const EMPTY_TREE: RemoteTreeState = {
   listings: {},
   folderErrors: {},
   expanded: new Set(),
+  cached: null,
 };
 
 export function patchTree(
