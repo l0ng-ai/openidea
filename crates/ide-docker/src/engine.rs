@@ -7,9 +7,9 @@
 
 use crate::{
     COMPOSE_DIR, COMPOSE_FILES, COMPOSE_PROJECT, COMPOSE_SERVICE, ContainerOp, DockerAvailability, DockerContainer,
-    DockerContainerStatsSample, DockerEndpoint, DockerHostResources, DockerImage, DockerImageLayer, DockerLogLine,
-    DockerNetwork, DockerObject, DockerProcessList, DockerSnapshot, DockerVolume, EngineStatsState,
-    parse_engine_stats_frame, parse_info, split_csv,
+    DockerContainerStatsSample, DockerContainerUpdate, DockerEndpoint, DockerHostResources, DockerImage,
+    DockerImageLayer, DockerLogLine, DockerNetwork, DockerObject, DockerProcessList, DockerSnapshot, DockerVolume,
+    EngineStatsState, parse_engine_stats_frame, parse_info, split_csv,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::Deserialize;
@@ -200,6 +200,18 @@ fn request(addr: &Address, method: &str, path: &str, timeout: Duration) -> IdeRe
         "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
     conn.write_all(head.as_bytes())?;
+    read_response(&mut conn)
+}
+
+/// Engine API call with a JSON body (`POST /containers/{id}/update`).
+fn request_json(addr: &Address, method: &str, path: &str, body: &str, timeout: Duration) -> IdeResult<Response> {
+    let mut conn = Conn::connect(addr, timeout)?;
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    conn.write_all(head.as_bytes())?;
+    conn.write_all(body.as_bytes())?;
     read_response(&mut conn)
 }
 
@@ -467,6 +479,45 @@ pub(crate) fn container_op(
             };
             check(request(&addr, "POST", &path, timeout)?)?;
         }
+        Ok(())
+    })())
+}
+
+/// Builds the JSON payload for `POST /containers/{id}/update`.
+///
+/// Only positive CPU / memory limits are included because Docker treats `0` as a no-op
+/// and cannot clear an existing limit on a running container.
+pub(crate) fn update_payload(update: &DockerContainerUpdate) -> Option<String> {
+    let mut payload = serde_json::Map::new();
+    if let Some(cpus) = update.cpus.filter(|c| c.is_finite() && *c > 0.0) {
+        let nano = (cpus * 1_000_000_000.0).round() as i64;
+        if nano > 0 {
+            payload.insert("NanoCpus".into(), serde_json::json!(nano));
+        }
+    }
+    if let Some(mem) = update.memory_bytes.filter(|&m| m > 0) {
+        payload.insert("Memory".into(), serde_json::json!(mem));
+        if let Some(swap) = update.memory_swap_bytes.filter(|&s| s == -1 || s > 0) {
+            payload.insert("MemorySwap".into(), serde_json::json!(swap));
+        }
+    }
+    if payload.is_empty() { None } else { Some(serde_json::Value::Object(payload).to_string()) }
+}
+
+/// Updates positive CPU and memory limits of container `id` (`POST /containers/{id}/update`).
+pub(crate) fn update_container_resources(
+    ep: &DockerEndpoint,
+    id: &str,
+    update: &DockerContainerUpdate,
+    timeout: Duration,
+) -> Option<IdeResult<()>> {
+    let addr = address(ep)?;
+    Some((|| {
+        let Some(body) = update_payload(update) else {
+            return Ok(());
+        };
+        let path = format!("/containers/{}/update", path_segment(id));
+        check(request_json(&addr, "POST", &path, &body, timeout)?)?;
         Ok(())
     })())
 }
