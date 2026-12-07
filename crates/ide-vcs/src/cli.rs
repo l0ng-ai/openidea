@@ -1486,7 +1486,8 @@ mod capture_tests {
     }
 }
 
-#[cfg(test)]
+// Git for Windows ignores GIT_TEST_ASSUME_DIFFERENT_OWNER.
+#[cfg(all(test, not(windows)))]
 mod untrusted_tests {
     use super::*;
 
