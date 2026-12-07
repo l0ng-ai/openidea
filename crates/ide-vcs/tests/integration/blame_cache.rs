@@ -320,3 +320,18 @@ fn a_request_after_the_inputs_changed_does_not_share_the_running_blame() {
     stale.join().unwrap();
     assert_eq!(fx.blames(), 2);
 }
+
+#[test]
+fn a_clean_filter_that_changes_the_blob_still_blames_the_revision() {
+    let fx = Fixture::new();
+    git(&fx.dir, &["config", "filter.mark.clean", "sed 's/^/>/'"]);
+    std::fs::write(fx.dir.join(".gitattributes"), "a.txt filter=mark\n").unwrap();
+    let first = fx.commit("a.txt", "one\ntwo\n", "first");
+    let repo = fx.repo();
+    let blob = git(&fx.dir, &["cat-file", "blob", "HEAD:a.txt"]);
+    assert_eq!(blob, ">one\n>two");
+    let lines = commits(&repo, &fx.dir.join("a.txt"), Some(">one\n>two\nnew\n"));
+    assert_eq!(lines, [first.as_str(), first.as_str(), uncommitted().as_str()]);
+    // `--contents` with the blob ran the filter again, so the revision itself was blamed.
+    assert_eq!(fx.blames(), 2);
+}

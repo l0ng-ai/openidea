@@ -179,7 +179,9 @@ pub(crate) fn blame(
     // The revision is blamed once and kept; edited text is mapped onto it with the gutter's
     // line diff, so unchanged lines keep their commit and edited ones show as not committed.
     let blamed = revision_blame(r, (history, &given, revision), &args)?;
-    let base = r.file_at(&history_path, Some(&blamed.commit), encoding)?.unwrap_or_default();
+    // The blob git blamed, not another spelling of the name the editor gave.
+    let base = crate::repo::blob_at(&r.gix()?, history, &blamed.commit)?.unwrap_or_default();
+    let base = decode(&base, encoding);
     let kept = &blamed.lines;
     let mut lines = Vec::with_capacity(line_count);
     let mut old = 0;
@@ -224,9 +226,30 @@ fn revision_blame(
     r.blames.get(key, |key, cancel| {
         let (given, args) = key.split_last().expect("the key ends with the given name");
         let commit = args[args.len() - 3].clone();
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let out = cli::run_cancellable(r.root(), &args, cancel)?;
-        Ok(crate::blame::Blamed { commit, lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given) })
+        let plain = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let parse = |out: &cli::Output| crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given);
+        let uncommitted = |lines: &[BlameLine]| lines.iter().any(|l| l.commit.bytes().all(|b| b == b'0'));
+        // Git blames the revision's own blob given as `--contents` faster than the revision
+        // itself, with the same result. Restricted Mode doesn't run the filters `--contents`
+        // applies, and Git before 2.41 refuses a revision with it; both blame the revision. So
+        // does a filter that changes the blob, which leaves lines uncommitted.
+        if crate::execution_allowed()
+            && let Some(blob) = crate::repo::blob_at(&r.gix()?, history, &commit)?
+        {
+            let (options, path) = plain.split_at(plain.len() - 3);
+            let contents = [options, &["--contents", "-"], path].concat();
+            let out = cli::run_cancellable_raw_stdin(r.root(), &contents, Some(&blob), cancel)?;
+            if out.code == Some(0) {
+                let lines = parse(&out);
+                if !uncommitted(&lines) {
+                    return Ok(crate::blame::Blamed { commit, lines });
+                }
+            } else if !String::from_utf8_lossy(&out.stderr).contains("cannot use --contents") {
+                return Err(cli::failure(&contents, &out.stderr, &out.stdout, out.code));
+            }
+        }
+        let out = cli::run_cancellable(r.root(), &plain, cancel)?;
+        Ok(crate::blame::Blamed { commit, lines: parse(&out) })
     })
 }
 
@@ -260,7 +283,7 @@ fn converted_blame(
         return Ok(result);
     }
     let physical = revision_blame(r, (history, given, revision), args)?;
-    let base = r.file_bytes_at(path, Some(&physical.commit))?.unwrap_or_default();
+    let base = crate::repo::blob_at(&r.gix()?, history, &physical.commit)?.unwrap_or_default();
     let raw = crate::text_encoding::decode_raw(&base, encoding);
     let raw = crate::diff::normalize_eol(&raw);
     let mut logical = Vec::new();

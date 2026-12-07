@@ -8,6 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Lines of revision blame kept per repository, about 200 bytes each; a larger blame isn't kept.
 const KEPT_LINES: usize = 200_000;
+/// Revision blames kept per repository, however short.
+const KEPT_FILES: usize = 32;
 
 /// A revision's blame and the commit it was blamed at.
 pub(crate) struct Blamed {
@@ -89,14 +91,15 @@ impl BlameCache {
                 Arc::new(Flight { slot, key, epoch, cancel: CancellationToken::new(), result: OnceLock::new() });
             state.running.push(flight.clone());
             drop(state);
+            let running = Running { cache: self, flight: flight.clone() };
             let result = run(&flight.key, &flight.cancel).map(Arc::new);
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            state.running.retain(|f| !Arc::ptr_eq(f, &flight));
             let _ = flight.result.set(result.clone());
-            self.done.notify_all();
             if flight.cancel.is_cancelled() {
+                drop(running);
                 continue;
             }
+            // Kept before it leaves the running ones, so a request in between finds one of them.
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Ok(blamed) = &result
                 && state.epoch == epoch
                 && blamed.lines.len() <= KEPT_LINES
@@ -107,9 +110,11 @@ impl BlameCache {
                     total += b.lines.len();
                     total <= KEPT_LINES
                 });
-                let keep = keep.count();
+                let keep = keep.count().min(KEPT_FILES);
                 state.kept.truncate(keep);
             }
+            drop(state);
+            drop(running);
             return result;
         }
     }
@@ -122,9 +127,28 @@ impl BlameCache {
         state.kept.clear();
     }
 
+    /// Whether nothing is kept or running.
     pub(crate) fn is_empty(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.kept.is_empty() && state.running.is_empty()
+    }
+}
+
+/// Takes a blame out of the running ones when its run ends, also by a panic: its waiters then
+/// see it cancelled and ask again.
+struct Running<'a> {
+    cache: &'a BlameCache,
+    flight: Arc<Flight>,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut state = self.cache.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.running.retain(|f| !Arc::ptr_eq(f, &self.flight));
+        if self.flight.result.get().is_none() {
+            self.flight.cancel.cancel();
+        }
+        self.cache.done.notify_all();
     }
 }
 

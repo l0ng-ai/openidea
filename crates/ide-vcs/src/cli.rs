@@ -544,7 +544,7 @@ pub(crate) fn run_cancellable_stdin(
     if out.code == Some(0) { Ok(out) } else { Err(failure(args, &out.stderr, &out.stdout, out.code)) }
 }
 
-fn run_cancellable_raw_stdin(
+pub(crate) fn run_cancellable_raw_stdin(
     root: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,
