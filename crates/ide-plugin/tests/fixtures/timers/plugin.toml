@@ -7,6 +7,7 @@ activation = ["on-command:*"]
 
 [capabilities]
 required = ["storage"]
+optional = ["project.read"]
 
 [[contributes.commands]]
 id = "schedule"
@@ -17,5 +18,13 @@ id = "cancel"
 title = "Cancel the timer given"
 
 [[contributes.commands]]
+id = "arm-on-activate"
+title = "Remember `<id> <ms>` to schedule during `activate`"
+
+[[contributes.commands]]
 id = "fired"
 title = "Read the ids of the timers that fired"
+
+[[contributes.commands]]
+id = "fired-contexts"
+title = "Read `[id, project]` pairs for timers that fired"
