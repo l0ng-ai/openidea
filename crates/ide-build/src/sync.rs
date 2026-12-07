@@ -639,6 +639,9 @@ pub fn sync_sbt(
     // Removed when dropped, on every exit path.
     let plugin = tempfile::Builder::new().prefix("openidea-sbt-").tempdir()?;
     let plugin_sbt = crate::sbt::write_report_plugin(plugin.path())?;
+    // The inputs sbt starts evaluating, not the files after it exits: an edit saved during the
+    // run stays stale. Recorded after a failure too, so the banner waits for the next edit.
+    let input_hash = hash_sbt_files(&crate::sbt::build_files(&build_root));
     let args: Vec<String> = vec![
         "-batch".into(),
         "-Dsbt.color=false".into(),
@@ -660,9 +663,7 @@ pub fn sync_sbt(
     }
     let projects = if out.success { crate::sbt::parse_reported_projects(&out.text) } else { Vec::new() };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    // Hashed also after a failure: the banner then returns only once a build file changes again.
-    let hash = hash_sbt_files(&crate::sbt::build_files(&build_root));
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -1539,6 +1540,33 @@ mod tests {
                 ("core/target".to_string(), crate::gradle::ReportedRoot::Excluded),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_keeps_an_edit_during_evaluation_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        std::fs::write(root.join("build.sbt"), "name := \"before\"\n").unwrap();
+        let launcher = root.join("sbt");
+        // Save new input after the launcher has consumed the old one, without a timing race.
+        std::fs::write(
+            &launcher,
+            "#!/bin/sh\nset -e\ncp build.sbt evaluated\nprintf '%s\\n' 'name := \"after\"' > build.sbt\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut build = crate::sbt::load(root).remove(0);
+        for (evaluated, stale) in [("before", true), ("after", false)] {
+            let error =
+                sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+            assert_eq!(error, None);
+            assert_eq!(std::fs::read_to_string(root.join("evaluated")).unwrap(), format!("name := \"{evaluated}\"\n"));
+            apply_sbt_cache(root, &cache, &mut build);
+            assert_eq!(build.stale, stale, "evaluated {evaluated}");
+        }
     }
 
     #[test]
