@@ -97,6 +97,14 @@ function ServerControl() {
           <T>Settings changes take effect the next time the server starts.</T>
         </p>
       )}
+      {running && (
+        <p role="note" className={styles.note}>
+          <T>
+            While the server runs, the app keeps running in the background with a tray icon, even with all windows
+            closed
+          </T>
+        </p>
+      )}
     </>
   );
 }
