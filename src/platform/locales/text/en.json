@@ -1,4 +1,6 @@
 {
+  "No implementations found": "No implementations found",
+  "Cannot find type declaration": "Cannot find type declaration",
   "Include file in commit": "Include file in commit",
   ", {count} included": ", {count} included",
   "Group by Project": "Group by Project",
