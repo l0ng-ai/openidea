@@ -96,8 +96,13 @@ impl PushSelection {
 }
 
 fn commit_id(repo: &Repo, rev: &str, cancel: &CancellationToken) -> IdeResult<String> {
+    // No `--end-of-options`: `rev-parse` takes it only from Git 2.30, and older Git reads it as a
+    // second revision ("Needed a single revision"). A revision can't be read as an option either.
+    if rev.starts_with('-') {
+        return Err(IdeError::invalid(format!("Invalid revision: {rev}")));
+    }
     let rev = format!("{rev}^{{commit}}");
-    let output = cli::run_cancellable(repo.root(), &["rev-parse", "--verify", "--end-of-options", &rev], cancel)?;
+    let output = cli::run_cancellable(repo.root(), &["rev-parse", "--verify", &rev], cancel)?;
     Ok(output.stdout_str().trim().to_owned())
 }
 
