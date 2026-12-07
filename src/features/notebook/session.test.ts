@@ -15,14 +15,17 @@ import {
 } from "./session";
 
 type KernelEvent = Extract<IdeEvent, { type: "notebookKernel" }>;
+type FsEvent = Extract<IdeEvent, { type: "fsChanged" }>;
 const kernelListeners = vi.hoisted(() => new Set<(event: KernelEvent) => void>());
+const fsListeners = vi.hoisted(() => new Set<(event: FsEvent) => void>());
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof Ipc>();
   return {
     ...actual,
-    onIdeEvent: (_type: string, listener: (event: KernelEvent) => void) => {
-      kernelListeners.add(listener);
-      return () => kernelListeners.delete(listener);
+    onIdeEvent: (type: string, listener: (event: never) => void) => {
+      const listeners = (type === "fsChanged" ? fsListeners : kernelListeners) as Set<(event: never) => void>;
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
   };
 });
@@ -32,7 +35,14 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
     onmessage = (_event: unknown) => {};
   },
 }));
-afterEach(() => kernelListeners.clear());
+afterEach(() => {
+  kernelListeners.clear();
+  fsListeners.clear();
+});
+
+function changedOnDisk(path: string) {
+  for (const listener of fsListeners) listener({ type: "fsChanged", created: [], modified: [path], removed: [] });
+}
 
 function kernelFailure(message: string) {
   for (const listener of kernelListeners)
@@ -118,6 +128,36 @@ function model() {
 }
 
 describe("shared notebook mutation session", () => {
+  it("takes a change another program made on disk unless there are unsaved changes", async () => {
+    const m = model();
+    let onDisk: NotebookSnapshot | null = null;
+    const reloadExternal = vi.fn(async () => {
+      if (!onDisk || m.read().dirty) return null;
+      m.replace(onDisk);
+      onDisk = null;
+      return structuredClone(m.read());
+    });
+    m.backend.reloadExternal = reloadExternal;
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+
+    const external = snapshot();
+    onDisk = { ...external, version: 2, cells: [{ ...external.cells[0]!, source: "ran in another editor" }] };
+    changedOnDisk("/p/other.ipynb");
+    expect(reloadExternal).not.toHaveBeenCalled();
+    changedOnDisk("/p/a.ipynb");
+    await vi.waitFor(() => expect(session.getState().snapshot?.cells[0]?.source).toBe("ran in another editor"));
+
+    // Unsaved changes here: the file is left alone.
+    session.edit({ type: "setSource", cell: "cell-a", source: "mine" });
+    await session.settled();
+    reloadExternal.mockClear();
+    changedOnDisk("/p/a.ipynb");
+    await Promise.resolve();
+    expect(reloadExternal).not.toHaveBeenCalled();
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("mine");
+  });
+
   it("lists local interpreters without waiting for saved Jupyter servers", async () => {
     const m = model();
     let answer: (servers: JupyterServer[]) => void = () => {};

@@ -202,5 +202,7 @@ export function triggerCharacter(before: string, language?: string): string | nu
   // In Java, `(` right after an annotation name asks the server for its attributes, like IDEA;
   // a method call's `(` does not open the popup.
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
+  // IDEA opens the class lookup when `new ` is typed in Java.
+  if (last === " ") return language === "java" && /(?:^|[^\w$.])new $/.test(before) ? " " : null;
   return null;
 }
