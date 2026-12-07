@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
@@ -556,7 +556,10 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           )}
           {probe?.error && (
             <p className={styles.warning}>
-              {txTemplate(`${provider?.name ?? probe.provider} didn't start: ${probe.error}`)}
+              {formatMessage(tx("{provider} didn't start: {error}"), {
+                provider: provider?.name ?? probe.provider,
+                error: probe.error,
+              })}
             </p>
           )}
           {(error || (provider && !provider.installed)) && (
