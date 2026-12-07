@@ -449,9 +449,12 @@ function crossesGuard(state: EditorState, cur: Node, s: number, e: number): bool
 /** Comment lines directly above line `a` (a declaration's doc comment moves with it). */
 function leadingCommentStart(state: EditorState, a: number): number {
   while (a > 1) {
-    const n = statementStartingAt(state, a - 1);
+    // Ending on the line above, so a comment spanning several lines counts too.
+    const n = statementEndingOn(state, a - 1);
     if (!n || !/Comment/.test(n.type.name)) break;
-    a = state.doc.lineAt(n.from).number;
+    const start = state.doc.lineAt(n.from).number;
+    if (firstToken(state, start) !== n.from) break;
+    a = start;
   }
   return a;
 }
@@ -572,8 +575,9 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
     s = b + 1;
     if (s > doc.lines) return "noop";
     let next = statementStartingAt(state, s);
-    // A Javadoc goes with the declaration below it; other comments are a step of their own, as in IDEA.
-    if (next && /Comment/.test(next.type.name) && /^\/\*\*(?!\/)/.test(state.sliceDoc(next.from, next.from + 4))) {
+    // A doc comment goes with the declaration below it; other comments are a step of their own, as in IDEA.
+    // `/***` is left out: a plain comment in Rust, and a banner more often than a doc elsewhere.
+    if (next && /Comment/.test(next.type.name) && /^\/\*\*(?![*/])/.test(state.sliceDoc(next.from, next.from + 4))) {
       next = next.nextSibling;
       while (next && /Comment/.test(next.type.name)) next = next.nextSibling;
     }

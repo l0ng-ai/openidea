@@ -73,6 +73,7 @@ function show(view: EditorView): string {
 const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
 const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
 const java = await languages.find((l) => l.name === "Java")!.load();
+const rust = await languages.find((l) => l.name === "Rust")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
 const goLang = await languages.find((l) => l.name === "Go")!.load();
 const json = await languages.find((l) => l.name === "JSON")!.load();
@@ -163,6 +164,27 @@ describe("Move Statement", () => {
     expect(show(v)).toBe(
       "class A {\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n  void |a() {\n    x();\n  }\n}",
     );
+  });
+
+  it("brings a method back up past one with a multi-line Javadoc", () => {
+    const text = "class A {\n  void |a() {}\n  /**\n   * Doc B.\n   */\n  void b() {}\n}";
+    const v = make(text, java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void b() {}\n  void |a() {}\n}");
+    moveStatementUp(v);
+    expect(show(v)).toBe(text);
+  });
+
+  it("moves a method with a multi-line Javadoc up as a whole", () => {
+    const v = make("class A {\n  void a() {}\n  /**\n   * Doc B.\n   */\n  void |b() {}\n}", java);
+    moveStatementUp(v);
+    expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void |b() {}\n  void a() {}\n}");
+  });
+
+  it("moves down past a Rust `/***` comment as a step of its own", () => {
+    const v = make("fn |a() {}\n/*** Section ***/\nfn b() {}", rust);
+    moveStatementDown(v);
+    expect(show(v)).toBe("/*** Section ***/\nfn |a() {}\nfn b() {}");
   });
 
   it("moves down past a `//` comment above the next method as a step of its own", () => {
