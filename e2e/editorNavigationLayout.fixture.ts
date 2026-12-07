@@ -1,7 +1,7 @@
 // Helpers for editorNavigationLayout.spec.ts, loaded by the page through Vite so they use the
 // app's own CodeMirror (a second copy's extensions would be ignored).
-import { StateEffect } from "@codemirror/state";
-import { EditorView, hoverTooltip } from "@codemirror/view";
+import { StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType, hoverTooltip, type DecorationSet } from "@codemirror/view";
 
 /** A hover popup on every word, as quick documentation is. */
 export function addHover(view: EditorView) {
@@ -18,6 +18,30 @@ export function addHover(view: EditorView) {
     { hoverTime: 10 },
   );
   view.dispatch({ effects: StateEffect.appendConfig.of(popup) });
+}
+
+class Usages extends WidgetType {
+  toDOM() {
+    const dom = document.createElement("div");
+    dom.textContent = "3 usages";
+    dom.style.height = "40px";
+    return dom;
+  }
+}
+
+/** Code vision ("N usages") arriving late: a 40px block widget above each of `lines` (1-based). */
+export function addBlockWidgets(view: EditorView, lines: number[]) {
+  const widgets = Decoration.set(
+    lines.map((n) =>
+      Decoration.widget({ widget: new Usages(), block: true, side: -1 }).range(view.state.doc.line(n).from),
+    ),
+  );
+  const field = StateField.define<DecorationSet>({
+    create: () => widgets,
+    update: (value) => value,
+    provide: (f) => EditorView.decorations.from(f),
+  });
+  view.dispatch({ effects: StateEffect.appendConfig.of(field) });
 }
 
 /**

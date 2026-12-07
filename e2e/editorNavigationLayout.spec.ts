@@ -115,3 +115,25 @@ test("a diff in a tool window that hides takes its hover popup along (#7433)", a
   );
   await expect(page.locator(".test-quick-doc")).toHaveCount(0);
 });
+
+test("a revealed line stays put while block widgets arrive above it (#7433)", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await stubDesktop(page);
+  await openFile(page, "/dev/acme-api/Orders.java", javaFile, 200);
+  const content = page.locator(".cm-editor .cm-content").first();
+  const line = content.getByText("// line 200", { exact: false });
+  await expect(line).toBeVisible();
+  await page.waitForTimeout(200);
+  const top = async () => (await line.boundingBox())!.y;
+  const before = await top();
+  // Code vision ("N usages") and rendered docs arrive later, as block widgets between the top of the
+  // viewport and the target line.
+  await content.evaluate(async (el, fixture) => {
+    const { addBlockWidgets } = await import(/* @vite-ignore */ fixture);
+    addBlockWidgets((el as CmContent).cmTile.view, [190, 192, 194, 196, 198]);
+  }, FIXTURE);
+  // They are there: the five "3 usages" lines.
+  await expect(content.getByText("3 usages")).toHaveCount(5);
+  await page.waitForTimeout(300);
+  expect(Math.abs((await top()) - before)).toBeLessThan(2);
+});
