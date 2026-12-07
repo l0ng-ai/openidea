@@ -5939,6 +5939,7 @@
   "'{title}' failed: {reason}": "'{title}' failed: {reason}",
   "Hidden": "Hidden",
   "Not listed in Search Everywhere or the Keymap": "Not listed in Search Everywhere or the Keymap",
+  "Sync with Local…": "Sync with Local…",
   "Change Limits…": "Change Limits…",
   "Change Limits — {containerName}": "Change Limits — {containerName}",
   "Change Dev Container Limits": "Change Dev Container Limits",

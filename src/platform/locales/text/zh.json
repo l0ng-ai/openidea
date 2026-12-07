@@ -12826,6 +12826,7 @@
   "'{title}' failed: {reason}": "“{title}”失败：{reason}",
   "Hidden": "已隐藏",
   "Not listed in Search Everywhere or the Keymap": "不在随处搜索和键位映射中列出",
+  "Sync with Local…": "与本地同步…",
   "Change Limits…": "更改限制…",
   "Change Limits — {containerName}": "更改限制 — {containerName}",
   "Change Dev Container Limits": "更改开发容器限制",
