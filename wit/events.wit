@@ -45,6 +45,10 @@ interface events {
     /// whenever one of this plugin's configurations starts (whether launched by the plugin
     /// or by the user), `run-exited` for user-launched plugin configurations, and `run-output`
     /// (JSON {runId, configId, stream, text}) when subscribing with `run.output` in a trusted project.
+    /// `ide-started` (API 1.22) is delivered through `other` once after the
+    /// desktop process loads its enabled plugins. It has no project or window
+    /// context. The JSON payload has a `startupEpochSecond` Unix timestamp.
+    /// Use manifest activation `on-event:ide-started`; it is not replayed.
     /// `project-tree-expanded` (API 1.21) is also delivered through `other`: a JSON array of the
     /// absolute paths of Project tree folders the user newly expanded (one batch per expand,
     /// multi-level expands included), and once with the folders already expanded when a plugin

@@ -601,6 +601,15 @@ impl PluginHost {
     /// Loads every installed and linked package (already loaded ones are kept).
     /// Instantiates no Wasm: code runs on its activation events.
     pub fn load_all(&self) {
+        self.load_all_inner(None);
+    }
+
+    /// Loads the desktop's initial plugins and queues their one-shot startup event.
+    pub fn load_all_at_startup(&self, startup_epoch_second: u64) {
+        self.load_all_inner(Some(startup_epoch_second));
+    }
+
+    fn load_all_inner(&self, startup_epoch_second: Option<u64>) {
         let _guard = self.lifecycle.lock();
         for pending in install::pending_uninstalls(&self.plugins_dir) {
             if self.plugins.read().contains_key(&pending.id) {
@@ -665,7 +674,12 @@ impl PluginHost {
         }
         self.watch_linked();
         let (done, cv) = &self.initial_load;
-        *done.lock() = true;
+        let mut loaded = done.lock();
+        if !*loaded && let Some(started_at) = startup_epoch_second {
+            self.post_events(None, vec![WorkbenchEvent::IdeStarted(started_at)]);
+        }
+        *loaded = true;
+        drop(loaded);
         cv.notify_all();
         self.changed();
     }
@@ -2276,7 +2290,7 @@ impl PluginHost {
         let mut out = BTreeSet::new();
         for p in self.plugins.read().values() {
             for kind in EventKind::ALL {
-                if Self::wants(p, kind, subs.kinds.get(p.id())) {
+                if kind != EventKind::IdeStarted && Self::wants(p, kind, subs.kinds.get(p.id())) {
                     out.insert(kind);
                 }
             }
@@ -2473,6 +2487,7 @@ impl PluginHost {
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
                             | WorkbenchEvent::Timer(_)
+                            | WorkbenchEvent::IdeStarted(_)
                     )
                 {
                     remaining -= 1;
@@ -4034,6 +4049,59 @@ impl ide_language::ExternalSyntax for PluginSyntax {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ide_started_is_queued_once_for_plugins_enabled_at_startup() {
+        assert!(serde_json::from_str::<WorkbenchEvent>(r#"{"kind":"ideStarted","value":1234}"#).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join("plugins");
+        let source = tmp.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/diagnostics");
+        std::fs::copy(fixture.join("dist/plugin.wasm"), source.join("plugin.wasm")).unwrap();
+        let manifest = |id| {
+            format!(
+                "id = '{id}'\nname = 'Startup fixture'\nversion = '0.1.0'\nengines.openidea = '^1.22'\nwasm = 'plugin.wasm'\nactivation = ['on-event:ide-started']\n"
+            )
+        };
+        let host = || PluginHost::new(plugins.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let install = |host: &PluginHost, id| {
+            std::fs::write(source.join("plugin.toml"), manifest(id)).unwrap();
+            host.install_from_dir(&source, &Consent::all()).unwrap();
+        };
+
+        let setup = host();
+        install(&setup, "test.startup");
+        install(&setup, "test.disabled");
+        setup.set_enabled("test.disabled", false).unwrap();
+        drop(setup);
+
+        let desktop = host();
+        desktop.load_all_at_startup(1234);
+        desktop.load_all_at_startup(1235);
+        assert!(!desktop.event_kinds().contains(&EventKind::IdeStarted));
+        {
+            let queues = desktop.queues.lock();
+            assert_eq!(queues.len(), 1);
+            let event = &queues.get(&("test.startup".to_owned(), None)).unwrap().events;
+            assert_eq!(event, &[WorkbenchEvent::IdeStarted(1234)]);
+        }
+        assert!(desktop.wait_events(Duration::from_secs(10)));
+        let started = desktop.info_of("test.startup").unwrap();
+        assert_eq!(started.status, PluginStatus::Active);
+        assert_eq!(started.stats.calls, 1);
+
+        desktop.set_enabled("test.startup", false).unwrap();
+        desktop.set_enabled("test.startup", true).unwrap();
+        desktop.set_enabled("test.disabled", true).unwrap();
+        install(&desktop, "test.late");
+        desktop.startup_finished();
+        assert!(desktop.queues.lock().is_empty());
+
+        let remote = host();
+        remote.load_all();
+        assert!(remote.queues.lock().is_empty());
+    }
 
     #[test]
     fn host_panics_stop_actor_and_reply_on_every_call_path() {

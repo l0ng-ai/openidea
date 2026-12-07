@@ -242,13 +242,17 @@ pub enum EventKind {
     /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
     /// a JSON array of absolute paths (`Event::Other`).
     ProjectTreeExpanded,
+    /// The desktop application completed its initial plugin load. Host-to-plugin only.
+    #[serde(skip)]
+    #[specta(skip)]
+    IdeStarted,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -271,6 +275,7 @@ impl EventKind {
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
+        Self::IdeStarted,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -299,6 +304,7 @@ impl EventKind {
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
+            Self::IdeStarted => "ide-started",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -320,7 +326,8 @@ impl EventKind {
             | Self::RunExited
             | Self::TerminalExited
             | Self::ContentTabAction
-            | Self::ExtensionsChanged => None,
+            | Self::ExtensionsChanged
+            | Self::IdeStarted => None,
             _ => Some(ide_extension::Capability::Events),
         }
     }
@@ -496,6 +503,10 @@ pub enum WorkbenchEvent {
     WatchedFilesChanged(FilesChanged),
     /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21).
     ProjectTreeExpanded(Vec<String>),
+    /// Unix timestamp in seconds for the desktop process start. Host-to-plugin only.
+    #[serde(skip)]
+    #[specta(skip)]
+    IdeStarted(u64),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -526,6 +537,7 @@ impl WorkbenchEvent {
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
+            Self::IdeStarted(_) => EventKind::IdeStarted,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }

@@ -1,9 +1,10 @@
 //! Process-level diagnostics: resident memory, heap in use, uptime.
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 static START: OnceLock<Instant> = OnceLock::new();
+static START_TIME: OnceLock<SystemTime> = OnceLock::new();
 static BEFORE_MAIN: OnceLock<Option<Duration>> = OnceLock::new();
 
 /// Records the process start; call as early as possible in `main`. Later
@@ -11,6 +12,12 @@ static BEFORE_MAIN: OnceLock<Option<Duration>> = OnceLock::new();
 pub fn mark_start() {
     START.get_or_init(Instant::now);
     BEFORE_MAIN.get_or_init(process_age);
+    start_time();
+}
+
+/// The operating system's process start time, or the time recorded by `mark_start`.
+pub fn start_time() -> SystemTime {
+    *START_TIME.get_or_init(|| imp::process_start().unwrap_or_else(SystemTime::now))
 }
 
 /// Time since [`mark_start`].
@@ -297,6 +304,10 @@ mod tests {
     #[test]
     fn reports_plausible_numbers() {
         super::mark_start();
+        let started_at = super::start_time();
+        assert!(started_at > std::time::UNIX_EPOCH);
+        super::mark_start();
+        assert_eq!(started_at, super::start_time());
         if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
             let rss = super::resident_bytes().expect("rss");
             assert!(rss > 1 << 20 && rss < 1 << 40, "{rss}");

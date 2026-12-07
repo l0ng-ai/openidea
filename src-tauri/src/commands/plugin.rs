@@ -15,10 +15,10 @@ use ide_host::plugins::{
 use ide_plugin::Limits;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, Window};
 
@@ -129,7 +129,11 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
     let loader = Arc::downgrade(&host);
     std::thread::Builder::new().name("plugin-load".into()).spawn(move || {
         let Some(host) = loader.upgrade() else { return };
-        host.load_all();
+        if let Ok(started_at) = ide_workspace::process::start_time().duration_since(UNIX_EPOCH) {
+            host.load_all_at_startup(started_at.as_secs());
+        } else {
+            host.load_all();
+        }
         drop(host);
         std::thread::sleep(STARTUP_FINISHED_DELAY);
         let Some(host) = loader.upgrade() else { return };
