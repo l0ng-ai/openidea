@@ -1374,8 +1374,10 @@ mod tests {
             return;
         };
         let temp = tempfile::tempdir().unwrap();
-        // A quote in the path: the plugin must escape it like the parser expects.
-        let root = dunce::canonicalize(temp.path()).unwrap().join("a\"build");
+        // Unix permits a quote in the path; on Windows, the temp path exercises backslash escaping.
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        #[cfg(not(windows))]
+        let root = root.join("a\"build");
         let files = [
             ("project/build.properties", "sbt.version=1.10.7\n"),
             (
