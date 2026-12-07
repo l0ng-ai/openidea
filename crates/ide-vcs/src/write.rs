@@ -123,11 +123,14 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
     }
     let Ok(repo) = r.gix() else { return true };
     let mailmap = repo.config_snapshot().string("mailmap.file").map(|f| r.root().join(f.to_str_lossy().trim()));
+    // Watchers report canonical paths; configured ones may hold `..` (a linked worktree's
+    // `commondir`).
     let inputs = [repo.common_dir().to_path_buf()]
         .into_iter()
         .chain(configured_ignore_revs(r))
         .chain(mailmap)
         .chain([r.root().join(BLAME_IGNORE_REVS_FILE)])
+        .map(|p| dunce::canonicalize(&p).unwrap_or(p))
         .collect::<Vec<_>>();
     changed.iter().any(|p| inputs.iter().any(|input| p.starts_with(input)))
 }
@@ -231,8 +234,9 @@ fn revision_blame(
         let uncommitted = |lines: &[BlameLine]| lines.iter().any(|l| l.commit.bytes().all(|b| b == b'0'));
         // Git blames the revision's own blob given as `--contents` faster than the revision
         // itself, with the same result. Restricted Mode doesn't run the filters `--contents`
-        // applies, and Git before 2.41 refuses a revision with it; both blame the revision. So
-        // does a filter that changes the blob, which leaves lines uncommitted.
+        // applies, so it blames the revision; so does anything else: Git before 2.41 refuses a
+        // revision with `--contents`, and a clean filter may reject or change the blob (lines
+        // missing or uncommitted).
         if crate::execution_allowed()
             && let Some(blob) = crate::repo::blob_at(&r.gix()?, history, &commit)?
         {
@@ -241,11 +245,9 @@ fn revision_blame(
             let out = cli::run_cancellable_raw_stdin(r.root(), &contents, Some(&blob), cancel)?;
             if out.code == Some(0) {
                 let lines = parse(&out);
-                if !uncommitted(&lines) {
+                if lines.len() == blob.split_inclusive(|b| *b == b'\n').count() && !uncommitted(&lines) {
                     return Ok(crate::blame::Blamed { commit, lines });
                 }
-            } else if !String::from_utf8_lossy(&out.stderr).contains("cannot use --contents") {
-                return Err(cli::failure(&contents, &out.stderr, &out.stdout, out.code));
             }
         }
         let out = cli::run_cancellable(r.root(), &plain, cancel)?;
