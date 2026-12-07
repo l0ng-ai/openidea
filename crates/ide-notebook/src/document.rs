@@ -268,6 +268,12 @@ impl NotebookDocument {
         Ok(self.snapshot())
     }
 
+    /// Whether the file on disk differs from what was last loaded or saved here (a missing
+    /// or unreadable file counts as unchanged: there is nothing to take from it).
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read(&self.path).is_ok_and(|disk| disk != self.baseline_text.as_bytes())
+    }
+
     pub fn reload(&mut self) -> IdeResult<NotebookSnapshot> {
         self.require_inactive()?;
         self.ensure_revision()?;
