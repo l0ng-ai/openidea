@@ -1,9 +1,120 @@
-//! `git blame --porcelain` parsing.
+//! `git blame --porcelain` parsing, and the revision blames kept while a file is edited.
 
 use crate::BlameLine;
-use ide_core::IpcPath;
-use std::collections::HashMap;
+use ide_core::{CancellationToken, IdeResult, IpcPath};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+/// Revision blames kept so far, newest first. Each takes about 100 bytes per line.
+const KEPT: usize = 16;
+
+/// A revision's blame, run once and kept: editing a file maps its text onto this blame instead of
+/// blaming the text again. The key is the whole `git blame` command line, with the commit the
+/// revision resolved to. Identical requests share one running blame; a request for the same file
+/// and revision that resolves to another commit (HEAD moved) cancels the older one.
+/// A revision's blame and the commit it was blamed at.
+pub(crate) struct Blamed {
+    pub(crate) commit: String,
+    pub(crate) lines: Vec<BlameLine>,
+}
+
+#[derive(Default)]
+pub(crate) struct BlameCache {
+    state: Mutex<State>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    epoch: u64,
+    kept: VecDeque<(Vec<String>, Arc<Blamed>)>,
+    running: Vec<Arc<Flight>>,
+}
+
+struct Flight {
+    /// The history path and the revision as requested (`HEAD`).
+    file: (String, String),
+    key: Vec<String>,
+    cancel: CancellationToken,
+    result: OnceLock<IdeResult<Arc<Blamed>>>,
+}
+
+impl BlameCache {
+    /// The kept blame of `key()`, or the one running for it, or `run`'s. `key` is asked again
+    /// when the blame it waited for was cancelled for a newer commit.
+    pub(crate) fn get(
+        &self,
+        file: (&str, &str),
+        key: impl Fn() -> IdeResult<Vec<String>>,
+        run: impl Fn(&[String], &CancellationToken) -> IdeResult<Blamed>,
+    ) -> IdeResult<Arc<Blamed>> {
+        loop {
+            let key = key()?;
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(at) = state.kept.iter().position(|(k, _)| *k == key) {
+                let entry = state.kept.remove(at).expect("position is in range");
+                let lines = entry.1.clone();
+                state.kept.push_front(entry);
+                return Ok(lines);
+            }
+            if let Some(flight) = state.running.iter().find(|f| f.key == key).cloned() {
+                while flight.result.get().is_none() && !flight.cancel.is_cancelled() {
+                    state = self.done.wait(state).unwrap_or_else(|p| p.into_inner());
+                }
+                match flight.result.get() {
+                    Some(result) if !flight.cancel.is_cancelled() => return result.clone(),
+                    _ => continue,
+                }
+            }
+            let mut cancelled = false;
+            for older in state.running.iter().filter(|f| f.file.0 == file.0 && f.file.1 == file.1) {
+                older.cancel.cancel();
+                cancelled = true;
+            }
+            if cancelled {
+                self.done.notify_all();
+            }
+            let flight = Arc::new(Flight {
+                file: (file.0.to_owned(), file.1.to_owned()),
+                key,
+                cancel: CancellationToken::new(),
+                result: OnceLock::new(),
+            });
+            state.running.push(flight.clone());
+            let epoch = state.epoch;
+            drop(state);
+            let result = run(&flight.key, &flight.cancel).map(Arc::new);
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.running.retain(|f| !Arc::ptr_eq(f, &flight));
+            let _ = flight.result.set(result.clone());
+            self.done.notify_all();
+            if flight.cancel.is_cancelled() {
+                continue;
+            }
+            // Inputs that changed while it ran (config, mailmap) leave it out of the cache.
+            if let Ok(lines) = &result
+                && state.epoch == epoch
+            {
+                state.kept.push_front((flight.key.clone(), lines.clone()));
+                state.kept.truncate(KEPT);
+            }
+            return result;
+        }
+    }
+
+    /// Drops the kept blames. Running ones finish for their callers but aren't kept.
+    pub(crate) fn forget(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.epoch = state.epoch.wrapping_add(1);
+        state.kept.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.kept.is_empty() && state.running.is_empty()
+    }
+}
 
 #[derive(Default, Clone)]
 struct CommitMeta {

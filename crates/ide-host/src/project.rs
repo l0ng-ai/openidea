@@ -601,7 +601,7 @@ impl Host {
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
-        let git_metadata = git_metadata_watch(&root, &sink);
+        let git_metadata = git_metadata_watch(&root, &sink, &backends);
         if let Some(watch) = &git_metadata {
             watch.set_repos(repos.read().all(), &root);
         }
@@ -819,6 +819,8 @@ impl Host {
                         );
                     }
                     let vcs_moved = batch.vcs.iter().any(|p| vcs_path_changed(p));
+                    let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+                    forget_blames(&backends.read(), &[&changed[..], &batch.removed, &vcs].concat());
                     if git_dirs || vcs_moved {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     }
@@ -3520,9 +3522,17 @@ mod maven_linkage_tests {
 
 /// Commits, checkouts and resets made outside the IDE in a git directory the project
 /// watcher doesn't see (the project is a subfolder of its repository, or a linked worktree).
-fn git_metadata_watch(root: &Path, sink: &SharedSink) -> Option<Arc<ide_vcs::MetadataWatch>> {
-    let (root, sink) = (root.to_path_buf(), sink.clone());
+fn git_metadata_watch(
+    root: &Path,
+    sink: &SharedSink,
+    backends: &Arc<RwLock<Vec<Arc<dyn Backend>>>>,
+) -> Option<Arc<ide_vcs::MetadataWatch>> {
+    let (root, sink, backends) = (root.to_path_buf(), sink.clone(), Arc::downgrade(backends));
     ide_vcs::MetadataWatch::new(move |paths| {
+        if let Some(backends) = backends.upgrade() {
+            let paths: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+            forget_blames(&backends.read(), &paths);
+        }
         if paths.iter().any(|p| vcs_path_changed(p)) {
             sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
         }
@@ -3530,6 +3540,17 @@ fn git_metadata_watch(root: &Path, sink: &SharedSink) -> Option<Arc<ide_vcs::Met
     .map(Arc::new)
     .map_err(|e| tracing::warn!("{}", e.message))
     .ok()
+}
+
+/// Drops the kept revision blames (Annotate, inline blame) that `changed` makes stale; the IDE's
+/// own index refreshes are left out, as for `VcsChanged`.
+fn forget_blames(backends: &[Arc<dyn Backend>], changed: &[PathBuf]) {
+    if changed.is_empty() {
+        return;
+    }
+    for repo in backends.iter().filter_map(|b| b.as_git()) {
+        repo.forget_blames_on_change(changed);
+    }
 }
 
 /// Whether a VCS metadata path changed for a reason other than our own status run

@@ -254,3 +254,23 @@ fn the_merge_views_revisions_of_one_file_do_not_cancel_each_other() {
     assert_eq!(theirs.join().unwrap(), [first.as_str(), feature.as_str(), first.as_str()]);
     assert_eq!(fx.blames(), 2);
 }
+
+#[test]
+fn a_changed_mailmap_drops_the_kept_blame() {
+    let fx = Fixture::new();
+    fx.commit("a.txt", "one\n", "first");
+    let repo = fx.repo();
+    let path = fx.dir.join("a.txt");
+    let author = |repo: &Repo| repo.blame(&path, Some("one\ntwo\n"), None, UTF8).unwrap()[0].author.clone();
+    assert_eq!(author(&repo), "Test User");
+    std::fs::write(fx.dir.join(".mailmap"), "Mapped Name <test@example.com>\n").unwrap();
+    repo.forget_blames_on_change(&[fx.dir.join("src/other.txt")]);
+    assert_eq!(fx.blames(), 1);
+    repo.forget_blames_on_change(&[fx.dir.join(".mailmap")]);
+    assert_eq!(author(&repo), "Mapped Name");
+    assert_eq!(fx.blames(), 2);
+    // Git metadata: a config change in the repository's git directory.
+    repo.forget_blames_on_change(&[fx.dir.join(".git/config")]);
+    author(&repo);
+    assert_eq!(fx.blames(), 3);
+}

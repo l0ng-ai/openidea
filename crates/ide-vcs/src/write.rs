@@ -111,7 +111,25 @@ pub(crate) fn ignore_blame_revision(r: &Repo, commit: &str) -> IdeResult<()> {
     if configured.is_none() {
         cli::run(r.root(), &["config", "--local", "blame.ignoreRevsFile", BLAME_IGNORE_REVS_FILE], None)?;
     }
+    r.blames.forget();
     Ok(())
+}
+
+/// Whether `changed` touches an input of a kept blame (see [`Repo::forget_blames_on_change`]).
+pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
+    let named = |p: &PathBuf| p.file_name().is_some_and(|n| n == ".mailmap" || n == ".gitattributes");
+    if changed.iter().any(|p| named(p) || p.starts_with(&r.git_dir)) {
+        return true;
+    }
+    let Ok(repo) = r.gix() else { return true };
+    let mailmap = repo.config_snapshot().string("mailmap.file").map(|f| r.root().join(f.to_str_lossy().trim()));
+    let inputs = [repo.common_dir().to_path_buf()]
+        .into_iter()
+        .chain(configured_ignore_revs(r))
+        .chain(mailmap)
+        .chain([r.root().join(BLAME_IGNORE_REVS_FILE)])
+        .collect::<Vec<_>>();
+    changed.iter().any(|p| inputs.iter().any(|input| p.starts_with(input)))
 }
 
 pub(crate) fn blame(
@@ -134,87 +152,34 @@ pub(crate) fn blame(
     let committed = (revision == "HEAD").then(|| r.committed_path(&rel)).flatten();
     let history = committed.as_deref().unwrap_or(&rel);
     let history_path = committed.as_deref().map_or_else(|| path.to_path_buf(), |name| r.abs_path(name));
-    let disk = match std::fs::read(r.abs_path(&rel)) {
-        Ok(bytes) => bytes,
-        Err(_) if current_text.is_some() => Vec::new(),
-        Err(error) => return Err(error.into()),
+    let text = match current_text {
+        Some(text) => text.to_owned(),
+        None => decode(&std::fs::read(r.abs_path(&rel))?, encoding).into_owned(),
     };
-    let text = current_text.map(str::to_owned).unwrap_or_else(|| decode(&disk, encoding).into_owned());
-    let ignore = ignore_revs_args(r);
-    let mut args = cli::UTF8_LOG_OUTPUT.to_vec();
-    args.extend(["--literal-pathspecs", "blame", "--porcelain"]);
+    let mut args = cli::UTF8_LOG_OUTPUT.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    args.extend(["--literal-pathspecs", "blame", "--porcelain"].map(String::from));
     if options.ignore_whitespace {
-        args.push("-w");
+        args.push("-w".into());
     }
     match options.movement {
         GitAnnotateMovement::None => {}
-        GitAnnotateMovement::WithinFile => args.push("-M"),
-        GitAnnotateMovement::AcrossFiles => args.push("-C"),
+        GitAnnotateMovement::WithinFile => args.push("-M".into()),
+        GitAnnotateMovement::AcrossFiles => args.push("-C".into()),
     }
     if !crate::execution_allowed() {
-        args.push("--no-textconv");
+        args.push("--no-textconv".into());
     }
-    args.extend(ignore.iter().map(String::as_str));
-    let plain_args = [args.as_slice(), &[revision, "--", history]].concat();
     if encoding.has_ascii_conversion() {
-        return converted_blame(
-            r,
-            &history_path,
-            (&given, revision),
-            &text,
-            encoding,
-            &plain_args,
-            options.ignore_whitespace,
-        );
+        return converted_blame(r, &history_path, (history, &given, revision), &text, encoding, &args, options);
     }
-    let contents = match current_text {
-        Some(_) if crate::diff::normalize_eol(&text) == crate::diff::normalize_eol(&decode(&disk, encoding)) => disk,
-        Some(_) => {
-            let disk_text = decode(&disk, encoding);
-            let eol = if disk_text.contains("\r\n") {
-                "\r\n"
-            } else if disk_text.contains('\r') {
-                "\r"
-            } else {
-                "\n"
-            };
-            let contents = crate::diff::normalize_eol(&text).replace('\n', eol);
-            encode(&contents, encoding, has_bom(&disk, encoding))?
-        }
-        None => disk,
-    };
     let line_count = text.split_inclusive('\n').count();
-    let tracked_in_head = {
-        let repo = r.gix()?;
-        crate::repo::blob_at(&repo, history, revision)?.is_some()
-    };
-    if !tracked_in_head {
+    if crate::repo::blob_at(&r.gix()?, history, revision)?.is_none() {
         return Ok(uncommitted_lines(line_count));
     }
-    // Restricted blame reads committed blobs only. Feeding working-tree bytes to
-    // Git's --contents path would run configured clean filters, so it blames the
-    // revision plain. Git learned to combine `--contents` with a revision in 2.41;
-    // older releases reject the pair (`fatal: cannot use --contents with final
-    // commit object name`) and take the same plain path — the edited lines are
-    // marked uncommitted below either way (issue #755).
-    let (out, contents_blame) = if crate::execution_allowed() {
-        args.extend(["--contents", "-"]);
-        if revision != "HEAD" {
-            args.push(revision);
-        }
-        args.extend(["--", history]);
-        let out = cli::run_raw(r.root(), &args, Some(&contents))?;
-        if out.code == Some(0) {
-            (out, true)
-        } else if String::from_utf8_lossy(&out.stderr).contains("cannot use --contents") {
-            (run(r.root(), &plain_args, None)?, false)
-        } else {
-            return Err(cli::failure(&args, &out.stderr, &out.stdout, out.code));
-        }
-    } else {
-        (run(r.root(), &plain_args, None)?, false)
-    };
-    let mut lines = crate::blame::parse_porcelain(&out.stdout_str(), r.root(), &given);
+    // The revision is blamed once and kept; edited text is mapped onto it with the gutter's
+    // line diff, so unchanged lines keep their commit and edited ones show as not committed.
+    let blamed = revision_blame(r, (history, &given, revision), &args)?;
+    let mut lines = blamed.lines.clone();
     for line in &mut lines {
         if line.commit.bytes().all(|b| b == b'0') {
             line.author = UNCOMMITTED_AUTHOR.to_string();
@@ -222,13 +187,11 @@ pub(crate) fn blame(
             line.origin_path = None;
         }
     }
-    if !contents_blame {
-        let base = r.file_at(&history_path, Some(revision), encoding)?.unwrap_or_default();
-        for hunk in blame_hunks(&base, &text, options.ignore_whitespace).into_iter().rev() {
-            let start = (hunk.old_start as usize).min(lines.len());
-            let end = (start + hunk.old_lines as usize).min(lines.len());
-            lines.splice(start..end, uncommitted_lines(hunk.lines as usize));
-        }
+    let base = r.file_at(&history_path, Some(&blamed.commit), encoding)?.unwrap_or_default();
+    for hunk in blame_hunks(&base, &text, options.ignore_whitespace).into_iter().rev() {
+        let start = (hunk.old_start as usize).min(lines.len());
+        let end = (start + hunk.old_lines as usize).min(lines.len());
+        lines.splice(start..end, uncommitted_lines(hunk.lines as usize));
     }
     // Defensive: always exactly one entry per line.
     lines.truncate(line_count);
@@ -236,6 +199,30 @@ pub(crate) fn blame(
         lines.extend(uncommitted_lines(1));
     }
     Ok(lines)
+}
+
+/// `git blame <commit> -- <history>` with `args`, kept in the repository's blame cache.
+fn revision_blame(
+    r: &Repo,
+    (history, given, revision): (&str, &str, &str),
+    args: &[String],
+) -> IdeResult<std::sync::Arc<crate::blame::Blamed>> {
+    let key = || {
+        let commit = resolve(&r.gix()?, revision)?.to_string();
+        let mut key = args.to_vec();
+        key.extend(ignore_revs_args(r));
+        key.extend([commit, "--".into(), history.into(), given.into()]);
+        // The key ends with the commit, `--`, the history path and the name the lines' origin is
+        // reported against, which isn't an argument.
+        Ok(key)
+    };
+    r.blames.get((history, revision), key, |key, cancel| {
+        let (given, args) = key.split_last().expect("the key ends with the given name");
+        let commit = args[args.len() - 3].clone();
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let out = cli::run_cancellable(r.root(), &args, cancel)?;
+        Ok(crate::blame::Blamed { commit, lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given) })
+    })
 }
 
 fn blame_hunks(base: &str, text: &str, ignore_whitespace: bool) -> Vec<crate::LineHunk> {
@@ -256,40 +243,42 @@ fn blame_hunks(base: &str, text: &str, ignore_whitespace: bool) -> Vec<crate::Li
 fn converted_blame(
     r: &Repo,
     path: &Path,
-    (rel, revision): (&str, &str),
+    (history, given, revision): (&str, &str, &str),
     text: &str,
     encoding: TextEncoding,
-    args: &[&str],
-    ignore_whitespace: bool,
+    args: &[String],
+    options: GitAnnotateSettings,
 ) -> IdeResult<Vec<BlameLine>> {
     let current = crate::diff::normalize_eol(text);
     let mut result = uncommitted_lines(current.split_inclusive('\n').count());
-    let Some(base) = r.file_bytes_at(path, Some(revision))? else { return Ok(result) };
-    let out = run(r.root(), args, None)?;
-    let physical = crate::blame::parse_porcelain(&out.stdout_str(), r.root(), rel);
+    if r.file_bytes_at(path, Some(revision))?.is_none() {
+        return Ok(result);
+    }
+    let physical = revision_blame(r, (history, given, revision), args)?;
+    let base = r.file_bytes_at(path, Some(&physical.commit))?.unwrap_or_default();
     let raw = crate::text_encoding::decode_raw(&base, encoding);
     let raw = crate::diff::normalize_eol(&raw);
     let mut logical = Vec::new();
-    for (line, metadata) in raw.split_inclusive('\n').zip(physical) {
+    for (line, metadata) in raw.split_inclusive('\n').zip(&physical.lines) {
         let displayed = encoding.display_text(line);
         let displayed = crate::diff::normalize_eol(&displayed);
         logical.extend(std::iter::repeat_n(metadata, displayed.split_inclusive('\n').count()));
     }
     let base = decode(&base, encoding);
-    let hunks = blame_hunks(&base, &current, ignore_whitespace);
+    let hunks = blame_hunks(&base, &current, options.ignore_whitespace);
     let (mut old, mut new) = (0usize, 0usize);
     for h in hunks {
         let unchanged = h.start as usize - new;
         for i in 0..unchanged {
             if let Some(metadata) = logical.get(old + i) {
-                result[new + i] = metadata.clone();
+                result[new + i] = (*metadata).clone();
             }
         }
         old = (h.old_start + h.old_lines) as usize;
         new = (h.start + h.lines) as usize;
     }
     for (line, metadata) in result[new..].iter_mut().zip(&logical[old.min(logical.len())..]) {
-        *line = metadata.clone();
+        *line = (*metadata).clone();
     }
     Ok(result)
 }
