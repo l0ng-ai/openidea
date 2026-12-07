@@ -187,6 +187,13 @@ import styles from "./CommitView.module.css";
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
 /** Shown text of a node: group names are translated, except the names of user change lists. */
+/** The menu label of project.delete's key, or none when it is unbound. */
+function deleteShortcut(): string | undefined {
+  const keys = bindingsFor("project.delete");
+  const key = isMacHost() && keys.includes("Backspace") ? "Backspace" : keys[0];
+  return key ? formatBinding(key) : undefined;
+}
+
 function nodeText(n: ChangeNode): string {
   if (n.group === "amend" && n.historicalFileCount !== undefined) return n.label;
   return n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? tx(n.label) : n.label;
@@ -531,14 +538,8 @@ export function nodeMenu(
           {
             label: "Delete…",
             icon: "trash",
-            // Keymap-driven, but macOS's physical delete key is ⌫: the parity table
-            // lists Delete first while IDEA's menu shows ⌫ there, so prefer Backspace
-            // when the keymap still binds it.
-            shortcut: formatBinding(
-              isMacHost() && bindingsFor("project.delete").includes("Backspace")
-                ? "Backspace"
-                : (bindingsFor("project.delete")[0] ?? "Delete"),
-            ),
+            // The project.delete binding; on macOS ⌫ (its delete key) when the keymap binds it.
+            shortcut: deleteShortcut(),
             run: () => void deleteFiles(deletable),
           },
         ]
