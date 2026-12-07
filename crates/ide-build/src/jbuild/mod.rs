@@ -383,12 +383,19 @@ impl JavaBuildService {
                 }
             }
             state.generated_origins = origins;
+            // javac may name a generated source it compiles in another spelling than the one the
+            // processor created it under (on Windows, a short 8.3 or differently cased path).
+            let generated_canonical: HashMap<PathBuf, &PathBuf> =
+                state.generated_origins.keys().filter_map(|g| Some((dunce::canonicalize(g).ok()?, g))).collect();
             let own = |source: PathBuf| -> Option<PathBuf> {
                 if let Some(real) = own_real(&source) {
                     return Some(real);
                 }
                 // A generated source whose origin javac named.
-                state.generated_origins.get(&source).map(|_| source.clone())
+                if state.generated_origins.contains_key(&source) {
+                    return Some(source);
+                }
+                generated_canonical.get(&dunce::canonicalize(&source).ok()?).map(|g| (*g).clone())
             };
             let mut fresh = BTreeMap::new();
             for (path, source) in written {
