@@ -676,6 +676,39 @@ async function withImportedDeclaration(
   return resolved.length ? resolved : locs;
 }
 
+/**
+ * Vue's server answers a component tag with the file's `components: { X }` entry, that entry with
+ * the import binding, and only the binding with the component's file. ⌘-click on the tag opens the
+ * component, so same-file answers are followed (a few hops) to the first targets in another file;
+ * without any, the server's answer stays.
+ */
+async function throughLocalAliases(
+  view: EditorView,
+  doc: EditorDocContext,
+  offset: number,
+  locs: DeclarationTarget[],
+): Promise<DeclarationTarget[]> {
+  if (!locs.length || locs.some((l) => l.path !== doc.path)) return locs;
+  const text = view.state.doc;
+  const seen = new Set<number>([offset]);
+  let current: readonly DeclarationTarget[] = locs;
+  for (let hop = 0; hop < 3 && current.length; hop++) {
+    const next: DeclarationTarget[] = [];
+    for (const target of current) {
+      const at = rangeToOffsets(text, target.range).from;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      // oxlint-disable-next-line no-await-in-loop -- each hop asks about the previous answer
+      next.push(...(await requestNavigation(view, at, "definition").catch(() => [])));
+      if (view.state.doc !== text) return locs;
+    }
+    const elsewhere = next.filter((l) => l.path !== doc.path);
+    if (elsewhere.length) return dedupeLocations(elsewhere);
+    current = next;
+  }
+  return locs;
+}
+
 /** `more` after `first`, without a target whose declaration line is already there. */
 function mergeTargets(first: readonly DeclarationTarget[], more: readonly DeclarationTarget[]): DeclarationTarget[] {
   return dedupeLocations([
@@ -805,6 +838,7 @@ async function gotoResolved(
   // A server that only sees its own root answers the import statement for a name it cannot
   // resolve; the import names the module that declares it, also in an attached project.
   if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
+  if (declaration && doc.language === "vue") locs = await throughLocalAliases(view, doc, offset, locs);
   if (graphTargets) locs = mergeTargets(locs, await graphTargets);
   if (streamed && (await streamed.opened())) {
     await streamed.complete(locs);
