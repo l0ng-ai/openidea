@@ -74,7 +74,7 @@ import {
   useAgentCommands,
   useAgents,
 } from "../store";
-import { openChangeDiff } from "./ChangesTab";
+import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { ContextMeter } from "./ContextMeter";
 import { PermissionLine } from "./QuestionForm";
 import { Elapsed } from "./WorkingRow";
@@ -412,21 +412,38 @@ function ActivityBar({
             const slash = rel.lastIndexOf("/");
             const dir = slash > 0 ? rel.slice(0, slash) : "";
             return (
-              <button
-                key={c.path}
-                type="button"
-                className={styles.activityFileRow}
-                title={rel}
-                onClick={() => void openChangeDiff(task, c.path)}
-              >
-                <Icon name={fileIconName(name, c.path)} size={13} className={styles.activityFileIcon} />
-                <span className={styles.activityFileName}>{name}</span>
-                {dir && <span className={styles.activityFileDir}>{dir}</span>}
-                <span className={styles.activityFileStats}>
-                  {c.added > 0 && <span className={styles.added}>+{c.added}</span>}
-                  {c.removed > 0 && <span className={styles.removed}>−{c.removed}</span>}
+              <div key={c.path} className={styles.activityFileRow}>
+                <button
+                  type="button"
+                  className={styles.activityFileMain}
+                  title={rel}
+                  onClick={() => void openChangeDiff(task, c.path)}
+                >
+                  <Icon name={fileIconName(name, c.path)} size={13} className={styles.activityFileIcon} />
+                  <span className={styles.activityFileName}>{name}</span>
+                  {dir && <span className={styles.activityFileDir}>{dir}</span>}
+                  <span className={styles.activityFileStats}>
+                    {c.added > 0 && <span className={styles.added}>+{c.added}</span>}
+                    {c.removed > 0 && <span className={styles.removed}>−{c.removed}</span>}
+                  </span>
+                </button>
+                <span className={styles.activityFileActions}>
+                  {task.isolation === "worktree" && (
+                    <IconButton
+                      size="small"
+                      icon="check"
+                      title="Accept Changes"
+                      onClick={() => void acceptTaskFile(task, c.relPath)}
+                    />
+                  )}
+                  <IconButton
+                    size="small"
+                    icon="revert"
+                    title="Rollback Changes"
+                    onClick={() => void rollbackTaskFile(task, c.relPath)}
+                  />
                 </span>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -785,6 +802,7 @@ export function SessionComposer({
             <HermesProfilePicker provider={task.provider} />
             <ConfigPickers
               config={pickerConfig}
+              provider={task.provider}
               onChange={setOption}
               modelRefresh={
                 canRefreshModels

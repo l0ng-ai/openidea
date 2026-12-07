@@ -8,21 +8,30 @@ import { useTx } from "@/platform/i18n";
 import { Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
-import { isContextOption, mainOptions, modelConfigOptions, modeIcon } from "./composerModel";
+import { useAgentSettings } from "./agentSettings";
+import { isContextOption, limitParts, mainOptions, meterTone, modelConfigOptions, modeIcon } from "./composerModel";
 import { togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
+
+/** Long or multi-provider model catalogs benefit from search and pinning; short lists stay clean. */
+export function isLongModelList(option: AgentConfigOption): boolean {
+  return option.values.length > 8 || option.values.some((v) => v.value.includes("/"));
+}
 
 export function configPickerOptions(
   option: AgentConfigOption,
   pinned: readonly string[] = [],
-  /** Without each model's description: the model popup lists names only. */
+  /** Without each model's description: the model popup lists names only, except when labels collide. */
   descriptions = true,
 ): SelectOption[] {
   if (option.category !== "model") {
     return option.values.map((v) => agentValueOption(v));
   }
   const pinnedSet = new Set(pinned);
-  const buildItem = (v: AgentConfigOption["values"][number]): { provider: string; opt: SelectOption } => {
+  const seenValues = new Set<string>();
+  const parsed = option.values.flatMap((v) => {
+    if (seenValues.has(v.value)) return [];
+    seenValues.add(v.value);
     const slash = v.value.indexOf("/");
     const provider = slash >= 0 ? v.value.slice(0, slash) : "";
     const path = slash >= 0 ? v.value.slice(slash + 1) : "";
@@ -35,10 +44,35 @@ export function configPickerOptions(
         ? reported
         : path.slice(path.lastIndexOf("/") + 1)
       : v.name || v.value;
+    return [{ v, provider, path, label }];
+  });
+
+  const labelCounts = new Map<string, number>();
+  const descCounts = new Map<string, number>();
+  for (const item of parsed) {
+    labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
+    if (item.v.description) {
+      const key = `${item.label}\0${item.v.description}`;
+      descCounts.set(key, (descCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  const buildItem = ({
+    v,
+    provider,
+    path,
+    label,
+  }: (typeof parsed)[number]): { provider: string; opt: SelectOption } => {
+    const collides = (labelCounts.get(label) ?? 0) > 1;
     const mult = v.usageMultiplier && !v.description?.startsWith(v.usageMultiplier) ? v.usageMultiplier : undefined;
-    const parts = [path || undefined, mult, (descriptions && v.description) || undefined].filter(
-      (p): p is string => !!p,
-    );
+    const uniqueDesc =
+      v.description && (descCounts.get(`${label}\0${v.description}`) ?? 0) === 1 ? v.description : undefined;
+    const disambiguator = collides
+      ? uniqueDesc || (!path && v.value !== label ? v.value : undefined) || v.description || undefined
+      : undefined;
+    const descPart = descriptions ? v.description || undefined : disambiguator;
+    const idPart = path || (collides && !descPart && v.value !== label ? v.value : undefined);
+    const parts = [idPart, mult, descPart].filter((p): p is string => !!p);
     const detail = parts.length > 0 ? parts.join(" · ") : undefined;
     return {
       provider,
@@ -48,9 +82,9 @@ export function configPickerOptions(
 
   const pinnedItems: SelectOption[] = [];
   const groups = new Map<string, SelectOption[]>();
-  for (const v of option.values) {
-    const { provider, opt } = buildItem(v);
-    if (pinnedSet.has(v.value)) {
+  for (const item of parsed) {
+    const { provider, opt } = buildItem(item);
+    if (pinnedSet.has(item.v.value)) {
       pinnedItems.push(opt);
       continue;
     }
@@ -208,12 +242,15 @@ interface ModelRefresh {
 export function ConfigPickers({
   config,
   values,
+  provider,
   onChange,
   modelRefresh,
 }: {
   config: readonly AgentConfigOption[];
   /** Chosen values that override `current`, by option id. */
   values?: Record<string, string>;
+  /** Provider id, used to surface its subscription usage limits inside the model popup. */
+  provider?: string;
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
 }) {
@@ -349,6 +386,7 @@ export function ConfigPickers({
               <ModelPicker
                 model={o}
                 modelValue={valueOf(o)}
+                provider={provider}
                 settings={(tuckedEffort ? [tuckedEffort, ...modelConfigs] : modelConfigs)
                   .filter((opt) => opt.values.length > 0)
                   .map((opt) => ({ ...opt, current: valueOf(opt) }))}
@@ -461,7 +499,7 @@ function ConfigPicker({
                 : undefined,
       }))}
       alignDetails
-      searchable={option.category === "model"}
+      searchable={option.category === "model" && isLongModelList(option)}
       onChange={(v) => onChange(option.id, v)}
       renderValue={
         option.category === "thought_level" && !framed
@@ -506,12 +544,14 @@ function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof use
 function ModelPicker({
   model,
   modelValue,
+  provider,
   settings,
   onChange,
   modelRefresh,
 }: {
   model: AgentConfigOption;
   modelValue: string | null;
+  provider?: string;
   settings: AgentConfigOption[];
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
@@ -520,6 +560,7 @@ function ModelPicker({
   // The model chip picks a model; the settings chip next to it holds the model's settings.
   const [open, setOpen] = useState<"models" | "settings" | null>(null);
   const pinnedModels = useAgents((s) => s.pinnedModels);
+  const longList = isLongModelList(model);
   const anchor = useRef<HTMLSpanElement>(null);
   const selectedModel = selected(model, modelValue);
   const unavailable = !!modelRefresh && modelValue !== null && !selectedModel;
@@ -599,7 +640,7 @@ function ModelPicker({
                 aria-label={tx(model.name)}
                 value={modelValue}
                 options={configPickerOptions(model, pinnedModels, false)}
-                searchable
+                searchable={longList}
                 alignDetails
                 listClassName={styles.modelList}
                 onChoose={(v) => {
@@ -610,19 +651,23 @@ function ModelPicker({
                   const raw = model.values.find((v) => v.value === opt.value);
                   if (!raw) return null;
                   const pinned = pinnedModels.includes(raw.value);
+                  const showPin = longList || pinned;
+                  if (!raw.costCategory && !showPin) return null;
                   return (
                     <>
                       <CostBadge category={raw.costCategory} />
-                      <button
-                        type="button"
-                        className={clsx(styles.modelRowConfigure, pinned && styles.pinnedButton)}
-                        aria-label={pinned ? tx("Unpin model") : tx("Pin model")}
-                        aria-pressed={pinned}
-                        title={pinned ? tx("Unpin model") : tx("Pin model")}
-                        onClick={() => togglePinnedModel(raw.value)}
-                      >
-                        <Icon name="pin" size={12} />
-                      </button>
+                      {showPin && (
+                        <button
+                          type="button"
+                          className={clsx(styles.modelRowConfigure, pinned && styles.pinnedButton)}
+                          aria-label={pinned ? tx("Unpin model") : tx("Pin model")}
+                          aria-pressed={pinned}
+                          title={pinned ? tx("Unpin model") : tx("Pin model")}
+                          onClick={() => togglePinnedModel(raw.value)}
+                        >
+                          <Icon name="pin" size={12} />
+                        </button>
+                      )}
                     </>
                   );
                 }}
@@ -632,6 +677,7 @@ function ModelPicker({
                 {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
               </p>
             )}
+            {provider && <ModelLimitsFooter provider={provider} />}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>
         )}
@@ -701,6 +747,43 @@ function LoadingSettingsChip() {
     <span className={clsx(styles.chip, styles.chipLoading)} title={tx("Loading model settings…")}>
       <Spinner size={12} label={tx("Loading model settings…")} />
     </span>
+  );
+}
+
+function ModelLimitsFooter({ provider }: { provider: string }) {
+  const tx = useTx();
+  const { showUsageLimits } = useAgentSettings();
+  const limits = useAgents((s) => s.limits.get(provider));
+  const [now] = useState(Date.now);
+  if (!showUsageLimits || !limits?.length) return null;
+  const items = limits.map((limit) => ({ window: limit.window, ...limitParts(limit, now) }));
+  return (
+    <div className={styles.modelLimitsFooter} aria-label={tx("Usage limits")}>
+      {items.map((item) => {
+        const tone = meterTone(item.percent);
+        return (
+          <div key={item.window} className={styles.modelLimitRow} data-tone={tone}>
+            <div className={styles.modelLimitMeta}>
+              <span className={styles.modelLimitName}>{item.name}</span>
+              <span className={styles.modelLimitRight}>
+                {item.resetIn && <span className={styles.modelLimitReset}>{item.resetIn}</span>}
+                <span className={styles.modelLimitPercent}>{item.percent}%</span>
+              </span>
+            </div>
+            <div className={styles.modelLimitTrack} aria-hidden="true">
+              <span
+                className={clsx(
+                  styles.modelLimitFill,
+                  tone === "danger" && styles.modelLimitDanger,
+                  tone === "warning" && styles.modelLimitWarning,
+                )}
+                style={{ width: `${Math.min(100, Math.max(0, item.percent))}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

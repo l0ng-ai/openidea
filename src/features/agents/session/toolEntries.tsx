@@ -13,8 +13,8 @@ import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
-import { cancelTask } from "../store";
-import { openChangeDiff } from "./ChangesTab";
+import { cancelTask, useAgents } from "../store";
+import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
@@ -119,8 +119,17 @@ function ToolOutput({ text }: { text: string }) {
   ));
 }
 
+/** Extracts the new-file starting line from a unified diff hunk header (`@@ -a,b +c,d @@`). */
+function hunkNewLine(line: string): number | null {
+  const m = /^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** Renders unified diff lines from tool output with theme diff tokens; falls back to plain output. */
-function InlineDiffOutput({ text }: { text: string }) {
+function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
+  const tx = useTx();
   const lines = text.split("\n");
   const looksLikeDiff = lines.some((l) => l.startsWith("@@ ") || l.startsWith("+++ ") || l.startsWith("--- "));
   if (!looksLikeDiff) {
@@ -136,6 +145,21 @@ function InlineDiffOutput({ text }: { text: string }) {
         const isAdd = line.startsWith("+") && !line.startsWith("+++");
         const isDel = line.startsWith("-") && !line.startsWith("---");
         const isHunk = line.startsWith("@@ ");
+        const hunkLine = isHunk && onOpenLine ? hunkNewLine(line) : null;
+        if (hunkLine !== null && onOpenLine) {
+          return (
+            <button
+              // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
+              key={i}
+              type="button"
+              className={clsx(styles.inlineDiffLine, styles.inlineDiffHunk, styles.inlineDiffHunkBtn)}
+              title={tx`Open at line ${hunkLine}`}
+              onClick={() => onOpenLine(hunkLine)}
+            >
+              {line}
+            </button>
+          );
+        }
         return (
           <div
             // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
@@ -226,18 +250,25 @@ export const ToolEntry = memo(function ToolEntry({
   const isEditCard = entry.diffs.length > 0;
   const isCard = isExecuteCard || isEditCard;
   const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
-  const openLocation = (path: string) =>
+  const liveChanges = useAgents((s) => (isEditCard ? s.changes.get(task.id) : undefined));
+  const openLocation = (path: string, line?: number) =>
     openPathLink({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      line,
     });
 
-  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, Open Diff button, inline diff body).
+  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, hover actions, inline diff body).
   if (isEditCard) {
     const primary = entry.diffs[0]!;
     const primaryName = basename(primary.path);
+    const primaryFull = isAbsolute(primary.path) ? primary.path : `${task.cwd}/${primary.path}`;
     const relFull = shortTitle(task, primary.path);
     const slash = relFull.lastIndexOf("/");
     const relDir = slash > 0 ? relFull.slice(0, slash) : "";
+    const liveChange = liveChanges?.find(
+      (c) => c.path === primary.path || c.path === primaryFull || c.relPath === relFull,
+    );
+    const canQuickReview = !live && !isFailed && !!liveChange;
     const cardHead = (
       <>
         <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
@@ -273,6 +304,30 @@ export const ToolEntry = memo(function ToolEntry({
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
           <span className={styles.toolCardAction}>
+            {canQuickReview && task.isolation === "worktree" && (
+              <IconButton
+                size="small"
+                icon="check"
+                title="Accept Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void acceptTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
+            {canQuickReview && (
+              <IconButton
+                size="small"
+                icon="revert"
+                title="Rollback Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void rollbackTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
             <IconButton
               size="small"
               icon="external-link"
@@ -307,7 +362,7 @@ export const ToolEntry = memo(function ToolEntry({
             </summary>
           }
         >
-          <InlineDiffOutput text={entry.output} />
+          <InlineDiffOutput text={entry.output} onOpenLine={(line) => openLocation(primary.path, line)} />
         </Fold>
       </div>
     );

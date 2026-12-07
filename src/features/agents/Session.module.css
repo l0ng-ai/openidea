@@ -270,6 +270,99 @@
   background: var(--bg-hover);
   color: var(--fg-strong);
 }
+
+/* Minimal right-edge turn navigation rail for long multi-turn conversations. */
+.turnRail {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1-5);
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding: var(--space-1) 2px;
+}
+.turnRailTick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 18px;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.turnRailTick:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  border-radius: var(--radius-small);
+}
+.turnRailBar {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--fg-faint);
+  opacity: 0.55;
+  transition:
+    width var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+.turnRailTick:hover .turnRailBar,
+.turnRailTick:focus-visible .turnRailBar {
+  width: 14px;
+  background: var(--fg-secondary);
+  opacity: 1;
+}
+.turnRailTickActive .turnRailBar {
+  width: 14px;
+  background: var(--accent);
+  opacity: 1;
+}
+.turnRailLabel {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  max-width: 240px;
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  color: var(--fg);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.turnRailTick:hover .turnRailLabel,
+.turnRailTick:focus-visible .turnRailLabel {
+  opacity: 1;
+}
+.turnRailNum {
+  flex: none;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.turnRailPreview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 560px) {
+  .turnRail {
+    display: none;
+  }
+}
 /* Your message with its actions, shown on hover. */
 .message {
   position: relative;
@@ -2560,18 +2653,44 @@
 .activityFileRow {
   display: flex;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-1);
   min-height: 24px;
-  padding: 0 var(--space-1-5);
-  border: 0;
+  padding: 0 var(--space-1) 0 var(--space-1-5);
   border-radius: var(--radius-row);
+}
+.activityFileRow:hover {
+  background: var(--bg-tree-hover);
+}
+.activityFileMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--fg);
   font: inherit;
   text-align: left;
+  cursor: pointer;
 }
-.activityFileRow:hover {
-  background: var(--bg-tree-hover);
+.activityFileActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.activityFileRow:hover .activityFileActions,
+.activityFileRow:focus-within .activityFileActions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .activityFileActions {
+    opacity: 1;
+  }
 }
 .activityFileIcon {
   flex: none;
@@ -2631,6 +2750,9 @@
   border-color: var(--danger);
 }
 .toolCardAction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
 }
@@ -2747,6 +2869,19 @@
 .inlineDiffHunk {
   color: var(--fg-muted);
   background: var(--bg-elev);
+}
+.inlineDiffHunkBtn {
+  display: block;
+  width: 100%;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.inlineDiffHunkBtn:hover,
+.inlineDiffHunkBtn:focus-visible {
+  background: var(--bg-tree-hover);
+  color: var(--link);
 }
 
 /* Structured clickable search matches inside expanded search tools. */

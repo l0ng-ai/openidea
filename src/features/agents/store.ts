@@ -49,10 +49,8 @@ import {
   mentionOf,
   referenceOf,
   toPrompt,
-  withIdeContext,
   type ComposerDraft,
   type FileRef,
-  type IdeContext,
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
@@ -186,8 +184,6 @@ interface AgentsState {
   lastTask: string | null;
   homeOpen: boolean;
   pinnedModels: string[];
-  /** Whether messages carry the editor's current file and selection. */
-  ideContext: boolean;
 }
 
 const DRAFT_KEY = "openidea.agents.draft.v2";
@@ -200,7 +196,6 @@ const HISTORY_KEY = "openidea.agents.history.v1";
 const HISTORY_SIZE = 50;
 const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
 const PINNED_MODELS_KEY = "openidea.agents.pinnedModels.v1";
-const IDE_CONTEXT_KEY = "openidea.agents.ideContext.v1";
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -384,7 +379,6 @@ export const useAgents = create<AgentsState>(() => ({
   lastTask: null,
   homeOpen: false,
   pinnedModels: load<string[]>(PINNED_MODELS_KEY, []),
-  ideContext: load<boolean>(IDE_CONTEXT_KEY, true),
   scrollPositions: new Map(),
 }));
 
@@ -1809,26 +1803,9 @@ export async function forkExternalSessions(
   );
 }
 
-export function setIdeContext(on: boolean) {
-  useAgents.setState({ ideContext: on });
-  save(IDE_CONTEXT_KEY, on);
-}
-
-/** The IDE context of each mounted composer, by draft key. */
-const ideContexts = new Map<string, () => IdeContext | null>();
-
-/** Registers what composer `key` sends as IDE context; returns the unregister. */
-export function provideIdeContext(key: string, context: () => IdeContext | null): () => void {
-  ideContexts.set(key, context);
-  return () => {
-    if (ideContexts.get(key) === context) ideContexts.delete(key);
-  };
-}
-
-/** The prompt of composer `key`, with the IDE context when it is on. */
-function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
-  const context = useAgents.getState().ideContext ? (ideContexts.get(key)?.() ?? null) : null;
-  return toPrompt(withIdeContext(composer, context));
+/** The prompt of composer `key`. */
+function promptOf(_key: string, composer: ComposerDraft): AgentPrompt {
+  return toPrompt(composer);
 }
 
 function remember(text: string) {
