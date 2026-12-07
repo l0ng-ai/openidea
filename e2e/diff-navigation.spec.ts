@@ -449,6 +449,59 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
   });
 }
 
+for (const reducedMotion of ["reduce", "no-preference"] as const) {
+  test.describe(`far navigation with reducedMotion=${reducedMotion}`, () => {
+    test.use({ reducedMotion });
+    test("centres a far difference past wrapped lines and alignment spacers", async ({ workbench: page }) => {
+      // Lines CodeMirror has not drawn have estimated heights: wrapped lines and the spacers that
+      // align inserted lines are taller, which once left the caret near the bottom edge.
+      await page.evaluate(async () => {
+        const inputPath = "/src/features/vcs/diffInput.ts";
+        const { openDiff } = await import(inputPath);
+        localStorage.setItem(
+          "openidea.vcs.diffOptions",
+          JSON.stringify({ mode: "split", alignChanges: true, softWrap: true, collapse: false, syncScroll: true }),
+        );
+        const comment = ` # ${"a comment long enough to wrap in a side-by-side pane ".repeat(4)}`;
+        const left = Array.from({ length: 400 }, (_, i) => `  key${i}: value${i}${i % 3 ? "" : comment}`);
+        // Two lines inserted every 50 lines: each difference is several screens below the last.
+        const right = left.flatMap((line, i) =>
+          i % 50 === 24 ? [line, `  inserted${i}a: x`, `  inserted${i}b: x`] : [line],
+        );
+        await openDiff({
+          path: "/dev/acme-api/configmap.yaml",
+          line: 0,
+          left: { type: "text", text: left.join("\n"), label: "Before" },
+          right: { type: "text", text: right.join("\n"), label: "After" },
+        });
+      });
+      const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
+      await expect(toolbar).toContainText("8 differences");
+      const content = toolbar.locator("..").locator(".cm-editor").nth(1).locator(".cm-content");
+      await content.focus();
+      for (let n = 1; n <= 8; n++) {
+        await page.keyboard.press("F7");
+        await expect(toolbar).toContainText(`${n} of 8 differences`);
+        await expect
+          .poll(() =>
+            content.evaluate((content) => {
+              const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+              const head = view.state.selection.main.head;
+              const caret = view.coordsAtPos(head);
+              const rect = view.scrollDOM.getBoundingClientRect();
+              const middle = rect.top + view.scrollDOM.clientHeight / 2;
+              return {
+                line: view.state.doc.lineAt(head).text.trim(),
+                centred: !!caret && Math.abs((caret.top + caret.bottom) / 2 - middle) < 3,
+              };
+            }),
+          )
+          .toEqual({ line: `inserted${n * 50 - 26}a: x`, centred: true });
+      }
+    });
+  });
+}
+
 test("Go to Implementation works in the working-copy pane of a diff, by key and by Option+Command-click", async ({
   workbench: page,
 }) => {

@@ -35,6 +35,7 @@ import { useStore } from "zustand";
 import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { softWrapActive } from "@/editor/core/cm/prefs";
+import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
@@ -131,7 +132,7 @@ import {
   type DiffViewerHost,
   type DiffViewerPane,
 } from "./diffViewerProviders";
-import { animateScrollTop, PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
+import { PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
 import { groupOf } from "./changes";
 import {
   commitLineTarget,
@@ -1434,36 +1435,21 @@ function TwoPaneDiff({
         state: v.state,
         dispatch: (tr) => {
           const selection = tr.selection ?? v.state.selection;
-          // No scrollIntoView effect: it would set scrollTop in the same measure and cut off the
-          // smooth scroll below, which centres the caret.
+          // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
           v.dispatch({ selection, userEvent: "select.byChunk" });
           // CodeMirror draws the caret only in a focused editor, so a difference reached from
           // the toolbar, a menu or F7 pressed after those would move an invisible caret.
           v.focus();
-          const scroller = views.merge && !views.panes ? views.merge.dom : v.scrollDOM;
-          v.requestMeasure({
-            key: step,
-            read: () => {
-              const documentTop = v.documentTop - scroller.getBoundingClientRect().top + scroller.scrollTop;
-              const caret = v.coordsAtPos(v.state.selection.main.head);
-              const lineTop = caret
-                ? (caret.top + caret.bottom) / 2 - v.documentTop
-                : v.lineBlockAt(v.state.selection.main.head).top;
-              return documentTop + lineTop - scroller.clientHeight / 2;
-            },
-            write: (top) => {
-              const options: ScrollToOptions = {
-                top: Math.max(0, top),
-                behavior: reducedMotion() ? "instant" : "smooth",
-              };
-              stopJump.current();
-              stopJump.current = () => {};
-              if (views.panes) views.panes.scrollTo(onA ? "a" : "b", options);
-              else if (options.behavior === "smooth")
-                stopJump.current = animateScrollTop(scroller, options.top!, v.defaultLineHeight);
-              else scroller.scrollTo(options);
-            },
-          });
+          const scroll = (follow?: () => void) =>
+            smoothScrollIntoView(v, selection.main.head, {
+              scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
+              step: follow,
+              smooth: !reducedMotion(),
+            });
+          stopJump.current();
+          stopJump.current = () => {};
+          if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
+          else stopJump.current = scroll();
         },
       });
       if (v !== views.b) {
