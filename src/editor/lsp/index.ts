@@ -125,6 +125,19 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
+/**
+ * A window that shows diffs without editor tabs (Show Diff in New Window, comparisons): the
+ * diff panes' language features (`diffLspExtensions`) and the popups their quick docs open.
+ */
+export function activateDiffLsp(): () => void {
+  const disposers = [
+    installAvailabilityEvents(),
+    registerEditorContribution({ id: "lsp", order: 50, extensions: () => [], diffExtensions: diffLspExtensions }),
+    registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
+  ];
+  return () => disposers.reverse().forEach((d) => d());
+}
+
 export function activate(): () => void {
   const disposers = [
     installDiagnosticsEvents(),
