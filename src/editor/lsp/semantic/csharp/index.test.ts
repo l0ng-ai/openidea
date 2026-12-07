@@ -40,8 +40,8 @@ describe("C# semantic tokens", () => {
   });
 
   it("leaves other keyword tokens alone", () => {
-    expect(token("if", "keyword", [])).toBeUndefined();
-    expect(token("return", "keyword", [])).toBeUndefined();
+    expect(token("static", "keyword", [])).toBeUndefined();
+    expect(token("using", "keyword", [])).toBeUndefined();
     expect(token("integerQueue", "keyword", [])).toBeUndefined();
   });
 
