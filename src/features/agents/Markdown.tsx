@@ -14,7 +14,9 @@ import { highlightInto } from "@/editor/lsp/markdown";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { iconNode } from "@/ui/iconNode";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { copyText } from "@/ui";
@@ -180,6 +182,37 @@ function wrapLooseText(li: Element) {
 
 export function openPathLink(link: PathLink) {
   const selection = link.line === undefined ? undefined : { line: link.line, col: link.col ?? 0 };
+  if (selection) {
+    void editorService().openFile(link.path, { selection, focus: true });
+    return;
+  }
+  const trimmed = link.path.replace(/[\\/]+$/, "");
+  if (link.path.endsWith("/") || link.path.endsWith("\\")) {
+    void executeAction("navigate.selectInProjectView", trimmed || link.path);
+    return;
+  }
+  const name = trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
+  // Paths without a file extension (e.g. `fixtures/java-app` from Find/Search tool locations)
+  // are often directories; probe first so we select them in the Project view instead of opening
+  // a broken "is a directory" editor tab.
+  const looksLikeFile = name.includes(".") && !name.startsWith(".");
+  if (!looksLikeFile && isTauri() && typeof commands.fsProbe === "function") {
+    void call(commands.fsProbe(link.path)).then(
+      () => void editorService().openFile(link.path, { focus: true }),
+      (err: unknown) => {
+        const msg =
+          typeof err === "object" && err && "message" in err
+            ? String((err as { message: unknown }).message)
+            : String(err);
+        if (/is a directory/i.test(msg)) {
+          void executeAction("navigate.selectInProjectView", trimmed || link.path);
+        } else {
+          void editorService().openFile(link.path, { focus: true });
+        }
+      },
+    );
+    return;
+  }
   void editorService().openFile(link.path, { selection, focus: true });
 }
 
