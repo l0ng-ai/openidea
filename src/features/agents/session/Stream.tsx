@@ -949,7 +949,9 @@ export function Stream({
               const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
               if (!position.current.stick) holdShownRow();
               trimSlack();
-              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+              // A small downward adjustment near the end still belongs to the reader.
+              // Allow for rounding only when deciding whether to resume following.
+              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
               const stick =
                 (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (position.current.stick && !byUser);
               // Still following: back to the end the offset was moved away from.
