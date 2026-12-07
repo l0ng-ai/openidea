@@ -81,7 +81,6 @@ function fileNodeAt<F>(nodes: readonly FileTreeNode<F>[], key: string): FileTree
   return null;
 }
 
-/** `nodes` with `prefix` on every key: the same file under two parents of a merge stays two rows. */
 /**
  * Copy in the changed files (IntelliJ's `ChangesBrowserNodeCopyProvider`): the text of each
  * selected row as the tree shows it, in the tree's order, one per line. A file is its name, a
@@ -99,6 +98,7 @@ export function copiedRows<F>(nodes: readonly FileTreeNode<F>[], selected: Reado
   return lines.join("\n");
 }
 
+/** `nodes` with `prefix` on every key: the same file under two parents of a merge stays two rows. */
 function keyPrefixed<F>(nodes: readonly FileTreeNode<F>[], prefix: string): FileTreeNode<F>[] {
   return nodes.map((n) => ({ ...n, key: `${prefix}${n.key}`, children: keyPrefixed(n.children, prefix) }));
 }
