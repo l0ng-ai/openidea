@@ -130,7 +130,7 @@ function findAction(stroke: string, stepping: boolean) {
 }
 
 export function CsvEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {
-  const mode = useCsvModes((s) => s[tabId] ?? "text");
+  const mode = useCsvModes((s) => s[tabId] ?? "data");
   return (
     <div className={styles.csvEditor}>
       <div className={clsx(styles.csvSource, mode === "data" && styles.csvHidden)}>{children}</div>
