@@ -93,6 +93,27 @@ struct SbtCache {
     error: Option<String>,
     #[serde(default)]
     projects: Vec<crate::sbt::ReportedSbtProject>,
+    /// The build files as evaluated ([`hash_sbt_files`]); empty in caches written before it.
+    #[serde(default)]
+    hash: String,
+}
+
+/// Like [`hash_gradle_files`]: a comment or whitespace edit does not make the sync stale.
+fn hash_sbt_files(files: &[PathBuf]) -> String {
+    hash_contents(files, |f| {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        let script = f.extension().is_some_and(|e| e == "sbt" || e == "scala");
+        if script { gradle::script_fingerprint(&text) } else { text }.into_bytes()
+    })
+}
+
+/// Marks `build` (in `root`) as evaluated and whether its build files changed since.
+pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::SbtBuild) {
+    let Some(cache) = read_cache::<SbtCache>(&crate::sbt::cache_dir(cache_dir, &build.dir), SBT_CACHE) else {
+        return;
+    };
+    build.synced_at = Some(cache.at_ms);
+    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)));
 }
 
 /// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
@@ -639,7 +660,9 @@ pub fn sync_sbt(
     }
     let projects = if out.success { crate::sbt::parse_reported_projects(&out.text) } else { Vec::new() };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects };
+    // Hashed also after a failure: the banner then returns only once a build file changes again.
+    let hash = hash_sbt_files(&crate::sbt::build_files(&build_root));
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -1487,6 +1510,24 @@ mod tests {
         let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "core");
+        // Fresh after the sync; a comment does not change that, a real edit does.
+        let state = || {
+            let mut b = crate::sbt::load(root).remove(0);
+            apply_sbt_cache(root, &cache, &mut b);
+            (b.synced_at.is_some(), b.stale)
+        };
+        assert_eq!(state(), (true, false));
+        std::fs::write(root.join("build.sbt"), "// a note\n").unwrap();
+        assert_eq!(state(), (true, false));
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        assert_eq!(state(), (true, true));
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::write(root.join("project/Dependencies.scala"), "object Dependencies").unwrap();
+        assert_eq!(state(), (true, true), "project/*.scala is part of the build");
+        std::fs::remove_file(root.join("project/Dependencies.scala")).unwrap();
+        std::fs::write(root.join("project/metals.sbt"), "addSbtPlugin(x)").unwrap();
+        assert_eq!(state(), (true, false), "Metals' own plugin file is not the user's build");
         let roots = crate::sbt_source_roots(root, &cache);
         assert_eq!(
             roots
@@ -1510,6 +1551,8 @@ mod tests {
             command: "./missing-sbt".into(),
             version: None,
             projects: Vec::new(),
+            synced_at: None,
+            stale: false,
         };
         let cache = root.join("cache");
         let cancel = CancellationToken::new();
@@ -1523,6 +1566,15 @@ mod tests {
         assert!(cached.error.is_some());
         assert!(cached.projects.is_empty());
         assert!(!root.join("project").exists());
+        // A failed reload of unchanged files is not offered again until a build file changes.
+        let stale = || {
+            let mut b = build.clone();
+            apply_sbt_cache(root, &cache, &mut b);
+            b.stale
+        };
+        assert!(!stale());
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        assert!(stale());
     }
 
     /// Two windows reloading one build: the first import's sbt is still running when the

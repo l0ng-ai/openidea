@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SbtBuild {
     /// Folder of `build.sbt`, relative to the project root (`""` for the root itself).
@@ -18,6 +18,12 @@ pub struct SbtBuild {
     pub version: Option<String>,
     /// The root project first, then the declared projects in source order.
     pub projects: Vec<SbtProject>,
+    /// When sbt last evaluated this build (Unix ms); `None` before the first Reload.
+    #[serde(default)]
+    pub synced_at: Option<f64>,
+    /// A build file changed since that evaluation.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -44,9 +50,31 @@ pub fn load(root: &Path) -> Vec<SbtBuild> {
                 command: launcher(&dir),
                 version: build_version(&dir),
                 projects: projects(&text, &name),
+                synced_at: None,
+                stale: false,
             })
         })
         .collect()
+}
+
+/// The files sbt reads to define `build` (`dir` absolute): what makes its last evaluation stale.
+pub(crate) fn build_files(dir: &Path) -> Vec<PathBuf> {
+    let listed = |d: &Path, keep: fn(&str) -> bool| -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(keep))
+            .collect();
+        files.sort();
+        files
+    };
+    let mut out = listed(dir, |n| n.ends_with(".sbt"));
+    out.extend(listed(&dir.join("project"), |n| {
+        (n.ends_with(".sbt") || n.ends_with(".scala") || n == "build.properties") && n != "metals.sbt"
+    }));
+    out
 }
 
 fn launcher(dir: &Path) -> String {

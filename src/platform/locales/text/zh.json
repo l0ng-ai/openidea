@@ -5526,6 +5526,7 @@
   "Code Cleanup processed {done} files": "代码清理已处理 {done} 个文件",
   "Load Maven Changes": "加载 Maven 更改",
   "Load Gradle Changes": "加载 Gradle 更改",
+  "Load sbt Changes": "加载 sbt 更改",
   "recent": "最近",
   "Shows `{ symbol, locations }` (found elsewhere, e.g. by Safe Delete) in the Find Usages tool window.": "在“查找用法”工具窗口中显示 `{ symbol, locations }`（由其他功能找到，例如安全删除）。",
   "Code insight features are unavailable for these files until it is installed.": "安装之前，这些文件无法使用代码洞察功能。",
