@@ -1196,7 +1196,9 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "csharp.operator"],
       ],
       [
-        ["        return ", "csharp.keyword"],
+        ["        ", "csharp.operator"],
+        ["return", "csharp.controlFlowKeyword"],
+        [" ", "csharp.operator"],
         ["string", "csharp.predefinedKeyword"],
         [".", "csharp.operator"],
         ["Format", "csharp.functionCall"],

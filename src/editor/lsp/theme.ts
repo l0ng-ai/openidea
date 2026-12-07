@@ -665,6 +665,8 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-csharp-struct": inheritedStyle("csharp-struct", "type"),
   ".cm-sem-csharp-type-parameter": inheritedStyle("csharp-type-parameter", "type"),
   ".cm-sem-csharp-predefined-type": inheritedStyle("csharp-predefined-type", "keyword"),
+  // Rider's C# Control flow keyword: unset, it keeps the keyword colour.
+  ".cm-sem-csharp-control-flow": inheritedStyle("csharp-control-flow", "keyword"),
   // IDEA colours declarations, calls stay (nearly) plain text.
   ".cm-sem-function": semanticStyle("function-call", "function"),
   // Keep role selectors at one class so static/deprecated modifiers can override their styles.
