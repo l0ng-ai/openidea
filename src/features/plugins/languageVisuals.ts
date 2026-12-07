@@ -35,6 +35,7 @@ import { call, commands, type GutterAction, type Injection } from "@/platform/ip
 import { gutterIconMarkup } from "@/ui/icons";
 import { resolveMarkerIcon, onMarkerIconsChanged } from "./markerIcons";
 import { markerIcon } from "./lineMarkerGutter";
+import { runEditorAction } from "./runEditorAction";
 import { hoverActionLayer, type HoverActionLayer, type PlacedHoverAction } from "./hoverActions";
 import styles from "@/editor/navigation/LineMarkers.module.css";
 
@@ -94,15 +95,15 @@ class ActionMarker extends GutterMarker {
     el.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      // Edited since the plugin placed it: the action may no longer mean this line.
-      if (!actionsCurrent(view.state)) return;
-      void call(
-        commands.lspExecuteCommand(this.ctx.doc, {
-          title: this.action.tooltip,
-          command: `openidea.plugin-language:${this.plugin}:${this.action.command}`,
-          arguments: [JSON.stringify(this.action.argument)],
-        }),
-      ).catch(console.warn);
+      void runEditorAction(view, this.ctx, {
+        plugin: this.plugin,
+        command: this.action.command,
+        argument: this.action.argument,
+        title: this.action.tooltip,
+        pos: view.posAtDOM(el),
+        // Edited since the plugin placed it: the action may no longer mean this line.
+        current: actionsCurrent(view.state),
+      });
     };
     return el;
   }
