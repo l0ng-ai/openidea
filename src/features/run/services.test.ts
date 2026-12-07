@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MenuItem } from "@/ui";
+import { shortcutLabel } from "@/platform/keymap";
 import { pickServices } from "./serviceImport";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -942,5 +943,29 @@ describe("default Tomcat Services placement", () => {
 
     addType("tomcat");
     expect(readTypes("/tomcat-proj")).toEqual(["spring-boot", "tomcat"]);
+  });
+
+  it("attaches shortcut labels to Run, Rerun, Debug and Stop menu and toolbar actions", () => {
+    const app = config("app", "spring-boot");
+    useRun.setState({ configs: [app], sessions: [] });
+
+    const idleItem = { key: "run:config:app", label: "app", icon: "" };
+    const idleActions = runServiceProvider.actions!(idleItem);
+    const idleMenu = runServiceProvider.menu!(idleItem);
+    expect(idleActions.find((a) => a.id === "run")?.shortcut).toBe(shortcutLabel("run.run"));
+    expect(idleActions.find((a) => a.id === "debug")?.shortcut).toBe(shortcutLabel("run.debug"));
+    expect(idleActions.find((a) => a.id === "stop")?.shortcut).toBe(shortcutLabel("run.stop"));
+    const menuItem = (items: MenuItem[], label: string) =>
+      items.find((i): i is Extract<MenuItem, { label: string }> => "label" in i && i.label === label);
+    expect(menuItem(idleMenu, "Run")).toMatchObject({ shortcut: shortcutLabel("run.run") });
+    expect(menuItem(idleMenu, "Debug")).toMatchObject({ shortcut: shortcutLabel("run.debug") });
+    expect(menuItem(idleMenu, "Stop")).toMatchObject({ shortcut: shortcutLabel("run.stop") });
+
+    useRun.setState({ sessions: [session("s1", app, "running", 1)] });
+    const liveMenu = runServiceProvider.menu!(idleItem);
+    expect(menuItem(liveMenu, "Rerun")).toMatchObject({ shortcut: shortcutLabel("run.rerun") });
+    expect(runServiceProvider.actions!(idleItem).find((a) => a.id === "run")?.shortcut).toBe(
+      shortcutLabel("run.rerun"),
+    );
   });
 });
