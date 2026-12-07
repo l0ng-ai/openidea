@@ -320,6 +320,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  shortcut?: string;
   tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
@@ -1141,6 +1142,21 @@ export interface AgentsService {
 let agentsServiceImpl: AgentsService | undefined;
 export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
 export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
+
+export interface ServicesActionOptions {
+  /** When true, returns false if no matching action is enabled (allowing global fallbacks). */
+  onlyEnabled?: boolean;
+}
+
+/** Runs toolbar/context actions on the current Services tree selection, provided by the services feature. */
+export interface ServicesActionService {
+  trigger(ids: readonly string[], options?: ServicesActionOptions): boolean;
+}
+
+let servicesActionServiceImpl: ServicesActionService | undefined;
+export const provideServicesActionService = (s: ServicesActionService | undefined) =>
+  void (servicesActionServiceImpl = s);
+export const maybeServicesActionService = (): ServicesActionService | undefined => servicesActionServiceImpl;
 
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);

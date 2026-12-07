@@ -12,7 +12,7 @@ import { tx } from "@/platform/i18n";
 import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, Tabs, T } from "@/ui";
 import { csvCellAt, type CsvTable } from "./csv";
-import { useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
+import { initialCsvMode, selectCsvMode, useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
 import { DataView, type DataPanel, type DataViewProps } from "./DataView";
 import styles from "./Database.module.css";
 
@@ -130,7 +130,12 @@ function findAction(stroke: string, stepping: boolean) {
 }
 
 export function CsvEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {
-  const mode = useCsvModes((s) => s[tabId] ?? "text");
+  const [initial] = useState(initialCsvMode);
+  const mode = useCsvModes((s) => s[tabId]) ?? initial;
+  // Fixed once the editor opens: a view chosen in another CSV editor later doesn't switch this one.
+  useEffect(() => {
+    if (useCsvModes.getState()[tabId] === undefined) useCsvModes.setState({ [tabId]: initial });
+  }, [tabId, initial]);
   return (
     <div className={styles.csvEditor}>
       <div className={clsx(styles.csvSource, mode === "data" && styles.csvHidden)}>{children}</div>
@@ -143,7 +148,7 @@ export function CsvEditor({ path, tabId, children }: { path: string; tabId: stri
           { id: "data", label: "Data" },
         ]}
         activeId={mode}
-        onSelect={(id) => useCsvModes.setState({ [tabId]: id as CsvMode })}
+        onSelect={(id) => selectCsvMode(tabId, id as CsvMode)}
         aria-label={tx("CSV editor view")}
       />
     </div>

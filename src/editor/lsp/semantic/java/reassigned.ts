@@ -44,17 +44,23 @@ const SCOPES = new Set([
 const CLASS_BODIES = new Set(["ClassBody", "InterfaceBody", "EnumBody", "AnnotationTypeBody", "RecordBody"]);
 const LOOPS = new Set(["WhileStatement", "DoStatement", "ForStatement", "EnhancedForStatement"]);
 
-const cache = new WeakMap<Tree, Set<number>>();
+export type Reassigned = "local" | "parameter";
 
-/** Whether the name starting at `from` declares or uses a reassigned local or parameter. */
-export function isReassignedAt(tree: Tree, doc: Text, from: number): boolean {
+const cache = new WeakMap<Tree, Map<number, Reassigned>>();
+
+/** Whether the name starting at `from` declares or uses a reassigned local or parameter, and which. */
+export function reassignedAt(tree: Tree, doc: Text, from: number): Reassigned | null {
   let starts = cache.get(tree);
-  if (!starts) cache.set(tree, (starts = reassignedNames(tree, doc)));
-  return starts.has(from);
+  if (!starts) cache.set(tree, (starts = reassignedVariables(tree, doc)));
+  return starts.get(from) ?? null;
 }
 
 /** Start offsets of every declaration and use of a reassigned local or parameter. */
 export function reassignedNames(tree: Tree, doc: Text): Set<number> {
+  return new Set(reassignedVariables(tree, doc).keys());
+}
+
+function reassignedVariables(tree: Tree, doc: Text): Map<number, Reassigned> {
   const text = (n: SyntaxNode) => doc.sliceString(n.from, n.to);
   const variables: Variable[] = [];
   const scopes: Array<{ node: SyntaxNode; names: Scope }> = [];
@@ -142,8 +148,8 @@ export function reassignedNames(tree: Tree, doc: Text): Set<number> {
     },
   });
 
-  const out = new Set<number>();
-  for (const v of variables) if (isReassigned(v)) for (const n of v.names) out.add(n);
+  const out = new Map<number, Reassigned>();
+  for (const v of variables) if (isReassigned(v)) for (const n of v.names) out.set(n, v.param ? "parameter" : "local");
   return out;
 }
 

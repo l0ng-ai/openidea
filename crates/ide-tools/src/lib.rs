@@ -42,7 +42,7 @@ pub use process::{
     Emit, Http, PUBLIC_NPM_REGISTRY, is_npm_registry_miss, npm_public_registry_args, run_npm_with_public_fallback,
     run_quiet, run_streamed,
 };
-use process::{run_collect, run_streamed_picking};
+use process::{npm_view_version, run_collect, run_streamed_picking};
 pub use registry::{Method, ReleaseSource, TOOLS, ToolKind, ToolSpec};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -1853,7 +1853,7 @@ impl Tools {
                     _ => None,
                 };
                 match out {
-                    Some(out) => Ok(out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(String::from)),
+                    Some(out) => Ok(npm_view_version(&out)),
                     None => Err(IdeError::unavailable(format!(
                         "cannot look up the latest {} with npm (it uses the registry of the npm configuration: `npm config get registry`)",
                         packages[0]

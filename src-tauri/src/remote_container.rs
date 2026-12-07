@@ -184,6 +184,31 @@ pub(crate) async fn connect(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     let up = up(&cli, &docker, &local, config, tail).await?;
+    {
+        let local_data = state.host.local_data_dir.clone();
+        let local_folder = local.clone();
+        let cfg = config.to_owned();
+        let cid = up.container.clone();
+        match tokio::task::spawn_blocking(move || {
+            ide_host::ops::devcontainer::apply_saved_override(
+                &local_data,
+                &ide_docker::DockerEndpoint::Default,
+                &local_folder,
+                &cfg,
+                &cid,
+            )
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, container = %up.container, "failed to re-apply saved dev container resource limits");
+            }
+            Err(error) => {
+                tracing::warn!(%error, container = %up.container, "re-applying saved dev container resource limits panicked");
+            }
+        }
+    }
     let bin = ensure_server(state, &docker, &up, progress).await?;
     progress(RemoteStage::Starting, None);
     let peer = spawn(&docker, &up, &bin, replace, handler, tail)?;
