@@ -136,10 +136,21 @@ pub fn is_shims_dir(dir: &Path) -> bool {
 /// Whether `dirs` reach the manager's own executable. A shim is a stub that re-execs it (`mise`
 /// prints "failed to execute mise: program not found" without it), so a `PATH` that doesn't is
 /// worse with the shims on it than without: every tool call in the child fails.
-fn reaches_manager(dirs: &[PathBuf], name: &str) -> bool {
+fn reaches_manager(dirs: &[PathBuf], name: &str, shims: &Path) -> bool {
     let pathext = std::env::var_os("PATHEXT");
     let names = crate::process::executable_names(name, cfg!(windows), pathext.as_deref().and_then(OsStr::to_str));
     dirs.iter().any(|dir| !dir.as_os_str().is_empty() && names.iter().any(|n| dir.join(n).is_file()))
+        || shims_link_to_manager(shims, name)
+}
+
+/// mise's shims on Unix are symlinks to the `mise` binary itself, so they run without it on `PATH`.
+fn shims_link_to_manager(shims: &Path, name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(shims) else { return false };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .take(8)
+        .any(|e| std::fs::canonicalize(e.path()).is_ok_and(|t| t.is_file() && t.file_stem() == Some(OsStr::new(name))))
 }
 
 /// `path` (a `PATH` value) with the shims of a manager it doesn't reach yet: mise's in
@@ -154,7 +165,7 @@ pub fn path_with_shims(managers: &[Manager], path: &OsStr) -> OsString {
     for m in managers {
         let shims = m.shims();
         let installs = m.dir.join("installs");
-        if !reaches_manager(&dirs, m.name) {
+        if !reaches_manager(&dirs, m.name, &shims) {
             let before = dirs.len();
             dirs.retain(|d| d != &shims);
             if dirs.len() != before {
@@ -277,6 +288,20 @@ mod tests {
         // A PATH kept from a shell that had mise, with the binary since removed: the shims go,
         // so a child's `node`/`npm` fall back instead of failing on every call.
         let stale = std::env::join_paths([&mise.shims(), &empty]).unwrap();
-        assert_eq!(path_with_shims(&[mise], &stale), std::env::join_paths([&empty]).unwrap());
+        assert_eq!(path_with_shims(&[mise.clone()], &stale), std::env::join_paths([&empty]).unwrap());
+
+        // Shims that are symlinks to the manager (mise on Unix) run without it on PATH.
+        #[cfg(unix)]
+        {
+            let home = tmp.path().join("home-bin");
+            std::fs::create_dir_all(&home).unwrap();
+            program(&home, MISE);
+            std::os::unix::fs::symlink(home.join(MISE), mise.shims().join("node")).unwrap();
+            assert_eq!(path_with_shims(&[mise.clone()], &stale), stale, "linked shims stay");
+            assert_eq!(
+                path_with_shims(&[mise.clone()], &only_empty),
+                std::env::join_paths([&mise.shims(), &empty]).unwrap()
+            );
+        }
     }
 }
