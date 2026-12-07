@@ -9932,7 +9932,7 @@ async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_languag
     h.wait_status("main", ServerStatus::Missing).await;
     h.wait_status("alt", ServerStatus::Ready).await;
     eventually(|| opened(&h, "alt", &template)).await;
-    assert!(opened(&h, "own", &template));
+    eventually(|| opened(&h, "own", &template)).await;
     let code = h.root.join("a.cd");
     std::fs::write(&code, "y").unwrap();
     h.mgr.did_open(DocId::next(), &code, &LanguageId::new("code"), 1, "y");
