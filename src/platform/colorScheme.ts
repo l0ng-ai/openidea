@@ -547,6 +547,16 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     }),
     language: "C#",
   },
+  // IntelliJ's Java › Reassigned local variable / parameter: underlined, otherwise the variable's own style.
+  ...(
+    [
+      ["reassignedLocal", "Variables › Reassigned local variable", "java-reassigned-local", "variable"],
+      ["reassignedParameter", "Parameters › Reassigned parameter", "java-reassigned-parameter", "param"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultEffect: "underline" }),
+    language: "Java",
+  })),
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
   ...(
     [

@@ -1156,6 +1156,8 @@
   "Package reference": "Package reference",
   "Constant": "Constant",
   "Instance field": "Instance field",
+  "Reassigned local variable": "Reassigned local variable",
+  "Reassigned parameter": "Reassigned parameter",
   "Class Fields": "Class Fields",
   "Instance final field": "Instance final field",
   "Constant (static final field)": "Constant (static final field)",
