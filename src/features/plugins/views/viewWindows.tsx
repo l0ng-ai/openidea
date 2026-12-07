@@ -234,8 +234,9 @@ export function registerWindowView(
 /** A hidden view stays hidden; revealing a grouped view selects its own tab. */
 export function revealWindowView(pluginId: string, view: string) {
   const entry = windowsByView.get(viewKey(pluginId, view));
-  if (!entry?.group.state.getState().members.some((m) => m.decl.id === view)) return;
+  if (!entry?.group.state.getState().members.some((m) => m.decl.id === view)) return false;
   writeSelectedView(entry.window, view);
   entry.group.state.setState({ selected: view });
   toolWindowService().show(entry.window, true);
+  return true;
 }

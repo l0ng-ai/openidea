@@ -84,7 +84,13 @@ Code is loaded lazily. Without `activation`, it loads the first time one of the 
 | `on-view:<id>`        | One of the plugin's views or custom editors is shown.                               |
 | `on-schedule:<secs>`  | Every `secs` seconds, at least 60. The plugin gets a `scheduled` event.             |
 | `on-event:<kind>`     | A workbench event of that kind (see [Lifecycle and events](/en/plugins/lifecycle)). |
+| `on-event:ide-started` | Once after the desktop process loads its initially enabled plugins (API 1.22). |
 | `on-startup-finished` | Shortly after the workbench is ready. Use sparingly.                                |
+
+`ide-started` has no project or window context. The event handler receives it as
+`other` with a JSON object containing the Unix timestamp `startupEpochSecond`.
+Installing or enabling a plugin later, opening a project, and waking from sleep
+do not replay it.
 
 Duplicates are an error. Some event kinds need a newer API: `on-event:files-changed` needs `^1.3`; `file-closed`, `settings-changed`, `input-mode-changed`, `run-exited`, `terminal-exited` and `content-tab-action` need `^1.4`; `project-closed` and `watched-files-changed` need `^1.18`; `run-started`, `run-output` and `project-tree-expanded` need `^1.21`.
 
@@ -120,7 +126,7 @@ Each contribution point is a table (`[contributes.settings]`) or an array of tab
 | `editorPanels`      | `id`, `web`, `width`, `when?` (API 1.9; needs `editor.read`)                                                                       | no            | [README: Editor panels](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#editor-panels)                                                 |
 | `overlays`          | `id`, `web`, `width`, `height`, `anchor?`, `when?`, `interactive?` (API 1.18)                                                      | no            | [README: Overlays](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#overlays)                                                           |
 | `runAnything`       | `prefix`, `title?` (API 1.18)                                                                                                      | no            | [README: Run Anything entries](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#run-anything-entries-api-118)                           |
-| `dialogs`           | `id`, `title`, `web`, `width`, `height` (API 1.18)                                                                                 | no            | [README: Dialogs](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#dialogs)                                                             |
+| `dialogs`           | `id`, `title`, `web`, `width`, `height` (API 1.18), `modeless` (API 1.22)                                                                                 | no            | [README: Dialogs](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#dialogs)                                                             |
 | `runConfigTypes`    | `id`, `label`, `web`, `layout?`, `prepareCommand?`, `matchConfigPrefix?`, `ownsBeforeLaunch?` (API 1.20; `ownsBeforeLaunch`: 1.21) | no            | [README: Custom run configuration forms](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#custom-run-configuration-forms)               |
 | `cloneSources`      | `id`, `label`, `icon?`, `web` (API 1.21; the page posts the chosen URL)                                                            | no            | [README: Clone sources](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#clone-sources-api-121)                                         |
 | `fileIcons`         | `id`, `patterns`, `icon`, `iconDark?`                                                                                              | no            | [Icon themes](/en/plugins/guides/icon-themes)                                                                                                          |

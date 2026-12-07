@@ -298,6 +298,20 @@ describe("Dialog chrome", () => {
     expect(onResizedCenter).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 360 });
   });
 
+  it("fits a modeless dialog back inside the host window after it narrows", () => {
+    render(
+      <Dialog open title="Backup results" modeless resizable="both" onClose={() => {}}>
+        <button>Retry</button>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue(new DOMRect(-28, 50, 320, 200));
+
+    fireEvent(window, new Event("resize"));
+
+    expect(dialog.style.translate).toBe("28px 0px");
+  });
+
   it("marks data-resized when opened with initialSize", () => {
     render(
       <Dialog

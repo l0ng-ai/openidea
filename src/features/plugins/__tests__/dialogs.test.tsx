@@ -5,7 +5,13 @@ import { useContributions } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { usePlugins } from "../store";
 import { FRAME_TAG, frameDocument } from "../views/frame";
-import { openPluginDialog, projectDialog, rememberedDialogSize, type DialogDecl } from "../views/dialog";
+import {
+  deferPluginDialog,
+  openPluginDialog,
+  projectDialog,
+  rememberedDialogSize,
+  type DialogDecl,
+} from "../views/dialog";
 
 afterEach(() => {
   setPluginsBackend(null);
@@ -115,6 +121,29 @@ describe("plugin dialogs", () => {
     fireEvent.pointerDown(screen.getByRole("dialog").parentElement!);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(events).toEqual([{ kind: "closed" }]));
+    dispose();
+  });
+
+  it("opens a deferred modeless dialog while preserving workbench focus", async () => {
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+    usePlugins.setState({ plugins: [{ id: "acme.sql", hasCode: true, capabilities: [] } as unknown as PluginInfo] });
+    deferPluginDialog("acme.sql", "preview");
+    const dispose = projectDialog("acme.sql", { ...decl, modeless: true });
+    const Overlay = registered()!.component;
+    render(
+      <>
+        <input aria-label="Workbench" />
+        <Overlay />
+      </>,
+    );
+    const input = screen.getByRole("textbox", { name: "Workbench" });
+    input.focus();
+    const dialog = await screen.findByRole("dialog", { name: "SQL Preview" });
+    await waitFor(() => expect(document.querySelector("iframe")).not.toBeNull());
+    expect(dialog).not.toHaveAttribute("aria-modal");
+    expect(document.activeElement).toBe(input);
+    fireEvent.pointerDown(dialog.parentElement!);
+    expect(dialog).toBeInTheDocument();
     dispose();
   });
 

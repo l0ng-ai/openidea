@@ -9,6 +9,12 @@
   padding: 24px;
   background: transparent;
 }
+.modeless {
+  pointer-events: none;
+}
+.modeless > .dialog {
+  pointer-events: auto;
+}
 .top {
   align-items: flex-start;
   padding-top: 10vh;

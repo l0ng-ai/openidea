@@ -188,6 +188,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "project-closed",
     "watched-files-changed",
     "project-tree-expanded",
+    "ide-started",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -487,6 +488,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "ide-started") {
+                self.needs_api(&format!("`{event}`"), 22)?;
             }
             if !seen.insert(event) {
                 return Err(format!("duplicate activation event {event}"));
@@ -1133,16 +1137,20 @@ mod net_ask_api_tests {
     }
 
     #[test]
-    fn project_tree_expanded_requires_api_1_21() {
-        for engine in ["^1.20", "^1.21"] {
-            let manifest = format!(
-                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:project-tree-expanded\"]\n"
-            );
-            let parsed = Manifest::parse(&manifest);
-            if engine == "^1.21" {
-                parsed.unwrap();
-            } else {
-                assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
+    fn workbench_events_require_their_introducing_api() {
+        for (kind, previous, introduced, minor) in
+            [("project-tree-expanded", "^1.20", "^1.21", 21), ("ide-started", "^1.21", "^1.22", 22)]
+        {
+            for engine in [previous, introduced] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:{kind}\"]\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == introduced {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains(&format!("new in plugin API 1.{minor}")), "{kind} {engine}");
+                }
             }
         }
     }

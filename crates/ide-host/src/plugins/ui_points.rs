@@ -1446,15 +1446,18 @@ struct DialogDecl {
     /// the user clicks outside it or switches to another window, as Search Everywhere does.
     #[serde(default, skip_serializing_if = "is_false")]
     popup: bool,
+    /// API 1.22: a persistent dialog that leaves the workbench interactive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    modeless: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
 const DIALOG_HEIGHT: std::ops::RangeInclusive<u32> = 200..=1200;
 
-/// `[[contributes.dialogs]]` (API 1.18): a package web page in a modal, resizable IDE
-/// dialog with a title bar, opened by the plugin's code with `views.reveal(id)` in the
-/// invoking window. Like a web view it sees nothing of the IDE beyond its messages, so
-/// it needs no capability.
+/// `[[contributes.dialogs]]` (API 1.18): a package web page in a resizable IDE dialog,
+/// opened by the plugin with `views.reveal(id)`. The dialog is modal by default.
+/// API 1.22 also lets a declared modeless dialog open from a background event.
+/// Like a web view, it sees nothing of the IDE beyond its messages and needs no capability.
 pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: DialogDecl = decode(DIALOGS, decl)?;
     pkg.manifest.needs_api(&format!("contributes.{DIALOGS}"), 18)?;
@@ -1462,6 +1465,12 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     let what = format!("dialog {:?}", d.id);
     if d.popup {
         pkg.manifest.needs_api(&format!("{what}: `popup`"), 21)?;
+    }
+    if d.modeless {
+        pkg.manifest.needs_api(&format!("{what}: `modeless`"), 22)?;
+        if d.popup {
+            return Err(format!("{what}: `modeless` cannot be combined with `popup`"));
+        }
     }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
     if pkg.manifest.declarations(VIEWS).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
@@ -2023,6 +2032,30 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modeless_dialog_requires_api_1_22_and_uses_window_chrome() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        std::fs::write(web.join("dialog.html"), "<p>Backup results</p>").unwrap();
+        let source = |api| format!("id='test.dialog'\nname='Dialog'\nversion='1.0.0'\nengines.openidea='{api}'");
+        let declaration = "id='result'\ntitle='Backup results'\nweb='web/dialog.html'\nwidth=480\nheight=240";
+        let dialog_pkg = |api| Package::new(ide_extension::Manifest::parse(&source(api)).unwrap(), dir.path().into());
+        let modeless = format!("{declaration}\nmodeless=true");
+
+        let result = dialog(&dialog_pkg("^1.21"), toml::from_str(&modeless).unwrap());
+        assert!(result.is_err_and(|error| error.contains("new in plugin API 1.22")));
+
+        let current = dialog_pkg("^1.22");
+        let plain = dialog(&current, toml::from_str(declaration).unwrap()).unwrap();
+        assert!(plain.json.get("modeless").is_none());
+        let non_modal = dialog(&current, toml::from_str(&modeless).unwrap()).unwrap();
+        assert_eq!(non_modal.json["modeless"], true);
+
+        let result = dialog(&current, toml::from_str(&format!("{modeless}\npopup=true")).unwrap());
+        assert!(result.is_err_and(|error| error.contains("cannot be combined")));
+    }
+
     #[test]
     fn git_menus_require_api21_and_accept_conditions_on_declared_commands() {
         for (api, valid) in [("^1.20", false), ("^1.21", true)] {

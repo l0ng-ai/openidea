@@ -1829,6 +1829,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::IdeStarted
+            && let Err(e) = self.host.require_api(kind.name(), 22)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if kind == EventKind::ExtensionsChanged
             && let Err(e) = self.host.require_api(kind.name(), 5)
         {
