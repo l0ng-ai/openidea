@@ -1509,6 +1509,18 @@ mod untrusted_tests {
         assert!(run_env(root, &args, None, &[]).is_ok());
 
         let other_owner = [("GIT_TEST_ASSUME_DIFFERENT_OWNER", std::ffi::OsStr::new("1"))];
+        let probe = Command::new("git")
+            .current_dir(root)
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+            .args(["rev-parse", "--git-dir"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        if probe.status.success() {
+            // Git for Windows ignores the variable (#8658); runner images' git does too, so the
+            // repository stays trusted there and every diff legitimately succeeds.
+            return;
+        }
         let Err(error) = run_env(root, &args, None, &other_owner) else { panic!("the diff succeeded") };
         let message = error.message;
         assert!(message.contains("dubious ownership") && message.contains("safe.directory"), "{message}");
