@@ -86,7 +86,7 @@ export function ThoughtEntry({
         }
       >
         <div className={styles.thoughtBody}>
-          <Markdown text={shown} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
+          <Markdown text={shown} streaming={working} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
         </div>
       </Fold>
     </div>
@@ -573,7 +573,13 @@ export function SubagentCard({
           }
         >
           <div className={styles.subagentReply}>
-            <AgentReply text={entry.reply} cwd={task.cwd} task={task} onDiagramDrawn={onDiagramDrawn} />
+            <AgentReply
+              text={entry.reply}
+              streaming={working}
+              cwd={task.cwd}
+              task={task}
+              onDiagramDrawn={onDiagramDrawn}
+            />
           </div>
         </Fold>
       )}
