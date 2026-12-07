@@ -1661,6 +1661,28 @@ fn outline_visibility_java_ts_python() {
 }
 
 #[test]
+fn outline_visibility_php_and_kotlin() {
+    // Regression for #8488: an explicit `public` used to be read as package-private
+    // ("public".starts_with("pub")), so Structure's "Show Non-Public" hid public members too.
+    let php = "<?php\nclass C {\n  public $shown;\n  private $hidden;\n  protected $kept;\n  public function pub() {}\n  private function priv() {}\n  function implicit() {}\n}\n";
+    let v = visibilities("php", php);
+    assert_eq!(vis_of(&v, "$shown"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "$hidden"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "$kept"), Some(Visibility::Protected));
+    assert_eq!(vis_of(&v, "pub"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "priv"), Some(Visibility::Private));
+    // PHP members are public by default; like TS, that default is left unknown (`None`),
+    // which the Structure view shows and ranks as public.
+    assert_eq!(vis_of(&v, "implicit"), None);
+
+    let kotlin = "class C {\n  val shown = 1\n  private val hidden = 2\n  public val pubbed = 3\n  fun go() {}\n}\n";
+    let v = visibilities("kotlin", kotlin);
+    assert_eq!(vis_of(&v, "shown"), None);
+    assert_eq!(vis_of(&v, "hidden"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "pubbed"), Some(Visibility::Public));
+}
+
+#[test]
 fn merge_visibility_matches_by_name_and_position() {
     fn clear(items: &mut [OutlineItem]) {
         for i in items {

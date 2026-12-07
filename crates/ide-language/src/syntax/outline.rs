@@ -449,8 +449,12 @@ fn explicit_visibility(node: &Node, text: &str) -> Option<Visibility> {
             continue;
         }
         let t = node_text(&child, text);
-        if child.kind() == "visibility_modifier" && t.starts_with("pub") {
-            // Rust: `pub` / `pub(crate)` / `pub(super)` / `pub(in path)`.
+        if child.kind() == "visibility_modifier"
+            && t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').find(|w| !w.is_empty()) == Some("pub")
+        {
+            // Rust: `pub` / `pub(crate)` / `pub(super)` / `pub(in path)`. A spelled-out
+            // keyword (`public` in PHP/Kotlin) has another first word and is read by the
+            // word scan below instead of being truncated to `pub`.
             let v = if t.trim() == "pub" { Visibility::Public } else { Visibility::Package };
             found = Some(found.map_or(v, |f| narrower(f, v)));
             continue;
