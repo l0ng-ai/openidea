@@ -40,6 +40,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
     Promise.resolve({
       path,
       text: () => working,
+      contents: () => Text.of(working.split("\n")),
       lineEnding: () => workingEol,
       readOnly: false,
       subscribeReadOnly: () => () => {},
