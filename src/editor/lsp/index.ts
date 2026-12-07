@@ -132,6 +132,7 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
 export function activateDiffLsp(): () => void {
   const disposers = [
     installAvailabilityEvents(),
+    // These windows have no editor tabs, so only the diff panes get extensions.
     registerEditorContribution({ id: "lsp", order: 50, extensions: () => [], diffExtensions: diffLspExtensions }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
   ];
