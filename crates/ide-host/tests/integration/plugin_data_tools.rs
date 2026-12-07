@@ -334,6 +334,7 @@ async fn official_api_examples_install_and_render_real_component_contributions()
         assert!(eventually(|| {
             f.plugins
                 .language_gutter_actions(&doc, Some(&f.root))
+                .0
                 .iter()
                 .any(|(owner, action)| owner == "openidea.test-runner" && action.argument.as_deref() == Some("adds"))
         }));

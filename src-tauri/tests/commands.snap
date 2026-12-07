@@ -587,6 +587,7 @@ plugin_finish_operation                      trusted            project_host bin
 plugin_forget_net_setting                    outside_restricted desktop      bindings async
 plugin_formatters                            trusted            project_host bindings sync
 plugin_grant                                 outside_restricted desktop      bindings async
+plugin_gutter_actions                        trusted            project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted            project_host bindings async
