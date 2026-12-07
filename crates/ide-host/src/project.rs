@@ -4505,6 +4505,53 @@ mod shared_owner_agent_tests {
         host.close_project("wt2");
         host.close_project("owner");
     }
+
+    /// A repository can write the ownership marker itself: a forged marker naming an unrelated
+    /// repository as its owner must not attach the window to that project's agent manager, and
+    /// the worktree window keeps the normal trust decision.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forged_marker_does_not_attach_another_projects_agent_manager() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let repo = base.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let worktrees = base.join("wt");
+        git(&repo, &["worktree", "add", "-q", "-b", "agent/fix-lexer", worktrees.join("fix-lexer").to_str().unwrap()]);
+        let worktree_cwd = worktrees.join("fix-lexer");
+        let [git_dir, _] = ide_vcs::Repo::discover(&worktree_cwd).unwrap().unwrap().metadata_dirs().unwrap();
+        // A forged marker: an unrelated repository is named as the owner.
+        let other = base.join("other-repo");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({
+                "owner": "openidea-agent",
+                "taskId": "task-1",
+                "worktreeRoot": worktree_cwd,
+                "repoRoot": other,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let wt_project = host.open_project("wt", &worktree_cwd).unwrap();
+        let other_project = host.open_project("other", &other).unwrap();
+        assert!(
+            !Arc::ptr_eq(&wt_project.agents, &other_project.agents),
+            "forged marker does not attach the unrelated project's manager"
+        );
+        assert!(
+            !wt_project.trusted.load(std::sync::atomic::Ordering::Acquire),
+            "forged marker does not trust the project"
+        );
+        host.close_project("wt");
+        host.close_project("other");
+    }
 }
 
 #[cfg(test)]
