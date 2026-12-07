@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Commit, SvnRemoteEntry } from "@/bindings";
 
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   svnRemoteMkdir: vi.fn(),
   svnRemoteCopy: vi.fn(),
   svnRemoteDelete: vi.fn(),
+  svnUrlRepositoryRoot: vi.fn(),
   recentProjects: vi.fn(),
   openDialogFile: vi.fn(),
   notify: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       svnRemoteMkdir: (...args: unknown[]) => mocks.svnRemoteMkdir(...args),
       svnRemoteCopy: (...args: unknown[]) => mocks.svnRemoteCopy(...args),
       svnRemoteDelete: (...args: unknown[]) => mocks.svnRemoteDelete(...args),
+      svnUrlRepositoryRoot: (...args: unknown[]) => mocks.svnUrlRepositoryRoot(...args),
       settingsGetGlobal: async () => ({ vcs: { svn: { checkoutUrls: [], typedUrls: [] } } }),
       settingsSet: (...args: unknown[]) => mocks.settingsSet(...args),
     },
@@ -142,6 +144,7 @@ beforeEach(() => {
   mocks.svnRemoteMkdir.mockResolvedValue({ status: "ok", data: 13 });
   mocks.svnRemoteCopy.mockResolvedValue({ status: "ok", data: 14 });
   mocks.svnRemoteDelete.mockResolvedValue({ status: "ok", data: 15 });
+  mocks.svnUrlRepositoryRoot.mockResolvedValue({ status: "ok", data: ROOT_URL });
   desktop.mockResolvedValue(undefined);
 });
 
@@ -257,5 +260,38 @@ describe("Subversion Repository Browser and Export", () => {
     expect(await screen.findByText("trunk")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(await pickedPromise).toBeNull();
+  });
+
+  it("seeds Checkout Options with the browsed revision and refreshes history/preview on toolbar Refresh", async () => {
+    render(
+      <>
+        <SvnRepositoryBrowserDialog initialUrl={ROOT_URL} initialRevision="42" onClose={() => {}} />
+        <VcsDialogHost />
+      </>,
+    );
+    expect(await screen.findByText("trunk")).toBeTruthy();
+    await waitFor(() => expect(mocks.svnRemoteLog).toHaveBeenCalledTimes(1));
+
+    // Toolbar Refresh reloads both the expanded/root history/preview and the tree.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(mocks.svnRemoteLog).toHaveBeenCalledTimes(2));
+
+    // Checkout… while browsing revision 42 seeds SVN Checkout Options with Specified 42.
+    mocks.openDialogFile.mockResolvedValueOnce("/work/out");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Checkout…" }));
+    });
+    const optionsDialog = await screen.findByRole("dialog", { name: "SVN Checkout Options" });
+    const revField = within(optionsDialog).getByLabelText("Revision");
+    expect((revField as HTMLInputElement).value).toBe("42");
+    await act(async () => {
+      fireEvent.click(within(optionsDialog).getByRole("button", { name: "OK" }));
+    });
+    await waitFor(() =>
+      expect(desktop).toHaveBeenCalledWith(
+        "svn_checkout",
+        expect.objectContaining({ url: ROOT_URL, revision: "42", force: true }),
+      ),
+    );
   });
 });

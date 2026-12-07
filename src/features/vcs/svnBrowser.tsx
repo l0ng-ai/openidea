@@ -105,6 +105,7 @@ export function SvnRepositoryBrowserDialog({
   const [selected, setSelected] = useState<SvnTreeSelection | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("history");
   const [reload, setReload] = useState<{ url: string; tick: number } | null>(null);
+  const [detailRefresh, setDetailRefresh] = useState(0);
   const [previewState, setPreviewState] = useState<{
     key: string;
     content: string | null;
@@ -119,11 +120,14 @@ export function SvnRepositoryBrowserDialog({
   const revInvalid = validateSvnRevision(revision);
   const effectiveRev = !revInvalid && revision.trim() ? revision.trim() : null;
   const isHistorical = Boolean(effectiveRev && effectiveRev.toUpperCase() !== "HEAD");
-  const refresh = (url: string) => setReload((r) => ({ url: normalizeSvnUrl(url), tick: (r?.tick ?? 0) + 1 }));
+  const refresh = (url: string) => {
+    setReload((r) => ({ url: normalizeSvnUrl(url), tick: (r?.tick ?? 0) + 1 }));
+    setDetailRefresh((t) => t + 1);
+  };
 
   const previewKey =
     detailTab === "preview" && selected?.kind === "file" && !revInvalid
-      ? `${selected.url}::${effectiveRev ?? "HEAD"}`
+      ? `${selected.url}::${effectiveRev ?? "HEAD"}#${detailRefresh}`
       : "";
   useEffect(() => {
     if (!previewKey || !selected) return;
@@ -144,7 +148,9 @@ export function SvnRepositoryBrowserDialog({
   }, [previewKey, selected, effectiveRev]);
 
   const historyKey =
-    detailTab === "history" && selected?.url && !revInvalid ? `${selected.url}::${effectiveRev ?? "HEAD"}` : "";
+    detailTab === "history" && selected?.url && !revInvalid
+      ? `${selected.url}::${effectiveRev ?? "HEAD"}#${detailRefresh}`
+      : "";
   useEffect(() => {
     if (!historyKey || !selected?.url) return;
     let alive = true;
@@ -165,7 +171,7 @@ export function SvnRepositoryBrowserDialog({
 
   /** Checkout…: Destination Directory and SVN Checkout Options, then the checkout with its progress. */
   const checkoutTarget = async (target: SvnTreeSelection) => {
-    const plan = await askSvnCheckout(target);
+    const plan = await askSvnCheckout(target, undefined, effectiveRev);
     if (plan) (await import("./clone")).runSvnCheckout(plan);
   };
 
@@ -331,6 +337,7 @@ export function SvnRepositoryBrowserDialog({
                 onContextMenu={openEntryContextMenu}
                 initialUrl={initialUrl}
                 reload={reload}
+                onRefresh={() => setDetailRefresh((t) => t + 1)}
               />
             </div>
           </SplitPanel>

@@ -233,6 +233,7 @@ export function SvnRepositoryTree({
   onContextMenu,
   initialUrl,
   reload = null,
+  onRefresh,
   disabled = false,
 }: {
   revision?: string | null;
@@ -246,6 +247,8 @@ export function SvnRepositoryTree({
   initialUrl?: string;
   /** Reads `url`'s children again (after the repository changed there). */
   reload?: { url: string; tick: number } | null;
+  /** Called when the user clicks the toolbar Refresh button. */
+  onRefresh?: () => void;
   disabled?: boolean;
 }) {
   const roots = useSvnLocations((s) => s.urls);
@@ -386,6 +389,7 @@ export function SvnRepositoryTree({
     const url = selected?.kind === "dir" ? selected.url : null;
     if (url && expanded.has(url)) fetchDir(url);
     else if (!url) for (const u of expanded) fetchDir(u);
+    onRefresh?.();
   };
 
   const index = selected ? rows.findIndex((r) => r.entry.url === selected.url) : -1;
@@ -623,19 +627,23 @@ export function SvnCheckoutOptionsDialog({
   url,
   dir,
   relativePath,
+  initialRevision,
   onDone,
 }: {
   url: string;
   /** The folder chosen as Destination Directory. */
   dir: string;
   relativePath: string;
+  initialRevision?: string | null;
   onDone: (plan: SvnCheckoutPlan | null) => void;
 }) {
   const [base, setBase] = useState(dir);
   const targets = useMemo(() => checkoutTargets(base, relativePath), [base, relativePath]);
   const [target, setTarget] = useState<string | null>(() => (targets.includes(dir) ? dir : (targets[0] ?? null)));
-  const [specified, setSpecified] = useState(false);
-  const [revision, setRevision] = useState("");
+  const seeded = initialRevision?.trim() ?? "";
+  const hasSeededRevision = Boolean(seeded && seeded.toUpperCase() !== "HEAD");
+  const [specified, setSpecified] = useState(hasSeededRevision);
+  const [revision, setRevision] = useState(hasSeededRevision ? seeded : "");
   const [choosing, setChoosing] = useState(false);
   const [depth, setDepth] = useState<SvnDepth>("infinity");
   const [externals, setExternals] = useState(true);
@@ -826,6 +834,7 @@ export async function relativePathOf(selection: SvnTreeSelection): Promise<strin
 export async function askSvnCheckout(
   selection: SvnTreeSelection,
   defaultPath?: string,
+  initialRevision?: string | null,
 ): Promise<SvnCheckoutPlan | null> {
   const relativePath = await relativePathOf(selection);
   const dir = await chooseCheckoutDirectory(defaultPath);
@@ -836,6 +845,7 @@ export async function askSvnCheckout(
         url={selection.url}
         dir={dir}
         relativePath={relativePath}
+        initialRevision={initialRevision}
         onDone={(plan) => {
           close();
           resolve(plan);
