@@ -310,7 +310,11 @@ impl Host {
             // Sessions, runs and terminals report to the window that started them (`window_sink`).
             terminals: TerminalManager::new(),
             processes: ProcessManager::new(),
-            debugger: ide_dap::DebugManager::new(languages.clone()),
+            debugger: {
+                // Downloaded .NET symbols and Source Link files.
+                ide_dap::set_cache_root(local_data_dir.join("cache"));
+                ide_dap::DebugManager::new(languages.clone())
+            },
             heap: Arc::new(ide_heap::HeapRegistry::new(ide_heap::snapshots_root(&local_data_dir))),
             heap_windows: Mutex::default(),
             heap_requests: Default::default(),

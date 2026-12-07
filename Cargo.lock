@@ -4268,9 +4268,12 @@ name = "ide-dap"
 version = "0.1.58"
 dependencies = [
  "base64 0.22.1",
+ "dirs 6.0.0",
+ "flate2",
  "futures",
  "ide-core",
  "ide-heap",
+ "ide-http",
  "ide-jdwp",
  "ide-jsonrpc",
  "ide-jvm-attach",
@@ -4282,6 +4285,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "percent-encoding",
  "portable-pty",
+ "reqwest",
  "serde",
  "serde_json",
  "specta",
