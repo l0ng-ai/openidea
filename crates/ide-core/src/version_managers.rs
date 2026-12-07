@@ -288,7 +288,7 @@ mod tests {
         // A PATH kept from a shell that had mise, with the binary since removed: the shims go,
         // so a child's `node`/`npm` fall back instead of failing on every call.
         let stale = std::env::join_paths([&mise.shims(), &empty]).unwrap();
-        assert_eq!(path_with_shims(&[mise.clone()], &stale), std::env::join_paths([&empty]).unwrap());
+        assert_eq!(path_with_shims(std::slice::from_ref(&mise), &stale), std::env::join_paths([&empty]).unwrap());
 
         // Shims that are symlinks to the manager (mise on Unix) run without it on PATH.
         #[cfg(unix)]
@@ -297,9 +297,9 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             program(&home, MISE);
             std::os::unix::fs::symlink(home.join(MISE), mise.shims().join("node")).unwrap();
-            assert_eq!(path_with_shims(&[mise.clone()], &stale), stale, "linked shims stay");
+            assert_eq!(path_with_shims(std::slice::from_ref(&mise), &stale), stale, "linked shims stay");
             assert_eq!(
-                path_with_shims(&[mise.clone()], &only_empty),
+                path_with_shims(std::slice::from_ref(&mise), &only_empty),
                 std::env::join_paths([&mise.shims(), &empty]).unwrap()
             );
         }
