@@ -3,7 +3,7 @@
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
  * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
  */
-import { EditorSelection } from "@codemirror/state";
+import { EditorSelection, type Text } from "@codemirror/state";
 import {
   closeHoverTooltips,
   hasHoverTooltips,
@@ -52,6 +52,72 @@ import { tooltipBounds } from "@/editor/core/cm/setup";
 
 let hoverRequest: RequestId | null = null;
 
+const COMMENT_DOC_MAX_LINES = 20;
+
+/** One comment line's text without its markers (empty for pure open / close lines). */
+function commentText(t: string): string | null {
+  if (t === "*/") return "";
+  if (t.startsWith("/*")) return t.slice(2).replace(/\*\/\s*$/, "").trim();
+  if (t.startsWith("*")) return t.slice(1).trim();
+  if (t.startsWith("//")) return t.slice(2).trim();
+  return null;
+}
+
+/**
+ * The plain (non-JSDoc) comment lines immediately above `line` (0-based), as
+ * documentation text: consecutive `//` lines or a plain block comment. A JSDoc
+ * block is the server's job (it already fills the hover), so it yields nothing.
+ */
+export function leadingCommentDoc(doc: Text, line: number, maxLines = COMMENT_DOC_MAX_LINES): string | null {
+  const blocks: string[][] = [];
+  let i = line - 1;
+  while (i >= 0 && blocks.length < maxLines) {
+    const t = doc.line(i + 1).text.trim();
+    if (!t) break;
+    if (t.startsWith("//")) {
+      blocks.push([t.slice(2).trim()]);
+      i--;
+      continue;
+    }
+    if (t.endsWith("*/")) {
+      // A block comment: climb to its opening line before extracting the text.
+      let j = i;
+      while (j >= 0 && !doc.line(j + 1).text.includes("/*")) j--;
+      if (j < 0) break;
+      if (doc.line(j + 1).text.trim().startsWith("/**")) break; // JSDoc: the server already returned it
+      const inner: string[] = [];
+      for (let k = j; k <= i; k++) {
+        const s = commentText(doc.line(k + 1).text.trim());
+        if (s) inner.push(s);
+      }
+      if (inner.length) blocks.push(inner);
+      i = j - 1;
+      continue;
+    }
+    break;
+  }
+  if (!blocks.length) return null;
+  return blocks.reverse().flat().join("\n");
+}
+
+/** Whether `line` reads as a declaration (member, property, function) rather than a plain use of the symbol. */
+function declarationLikeLine(text: string): boolean {
+  return /^(export\s+)?(declare\s+)?(abstract\s+)?(public\s+|private\s+|protected\s+|static\s+|readonly\s+|async\s+)*[A-Za-z_$][\w$]*\s*(?::|\?(?!\.)|=(?!=)|\()/.test(
+    text,
+  );
+}
+
+/** Docs shown when the server returned none: the plain comments above the declaration. */
+function commentDocFallback(view: EditorView, pos: number, hover: Hover): string | null {
+  const doc = view.state.doc;
+  if (pos > doc.length) return null; // a stale caret past a trimmed document
+  const at = hover.range ? rangeToOffsets(doc, hover.range).from : pos;
+  const line = doc.lineAt(at);
+  if (!declarationLikeLine(line.text)) return null;
+  const docs = leadingCommentDoc(doc, line.number - 1);
+  return docs && hover.contents.kind === "markdown" && !hover.contents.value.includes(docs) ? docs : null;
+}
+
 /** Documentation of a language construct (PHP's `empty`) at `pos`, via the language's registration. */
 function constructAt(state: EditorView["state"], pos: number, language: string | null | undefined) {
   return languageSemantics(language)?.constructAt?.(state, pos) ?? null;
@@ -86,6 +152,15 @@ export async function requestHover(view: EditorView, pos: number): Promise<Hover
   } finally {
     if (hoverRequest === id) hoverRequest = null;
   }
+}
+
+/** Hover documentation with the plain comments above the declaration when the server sent none. */
+export async function requestHoverWithCommentDocs(view: EditorView, pos: number): Promise<Hover | null> {
+  const h = await requestHover(view, pos);
+  if (!h) return null;
+  const docs = commentDocFallback(view, pos, h);
+  if (!docs) return h;
+  return { ...h, contents: { kind: "markdown", value: `${h.contents.value}\n\n---\n\n${docs}` } };
 }
 
 function diagnosticAction(label: string, shortcut: string | undefined, run: () => void): HTMLButtonElement {
@@ -202,7 +277,7 @@ export async function hoverSource(view: EditorView, pos: number) {
   let hover: Hover | null = null;
   if (editorPrefs().codeEditing.quickDocOnHover)
     try {
-      hover = await requestHover(view, pos);
+      hover = await requestHoverWithCommentDocs(view, pos);
     } catch (e) {
       reportLspError(view, e, false);
     }
@@ -361,7 +436,7 @@ export async function quickDocumentation(view: EditorView) {
     return;
   }
   try {
-    const hover = await requestHover(view, pos);
+    const hover = await requestHoverWithCommentDocs(view, pos);
     if (stale()) return;
     if (!hover) {
       showHint(view, "No documentation found");
