@@ -46,6 +46,51 @@ async function openTask(page: Page) {
   }, task);
 }
 
+for (const theme of ["light", "dark"] as const) {
+  test(`${theme}: select all highlights complete reference chips and text with one selection layer`, async ({
+    workbench: page,
+  }, info) => {
+    await openTask(page);
+    await page.evaluate(
+      async ({ id, cwd, theme }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const themePath = "/src/workbench/theme.ts";
+        const ipcPath = "/src/platform/ipc.ts";
+        const { commands } = await import(ipcPath);
+        commands.fsProbe = async () => ({ status: "ok", data: {} });
+        await (await import(themePath)).setTheme(theme);
+        (await import(storePath)).updateComposer(id, {
+          text: "@pom.xml @src/App.java 你好",
+          files: [
+            { path: `${cwd}/pom.xml`, rel: "pom.xml" },
+            { path: `${cwd}/src/App.java`, rel: "src/App.java" },
+          ],
+        });
+      },
+      { id: task.id, cwd: task.cwd, theme },
+    );
+    const box = page.getByRole("textbox", { name: "Message", exact: true });
+    const composer = page.locator("[class*='_composer_']:visible").filter({ has: box });
+    const chips = box.locator("[data-ref-path]");
+    await expect(chips).toHaveCount(2);
+    await box.click();
+    await box.press("Meta+a");
+    await expect(box.locator("[data-ref-path][class*='_selected_']")).toHaveCount(2);
+    const layer = composer.locator(".cm-selectionLayer .cm-selectionBackground");
+    await expect(layer).toHaveCount(1);
+    await expect(layer).toBeVisible();
+    const selectionColor = await layer.evaluate((el) => getComputedStyle(el).backgroundColor);
+    // Each selected chip must supply its own fill, even if a native selection rectangle misses it.
+    await expect(chips.nth(0)).toHaveCSS("background-color", selectionColor);
+    await expect(chips.nth(1)).toHaveCSS("background-color", selectionColor);
+    await composer.screenshot({ path: info.outputPath("selected.png"), animations: "disabled" });
+    await box.press("ArrowRight");
+    await expect(box.locator("[data-ref-path][class*='_selected_']")).toHaveCount(0);
+    await expect(layer).toHaveCount(0);
+    await expect(box).toHaveText("pom.xml App.java 你好");
+  });
+}
+
 // Every row of the text area, down to the toolbar row, puts the caret in the message.
 test("clicking anywhere in the composer's text area focuses the message", async ({ workbench: page }) => {
   await openTask(page);
