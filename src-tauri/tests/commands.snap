@@ -501,6 +501,7 @@ lsp_snapshot_completion                      trusted            project_host bin
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
 lsp_source_definition                        trusted            project_host bindings async
+lsp_spring_aop_advised                       trusted            project_host bindings async
 lsp_spring_aop_markers                       trusted            project_host bindings async
 lsp_spring_bean_markers                      trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async

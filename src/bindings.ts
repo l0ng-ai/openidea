@@ -1354,9 +1354,15 @@ export const commands = {
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
 	/**
-	 *  The document's Spring AOP markers (advised methods with their advices, advice methods with
-	 *  the methods they advise); `None` when no server attached to it provides them. Cancel with
+	 *  The methods an advice at `pos` (its name) advises, fetched lazily when its marker is clicked;
+	 *  `None` when no server attached to the document provides them. Cancel with
 	 *  `cancel_request(request)`.
+	 */
+	lspSpringAopAdvised: (request: RequestId, doc: DocId, pos: Pos) => typedError<SpringAopTarget[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_aop_advised", { request, doc, pos })),
+	/**
+	 *  The document's Spring AOP markers (advised methods with their advices, advice methods with
+	 *  the number of the methods they advise); `None` when no server attached to it provides them.
+	 *  Cancel with `cancel_request(request)`.
 	 */
 	lspSpringAopMarkers: (request: RequestId, doc: DocId) => typedError<SpringAopMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_aop_markers", { request, doc })),
 	/**
@@ -17614,7 +17620,10 @@ export type SpringAopAdviceKind = "before" | "after" | "afterReturning" | "after
 export type SpringAopDirection = 
 /**  On an advised method: its targets are the advices applied to it. */
 "toAdvice" | 
-/**  On an advice method: its targets are the methods it advises. */
+/**
+ *  On an advice method: the methods it advises, counted in `target_count`; `targets` is
+ *  empty and the methods are fetched on click.
+ */
 "toAdvised";
 
 /**
@@ -17626,7 +17635,12 @@ export type SpringAopMarker = {
 	range: Range,
 	name: string,
 	direction: SpringAopDirection,
-	/**  Never empty. */
+	/**  The number of targets: non-zero. */
+	targetCount: number,
+	/**
+	 *  Never empty on a `ToAdvice` marker: the advices applied to the method, inline. Empty on a
+	 *  `ToAdvised` marker, whose targets are fetched on click with `spring_aop_advised`.
+	 */
 	targets: SpringAopTarget[],
 };
 
