@@ -562,3 +562,70 @@ test("Go to Implementation works in the working-copy pane of a diff, by key and 
   expect(second.doc).toBe(first!.doc);
   expect(second.pos).toEqual(first!.pos);
 });
+
+test("Find Usages and Show Usages work on a declaration in the working-copy pane of a diff", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  const path = "/dev/acme-api/Billing.kt";
+  const other = "/dev/acme-api/settings.gradle.kts";
+  await page.evaluate(
+    async ({ path, other }) => {
+      const after = "val order = service.create(req)\nprintln(order)\n";
+      const handlers = window.__ipc.handlers;
+      handlers.vcs_file_at = () => "val order = service.make(req)\nprintln(order)\n";
+      handlers.vcs_diff_hunks = () => [
+        { kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: "val order = service.make(req)\n" },
+      ];
+      handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+      handlers.lsp_references = () => ({
+        locations: [
+          { path, range: { start: { line: 0, col: 4 }, end: { line: 0, col: 9 } } },
+          { path: other, range: { start: { line: 20, col: 12 }, end: { line: 20, col: 17 } } },
+        ],
+        incomplete: null,
+      });
+      const keymap = "/src/platform/keymap.ts";
+      (await import(/* @vite-ignore */ keymap)).applyKeymapSettings("intellij-macos", {});
+      const backendPath = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backendPath);
+      (docBackend() as MemoryBackend).files.set(path, after);
+      const storePath = "/src/features/vcs/store.ts";
+      const { useVcs } = await import(/* @vite-ignore */ storePath);
+      const status = { path, relPath: "Billing.kt", unstaged: "modified", staged: null, renamedFrom: null };
+      useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+      const inputPath = "/src/features/vcs/diffInput.ts";
+      const { openDiff } = await import(/* @vite-ignore */ inputPath);
+      await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+    },
+    { path, other },
+  );
+
+  const diffTab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: /Billing\.kt/ });
+  const right = page.locator(".cm-merge-b .cm-content");
+  const requests = async () => (await ipcCalls(page, "lsp_references")) as { pos: unknown }[];
+
+  await right
+    .locator(".cm-line")
+    .first()
+    .click({ position: { x: 30, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+F7");
+  const tree = page.getByRole("tree", { name: /usages/i });
+  await expect(tree.getByRole("treeitem", { name: "settings.gradle.kts 1 usage" })).toBeVisible();
+  await expect(diffTab).toBeVisible();
+  expect((await requests())[0]).toMatchObject({ pos: { line: 0 } });
+
+  await diffTab.click();
+  await right
+    .locator(".cm-line")
+    .first()
+    .click({ position: { x: 30, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+Meta+F7");
+  const popup = page.getByRole("dialog", { name: "Usages" });
+  await expect(popup.getByTestId("usage-row")).toHaveCount(2);
+  await expect(popup.getByRole("option", { name: /^settings\.gradle\.kts/ })).toBeVisible();
+  await expect(diffTab).toBeVisible();
+  await expect.poll(async () => (await requests()).length).toBe(2);
+});
