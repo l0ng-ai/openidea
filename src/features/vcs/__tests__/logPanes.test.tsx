@@ -1,7 +1,7 @@
 import type { Branch, Commit } from "@/bindings";
 import { getAction } from "@/platform/actions";
 import { maybeEditorService, provideEditorService } from "@/workbench/contributions";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsCommitFiles = vi.fn();
@@ -396,6 +396,39 @@ describe("changed files pane", () => {
     expect(screen.getAllByText("src")).toHaveLength(2);
     unmount();
     expect(useLogChanges.getState().selected).toEqual([]);
+    useVcs.setState(previous);
+  });
+
+  it("copies the selected rows' names as IntelliJ's changes tree does (#7433)", async () => {
+    const previous = useVcs.getState();
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+    vcsCommitFiles.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: "src/app/a.ts", kind: "modified", oldPath: null },
+        { path: "src/app/b.ts", kind: "added", oldPath: null },
+        { path: "README.md", kind: "modified", oldPath: null },
+      ],
+    });
+    useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
+    const { unmount } = render(<CommitDetails commits={[commit]} />);
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const copy = () => {
+      const data = new Map<string, string>();
+      const event = createEvent.copy(tree, {
+        clipboardData: { setData: (type: string, text: string) => data.set(type, text), getData: () => "" },
+      });
+      fireEvent(tree, event);
+      return { text: data.get("text/plain"), prevented: event.defaultPrevented };
+    };
+    // A file: its name, not its path.
+    fireEvent.mouseDown(screen.getByText("b.ts"));
+    expect(copy()).toEqual({ text: "b.ts", prevented: true });
+    // Several rows: one per line, in the tree's order; a folder is its label.
+    fireEvent.mouseDown(screen.getByText("README.md"));
+    fireEvent.mouseDown(screen.getByText("src/app"), { shiftKey: true });
+    expect(copy().text).toBe("src/app\na.ts\nb.ts\nREADME.md");
+    unmount();
     useVcs.setState(previous);
   });
 
