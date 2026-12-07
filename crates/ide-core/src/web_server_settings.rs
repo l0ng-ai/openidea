@@ -54,6 +54,25 @@ impl WebServerSettings {
     pub fn host_or_default(&self) -> &str {
         self.host.as_deref().unwrap_or(Self::DEFAULT_HOST)
     }
+
+    /// Bind address with `OPENIDEA_HOST` overriding the setting, like `bin/server.rs`.
+    /// Invalid values fall back to the setting (the standalone server owns validation).
+    pub fn host_effective(&self) -> String {
+        std::env::var("OPENIDEA_HOST")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| self.host_or_default().to_owned())
+    }
+
+    /// Listen port with `OPENIDEA_PORT` overriding the setting, like `bin/server.rs`.
+    /// Unparseable values fall back to the setting (the standalone server owns validation).
+    pub fn port_effective(&self) -> u16 {
+        std::env::var("OPENIDEA_PORT")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .unwrap_or_else(|| self.port_or_default())
+    }
 }
 
 /// Whether the embedded web IDE server runs, and where it listens.

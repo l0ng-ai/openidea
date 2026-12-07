@@ -7,14 +7,15 @@ use tauri::{AppHandle, Manager};
 
 const TRAY_ID: &str = "openidea";
 
-/// Shows the tray icon while background mode is active or the web server runs with no windows,
-/// hides it otherwise. Safe to call often.
+/// Shows the tray icon while background mode is active (any window-closing policy that
+/// keeps the host alive: automations, the web server), hides it otherwise. Safe to call
+/// often. `keep_alive` already folds in the web server on last-window-close, so no
+/// separate `is_running` check is needed: while windows exist the tray stays hidden.
 pub fn sync(app: &AppHandle) {
     let Some(state) = app.try_state::<crate::windows::WindowsState>() else { return };
     let background = !state.quitting()
         && crate::windows::project_window_labels(app).is_empty()
-        && (state.keep_alive.load(std::sync::atomic::Ordering::SeqCst)
-            || app.try_state::<crate::state::AppState>().is_some_and(|s| s.web_server.is_running()));
+        && state.keep_alive.load(std::sync::atomic::Ordering::SeqCst);
     match app.tray_by_id(TRAY_ID) {
         Some(tray) => {
             let _ = tray.set_visible(background);
