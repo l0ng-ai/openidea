@@ -344,10 +344,13 @@ impl LocalHistory {
 
     /// [`record`](Self::record) for a document just saved to `path` as `content`, with the bytes
     /// the save wrote, which Revert writes back if the file is deleted. They come from the save:
-    /// reading the file back could pick up another program's write that followed it.
+    /// reading the file back could pick up another program's write that followed it. Bytes over
+    /// the snapshot limit are not kept, so the file is read as before.
     pub fn record_saved(&self, path: &Path, content: &str, label: &str, bytes: &[u8]) -> IdeResult<()> {
-        let bytes = (bytes.len() as u64 <= AUTO_SNAPSHOT_LIMIT).then_some(bytes);
-        self.store(path, content, label, false, bytes).map(|_| ())
+        if bytes.len() as u64 > AUTO_SNAPSHOT_LIMIT {
+            return self.store(path, content, label, false, read_snapshot_bytes(path).as_deref()).map(|_| ());
+        }
+        self.store(path, content, label, false, Some(bytes)).map(|_| ())
     }
 
     /// Records a snapshot even when the content did not change, so the event
@@ -846,6 +849,20 @@ mod tests {
         h.record(&a, "\u{feff}old\r\n", "External change").unwrap();
         let old = &h.list(&a).unwrap()[0];
         assert_eq!(h.content(&old.id).unwrap(), "old\n");
+    }
+
+    #[test]
+    fn a_save_over_the_snapshot_limit_keeps_the_bytes_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let a = root.join("a.txt");
+        fs::write(&a, b"one\r\n").unwrap();
+        let written = vec![b'x'; AUTO_SNAPSHOT_LIMIT as usize + 1];
+        h.record_saved(&a, "one\n", "Saved", &written).unwrap();
+        let entry = &h.list(&a).unwrap()[0];
+        assert_eq!(entry.undo_blob.as_ref().map(|b| b.size), Some(5));
     }
 
     #[test]
