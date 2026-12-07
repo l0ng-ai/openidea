@@ -172,6 +172,38 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   border-right: 1px solid var(--border);
+  position: relative;
+}
+
+/* Draggable column divider on the right edge of a header cell. Sits inside the
+   cell (which clips overflow), so the 8px hit strip is fully inside the edge. */
+.columnDivider {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+
+.columnDivider::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 3px;
+  width: 1px;
+  background: transparent;
+}
+
+.columnDivider:hover::before,
+.columnDivider:focus-visible::before {
+  background: var(--accent, var(--border-strong, var(--fg-muted)));
+}
+
+.columnDivider:focus-visible {
+  outline: 1px solid var(--accent, var(--fg-muted));
+  outline-offset: -1px;
 }
 
 /* A sortable table's header: clickable, the sorted one marked by an arrow. */
