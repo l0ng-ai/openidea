@@ -268,14 +268,8 @@ function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolea
 // ---------------------------------------------------------------------------
 // Variable
 
-async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
-  const { doc, ctx, at } = p;
-  const statement = at.statement;
-  if (!statement || !at.block) return void refuse(p, "no statement to put the declaration before");
-  if (at.functionBoundary) {
-    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
-  }
-  // Hoisting before the statement must not change how often / whether it runs.
+/** Why declaring the expression before `statement` would change how often / whether it runs, or null. */
+function hoistBlocker(doc: Text, chain: SyntaxNode[], self: number, statement: SyntaxNode): string | null {
   for (let i = self; i < chain.length; i++) {
     const node = chain[i]!;
     const parent = chain[i + 1];
@@ -285,12 +279,41 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
       (node.field === "condition" && LOOP.test(parent.kind)) ||
       (node.field === "right" && shortCircuits(doc, parent, node))
     ) {
-      return void refuse(p, "the expression is evaluated conditionally or repeatedly by its statement");
+      return "the expression is evaluated conditionally or repeatedly by its statement";
     }
-    if (i > self && /comprehension|generator_expression/.test(node.kind)) {
-      return void refuse(p, "the expression is inside a comprehension");
-    }
+    if (i > self && /comprehension|generator_expression/.test(node.kind))
+      return "the expression is inside a comprehension";
   }
+  return null;
+}
+
+/**
+ * Why the expression at `from`–`to` can't be declared before its statement, from the syntax
+ * (postfix `.var` asks before running Introduce Variable, whose server may not check this).
+ */
+export async function hoistRefusal(view: EditorView, from: number, to: number): Promise<string | null> {
+  const ctx = docOf(view);
+  const support = ctx && (await structure.support(ctx.language).catch(() => null));
+  if (!ctx || !support?.tree) return null;
+  await whenSynced(view);
+  const doc = view.state.doc;
+  const at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, from, to));
+  if (!at.expression || !at.statement) return null;
+  if (at.functionBoundary)
+    return "the expression is in a lambda with an expression body; convert it to a block body first";
+  const c = chainOf(await structure.nodeAt(ctx.doc, at.expression.range), at.expression.range, at.expression.kind);
+  return c && hoistBlocker(doc, c.chain, c.self, at.statement);
+}
+
+async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
+  const { doc, ctx, at } = p;
+  const statement = at.statement;
+  if (!statement || !at.block) return void refuse(p, "no statement to put the declaration before");
+  if (at.functionBoundary) {
+    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
+  }
+  const blocked = hoistBlocker(doc, chain, self, statement);
+  if (blocked) return void refuse(p, blocked);
 
   const exprText = nodeText(doc, expr);
   const { from: exprFrom, to: exprTo } = rangeToOffsets(doc, expr.range);

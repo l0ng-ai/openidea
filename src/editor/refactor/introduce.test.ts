@@ -113,7 +113,7 @@ vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project:
 const showHint = vi.fn();
 vi.mock("@/editor/lsp/hint", () => ({ showHint }));
 
-const { introduceFallback } = await import("./introduce");
+const { introduceFallback, hoistRefusal } = await import("./introduce");
 const { useLspPopup } = await import("@/editor/lsp/popupStore");
 const { lspDoc } = await import("@/editor/lsp/lsp");
 const { clearLevelCache } = await import("./projectLevel");
@@ -354,6 +354,38 @@ describe("Introduce Variable fallback", () => {
     await introduceFallback(v, "variable", "notReady");
     expect(showHint.mock.calls.at(-1)?.[1]).toMatch(/evaluated conditionally or repeatedly/);
     expect(v.state.doc.toString()).toBe(src);
+  });
+
+  it("tells postfix .var where a declaration before the statement would change evaluation", async () => {
+    const src = "class A {\n  void f() {\n    sink(ready && check().var, check().var);\n  }\n}\n";
+    const v = editor(src, "java", "/p/A.java", { anchor: 0 });
+    tree([
+      ["program", src],
+      ["block", src.slice(src.indexOf("{\n    sink"), src.indexOf("}\n}") + 1)],
+      ["expression_statement", "sink(ready && check().var, check().var);"],
+      ["method_invocation", "sink(ready && check().var, check().var)"],
+      ["argument_list", "(ready && check().var, check().var)", 0, "arguments"],
+      ["binary_expression", "ready && check().var"],
+      ["field_access", "check().var", 0, "right"],
+      ["method_invocation", "check()", 0, "object"],
+      ["field_access", "check().var", 1],
+      ["method_invocation", "check()", 1, "object"],
+    ]);
+    const at = (nth: number): ExpressionAt => ({
+      expression: syn("method_invocation", nth),
+      exact: true,
+      candidates: [],
+      statement: syn("expression_statement"),
+      block: syn("block"),
+      functionBoundary: null,
+      hasError: false,
+    });
+    const first = src.indexOf("check()");
+    const second = src.indexOf("check()", first + 1);
+    expressionAt = () => at(1);
+    expect(await hoistRefusal(v, first, first + 7)).toMatch(/evaluated conditionally/);
+    expressionAt = () => at(2);
+    expect(await hoistRefusal(v, second, second + 7)).toBeNull();
   });
 
   it("refuses selections that are not an expression, lambda bodies and loop conditions", async () => {

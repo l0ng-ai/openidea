@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
+import { hoistRefusal } from "@/editor/refactor/introduce";
+
+vi.mock("@/editor/refactor/introduce", async (original) => ({
+  ...(await original<typeof import("@/editor/refactor/introduce")>()),
+  hoistRefusal: vi.fn(async () => null),
+}));
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -305,6 +311,32 @@ describe("Java .var", () => {
       expect(expandPostfixAtCaret(v)).toBe(true);
       await vi.waitFor(() => expect(seen).not.toBeNull());
       expect(seen).toEqual({ doc: "class A { void f() {\n  a.setName(b.getName());\n} }", selected: "b.getName()" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable where the declaration would change evaluation", async () => {
+    // A server (JDT LS) would move `check()` before the statement, out of the `&&`.
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockResolvedValueOnce(
+      "the expression is evaluated conditionally or repeatedly by its statement",
+    );
+    try {
+      const doc = "class A { void f() {\n  sink(ready && check().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request;
+      if (req)
+        req.onPick(
+          req.items.find((i) => i.label === "check()")!,
+          "",
+        );
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
     } finally {
       dispose();
     }

@@ -22,6 +22,8 @@ import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
 import { structure, type StructuralRanges } from "@/editor/structure";
+import { showHint } from "@/editor/lsp/hint";
+import { hoistRefusal } from "@/editor/refactor/introduce";
 import {
   bodyFromText,
   calledFunctions,
@@ -539,11 +541,17 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
     if (withAction) {
       // The outermost candidate starts its line: the whole `expr.key` is a statement to end.
       const statement = !!t.statement && target.candidates.some((x) => x.statement);
-      void runPostfixAction(view, t.action!, c.from, target.dot, end, statement).then(async (ran) => {
+      const doc = view.state.doc;
+      void (async () => {
+        // Inside an expression the declaration goes before the statement; not where that changes when it runs.
+        const why = t.statement && !c.statement ? await hoistRefusal(view, c.from, target.dot).catch(() => null) : null;
+        if (view.state.doc !== doc) return;
+        if (why) return showHint(view, `Cannot perform refactoring: ${why}`);
+        const ran = await runPostfixAction(view, t.action!, c.from, target.dot, end, statement);
         // A statement template's body can't go inside an expression.
         if (!ran && (c.statement || !t.statement))
           await expandInto(view, t, c.from, target.dot, { predefined: { EXPR: expr }, expression: c.text });
-      });
+      })();
       return;
     }
     void expandInto(view, t, c.from, end, { predefined: { EXPR: expr }, expression: c.text });
