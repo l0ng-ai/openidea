@@ -79,7 +79,7 @@ Web mode is **authenticated by default**:
 - WebSocket upgrades (`/api/ws`) enforce same-origin validation (`Origin` against `Host` / `X-Forwarded-Host`) to block Cross-Site WebSocket Hijacking (CSWSH).
 - Failed sign-ins are throttled (5 failures per minute lock the endpoint briefly).
 - Listening beyond loopback (for example `--host 0.0.0.0` in a container) is refused while the sign-in password is still the default `user`, even with a token: change the password first (Settings › Tools › Web Server, or `[webServer]` in `settings.toml`), then bind.
-- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`; set a non-default password too — it is what the bind check looks at, even though `--no-auth` ignores it for signing in. Never expose the server without authentication: anyone who reaches it can read and write files and run commands. The password is stored in plaintext in `settings.toml`; change it if the machine is shared.
+- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`; set a non-default password too — it is what the bind check looks at, even though `--no-auth` ignores it for signing in. Never expose the server without authentication: anyone who reaches it can read and write files and run commands. The password is stored in plaintext in `settings.toml`; change it if the machine is shared. On shared machines other local accounts with file access can read that password (and the token) too, so for untrusted environments expose the server only through a reverse proxy or an SSH tunnel.
 
 ## Session Lifecycle & Browser Tabs
 
