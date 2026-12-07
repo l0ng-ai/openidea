@@ -273,6 +273,11 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
+/** The part of xterm's internal decoration list used to flush pending deletions. */
+interface SortedDecorations {
+  _flushCleanupDeleted?(): void;
+}
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -393,11 +398,19 @@ export class TerminalSession {
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
+    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
+    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
+    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
+    // the search is closed (#8547). Flush each deletion while its marker still has its line.
+    const decorations = (
+      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
+    )._core?._decorationService?._decorations;
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
+      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
