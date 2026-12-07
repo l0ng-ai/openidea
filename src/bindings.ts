@@ -9285,6 +9285,65 @@ export type EditableArguments = {
 	arguments: EditableArgument[],
 };
 
+/**
+ *  `[editing]` of a language definition: plain data for the editor's typing rules where the
+ *  language has no editor mode of its own (indentation) and everywhere (pairing), like the
+ *  rules built in for Python.
+ */
+export type EditingRules = EditingRules_Serialize | EditingRules_Deserialize;
+
+/**
+ *  `[editing]` of a language definition: plain data for the editor's typing rules where the
+ *  language has no editor mode of its own (indentation) and everywhere (pairing), like the
+ *  rules built in for Python.
+ */
+export type EditingRules_Deserialize = {
+	/**  Quotes auto-closed besides `'` and `"`, such as triple quotes. */
+	pairs?: string[],
+} & {
+	/**  A line whose code ends with one of these indents the next line (`{ ( [` always do). */
+	indentAfter?: string[],
+} | {
+	/**  A line whose code ends with one of these indents the next line (`{ ( [` always do). */
+	"indent-after"?: string[],
+} & {
+	/**  A statement starting with one of these words dedents the next line. */
+	dedentAfter?: string[],
+} | {
+	/**  A statement starting with one of these words dedents the next line. */
+	"dedent-after"?: string[],
+} & {
+	/**  String prefixes that may come right before a paired quote (`r`, `b`). */
+	stringPrefixes?: string[],
+} | {
+	/**  String prefixes that may come right before a paired quote (`r`, `b`). */
+	"string-prefixes"?: string[],
+} & {
+	/**  Backspace in leading whitespace goes to the nearest indent position. */
+	indentationBased?: boolean,
+} | {
+	/**  Backspace in leading whitespace goes to the nearest indent position. */
+	"indentation-based"?: boolean,
+};
+
+/**
+ *  `[editing]` of a language definition: plain data for the editor's typing rules where the
+ *  language has no editor mode of its own (indentation) and everywhere (pairing), like the
+ *  rules built in for Python.
+ */
+export type EditingRules_Serialize = {
+	/**  A line whose code ends with one of these indents the next line (`{ ( [` always do). */
+	indentAfter: string[],
+	/**  A statement starting with one of these words dedents the next line. */
+	dedentAfter: string[],
+	/**  Quotes auto-closed besides `'` and `"`, such as triple quotes. */
+	pairs: string[],
+	/**  String prefixes that may come right before a paired quote (`r`, `b`). */
+	stringPrefixes: string[],
+	/**  Backspace in leading whitespace goes to the nearest indent position. */
+	indentationBased: boolean,
+};
+
 /**  Editor › General › Appearance. */
 export type EditorAppearanceSettings = {
 	caretBlinking?: boolean,
@@ -12503,6 +12562,8 @@ export type LanguageInfo_Deserialize = {
 	scratchTemplate?: string | null,
 	/**  Syntax nodes whose `<` `>` rainbow brackets colour (Color Scheme › Rainbow brackets). */
 	rainbowBrackets?: RainbowBracketNodes,
+	/**  Typing rules (`[editing]`): indentation where the language has no editor mode, pairing. */
+	editing?: EditingRules_Deserialize,
 };
 
 /**  The UI-facing view of a language. */
@@ -12528,6 +12589,8 @@ export type LanguageInfo_Serialize = {
 	scratchTemplate?: string | null,
 	/**  Syntax nodes whose `<` `>` rainbow brackets colour (Color Scheme › Rainbow brackets). */
 	rainbowBrackets?: RainbowBracketNodes,
+	/**  Typing rules (`[editing]`): indentation where the language has no editor mode, pairing. */
+	editing?: EditingRules_Serialize,
 };
 
 export type LanguageServerSettings = LanguageServerSettings_Serialize | LanguageServerSettings_Deserialize;
