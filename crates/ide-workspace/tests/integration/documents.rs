@@ -20,7 +20,7 @@ impl DocumentObserver for Recorder {
     fn changed(&self, _: DocId, _: &Path, version: u32, changes: &[AppliedChange], full: &dyn Fn() -> String) {
         self.log.lock().push(format!("change v{version} n{} {:?}", changes.len(), full()));
     }
-    fn saved(&self, _: DocId, _: &Path, text: &str) {
+    fn saved(&self, _: DocId, _: &Path, text: &str, _: &[u8]) {
         self.log.lock().push(format!("save {text:?}"));
     }
     fn closed(&self, _: DocId, _: &Path) {
@@ -2532,4 +2532,44 @@ fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
     // The POM no longer names it: back to what the file is detected as.
     f.docs.set_pom_encodings(Vec::new());
     assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
+}
+
+/// Another program writing the file right after a save, before Local History records it.
+struct Overwriter;
+
+impl DocumentObserver for Overwriter {
+    fn saved(&self, _: DocId, path: &Path, _: &str, _: &[u8]) {
+        fs::write(path, b"").unwrap();
+    }
+}
+
+struct HistoryRecorder(Arc<ide_workspace::history::LocalHistory>);
+
+impl DocumentObserver for HistoryRecorder {
+    fn saved(&self, _: DocId, path: &Path, text: &str, bytes: &[u8]) {
+        self.0.record_saved(path, text, "Saved", bytes).unwrap();
+    }
+}
+
+#[test]
+fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after() {
+    let f = fixture();
+    let project = f.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let history = Arc::new(ide_workspace::history::LocalHistory::open(&f.root.join("history"), &project).unwrap());
+    f.docs.add_observer(Arc::new(Overwriter));
+    f.docs.add_observer(Arc::new(HistoryRecorder(history.clone())));
+    let path = project.join("run.bat");
+    fs::write(&path, b"echo one\r\n").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    f.docs.edit(info.id, info.version, change(9, 9, "echo two\n")).unwrap();
+    f.docs.save(info.id).unwrap();
+    f.docs.close(info.id);
+
+    fs::remove_file(&path).unwrap();
+    history.note_removed(std::slice::from_ref(&path)).unwrap();
+    let deleted =
+        history.list(&path).unwrap().into_iter().find(|e| e.label == ide_workspace::history::DELETED).unwrap();
+    assert!(history.restore_deleted(&path, &deleted.id).unwrap());
+    assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
 }

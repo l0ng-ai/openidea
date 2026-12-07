@@ -343,9 +343,11 @@ impl LocalHistory {
     }
 
     /// [`record`](Self::record) for a document just saved to `path` as `content`, with the bytes
-    /// the save wrote, which Revert writes back if the file is deleted.
-    pub fn record_saved(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
-        self.store(path, content, label, false, read_snapshot_bytes(path).as_deref()).map(|_| ())
+    /// the save wrote, which Revert writes back if the file is deleted. They come from the save:
+    /// reading the file back could pick up another program's write that followed it.
+    pub fn record_saved(&self, path: &Path, content: &str, label: &str, bytes: &[u8]) -> IdeResult<()> {
+        let bytes = (bytes.len() as u64 <= AUTO_SNAPSHOT_LIMIT).then_some(bytes);
+        self.store(path, content, label, false, bytes).map(|_| ())
     }
 
     /// Records a snapshot even when the content did not change, so the event
@@ -854,11 +856,11 @@ mod tests {
         let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
         let a = root.join("a.txt");
         fs::write(&a, b"\xEF\xBB\xBFone\r\n").unwrap();
-        h.record_saved(&a, "one\n", "Saved").unwrap();
+        h.record_saved(&a, "one\n", "Saved", b"\xEF\xBB\xBFone\r\n").unwrap();
         // The same text saved with other line endings is a revision of its own; the watcher
         // seeing that save adds none.
         fs::write(&a, b"\xEF\xBB\xBFone\n").unwrap();
-        h.record_saved(&a, "one\n", "Saved").unwrap();
+        h.record_saved(&a, "one\n", "Saved", b"\xEF\xBB\xBFone\n").unwrap();
         assert!(h.record_file(&a, "External change", false).unwrap());
         assert_eq!(h.list(&a).unwrap().len(), 2);
 

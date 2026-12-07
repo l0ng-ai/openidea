@@ -132,7 +132,8 @@ pub trait DocumentObserver: Send + Sync {
     /// The same changes as the preceding [`DocumentObserver::changed`] call, in
     /// byte coordinates of the `\n`-normalized text (incremental re-parsing).
     fn edited(&self, _doc: DocId, _version: u32, _edits: &[ByteEdit]) {}
-    fn saved(&self, _doc: DocId, _path: &Path, _text: &str) {}
+    /// `bytes`: the file as the save left it.
+    fn saved(&self, _doc: DocId, _path: &Path, _text: &str, _bytes: &[u8]) {}
     fn closed(&self, _doc: DocId, _path: &Path) {}
 }
 
@@ -1146,18 +1147,13 @@ impl Documents {
             if !st.dirty || st.uri.is_some() {
                 return Ok(());
             }
-            let text = st.doc.text_for_save();
-            let mtime = if st.native_to_ascii {
-                ide_vfs::save_properties_text(&st.path, &text)?
-            } else {
-                ide_vfs::save_text(&st.path, &text, &st.encoding, st.has_bom)?
-            };
+            let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
                 for o in self.observers() {
-                    o.saved(doc, &st.path, &text);
+                    o.saved(doc, &st.path, &text, &bytes);
                 }
             }
             Ok(())
@@ -1165,16 +1161,22 @@ impl Documents {
     }
 
     /// Writes the current buffer with its encoding, BOM, line ending and file-type conversion.
-    fn write_to(st: &DocState, target: &Path) -> IdeResult<f64> {
+    /// Returns the new mtime and the bytes the file holds after the save.
+    fn save_buffer(st: &DocState, target: &Path) -> IdeResult<(f64, Vec<u8>)> {
+        if st.native_to_ascii {
+            ide_vfs::save_properties_text(target, &st.doc.text_for_save())
+        } else {
+            let bytes = st.bytes_for_save(&st.doc)?;
+            Ok((ide_vfs::save_file(target, &bytes)?, bytes))
+        }
+    }
+
+    /// [`save_buffer`](Self::save_buffer), creating missing parent folders.
+    fn write_to(st: &DocState, target: &Path) -> IdeResult<(f64, Vec<u8>)> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = st.doc.text_for_save();
-        if st.native_to_ascii {
-            ide_vfs::save_properties_text(target, &text)
-        } else {
-            ide_vfs::save_text(target, &text, &st.encoding, st.has_bom)
-        }
+        Self::save_buffer(st, target)
     }
 
     /// Save As for an untitled buffer: writes it to `target` (creating missing
@@ -1202,7 +1204,7 @@ impl Documents {
             if st.uri.is_none() || !is_untitled(&st.path) {
                 return Err(IdeError::invalid("only an untitled document can be saved to a new path"));
             }
-            let mtime = Self::write_to(st, &target)?;
+            let (mtime, bytes) = Self::write_to(st, &target)?;
             // Re-key the registry before anyone opens the new path in parallel.
             let keys = keys_for(&target);
             {
@@ -1243,7 +1245,7 @@ impl Documents {
                 for o in self.observers() {
                     o.closed(doc, &old_path);
                     o.opened(&info);
-                    o.saved(doc, &st.path, &st.doc.text());
+                    o.saved(doc, &st.path, &st.doc.text(), &bytes);
                 }
             }
             if language_changed {
