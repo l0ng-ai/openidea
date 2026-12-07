@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { Chunk, MergeView, unifiedMergeView } from "@codemirror/merge";
-import { ChangeSet, Text } from "@codemirror/state";
+import { ChangeSet, Text, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { applyChunk, arrowControls, hoverRevert } from "../diffControls";
 import {
@@ -15,6 +15,8 @@ import {
 import { clipboardDiffData, compareFilesData, parseTextsArg } from "../compare";
 import { diffInput, diffTitle, sideFile, sideKey } from "../diffInput";
 import { changedLineGutters, chunkKind, diffWordPieces, diffWords, viewerBase } from "../cm";
+import { unifiedChunkRows } from "../chunkRows";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 
 const doc = (s: string) => Text.of(s.split("\n"));
 
@@ -402,9 +404,12 @@ describe("diff options", () => {
       extensions: [
         viewerBase({ readOnly: true }),
         diffWords,
+        unifiedChunkRows(false, true),
         unifiedMergeView({
           original: "dropped\nkeep\nvalue = old\nmid\nend\n  gone();\n  away();\n",
           highlightChanges: true,
+          gutter: false,
+          syntaxHighlightDeletions: false,
           mergeControls: false,
           diffConfig: ideaDiffConfig("none", "words"),
         }),
@@ -414,11 +419,66 @@ describe("diff options", () => {
     // A whole block (IDEA's fragment without inner ones) has no words to compare: a full-width line tint only.
     expect(texts(".cm-diffLine-inserted:not(.cm-diffLine-fine)")).toEqual(["  first();", "  second();"]);
     expect(texts(".cm-changedText")).toEqual(["new"]);
-    expect(texts(".cm-deletedChunk .cm-deletedLine")).toEqual(["dropped", "value = old", "  gone();", "  away();"]);
-    expect(texts(".cm-deletedText")).toEqual(["old"]);
+    expect(texts(".cm-diffChunkRows-deleted > .cm-diffChunkRow")).toEqual([
+      "dropped",
+      "value = old",
+      "  gone();",
+      "  away();",
+    ]);
+    expect(texts(".cm-diffChunkWord")).toEqual(["old"]);
     // The old lines of the compared chunk take its lighter colour, whole deleted blocks the full one.
-    expect(texts(".cm-diffWords .cm-deletedChunk:has(+ .cm-diffLine-fine)")).toEqual(["value = old"]);
+    expect(texts(".cm-diffWords .cm-diffChunkRows-fine")).toEqual(["value = old"]);
     view.destroy();
+    parent.remove();
+  });
+
+  it("draws the unified viewer's other-side rows once, hanging wrapped parts at their indent", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const make = (onLeft: boolean, wraps: Extension) =>
+      new EditorView({
+        doc: "class A {\n    int b;\n}\n",
+        parent,
+        extensions: [
+          viewerBase({ readOnly: true }),
+          wraps,
+          unifiedChunkRows(onLeft, true),
+          unifiedMergeView({
+            original: "class A {\n    int a;\n\tlong c;\n}\n",
+            gutter: false,
+            syntaxHighlightDeletions: false,
+            mergeControls: false,
+            diffConfig: ideaDiffConfig("none", "words"),
+          }),
+        ],
+      });
+    const rows = (view: EditorView, kind: string) =>
+      [...view.dom.querySelectorAll<HTMLElement>(`.cm-diffChunkRows-${kind} > .cm-diffChunkRow`)].map((row) => [
+        row.textContent,
+        row.style.textIndent,
+      ]);
+    const view = make(false, codeSoftWraps(true, true));
+    // The library's deletion widget is hidden in favour of ours, which carries the change bar.
+    expect(view.dom.classList.contains("cm-diffOwnRows")).toBe(true);
+    const bars = (selector: string) => view.dom.querySelectorAll(`.cm-changeGutter ${selector}`).length;
+    expect([bars(".cm-deletedLineGutter"), bars(".cm-changedLineGutter")]).toEqual([1, 1]);
+    expect(view.dom.querySelectorAll(".cm-gutter:not(.cm-changeGutter) .cm-gutterElement:empty")).toHaveLength(0);
+    expect(rows(view, "deleted")).toEqual([
+      ["    int a;", "-4ch"],
+      ["\tlong c;", "-4ch"],
+    ]);
+    expect([...view.dom.querySelectorAll(".cm-diffChunkWord")].map((w) => w.textContent)).toEqual(["a;", "\tlong c"]);
+    view.destroy();
+    const plain = make(false, codeSoftWraps(true, false));
+    expect(rows(plain, "deleted")).toEqual([
+      ["    int a;", ""],
+      ["\tlong c;", ""],
+    ]);
+    plain.destroy();
+    const left = make(true, codeSoftWraps(true, true));
+    expect(left.dom.classList.contains("cm-unified-left")).toBe(true);
+    expect(rows(left, "inserted").map(([text]) => text)).toEqual(["    int a;", "\tlong c;"]);
+    left.destroy();
     parent.remove();
   });
 

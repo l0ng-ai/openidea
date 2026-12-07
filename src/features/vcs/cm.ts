@@ -3,8 +3,7 @@
  * based theme + syntax colours and lazy language loading through the editor's
  * language pipeline, so colours match the editor.
  */
-import { highlightingFor, language, syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
-import { highlightTree } from "@lezer/highlight";
+import { syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
 import {
   Compartment,
   EditorSelection,
@@ -35,7 +34,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { getChunks, getOriginalDoc, mergeViewSiblings, type Chunk } from "@codemirror/merge";
+import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
@@ -358,94 +357,6 @@ export function diffOverview(layout: DiffLayout, unifiedOnLeft = false): Extensi
   return [chunkMarks(layout === "unified", unifiedOnLeft), overviewLane];
 }
 
-class WorkingChunk extends WidgetType {
-  constructor(
-    readonly text: string,
-    readonly chunk: Chunk,
-    readonly words: boolean,
-  ) {
-    super();
-  }
-
-  eq(other: WorkingChunk) {
-    return other.chunk === this.chunk && other.text === this.text && other.words === this.words;
-  }
-
-  toDOM(view: EditorView) {
-    const block = document.createElement("div");
-    block.className = "cm-unifiedWorkingChunk";
-    block.dataset.diffFirstLine = String(getOriginalDoc(view.state).lineAt(this.chunk.fromA).number);
-    const makeRow = () => block.appendChild(document.createElement("div"));
-    let row = makeRow();
-    const tokens: Array<{ from: number; to: number; classes: string }> = [];
-    const lang = view.state.facet(language);
-    if (lang && this.text.length <= 3000)
-      highlightTree(
-        lang.parser.parse(this.text),
-        { style: (tags) => highlightingFor(view.state, tags) },
-        (from, to, classes) => {
-          tokens.push({ from, to, classes });
-        },
-      );
-    const words = this.words ? this.chunk.changes.filter((c) => c.fromA < c.toA) : [];
-    let tokenIndex = 0;
-    let wordIndex = 0;
-    for (let at = 0; at < this.text.length;) {
-      while (tokens[tokenIndex] && tokens[tokenIndex]!.to <= at) tokenIndex++;
-      while (words[wordIndex] && words[wordIndex]!.toA <= at) wordIndex++;
-      const token = tokens[tokenIndex];
-      const word = words[wordIndex];
-      const insideToken = token && token.from <= at;
-      const insideWord = word && word.fromA <= at;
-      const end = Math.min(
-        this.text.length,
-        (insideToken ? token.to : token?.from) ?? this.text.length,
-        (insideWord ? word.toA : word?.fromA) ?? this.text.length,
-      );
-      const text = this.text.slice(at, end);
-      const classes = [insideToken && token.classes, insideWord && "cm-unifiedWorkingWord"].filter(Boolean).join(" ");
-      for (const [index, part] of text.split("\n").entries()) {
-        if (index) {
-          if (!row.firstChild) row.appendChild(document.createElement("br"));
-          row = makeRow();
-        }
-        if (!part) continue;
-        if (classes) {
-          const span = row.appendChild(document.createElement("span"));
-          span.className = classes;
-          span.textContent = part;
-        } else row.append(part);
-      }
-      at = end;
-    }
-    if (!row.firstChild) row.appendChild(document.createElement("br"));
-    return block;
-  }
-}
-
-/** CodeMirror stores the editable document on B. Keep the logical right text below the index lines. */
-export function unifiedLeftDiff(words: boolean): Extension {
-  const build = (state: EditorState): DecorationSet => {
-    const original = getOriginalDoc(state);
-    return Decoration.set(
-      (getChunks(state)?.chunks ?? []).flatMap((chunk) => {
-        if (chunk.fromA === chunk.toA) return [];
-        const hasIndexLines = chunk.fromB !== chunk.toB;
-        const at = Math.min(state.doc.length, hasIndexLines ? chunk.endB : chunk.fromB);
-        const widget = new WorkingChunk(original.sliceString(chunk.fromA, chunk.endA), chunk, words);
-        return [Decoration.widget({ widget, block: true, side: hasIndexLines ? 1 : -1 }).range(at)];
-      }),
-      true,
-    );
-  };
-  const decorations = StateField.define<DecorationSet>({
-    create: build,
-    update: (value, tr) => (getChunks(tr.startState)?.chunks === getChunks(tr.state)?.chunks ? value : build(tr.state)),
-    provide: (field) => EditorView.decorations.from(field),
-  });
-  return [decorations, EditorView.editorAttributes.of({ class: "cm-unified-left" })];
-}
-
 /**
  * IDEA's "Highlight words" for a side-by-side pane: the inner fragments of
  * chunks whose words were compared, over their lighter line background.
@@ -484,7 +395,7 @@ export const viewerTheme = EditorView.theme(
     ".cm-line": { [LINE_INSET_VAR]: `${LINE_INSET}px`, padding: `0 2px 0 var(${LINE_INSET_VAR})` },
     // The overview lane lies over the scrollbar and the right end of the text: the end of the
     // longest line, or of the unified view's old lines, stays clear of it.
-    ".cm-line, .cm-deletedChunk": { paddingRight: "calc(2px + var(--cm-overview-width, 0px))" },
+    ".cm-line, .cm-diffChunkRow": { paddingRight: "calc(2px + var(--cm-overview-width, 0px))" },
     ...caretStyles,
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection": {
       backgroundColor: "var(--bg-selected-strong)",
@@ -508,14 +419,13 @@ export const viewerTheme = EditorView.theme(
     "&.cm-merge-a .cm-changedLine, &.cm-merge-b .cm-changedLine": { backgroundColor: "transparent" },
     // The unified view's own line tint (cm-inlineChangedLine), keyed to the inserted colour.
     ".cm-inlineChangedLine": { backgroundColor: diffTint("inserted", 70) },
-    "&.cm-unified-left .cm-deletedChunk": { display: "none" },
+    // `ChunkRows` draws these rows instead.
+    "&.cm-diffOwnRows .cm-deletedChunk": { display: "none" },
     "&.cm-unified-left .cm-inlineChangedLine, &.cm-unified-left .cm-diffLine-inserted": {
       backgroundColor: diffTint("deleted", 70),
     },
     "&.cm-unified-left .cm-inlineChangedLine.cm-diffLine-fine": { backgroundColor: diffTint("deleted", 28) },
     "&.cm-unified-left .cm-changedText": { background: diffTint("deleted", 85) },
-    ".cm-unifiedWorkingChunk": { paddingInline: `${LINE_INSET}px`, backgroundColor: diffTint("inserted", 70) },
-    ".cm-unifiedWorkingWord": { background: diffTint("inserted", 85) },
     ".cm-line.cm-diffLine-modified": { backgroundColor: diffTint("modified", 70) },
     ".cm-line.cm-diffLine-inserted": { backgroundColor: diffTint("inserted", 70) },
     ".cm-line.cm-diffLine-deleted": { backgroundColor: diffTint("deleted", 70) },
@@ -558,13 +468,24 @@ export const viewerTheme = EditorView.theme(
     },
     // The unified view: old lines deleted, new lines inserted. The old lines of a chunk whose words
     // were compared sit right above its first new line and take the lighter colour too.
-    // The library's own 6px `paddingLeft` on this block would start the old lines 3.5px right of
-    // the new ones (`.cm-line` insets `LINE_INSET`); keep both at the same column.
-    ".cm-deletedChunk": { backgroundColor: diffTint("deleted", 70), paddingLeft: `${LINE_INSET}px` },
-    "&.cm-diffWords .cm-deletedChunk:has(+ .cm-diffLine-fine)": { backgroundColor: diffTint("deleted", 28) },
-    // Full line height, as `.cm-diffWord`.
-    ".cm-deletedChunk .cm-deletedText": { display: "inline-block", background: diffTint("deleted", 85) },
-    ".cm-content .cm-line.cm-unified-commit-selected, .cm-deletedChunk > .cm-unified-commit-selected": {
+    // Rows start at the column of the document's lines (`.cm-line` insets `LINE_INSET`).
+    ".cm-diffChunkRows": {
+      [LINE_INSET_VAR]: `${LINE_INSET}px`,
+      position: "relative",
+      // The word layer's negative z-index stays inside the block, above its tint.
+      isolation: "isolate",
+    },
+    ".cm-diffChunkRow": { paddingLeft: `var(${LINE_INSET_VAR})` },
+    ...Object.fromEntries(
+      (["deleted", "inserted"] as const).flatMap((k) => [
+        [`.cm-diffChunkRows-${k}`, { backgroundColor: diffTint(k, 70) }],
+        [`&.cm-diffWords .cm-diffChunkRows-${k}.cm-diffChunkRows-fine`, { backgroundColor: diffTint(k, 28) }],
+        [`.cm-diffChunkRows-${k} .cm-diffChunkWordRect`, { backgroundColor: diffTint(k, 85) }],
+      ]),
+    ),
+    ".cm-diffChunkWordLayer": { position: "absolute", inset: "0", zIndex: "-1", pointerEvents: "none" },
+    ".cm-diffChunkWordRect": { position: "absolute" },
+    ".cm-content .cm-line.cm-unified-commit-selected, .cm-diffChunkRows > .cm-unified-commit-selected": {
       backgroundColor: "var(--bg-editor-selection)",
       color: "var(--fg-editor-selection)",
     },

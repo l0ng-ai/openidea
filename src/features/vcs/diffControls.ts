@@ -18,6 +18,7 @@ import {
 import { getChunks, getOriginalDoc, type Chunk, type MergeView } from "@codemirror/merge";
 import { tx } from "@/platform/i18n";
 import { iconMarkup, type IconName } from "@/ui";
+import { ChunkRows } from "./chunkRows";
 import { transferChunk } from "./diffOptions";
 import styles from "./DiffEditor.module.css";
 
@@ -187,8 +188,11 @@ export function unifiedRevertGutter(
       if (entry?.deleted) return null;
       return controls(checkAt(line.from), entry?.button ?? null);
     },
-    widgetMarker: (view, _widget, block) => {
+    widgetMarker: (view, widget, block) => {
       if (block.type !== BlockType.WidgetBefore) return null;
+      // Old rows are `ChunkRows`; the library's hidden deletion widget at the same place gets
+      // nothing. Below the working rows (`cm-unified-left`) the controls stay on the hidden one.
+      if (widget instanceof ChunkRows === view.dom.classList.contains("cm-unified-left")) return null;
       const entry = chunkAt(view, block.from);
       return entry?.deleted ? controls(checkAt(block.from), entry.button) : null;
     },

@@ -99,7 +99,7 @@ async function rendered(page: Page): Promise<{ a: Side; b: Side; deletedChunks: 
           : [];
         return { lines, words };
       };
-      return { a: side("a"), b: side("b"), deletedChunks: root.querySelectorAll(".cm-deletedChunk").length };
+      return { a: side("a"), b: side("b"), deletedChunks: root.querySelectorAll(".cm-diffChunkRows-deleted").length };
     });
 }
 
@@ -255,7 +255,7 @@ test.describe("small cases (side-by-side, Highlight words)", () => {
         return range.getBoundingClientRect().left;
       };
       return {
-        deleted: textLeft(document.querySelector(".cm-deletedChunk .cm-deletedLine")),
+        deleted: textLeft(document.querySelector(".cm-diffChunkRows-deleted > .cm-diffChunkRow")),
         inserted: textLeft(document.querySelector(".cm-line.cm-diffLine-inserted")),
       };
     });
@@ -466,7 +466,7 @@ test.describe("soft wrapping", () => {
         await expect
           .poll(() =>
             right
-              .locator(".cm-deletedLine")
+              .locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow")
               .first()
               .evaluate((line) => line.getBoundingClientRect().height),
           )
