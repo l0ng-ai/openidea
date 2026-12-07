@@ -8,6 +8,7 @@
 import { Fragment, useEffect, useState } from "react";
 import type {
   CustomKeymap,
+  DataSource,
   JetBrainsRecentImport,
   JetBrainsSettings,
   LanguageCodeStyle,
@@ -19,6 +20,8 @@ import { createFontProbeCanvas, fontsLoaded, monoFontFamily } from "@/platform/f
 import { tx } from "@/platform/i18n";
 import { importScheme, parseIcls } from "@/platform/icls";
 import { addIdeaKeymap, parseIdeaKeymap } from "@/platform/ideaKeymap";
+import { loadSources, useDatabase } from "@/features/database/store";
+import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { call, commands } from "@/platform/ipc";
 import { guessOs } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -62,6 +65,8 @@ export interface JetBrainsImportPlan {
   inspectionProfiles?: { id: string; name: string }[];
   /** Installed plugins: offered for install after the import, or turned into settings. */
   plugins?: JetBrainsPluginsImport;
+  /** The Database tool's data sources, added app-wide once after confirmation. */
+  dataSources?: DataSource[];
   /** Custom live templates are committed once after confirmation, not through settings writes. */
   liveTemplates?: JetBrainsTemplateImport;
 }
@@ -517,6 +522,17 @@ export async function planJetBrainsImport(
 
   const has = (prefix: string) => bundle.entries.some((e) => e.startsWith(prefix));
   if (has("codestyles/")) plan.skipped.push(tx("Code Style options other than Tabs and Indents"));
+  const parsedSources = parseJetbrainsDataSources(bundle.files["options/dataSources.xml"]);
+  if (parsedSources.sources.length) {
+    plan.dataSources = parsedSources.sources;
+    const { sources, skipped } = parsedSources;
+    plan.rows.push({
+      label: tx("Data sources"),
+      value: skipped ? tx`${sources.length} imported, ${skipped} skipped` : tx`${sources.length} imported`,
+    });
+  } else if (parsedSources.skipped) {
+    plan.skipped.push(tx`${parsedSources.skipped} data sources without a URL`);
+  }
   if (bundle.files["installed.txt"]) {
     const plugins = planJetBrainsPlugins(bundle.files["installed.txt"], bundle.files["disabled_plugins.txt"]);
     plan.plugins = plugins;
@@ -612,7 +628,14 @@ export async function importJetBrainsSettings(path: string) {
         .then((market) => suggestPlugins(plugins.candidates, market))
         .catch(() => null)
     : undefined;
-  if (!plan.writes.length && !plan.liveTemplates?.templates.length && !pending && !plugins?.vim && !hasRecent) {
+  if (
+    !plan.writes.length &&
+    !plan.liveTemplates?.templates.length &&
+    !pending &&
+    !plugins?.vim &&
+    !hasRecent &&
+    !plan.dataSources?.length
+  ) {
     const details = [...plan.invalid, ...(plan.liveTemplates?.skipped ?? [])].join(", ");
     notifications().notify({
       level: "warning",
@@ -634,6 +657,7 @@ export async function importJetBrainsSettings(path: string) {
     // oxlint-disable-next-line no-await-in-loop -- each write updates the settings value stored once at the end
     settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
   if (plan.liveTemplates?.templates.length) saveImportedTemplates(plan.liveTemplates.templates);
+  if (plan.dataSources?.length) await importDataSources(plan.dataSources);
   useProject.setState({ settings });
   if (plugins?.vim && !actionToggled(getAction("vim.toggle"))) void executeAction("vim.toggle");
   const imported = hasRecent ? await call(commands.recentImportJetbrains(path, false)).catch(() => null) : null;
@@ -647,6 +671,17 @@ export async function importJetBrainsSettings(path: string) {
   if (useProject.getState().project && plan.inspectionProfiles?.length)
     offerInspectionProfiles(plan.inspectionProfiles);
   void pending?.then((s) => s?.install.length && offerPlugins(s.install));
+}
+
+/** Skips the sources already there (a re-imported settings archive), then saves the new ones. */
+async function importDataSources(sources: DataSource[]) {
+  const existing = useDatabase.getState().sources;
+  const key = (s: DataSource) => [s.name, s.host, s.file ?? ""].join("\u0000");
+  const known = new Set(existing.map(key));
+  const fresh = sources.filter((s) => !known.has(key(s)));
+  if (!fresh.length) return;
+  await call(commands.dbSaveSources([...existing, ...fresh]));
+  await loadSources();
 }
 
 /** JetBrains keeps the profile in use per project, so the import only offers it for the open one. */

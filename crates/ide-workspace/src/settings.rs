@@ -578,7 +578,7 @@ pub struct JetBrainsSettings {
 }
 
 const JETBRAINS_MARKER: &str = "IntelliJ IDEA Global Settings";
-const JETBRAINS_OPTIONS: [&str; 13] = [
+const JETBRAINS_OPTIONS: [&str; 14] = [
     "options/editor-font.xml",
     "options/terminal-font.xml",
     "options/colors.scheme.xml",
@@ -594,13 +594,17 @@ const JETBRAINS_OPTIONS: [&str; 13] = [
     "options/project.default.xml",
     "options/gradle.default.xml",
     "options/gradle.settings.xml",
+    // DataGrip (and every IDE with the Database tool): the data sources the
+    // import maps onto OpenIDEA's own.
+    "options/dataSources.xml",
 ];
 /// Options files whose paths use `$USER_HOME$`, replaced by this machine's home folder when read.
-const JETBRAINS_HOME_PATHS: [&str; 4] = [
+const JETBRAINS_HOME_PATHS: [&str; 5] = [
     "options/jdk.table.xml",
     "options/project.default.xml",
     "options/gradle.default.xml",
     "options/gradle.settings.xml",
+    "options/dataSources.xml",
 ];
 /// Folders whose files are all read: (folder, extension).
 const JETBRAINS_READ_DIRS: [(&str, &str); 5] = [
@@ -1409,6 +1413,7 @@ mod tests {
             &[
                 (JETBRAINS_MARKER, ""),
                 ("colors/_@user_Darcula.icls", "<scheme name=\"_@user_Darcula\"/>"),
+                ("options/dataSources.xml", "<component/>"),
                 ("options/editor-font.xml", "<application/>"),
                 ("options/vcs.xml", "<application/>"),
                 ("keymaps/macOS.xml", "<keymap/>"),
@@ -1425,7 +1430,7 @@ mod tests {
             ],
         );
         let read = read_jetbrains_settings(&ok).unwrap();
-        assert_eq!(read.entries.len(), 15);
+        assert_eq!(read.entries.len(), 16);
         assert_eq!(
             read.files.keys().collect::<Vec<_>>(),
             [
@@ -1435,6 +1440,7 @@ mod tests {
                 "inspection/Strict.xml",
                 "installed.txt",
                 "keymaps/macOS.xml",
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/mac/keymap.xml",
                 "options/terminal-font.xml",
@@ -1457,6 +1463,7 @@ mod tests {
         };
         put("colors/_@user_Darcula.icls", "<scheme name=\"_@user_Darcula\"/>");
         put("colors/nested/ignored.icls", "<scheme/>");
+        put("options/dataSources.xml", "<component/>");
         put("options/editor-font.xml", "<application/>");
         put("options/vcs.xml", "<application/>");
         put("options/mac/keymap.xml", "<application/>");
@@ -1495,6 +1502,7 @@ mod tests {
                 "inspection/Strict.xml",
                 "installed.txt",
                 "keymaps/macOS.xml",
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/mac/keymap.xml",
                 "templates/Python.xml"
@@ -1505,6 +1513,7 @@ mod tests {
         assert_eq!(
             read.entries,
             [
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/vcs.xml",
                 "options/mac/keymap.xml",
@@ -1536,12 +1545,14 @@ mod tests {
         )
         .unwrap();
         std::fs::write(options.join("gradle.settings.xml"), r#"<option value="$USER_HOME$/gradle" />"#).unwrap();
+        std::fs::write(options.join("dataSources.xml"), r#"<option value="$USER_HOME$/app.db" />"#).unwrap();
         std::fs::write(options.join("editor.xml"), "$USER_HOME$").unwrap();
         let mut files = read_jetbrains_folder(tmp.path()).unwrap().files;
         expand_user_home(&mut files, "/home/me/");
         assert_eq!(files["options/jdk.table.xml"], r#"<homePath value="/home/me/.jdks/corretto-17" />"#);
         assert_eq!(files["options/project.default.xml"], r#"<option name="localRepository" value="/home/me/m2" />"#);
         assert_eq!(files["options/gradle.settings.xml"], r#"<option value="/home/me/gradle" />"#);
+        assert_eq!(files["options/dataSources.xml"], r#"<option value="/home/me/app.db" />"#);
         assert_eq!(files["options/editor.xml"], "$USER_HOME$", "only files with paths are expanded");
     }
 
