@@ -186,8 +186,24 @@ pub fn local_folders(dir: &Path, snapshot: &Snapshot) -> Vec<PathBuf> {
     if snapshot.distro.is_some() { folders.collect() } else { folders.filter(|p| p.is_dir()).collect() }
 }
 
+/// The neutral virtualenv's `site-packages` folders that hold a stub package (`django-stubs`):
+/// they go before the snapshot's folders, which `extraPaths` would otherwise search first.
+fn stub_folders(venv: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![venv.join("Lib").join("site-packages")];
+    if let Ok(entries) = std::fs::read_dir(venv.join("lib")) {
+        candidates.extend(entries.flatten().map(|e| e.path().join("site-packages")));
+    }
+    let has_stubs = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| e.file_name().to_string_lossy().ends_with("-stubs") && e.path().is_dir())
+        })
+    };
+    candidates.into_iter().filter(|d| has_stubs(d)).collect()
+}
+
 /// basedpyright / pyright: the neutral interpreter and the snapshot's folders as
-/// `extraPaths`. Without a snapshot yet the server only loses the local interpreter.
+/// `extraPaths`, after the stub packages installed in the neutral interpreter.
+/// Without a snapshot yet the server only loses the local interpreter.
 pub fn configure_server(cfg: &mut LanguageServerConfig, snapshot: Option<(&Path, &Snapshot)>) {
     let section = match cfg.name.as_str() {
         "basedpyright" => "basedpyright",
@@ -195,13 +211,16 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, snapshot: Option<(&Path,
         _ => return,
     };
     let Some((dir, snapshot)) = snapshot else { return };
+    let mut folders = Vec::new();
     if let Some(python) = snapshot.neutral_python.as_deref().filter(|p| p.is_file()) {
         merge_init_options(cfg, json!({ "python": { "pythonPath": python.to_string_lossy() } }));
         if let Some(venv) = crate::venv_of(python) {
             cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
+            folders = stub_folders(&venv);
         }
     }
-    let paths: Vec<String> = local_folders(dir, snapshot).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    folders.extend(local_folders(dir, snapshot));
+    let paths: Vec<String> = folders.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     merge_init_options(cfg, json!({ "settings": { section: { "analysis": { "extraPaths": paths } } } }));
 }
 
@@ -448,6 +467,29 @@ mod tests {
         let mut cfg = server("ruff");
         configure_server(&mut cfg, Some((tmp.path(), &snapshot)));
         assert!(cfg.initialization_options.is_none());
+    }
+
+    #[test]
+    fn stubs_in_the_neutral_interpreter_come_before_the_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let venv = tmp.path().join("neutral");
+        let python = venv.join(crate::bin_dir()).join(crate::exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "include-system-site-packages = false\n").unwrap();
+        let with_stubs = venv.join("lib").join("python3.13").join("site-packages");
+        std::fs::create_dir_all(with_stubs.join("django-stubs")).unwrap();
+        std::fs::create_dir_all(venv.join("lib").join("python3.12").join("site-packages").join("requests")).unwrap();
+        let snapshot = snapshot_in(tmp.path(), Some(python));
+        let site = local_folder(tmp.path(), &snapshot.folders[0]).to_string_lossy().into_owned();
+
+        let mut cfg = server("basedpyright");
+        configure_server(&mut cfg, Some((tmp.path(), &snapshot)));
+        let opts = serde_json::to_value(cfg.initialization_options.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            opts["settings"]["basedpyright"]["analysis"]["extraPaths"],
+            json!([with_stubs.to_string_lossy(), site])
+        );
     }
 
     #[test]
