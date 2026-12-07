@@ -1,0 +1,223 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RemoteEntry, RemoteTreeCache } from "@/bindings";
+import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
+import {
+  cacheLocation,
+  cachedState,
+  fromTreeEntry,
+  MAX_CACHED_FOLDERS,
+  snapshot,
+  startRemoteHostCache,
+  toTreeEntry,
+} from "./remoteCache";
+import { deleteEntries, ensureRoot, newFolder, refreshAll, sourceKey } from "./remoteHost";
+import { EMPTY_TREE, useDeployment } from "./store";
+
+const ipc = vi.hoisted(() => ({
+  root: vi.fn(),
+  list: vi.fn(),
+  read: vi.fn(),
+  write: vi.fn(),
+  confirm: vi.fn(),
+  prompt: vi.fn(),
+  mkdir: vi.fn(),
+  resolve: vi.fn(),
+}));
+vi.mock("./actions", () => ({}));
+vi.mock("./ssh", () => ({ withSsh: (_: string, run: () => unknown) => run() }));
+vi.mock("@/ui", () => ({ copyText: vi.fn() }));
+vi.mock("@/workbench/inputDialogs", () => ({ promptInput: ipc.prompt }));
+vi.mock("@/workbench/messages", () => ({ confirm: ipc.confirm }));
+vi.mock("@/platform/project", () => ({
+  useProject: { getState: () => ({ project: { root: "/project" } }), subscribe: vi.fn() },
+}));
+vi.mock("@/workbench/contributions", () => ({
+  notifications: () => ({ notify: vi.fn() }),
+  projectViewSelection: () => [],
+  editorService: () => ({ openFile: vi.fn() }),
+}));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  isTauri: () => true,
+  commands: {
+    deployServerRoot: ipc.root,
+    remoteList: ipc.list,
+    remoteTreeCacheRead: ipc.read,
+    remoteTreeCacheWrite: ipc.write,
+    remoteMkdir: ipc.mkdir,
+    remoteResolveRoot: ipc.resolve,
+  },
+}));
+
+let run = 0;
+const server = { ...DEFAULT_DEPLOYMENT_SERVER, id: "bunny", sshConfig: "ssh", rootPath: "/zone", mappings: [] };
+
+const file = (path: string, mtime: number | null = 10): RemoteEntry => ({
+  name: path.slice(path.lastIndexOf("/") + 1),
+  path,
+  isDir: false,
+  isSymlink: false,
+  size: 3,
+  mtime,
+  permissions: "rw-r--r--",
+});
+const dir = (path: string): RemoteEntry => ({ ...file(path, null), isDir: true, size: 0, permissions: "rwxr-xr-x" });
+
+const ok = <T>(data: T) => ({ status: "ok", data });
+const names = (path: string) => useDeployment.getState().trees[server.id]?.listings[path]?.map((e) => e.name);
+const state = () => useDeployment.getState().trees[server.id] ?? EMPTY_TREE;
+
+/** A cache saved last session: `/zone` with `data/` expanded, `a.txt` and `c.txt` inside. */
+function savedCache(root = "/zone"): RemoteTreeCache {
+  const tree = {
+    ...EMPTY_TREE,
+    source: sourceKey(server),
+    root,
+    listings: {
+      [root]: [dir(`${root}/data`)],
+      [`${root}/data`]: [file(`${root}/data/a.txt`), file(`${root}/data/c.txt`)],
+    },
+    expanded: new Set([`${root}/data`]),
+  };
+  return snapshot(server.id, tree, 1000)!;
+}
+
+/** The live server: `a.txt` removed, `c.txt` renamed to `d.txt`, `b.txt` added. */
+const live: Record<string, RemoteEntry[]> = {
+  "/zone": [dir("/zone/data")],
+  "/zone/data": [file("/zone/data/b.txt"), file("/zone/data/d.txt")],
+};
+
+beforeEach(() => {
+  // Each test uses a fresh server id, so a connection left pending by another test is never shared.
+  server.id = `bunny-${++run}`;
+  useDeployment.setState({ trees: {} });
+  vi.clearAllMocks();
+  ipc.read.mockResolvedValue(ok(null));
+  ipc.list.mockImplementation((_c: unknown, path: string) => Promise.resolve(ok(live[path] ?? [])));
+  ipc.root.mockResolvedValue(ok({ root: "/zone", mappings: [] }));
+});
+
+describe("entries", () => {
+  it("round-trip through the cache format", () => {
+    const entries = [file("/zone/a.txt"), dir("/zone/d"), { ...dir("/zone/l"), isSymlink: true }];
+    expect(entries.map((e) => fromTreeEntry(toTreeEntry(e)))).toEqual(entries);
+  });
+
+  it("are keyed by server and configuration", () => {
+    const other = { ...server, rootPath: "/other" };
+    expect(cacheLocation(server.id, sourceKey(server))).toMatch(new RegExp(`^deploy:${server.id}:`));
+    expect(cacheLocation(server.id, sourceKey(server))).not.toBe(cacheLocation(server.id, sourceKey(other)));
+  });
+
+  it("saves only folders reachable from the root, capped", () => {
+    const listings: Record<string, RemoteEntry[]> = { "/zone": [], "/gone": [file("/gone/x")] };
+    for (let i = 0; i < MAX_CACHED_FOLDERS + 5; i++) {
+      listings["/zone"]!.push(dir(`/zone/d${i}`));
+      listings[`/zone/d${i}`] = [];
+    }
+    const cache = snapshot(server.id, { ...EMPTY_TREE, source: "s", root: "/zone", listings }, 1)!;
+    expect(cache.listings).toHaveLength(MAX_CACHED_FOLDERS);
+    expect(cache.listings[0]!.path).toBe("/zone");
+    expect(cache.listings.some((l) => l.path === "/gone")).toBe(false);
+  });
+});
+
+describe("ensureRoot with a cache", () => {
+  it("shows the cached tree while connecting, then replaces it in place", async () => {
+    let connect!: () => void;
+    ipc.root.mockReturnValue(new Promise((resolve) => (connect = () => resolve(ok({ root: "/zone", mappings: [] })))));
+    ipc.read.mockResolvedValue(ok(savedCache()));
+    const done = ensureRoot(server);
+    await vi.waitFor(() => expect(state().cached).toEqual({ savedAtMs: 1000 }));
+    expect(names("/zone/data")).toEqual(["a.txt", "c.txt"]);
+    expect(state().expanded.has("/zone/data")).toBe(true);
+    expect(ipc.list).not.toHaveBeenCalled();
+
+    connect();
+    await done;
+    expect(names("/zone/data")).toEqual(["b.txt", "d.txt"]);
+    expect(state().cached).toBeNull();
+    expect(state().expanded.has("/zone/data")).toBe(true);
+    expect(ipc.list.mock.calls.map((c) => c[1]).sort()).toEqual(["/zone", "/zone/data"]);
+  });
+
+  it("drops the cache when the server's root moved", async () => {
+    ipc.read.mockResolvedValue(ok(savedCache("/old")));
+    await ensureRoot(server);
+    expect(state().root).toBe("/zone");
+    expect(state().cached).toBeNull();
+    expect(state().listings["/old"]).toBeUndefined();
+    expect(state().expanded.size).toBe(0);
+  });
+
+  it("keeps the cached tree, not connected, when the connection fails", async () => {
+    ipc.read.mockResolvedValue(ok(savedCache()));
+    ipc.root.mockResolvedValue({ status: "error", error: { kind: "io", message: "timed out" } });
+    await ensureRoot(server);
+    expect(state().cached).toEqual({ savedAtMs: 1000 });
+    expect(state().error).toBeTruthy();
+    expect(names("/zone/data")).toEqual(["a.txt", "c.txt"]);
+  });
+
+  it("is not used for a direct SSH target", async () => {
+    ipc.read.mockResolvedValue(ok(savedCache()));
+    ipc.resolve.mockResolvedValue(ok("/home/me"));
+    const ssh = { kind: "ssh" as const, id: `ssh:${server.id}`, label: "SSH", config: { id: server.id } as never };
+    await ensureRoot(ssh);
+    expect(ipc.read).not.toHaveBeenCalled();
+    expect(useDeployment.getState().trees[ssh.id]?.root).toBe("/home/me");
+    expect(useDeployment.getState().trees[ssh.id]?.cached).toBeNull();
+  });
+
+  it("loads live as today without a cache", async () => {
+    await ensureRoot(server);
+    expect(state().cached).toBeNull();
+    expect(names("/zone")).toEqual(["data"]);
+  });
+});
+
+describe("while cached", () => {
+  it("file operations wait", async () => {
+    useDeployment.setState({
+      trees: { [server.id]: { ...EMPTY_TREE, source: sourceKey(server), ...cachedState(savedCache()) } },
+    });
+    await newFolder(server, "/zone");
+    await deleteEntries(server, [file("/zone/data/a.txt")]);
+    expect(ipc.prompt).not.toHaveBeenCalled();
+    expect(ipc.confirm).not.toHaveBeenCalled();
+  });
+});
+
+it("refresh keeps the rows while it reads again", async () => {
+  await ensureRoot(server);
+  useDeployment.setState((s) => ({
+    trees: { [server.id]: { ...s.trees[server.id]!, expanded: new Set(["/zone/data"]) } },
+  }));
+  await refreshAll(server);
+  let release!: () => void;
+  ipc.list.mockReturnValue(new Promise((r) => (release = () => r(ok([dir("/zone/data")])))));
+  const refreshing = refreshAll(server);
+  expect(names("/zone")).toEqual(["data"]);
+  expect(names("/zone/data")).toEqual(["b.txt", "d.txt"]);
+  release();
+  await refreshing;
+});
+
+it("saves the live tree once it replaces a cached one", async () => {
+  ipc.write.mockResolvedValue(ok(null));
+  ipc.read.mockResolvedValue(ok(savedCache()));
+  vi.useFakeTimers();
+  const stop = startRemoteHostCache();
+  try {
+    await ensureRoot(server);
+    expect(state().cached).toBeNull();
+    await vi.advanceTimersByTimeAsync(2500);
+    const saved = ipc.write.mock.calls.at(-1)?.[0] as RemoteTreeCache;
+    const data = saved.listings.find((l) => l.path === "/zone/data")!;
+    expect(data.entries.map((e) => e.name)).toEqual(["b.txt", "d.txt"]);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});

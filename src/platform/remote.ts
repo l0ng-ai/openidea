@@ -25,6 +25,7 @@ import {
 import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
 import { usePlatform } from "./platformInfo";
+import { deploymentCachePrefix } from "./remoteSettings";
 import { basename, useProject } from "./project";
 import { useActiveWorkspace } from "./phoneWorkspace";
 
@@ -790,3 +791,9 @@ useProject.subscribe((s, prev) => {
   if (prev.project?.root !== session.root || s.project?.root === session.root) return;
   disableRemote();
 });
+
+/** Deployment servers `ids` were deleted: drop their cached Remote Host trees (#8688). */
+export function forgetDeploymentServers(ids: readonly string[]) {
+  if (!isTauri()) return;
+  for (const id of ids) void call(commands.remoteTreeCacheDeletePrefix(deploymentCachePrefix(id))).catch(() => {});
+}

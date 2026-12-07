@@ -2575,6 +2575,8 @@ export const commands = {
 	remoteStopForwarding: (remotePort: number, host: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_forwarding", { remotePort, host })),
 	/**  Removes the caches of `locations` (missing ones are fine). */
 	remoteTreeCacheDelete: (locations: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_delete", { locations })),
+	/**  Removes the caches whose location starts with `prefix` (a deleted deployment server's). */
+	remoteTreeCacheDeletePrefix: (prefix: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_delete_prefix", { prefix })),
 	/**  The cache of `location`; `None` when there is none, or it is unreadable or of another version. */
 	remoteTreeCacheRead: (location: string) => typedError<{
 	version: number,
@@ -19377,6 +19379,8 @@ export type RemoteTreeEntry = {
 	excluded: boolean,
 	hidden: boolean,
 	targetKind?: EntryKind | null,
+	/**  `rwxr-xr-x`, for the Remote Host tool window's entries. */
+	permissions?: string | null,
 };
 
 export type RemoteTreeListing = {

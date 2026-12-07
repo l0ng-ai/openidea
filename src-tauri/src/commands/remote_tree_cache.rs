@@ -33,6 +33,10 @@ pub struct RemoteTreeEntry {
     #[serde(default)]
     #[specta(optional)]
     pub target_kind: Option<EntryKind>,
+    /// `rwxr-xr-x`, for the Remote Host tool window's entries.
+    #[serde(default)]
+    #[specta(optional)]
+    pub permissions: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -97,6 +101,21 @@ pub fn delete(dir: &Path, locations: &[String]) {
     }
 }
 
+/// Removes every cache whose location starts with `prefix` (all of a deployment server's).
+pub fn delete_prefix(dir: &Path, prefix: &str) {
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    for file in files.flatten() {
+        let path = file.path();
+        let location = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|v| v.get("location").and_then(|l| l.as_str()).map(str::to_owned));
+        if location.is_some_and(|l| l.starts_with(prefix)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// The cache of `location`; `None` when there is none, or it is unreadable or of another version.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -133,7 +152,26 @@ pub async fn remote_tree_cache_delete(state: State<'_, AppState>, locations: Vec
         .map_err(|e| IdeError::internal(e.to_string()))
 }
 
-ide_command::desktop_domain!(remote_tree_cache_delete, remote_tree_cache_read, remote_tree_cache_write);
+/// Removes the caches whose location starts with `prefix` (a deleted deployment server's).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_tree_cache_delete_prefix(state: State<'_, AppState>, prefix: String) -> IdeResult<()> {
+    if prefix.is_empty() {
+        return Err(IdeError::invalid("an empty prefix would remove every cache"));
+    }
+    let dir = cache_dir(&state.host.local_data_dir);
+    tauri::async_runtime::spawn_blocking(move || delete_prefix(&dir, &prefix))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))
+}
+
+ide_command::desktop_domain!(
+    remote_tree_cache_delete,
+    remote_tree_cache_delete_prefix,
+    remote_tree_cache_read,
+    remote_tree_cache_write
+);
 
 #[cfg(test)]
 mod tests {
@@ -150,6 +188,7 @@ mod tests {
             excluded: false,
             hidden: false,
             target_kind: None,
+            permissions: Some("rw-r--r--".into()),
         }
     }
 
@@ -207,12 +246,31 @@ mod tests {
     }
 
     #[test]
-    fn missing_target_kind_reads() {
+    fn delete_prefix_removes_only_matching_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        for location in ["deploy:s1:aaa", "deploy:s1:bbb", "deploy:s10:aaa", "ssh://dev/p"] {
+            write(dir.path(), cache(location, 1)).unwrap();
+        }
+        std::fs::write(dir.path().join("junk.json"), b"{not json").unwrap();
+        delete_prefix(dir.path(), "deploy:s1:");
+        assert_eq!(read(dir.path(), "deploy:s1:aaa"), None);
+        assert_eq!(read(dir.path(), "deploy:s1:bbb"), None);
+        assert!(read(dir.path(), "deploy:s10:aaa").is_some());
+        assert!(read(dir.path(), "ssh://dev/p").is_some());
+        assert!(dir.path().join("junk.json").exists());
+    }
+
+    #[test]
+    fn optional_fields_may_be_missing() {
+        // Files written before `permissions` existed (and without `targetKind`) still read.
         let dir = tempfile::tempdir().unwrap();
         let location = "ssh://dev/p";
         let mut value = serde_json::to_value(cache(location, 1)).unwrap();
-        value["listings"][0]["entries"][0].as_object_mut().unwrap().remove("targetKind");
+        let first = value["listings"][0]["entries"][0].as_object_mut().unwrap();
+        first.remove("targetKind");
+        first.remove("permissions");
         std::fs::write(file_of(dir.path(), location), serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(read(dir.path(), location).is_some());
+        let back = read(dir.path(), location).expect("an older file reads");
+        assert_eq!(back.listings[0].entries[0].permissions, None);
     }
 }
