@@ -715,6 +715,34 @@ describe("PluginView", () => {
     expect(events.filter((e) => e.kind === "sort")).toHaveLength(3);
   });
 
+  it("applies persisted column widths to headers and data cells", async () => {
+    localStorage.setItem("openidea.plugins.tableWidths.review/comments", JSON.stringify({ 0: 320 }));
+    const table = (): View => ({
+      toolbar: [],
+      body: {
+        kind: "table",
+        value: {
+          columns: ["Comment", "Author"],
+          totalRows: 1,
+          firstRow: 0,
+          rows: [["fix this", "alice"]],
+          editable: false,
+          sortable: false,
+          sort: null,
+        },
+      },
+      status: null,
+    });
+    setPluginsBackend(backendWith(table));
+    render(<PluginView pluginId="review" view="comments" />);
+    const header = await screen.findByRole("columnheader", { name: "Comment" });
+    expect(header).toHaveStyle({ flexBasis: "320px" });
+    expect(screen.getByRole("gridcell", { name: "fix this" })).toHaveStyle({ flexBasis: "320px" });
+    const divider = header.querySelector('[role="separator"]');
+    expect(divider).toHaveAttribute("aria-valuenow", "320");
+    localStorage.clear();
+  });
+
   it("keeps plain table headers inert", async () => {
     const events: ViewEvent[] = [];
     const table = (): View => ({
