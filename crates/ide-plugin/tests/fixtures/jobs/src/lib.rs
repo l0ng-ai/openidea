@@ -35,6 +35,15 @@ impl Plugin for Jobs {
     fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
             "follow" => self.follow().map(|()| None),
+            "repository-at" => {
+                let project = ctx.project().ok_or("no project is open")?;
+                Ok(match arg {
+                    None => Some(project.vcs_roots()?.join("\n")),
+                    Some(path) => project.vcs_repository_at(path)?.map(|r| {
+                        format!("{}|{}|{}|{:?}", r.root, r.relative_path, r.branch.unwrap_or_default(), r.remotes)
+                    }),
+                })
+            }
             "remotes" => {
                 let project = ctx.project().ok_or("no project is open")?;
                 let remotes = project.vcs_remotes()?;
@@ -53,12 +62,72 @@ impl Plugin for Jobs {
                 }
                 Ok(None)
             }
+            "notify-actions" => {
+                if arg == Some("plain") {
+                    host::notify(NotificationLevel::Info, "Choose an action", "A plugin notification");
+                    return Ok(None);
+                }
+                use openidea_plugin::NotificationAction;
+                let command = if arg == Some("unknown") { "not-declared" } else { "context" };
+                let count = if arg == Some("four") { 4 } else { 3 };
+                let actions = (0..count)
+                    .map(|i| {
+                        NotificationAction::new(format!("Action {}", i + 1), command)
+                            .argument(format!("notification-action={}\nvalue", i + 1))
+                    })
+                    .collect::<Vec<_>>();
+                host::notify_with_actions(
+                    NotificationLevel::Info,
+                    "Choose an action",
+                    "A plugin notification",
+                    &actions,
+                )?;
+                Ok(None)
+            }
+            "notify-project" => {
+                // The argument is a path in the target project, as a scheduled check would have.
+                let path = arg.unwrap_or_default();
+                let project = host::project_of(path).ok_or("no project contains the path")?;
+                let action = openidea_plugin::NotificationAction::new("Disable", "context").argument(path);
+                project.notify(NotificationLevel::Info, "Project update", path, &[action])?;
+                Ok(None)
+            }
             "copy" => {
                 host::copy_to_clipboard(arg.unwrap_or_default())?;
                 Ok(None)
             }
+            "console-rules" => {
+                // No argument: two rules; `""` clears; anything else is one rule with that pattern.
+                use openidea_plugin::ConsoleRule;
+                let rules = match arg {
+                    None => vec![
+                        ConsoleRule::new(r"\[AUDIT\]").foreground("bright-yellow").style("bold").whole_line(),
+                        ConsoleRule::new(r"job-\d+").ignore_case().foreground("cyan").background("teal"),
+                    ],
+                    Some("") => Vec::new(),
+                    Some(pattern) => vec![ConsoleRule::new(pattern).foreground("red")],
+                };
+                host::set_console_rules(&rules)?;
+                Ok(None)
+            }
             "open-url" => {
                 host::open_url(arg.unwrap_or_default())?;
+                Ok(None)
+            }
+            "pick-file" => {
+                let dialog = openidea_plugin::FileDialog {
+                    save: arg.is_some(),
+                    name: arg.map(str::to_owned),
+                    filters: vec![openidea_plugin::FileFilter {
+                        name: "Parquet".into(),
+                        extensions: vec!["parquet".into()],
+                    }],
+                };
+                Ok(host::pick_file("Data file", &dialog)?)
+            }
+            "pick-directory" => Ok(Some(host::pick_directory("Clone target", arg)?.unwrap_or_else(|| "none".into()))),
+            "open-project" | "open-project-new" => {
+                host::open_project(arg.unwrap_or_default(), id == "open-project-new")?;
                 Ok(None)
             }
             "pick" | "pick-many" => {
@@ -114,6 +183,7 @@ impl Views for Jobs {
             ViewEvent::Button(b) if b == "follow" => return self.follow(),
             ViewEvent::Button(b) if b == "log" => return host::open_location("jobs.log", 2, 4),
             ViewEvent::Button(b) if b == "outside" => return host::open_location("../outside.log", 0, 0),
+            ViewEvent::Message(msg) => return host::post_view_message(VIEW, &msg),
             _ => return Ok(()),
         }
         host::refresh_view(VIEW);

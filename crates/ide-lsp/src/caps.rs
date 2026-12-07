@@ -1,7 +1,9 @@
 //! Client capabilities we advertise and the server capabilities we consult.
 
 use crate::text::Encoding;
+use globset::{GlobBuilder, GlobMatcher};
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub fn client_capabilities() -> Value {
     let symbol_kinds: Vec<u32> = (1..=26).collect();
@@ -12,6 +14,7 @@ pub fn client_capabilities() -> Value {
             "staleRequestSupport": {
                 "cancel": true,
                 "retryOnContentModified": [
+                    "textDocument/diagnostic",
                     "textDocument/semanticTokens/full",
                     "textDocument/inlayHint",
                     "textDocument/codeLens"
@@ -22,7 +25,7 @@ pub fn client_capabilities() -> Value {
         "window": {
             "workDoneProgress": true,
             "showMessage": { "messageActionItem": { "additionalPropertiesSupport": false } },
-            "showDocument": { "support": false }
+            "showDocument": { "support": true }
         },
         "workspace": {
             "applyEdit": true,
@@ -122,6 +125,7 @@ pub fn client_capabilities() -> Value {
             },
             "codeLens": { "dynamicRegistration": false },
             "documentLink": { "dynamicRegistration": false, "tooltipSupport": true },
+            "colorProvider": { "dynamicRegistration": false },
             "formatting": { "dynamicRegistration": false },
             "rangeFormatting": { "dynamicRegistration": false },
             "rename": {
@@ -147,9 +151,10 @@ pub fn client_capabilities() -> Value {
                     "macro", "keyword", "modifier", "comment", "string", "number", "regexp",
                     "operator", "decorator"
                 ],
+                // The native TypeScript server only sends modifiers the client advertises.
                 "tokenModifiers": [
                     "declaration", "definition", "readonly", "static", "deprecated", "abstract",
-                    "async", "modification", "documentation", "defaultLibrary"
+                    "async", "modification", "documentation", "defaultLibrary", "local"
                 ],
                 "formats": ["relative"],
                 "overlappingTokenSupport": false,
@@ -163,7 +168,15 @@ pub fn client_capabilities() -> Value {
             "typeHierarchy": { "dynamicRegistration": false }
         },
         // rust-analyzer: report when the project has loaded (`quiescent`).
-        "experimental": { "serverStatusNotification": true }
+        // java-analyzer: Spring bean and AOP markers of open documents may have changed
+        // (`spring_beans.rs`, `spring_aop.rs`).
+        "experimental": {
+            "serverStatusNotification": true,
+            "java-analyzer/springBeanMarkersChanged": true,
+            "java-analyzer/springAopMarkersChanged": true
+        },
+        // Jupyter notebooks: code cells are synced with `notebookDocument/*` (see `notebook.rs`).
+        "notebookDocument": { "synchronization": { "dynamicRegistration": false, "executionSummarySupport": false } }
     })
 }
 
@@ -187,6 +200,75 @@ pub struct ServerCaps {
     pub semantic_legend: Option<(Vec<String>, Vec<String>)>,
     /// Applied to what the server announces, now and in later registrations.
     pub restriction: Restriction,
+    /// Registrations for the documents their `documentSelector` picks ([`Self::for_document`]).
+    pub scoped: Vec<ScopedRegistration>,
+}
+
+/// A dynamic registration limited to some documents, e.g. Roslyn's Razor features for
+/// `{ language: "aspnetcorerazor", pattern: "**/*.{razor,cshtml}" }`.
+#[derive(Clone, Debug)]
+pub struct ScopedRegistration {
+    id: String,
+    method: String,
+    selector: Vec<DocumentFilter>,
+    /// The registration options without the selector.
+    options: Value,
+}
+
+/// An LSP `DocumentFilter`: every part it has must match. File documents only.
+#[derive(Clone, Debug)]
+struct DocumentFilter {
+    language: Option<String>,
+    scheme: Option<String>,
+    pattern: Option<GlobMatcher>,
+}
+
+/// Language ids servers use for one of the IDE's, which the selectors they send name.
+const LANGUAGE_ALIASES: &[(&str, &str)] = &[("aspnetcorerazor", "razor")];
+
+impl DocumentFilter {
+    /// `None` when the filter can't be read: not an object, a field this doesn't know (a
+    /// notebook's), or one of the wrong type. Such a filter selects no document, rather than
+    /// more documents than the server meant.
+    fn parse(filter: &Value) -> Option<Self> {
+        let fields = filter.as_object()?;
+        if fields.keys().any(|key| !matches!(key.as_str(), "language" | "scheme" | "pattern")) {
+            return None;
+        }
+        let text = |key: &str| match fields.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        };
+        let (language, scheme) = (text("language")?, text("scheme")?);
+        let pattern = match fields.get("pattern") {
+            None | Some(Value::Null) => None,
+            // A relative pattern (`{ baseUri, pattern }`) is matched below its base.
+            Some(Value::String(glob)) => Some(glob.clone()),
+            Some(relative @ Value::Object(_)) => {
+                let base = relative.get("baseUri").and_then(|b| b.as_str().or_else(|| b.get("uri")?.as_str()));
+                let glob = relative.get("pattern").and_then(Value::as_str)?;
+                let base = base.and_then(crate::uri::uri_to_path)?;
+                Some(format!("{}/{glob}", base.to_string_lossy().replace('\\', "/").trim_end_matches('/')))
+            }
+            Some(_) => return None,
+        };
+        let pattern = match pattern {
+            Some(glob) => Some(GlobBuilder::new(&glob).literal_separator(true).build().ok()?.compile_matcher()),
+            None => None,
+        };
+        let filter = Self { language, scheme, pattern };
+        (filter.language.is_some() || filter.scheme.is_some() || filter.pattern.is_some()).then_some(filter)
+    }
+
+    fn selects(&self, language: &str, path: &Path) -> bool {
+        let language_matches = self.language.as_deref().is_none_or(|l| {
+            l == language || LANGUAGE_ALIASES.iter().any(|&(theirs, ours)| theirs == l && ours == language)
+        });
+        language_matches
+            && self.scheme.as_deref().is_none_or(|s| s == "file")
+            && self.pattern.as_ref().is_none_or(|p| p.is_match(path))
+    }
 }
 
 /// LSP request method → server capability key, for features and dynamic registration.
@@ -215,6 +297,11 @@ pub fn capability_key(method: &str) -> Option<&'static str> {
         "textDocument/documentLink" => "documentLinkProvider",
         "textDocument/prepareCallHierarchy" => "callHierarchyProvider",
         "textDocument/prepareTypeHierarchy" => "typeHierarchyProvider",
+        "textDocument/onTypeFormatting" => "documentOnTypeFormattingProvider",
+        "textDocument/documentColor" => "colorProvider",
+        "textDocument/foldingRange" => "foldingRangeProvider",
+        "textDocument/selectionRange" => "selectionRangeProvider",
+        "textDocument/linkedEditingRange" => "linkedEditingRangeProvider",
         _ => return None,
     })
 }
@@ -278,6 +365,11 @@ impl Restriction {
 
     fn allows(&self, key: &str) -> bool {
         self.keys.as_ref().is_none_or(|k| k.contains(&key))
+    }
+
+    /// Whether the server is used for go-to-implementation navigation (Spring bean markers too).
+    pub fn implementation(&self) -> bool {
+        self.allows("implementationProvider")
     }
 
     /// Whether the server's `publishDiagnostics` are shown.
@@ -346,7 +438,16 @@ impl ServerCaps {
             };
             (strings("tokenTypes"), strings("tokenModifiers"))
         });
-        Self { raw, encoding, open_close, sync, save, semantic_legend, restriction: Restriction::default() }
+        Self {
+            raw,
+            encoding,
+            open_close,
+            sync,
+            save,
+            semantic_legend,
+            restriction: Restriction::default(),
+            scoped: Vec::new(),
+        }
     }
 
     /// Drops the capabilities outside the server's `features`, and code action
@@ -426,6 +527,34 @@ impl ServerCaps {
             .unwrap_or_default()
     }
 
+    /// Whether `notebookDocumentSync` takes Jupyter notebooks (`file:`) with cells of `language`:
+    /// a selector that names no notebook, or `jupyter-notebook` / `*`, and no cell languages or
+    /// `language` among them.
+    pub fn syncs_notebooks(&self, language: &str) -> bool {
+        let Some(selectors) = self.raw.pointer("/notebookDocumentSync/notebookSelector").and_then(Value::as_array)
+        else {
+            return false;
+        };
+        selectors.iter().any(|s| {
+            let notebook = match s.get("notebook") {
+                None | Some(Value::Null) => true,
+                Some(Value::String(kind)) => kind == "jupyter-notebook" || kind == "*",
+                Some(filter) => {
+                    filter
+                        .get("notebookType")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == "jupyter-notebook" || t == "*")
+                        && filter.get("scheme").and_then(Value::as_str).is_none_or(|s| s == "file")
+                }
+            };
+            let cells = match s.get("cells").and_then(Value::as_array) {
+                None => true,
+                Some(cells) => cells.iter().any(|c| c.get("language").and_then(Value::as_str) == Some(language)),
+            };
+            notebook && cells && (s.get("notebook").is_some() || s.get("cells").is_some())
+        })
+    }
+
     /// `workspace.fileOperations.<op>` registration options (`op`: `willRename`, `didRename`).
     pub fn file_operation(&self, op: &str) -> Option<&Value> {
         self.raw.pointer(&format!("/workspace/fileOperations/{op}")).filter(|v| v.is_object())
@@ -464,8 +593,29 @@ impl ServerCaps {
         {
             self.raw["semanticTokensProvider"] = opts.clone();
             let restriction = std::mem::take(&mut self.restriction);
+            let scoped = std::mem::take(&mut self.scoped);
             *self = Self::parse(std::mem::take(&mut self.raw));
             self.restriction = restriction;
+            self.scoped = scoped;
+            return;
+        }
+        // JDT LS registers the commands of bundles that were not loaded when it initialized.
+        if method == "workspace/executeCommand"
+            && let Some(added) = options.and_then(|o| o.get("commands")).and_then(Value::as_array)
+        {
+            if !self.raw.get("executeCommandProvider").is_some_and(Value::is_object) {
+                self.raw["executeCommandProvider"] = json!({ "commands": [] });
+            }
+            let provider = &mut self.raw["executeCommandProvider"];
+            if !provider.get("commands").is_some_and(Value::is_array) {
+                provider["commands"] = json!([]);
+            }
+            let commands = provider["commands"].as_array_mut().expect("commands");
+            for command in added {
+                if !commands.contains(command) {
+                    commands.push(command.clone());
+                }
+            }
             return;
         }
         if method == "textDocument/didSave" {
@@ -491,6 +641,59 @@ impl ServerCaps {
                 self.restrict(restriction);
             }
         }
+    }
+
+    /// Takes a registration with a `documentSelector` as one for the documents it selects; false
+    /// when it has none, or a `null` one (the server's own documents), or isn't for a feature.
+    pub fn register_scoped(&mut self, id: &str, method: &str, options: Option<&Value>) -> bool {
+        let Some(key) = capability_key(method) else { return false };
+        let selector: Vec<DocumentFilter> = match options.and_then(|o| o.get("documentSelector")) {
+            None | Some(Value::Null) => return false,
+            Some(Value::Array(filters)) => filters.iter().filter_map(DocumentFilter::parse).collect(),
+            // Scoped all the same: a filter that can't be read selects no document, and a
+            // selector without filters none at all, rather than every document of the server.
+            Some(_) => Vec::new(),
+        };
+        if !self.restriction.allows(key) {
+            return true;
+        }
+        let mut options = options.cloned().unwrap_or(Value::Null);
+        if let Some(o) = options.as_object_mut() {
+            o.remove("documentSelector");
+        }
+        self.scoped.retain(|s| s.id != id);
+        self.scoped.push(ScopedRegistration { id: id.to_owned(), method: method.to_owned(), selector, options });
+        true
+    }
+
+    /// Drops the scoped registration `id`; false when there is none.
+    pub fn unregister_scoped(&mut self, id: &str) -> bool {
+        let before = self.scoped.len();
+        self.scoped.retain(|s| s.id != id);
+        self.scoped.len() != before
+    }
+
+    /// The capabilities for a document of `language` at `path` when scoped registrations select
+    /// it: these, with each of them in place of what the server announced for its feature.
+    pub fn for_document(&self, language: &str, path: &Path) -> Option<ServerCaps> {
+        let mut selected =
+            self.scoped.iter().filter(|s| s.selector.iter().any(|f| f.selects(language, path))).peekable();
+        selected.peek()?;
+        let mut caps = ServerCaps { scoped: Vec::new(), ..self.clone() };
+        for s in selected {
+            let Some(key) = capability_key(&s.method) else { continue };
+            caps.raw[key] = if s.options.as_object().is_some_and(|o| !o.is_empty()) {
+                s.options.clone()
+            } else {
+                Value::Bool(true)
+            };
+        }
+        // The legend, code action kinds and the rest follow from the raw capabilities.
+        let restriction = std::mem::take(&mut caps.restriction);
+        let (encoding, open_close, sync, save) = (caps.encoding, caps.open_close, caps.sync, caps.save);
+        caps = ServerCaps { encoding, open_close, sync, save, ..Self::parse(caps.raw) };
+        caps.restrict(restriction);
+        Some(caps)
     }
 
     pub fn unregister(&mut self, method: &str) {
@@ -552,6 +755,102 @@ mod tests {
         assert_eq!((c.sync, c.open_close, c.save), (SyncKind::Full, true, None));
     }
 
+    /// Roslyn's C# capabilities, and the Razor registrations it sends (cohosting).
+    fn roslyn_with_razor() -> ServerCaps {
+        let mut c = ServerCaps::parse(json!({
+            "textDocumentSync": { "openClose": true, "change": 2 },
+            "completionProvider": { "resolveProvider": true, "triggerCharacters": [".", " "] },
+            "hoverProvider": true,
+            "semanticTokensProvider": { "legend": { "tokenTypes": ["class", "keyword"], "tokenModifiers": ["static"] }, "full": true, "range": true }
+        }));
+        let razor = json!([{ "language": "aspnetcorerazor", "pattern": "**/*.{razor,cshtml}" }]);
+        for (id, method, options) in [
+            (
+                "1",
+                "textDocument/completion",
+                json!({ "documentSelector": razor, "resolveProvider": true, "triggerCharacters": ["@", "<", "."] }),
+            ),
+            (
+                "2",
+                "textDocument/semanticTokens",
+                json!({
+                    "documentSelector": razor,
+                    "legend": { "tokenTypes": ["class", "keyword", "razorTransition"], "tokenModifiers": ["static", "razorCode"] },
+                    "full": true
+                }),
+            ),
+            ("3", "textDocument/documentColor", json!({ "documentSelector": razor })),
+        ] {
+            assert!(c.register_scoped(id, method, Some(&options)), "{method}");
+        }
+        c
+    }
+
+    #[test]
+    fn registrations_with_a_selector_apply_to_the_documents_it_selects() {
+        let c = roslyn_with_razor();
+        let razor = c.for_document("razor", Path::new("/p/Views/Home/Index.cshtml")).expect("selected");
+        assert_eq!(razor.completion_triggers(), vec!["@", "<", "."]);
+        assert_eq!(
+            razor.semantic_legend,
+            Some((
+                vec!["class".into(), "keyword".into(), "razorTransition".into()],
+                vec!["static".into(), "razorCode".into()]
+            ))
+        );
+        assert!(razor.semantic_tokens_full() && razor.has("colorProvider") && razor.has("hoverProvider"));
+        assert!(razor.open_close && razor.sync == SyncKind::Incremental && razor.scoped.is_empty());
+        // C# files keep Roslyn's own capabilities.
+        assert!(c.for_document("csharp", Path::new("/p/Controllers/HomeController.cs")).is_none());
+        assert_eq!(c.completion_triggers(), vec![".", " "]);
+        assert!(!c.has("colorProvider"));
+        // Both parts of the filter must match: language (Roslyn's name for it) and pattern.
+        assert!(c.for_document("html", Path::new("/p/Index.cshtml")).is_none());
+        assert!(c.for_document("razor", Path::new("/p/Counter.razor")).is_some());
+        assert!(c.for_document("razor", Path::new("/p/notes.txt")).is_none());
+    }
+
+    #[test]
+    fn scoped_registrations_unregister_by_id_and_respect_features() {
+        let mut c = roslyn_with_razor();
+        assert!(c.unregister_scoped("3"));
+        assert!(!c.unregister_scoped("3"));
+        let razor = c.for_document("razor", Path::new("/p/Index.cshtml")).unwrap();
+        assert!(!razor.has("colorProvider"));
+        // Without a selector, a registration is the server's (the existing behaviour).
+        assert!(!c.register_scoped("4", "textDocument/rename", Some(&json!({ "prepareProvider": true }))));
+        // A feature the server is restricted from stays off for the documents too.
+        c.restrict(Restriction::new("roslyn", &["completion".into()], &[]));
+        let selector = json!({ "documentSelector": [{ "pattern": "**/*.cshtml" }] });
+        assert!(c.register_scoped("5", "textDocument/documentColor", Some(&selector)));
+        assert!(!c.for_document("razor", Path::new("/p/Index.cshtml")).unwrap().has("colorProvider"));
+    }
+
+    #[test]
+    fn selectors_that_select_nothing_stay_scoped() {
+        let mut c = roslyn_with_razor();
+        for (id, selector) in [
+            ("6", json!([])),
+            ("7", json!([{ "pattern": "**/*.{cshtml" }])),
+            ("8", json!([{ "notebook": "jupyter-notebook" }])),
+            ("9", json!("**/*.cshtml")),
+            // A field of the wrong type doesn't drop out, widening the filter to the others.
+            ("10", json!([{ "language": 42, "scheme": "file" }])),
+            ("11", json!([{ "scheme": "file", "pattern": 7 }])),
+            ("12", json!([{ "language": "razor", "notebookType": "x" }])),
+            ("13", json!([7])),
+        ] {
+            let options = json!({ "documentSelector": selector });
+            assert!(c.register_scoped(id, "textDocument/formatting", Some(&options)), "{selector}");
+        }
+        assert!(!c.has("documentFormattingProvider"));
+        assert!(!c.for_document("razor", Path::new("/p/Index.cshtml")).unwrap().has("documentFormattingProvider"));
+        assert!(c.for_document("csharp", Path::new("/p/Home.cs")).is_none());
+        // A null selector is the server's own documents.
+        let options = json!({ "documentSelector": null });
+        assert!(!c.register_scoped("14", "textDocument/formatting", Some(&options)));
+    }
+
     #[test]
     fn dynamic_registration() {
         let mut c = ServerCaps::parse(json!({}));
@@ -566,6 +865,13 @@ mod tests {
         assert!(c.file_operation("willRename").is_some());
         c.unregister("workspace/willRenameFiles");
         assert!(c.file_operation("willRename").is_none());
+        // Commands registered later join those announced at initialization.
+        let mut c = ServerCaps::parse(json!({ "executeCommandProvider": { "commands": ["a"] } }));
+        c.register("workspace/executeCommand", Some(&json!({ "commands": ["b", "a"] })));
+        assert_eq!(c.commands(), vec!["a", "b"]);
+        let mut c = ServerCaps::parse(json!({}));
+        c.register("workspace/executeCommand", Some(&json!({ "commands": ["b"] })));
+        assert_eq!(c.commands(), vec!["b"]);
     }
 
     fn restriction(features: &[&str], kinds: &[&str]) -> Restriction {
@@ -640,6 +946,26 @@ mod tests {
         c.restrict(r.clone());
         c.register("textDocument/codeAction", Some(&json!({ "codeActionKinds": ["quickfix", "refactor.inline"] })));
         assert_eq!(c.code_action_kinds(), Some(vec!["refactor.inline".into()]));
+    }
+
+    #[test]
+    fn notebook_sync_selectors() {
+        let syncs = |selector: Value| {
+            ServerCaps::parse(json!({ "notebookDocumentSync": { "notebookSelector": [selector] } }))
+                .syncs_notebooks("python")
+        };
+        // basedpyright
+        assert!(syncs(json!({
+            "notebook": { "scheme": "file", "notebookType": "jupyter-notebook" }, "cells": [{ "language": "python" }]
+        })));
+        // Ruff: any notebook with Python cells.
+        assert!(syncs(json!({ "cells": [{ "language": "python" }] })));
+        assert!(syncs(json!({ "notebook": "*" })));
+        assert!(!syncs(json!({ "notebook": "interactive" })));
+        assert!(!syncs(json!({ "notebook": { "notebookType": "jupyter-notebook", "scheme": "untitled" } })));
+        assert!(!syncs(json!({ "cells": [{ "language": "r" }] })));
+        assert!(!syncs(json!({})));
+        assert!(!ServerCaps::parse(json!({ "textDocumentSync": 2 })).syncs_notebooks("python"));
     }
 
     #[test]

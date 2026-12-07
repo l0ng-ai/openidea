@@ -15,19 +15,31 @@ import {
   isTauri,
   type ChannelFrame,
   type RemoteProgress,
+  type RemoteProject,
   type RemoteSession,
+  type RemoteStage,
   type RemoteTarget,
 } from "./ipc";
 import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
 import { usePlatform } from "./platformInfo";
-import { useProject } from "./project";
+import { basename, useProject } from "./project";
 
 interface RemoteState {
   session: RemoteSession | null;
+  /** The host the connection was lost to (the window's project is unreachable), else null. */
+  lost: string | null;
+  takenOver: boolean;
+  /** A reconnection to the lost host is in progress. */
+  reconnecting: boolean;
 }
 
-export const useRemote = create<RemoteState>(() => ({ session: null }));
+export const useRemote = create<RemoteState>(() => ({
+  session: null,
+  lost: null,
+  takenOver: false,
+  reconnecting: false,
+}));
 
 let routed = new Set<string>();
 let nextChannel = 1;
@@ -56,6 +68,18 @@ export function encodeArgs(args: unknown): { json: string; channels: Map<number,
 
 async function remoteInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
   const { json, channels } = encodeArgs(args);
+  if (cmd === "db_execute_stream" || cmd === "vcs_watch_commit_messages" || cmd.startsWith("docker_")) {
+    // These callbacks are reached through onChannel; their own Tauri registrations are unused.
+    const runtime = "__TAURI_INTERNALS__" in window ? window.__TAURI_INTERNALS__ : undefined;
+    if (
+      runtime &&
+      typeof runtime === "object" &&
+      "unregisterCallback" in runtime &&
+      typeof runtime.unregisterCallback === "function"
+    ) {
+      for (const channel of channels.values()) runtime.unregisterCallback(channel.id);
+    }
+  }
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
   const result = await invokeLocal<string>("remote_invoke", { cmd, args: json, onChannel }, options);
@@ -67,19 +91,33 @@ async function remoteInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOpti
   return value;
 }
 
+function isMcpServerSetting(key: string): boolean {
+  return key === "mcpServer" || key.startsWith("mcpServer.");
+}
+
 /**
  * Where a command of a remote window runs. Local always: opening a project (a
  * local folder; leaving the remote one) and closing it (that drops the
- * connection, which ends the server's session). Client UI settings stay local.
- * Both: a global tooling setting, which
- * the server's language servers and the local windows read.
+ * connection, not the backend). Client UI settings stay local.
+ * Host-specific service settings apply to the remote host only;
+ * other global tooling settings apply on both sides.
  */
 export function remoteRouting(cmd: string, args: InvokeArgs | undefined, served: ReadonlySet<string>) {
-  if (cmd === "system_font_families" || cmd === "settings_get_global") return "local";
-  if (cmd === "settings_set" && isClientSetting((args as { key?: string } | undefined)?.key ?? "")) return "local";
+  const key = (args as { key?: string } | undefined)?.key ?? "";
+  if (cmd === "settings_set" && (key === "remoteDevelopment" || key.startsWith("remoteDevelopment."))) return "remote";
+  if (cmd === "system_font_families") return "local";
+  if (cmd === "settings_set" && isClientSetting(key)) return "local";
   if (!served.has(cmd) || cmd === "open_project" || cmd === "close_project") return "local";
+  if (cmd === "settings_set" && isMcpServerSetting(key)) {
+    return served.has("mcp_server_status") ? "remote" : "local";
+  }
   if (cmd === "settings_set" && (args as { scope?: string } | undefined)?.scope === "global") return "both";
   return "remote";
+}
+
+/** This machine's own global settings (for desktop SSH configurations even in a remote window). */
+export function localGlobalSettings(): Promise<Settings> {
+  return isTauri() ? invokeLocal<Settings>("settings_get_global") : commands.settingsGetGlobal();
 }
 
 /** All effective settings responses use the same client overlay, including writes and project snapshots. */
@@ -109,7 +147,7 @@ const route: InvokeRoute = (cmd, args, options) => {
   }
   if (destination === "local") return null;
   return remoteInvoke(cmd, args, options).then(async (result) => {
-    if (cmd === "settings_get") return clientSettings(result as Settings);
+    if (cmd === "settings_get" || cmd === "settings_get_global") return clientSettings(result as Settings);
     if (cmd === "project_current" && result) {
       const project = result as { settings: Settings };
       return { ...project, settings: await clientSettings(project.settings) };
@@ -118,21 +156,30 @@ const route: InvokeRoute = (cmd, args, options) => {
   });
 };
 
-/** Routes the commands the server answers (`session.commands`) to it from now on. */
+/**
+ * Routes `session.commands` to the server from now on: the commands this build's
+ * server answers, as the desktop backend knows them (not as the server reports them).
+ */
 export function enableRemote(session: RemoteSession) {
   routed = new Set(session.commands);
-  useRemote.setState({ session });
+  const takenOver = session.takenOver === true;
   setInvokeRoute(route);
+  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false });
 }
 
 export function disableRemote() {
   routed = new Set();
   setInvokeRoute(null);
-  useRemote.setState({ session: null });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
 }
 
 export function isRemoteWindow(): boolean {
   return useRemote.getState().session !== null;
+}
+
+/** Whether `path` is the project folder of this window's remote session. */
+export function isRemoteRoot(path: string): boolean {
+  return useRemote.getState().session?.root === path;
 }
 
 /** The OS this window's commands run on: the remote server's, else this desktop's (`usePlatform`). */
@@ -154,30 +201,99 @@ export const useRemoteProgress = create<{ progress: RemoteProgress | null; locat
   location: null,
 }));
 
-/** Opens `path` of `target` (an SSH host or a WSL distribution) in this window. */
-export async function connectRemote(target: RemoteTarget, path: string) {
-  useProject.setState({ opening: true });
-  const location = remoteLocation(target, path);
-  const onProgress = new Channel<RemoteProgress>();
-  onProgress.onmessage = (progress) => {
-    if (useRemoteProgress.getState().location === location) {
-      useRemoteProgress.setState({ progress });
-    }
+/** What the window is waiting for at each stage of connecting to a remote host. */
+export function remoteStageLabel(stage: RemoteStage): string {
+  switch (stage) {
+    case "connecting":
+      return "Connecting to the host…";
+    case "container":
+      return "Starting the dev container…";
+    case "checking":
+      return "Checking the IDE backend on the host…";
+    case "downloading":
+      return "Downloading the IDE backend…";
+    case "uploading":
+      return "Installing the IDE backend on the host…";
+    case "starting":
+      return "Starting the IDE backend…";
+    case "opening":
+      return "Opening the project…";
+  }
+}
+
+const cancelListeners = new Set<() => void>();
+
+/** Runs `listener` whenever an in-flight remote connection is cancelled via {@link cancelRemoteConnect}. */
+export function onRemoteConnectCancel(listener: () => void): () => void {
+  cancelListeners.add(listener);
+  return () => {
+    cancelListeners.delete(listener);
   };
-  useRemoteProgress.setState({
-    progress: { stage: "connecting", fraction: null },
-    location,
-  });
-  try {
-    const r = await call(commands.remoteConnect(target, path, onProgress));
-    if (useRemoteProgress.getState().location !== location) {
-      await commands.remoteDisconnect().catch(() => {});
-      throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+}
+
+/** Cancels any in-flight remote connection in this window. */
+export function cancelRemoteConnect(): void {
+  const { location } = useRemoteProgress.getState();
+  if (!location) return;
+  // When replacing an already-open remote project in This Window, keep its active session alive
+  // and only invalidate the in-flight connect attempt on the backend.
+  const keepExisting = isRemoteWindow() && !attachingRemote;
+  useRemoteProgress.setState({ progress: null, location: null });
+  useProject.setState((s) => (s.openingPath === location || s.opening ? { opening: false, openingPath: null } : s));
+  for (const listener of cancelListeners) listener();
+  if (isTauri()) {
+    const stop = keepExisting ? commands.remoteCancelConnect() : commands.remoteDisconnect();
+    void stop.catch(() => {});
+  }
+}
+
+/** Routes this window to the server `remoteConnect` answered with and shows its project. */
+async function attachRemote(
+  r: RemoteProject,
+  path: string,
+  guard?: {
+    isCurrent: () => boolean;
+    isSuperseded: () => boolean;
+    previousSession: RemoteSession | null;
+  },
+): Promise<void> {
+  const checkCurrent = () => {
+    if (!guard || guard.isCurrent()) return;
+    if (!guard.isSuperseded()) {
+      if (isTauri()) void commands.remoteDisconnect().catch(() => {});
+      if (guard.previousSession) {
+        routed = new Set();
+        setInvokeRoute(null);
+        useRemote.setState({
+          session: guard.previousSession,
+          lost: guard.previousSession.host,
+          takenOver: false,
+          reconnecting: false,
+        });
+      } else {
+        disableRemote();
+      }
     }
-    enableRemote({ target: r.target, root: r.root, host: r.host, os: r.os, commands: r.commands });
+    throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+  };
+  checkCurrent();
+  attachingRemote = true;
+  try {
+    enableRemote({
+      target: r.target,
+      root: r.root,
+      host: r.host,
+      os: r.os,
+      commands: r.commands,
+      idlePolicy: r.idlePolicy,
+    });
     if (takeLegacyRemoteTrust(r.target, path, r.host)) {
       const status = await call(commands.projectTrustStatus(r.root));
+      checkCurrent();
       if (!status.decided) await call(commands.projectTrustSet(r.root, true, false));
+      checkCurrent();
+      if (!(await call(commands.remoteTrustStatus())).decided) await call(commands.remoteTrustSet(true, false));
+      checkCurrent();
     }
     try {
       await confirmProjectTrust(r.root);
@@ -186,23 +302,113 @@ export async function connectRemote(target: RemoteTarget, path: string) {
       disableRemote();
       throw error;
     }
+    checkCurrent();
     const current = await commands.projectCurrent();
+    checkCurrent();
     if (current) r.project = current;
     r.project.settings = await clientSettings(r.project.settings);
+    checkCurrent();
     useProject.setState({ project: r.project, settings: r.project.settings });
     rememberRemote({
       target: r.target,
       path: r.root,
-      name: r.project.name,
+      name: r.project.displayName || r.project.name,
       host: r.host,
       openedAtMs: Date.now(),
     });
+  } finally {
+    attachingRemote = false;
+  }
+}
+
+let connectAttempt = 0;
+let attachingRemote = false;
+
+let backendBusyPrompt: ((target: RemoteTarget) => Promise<boolean>) | null = null;
+
+/** Asks whether to stop another build's backend that still holds the project (#6119). */
+export function provideBackendBusyPrompt(value: (target: RemoteTarget) => Promise<boolean>): () => void {
+  backendBusyPrompt = value;
+  return () => {
+    if (backendBusyPrompt === value) backendBusyPrompt = null;
+  };
+}
+
+/** Connects; when another build's backend still holds the project, stops it once the user agrees. */
+async function connectOrReplace(target: RemoteTarget, path: string, onProgress: Channel<RemoteProgress>) {
+  try {
+    return await call(commands.remoteConnect(target, path, false, onProgress));
+  } catch (e) {
+    const busy = e instanceof IpcError && e.data?.type === "remoteBackendBusy";
+    if (!busy || !backendBusyPrompt || !(await backendBusyPrompt(target))) throw e;
+    return await call(commands.remoteConnect(target, path, true, onProgress));
+  }
+}
+
+/**
+ * Opens `path` of `target` (an SSH host or a WSL distribution) in this window. A dev container's
+ * project folder is the one in the container: `path` is then only a label.
+ */
+export async function connectRemote(target: RemoteTarget, path: string) {
+  const location = remoteLocation(target, path);
+  const previousSession = useRemote.getState().session;
+  useProject.setState({ opening: true, openingPath: location });
+  // Two connects to one location (a double click) share `location`; only the latest attaches.
+  const attempt = ++connectAttempt;
+  const current = () => attempt === connectAttempt && useRemoteProgress.getState().location === location;
+  const isSuperseded = () => attempt !== connectAttempt;
+  const onProgress = new Channel<RemoteProgress>();
+  onProgress.onmessage = (progress) => {
+    if (current()) useRemoteProgress.setState({ progress });
+  };
+  useRemoteProgress.setState({
+    progress: { stage: "connecting", fraction: null },
+    location,
+  });
+  try {
+    const r = await connectOrReplace(target, path, onProgress);
+    // Another connect replaced this one, or the user cancelled. Disconnecting here
+    // would drop the connection that replacement published.
+    if (!current()) {
+      // If the user cancelled right after the backend published `r` over an existing remote
+      // session, `remoteCancelConnect` only bumped the attempt counter — drop `r` and mark the
+      // displaced session lost instead of routing the old project's IPC to `r`'s server.
+      if (!isSuperseded() && previousSession) {
+        if (isTauri()) void commands.remoteDisconnect().catch(() => {});
+        routed = new Set();
+        setInvokeRoute(null);
+        useRemote.setState({
+          session: previousSession,
+          lost: previousSession.host,
+          takenOver: false,
+          reconnecting: false,
+        });
+      }
+      throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+    }
+    await attachRemote(r, path, { isCurrent: current, isSuperseded, previousSession });
     return r;
   } finally {
-    if (useRemoteProgress.getState().location === location) {
-      useProject.setState({ opening: false });
+    if (current()) {
+      useProject.setState({ opening: false, openingPath: null });
       useRemoteProgress.setState({ progress: null, location: null });
     }
+  }
+}
+
+/**
+ * Opens the project again, reattaching to its existing backend if it is still running.
+ */
+export async function reconnectRemote(): Promise<void> {
+  const session = useRemote.getState().session;
+  if (!session) return;
+  useRemote.setState({ reconnecting: true });
+  try {
+    const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
+    useProject.setState({ project: null });
+    await attachRemote(r, session.root);
+  } finally {
+    useRemote.setState({ reconnecting: false });
   }
 }
 
@@ -213,24 +419,71 @@ export async function disconnectRemote() {
   useProject.setState({ project: null });
 }
 
+/** Shuts down the remote `openidea-server` daemon and its processes, then closes the window's project. */
+export async function stopRemoteBackend() {
+  if (!isRemoteWindow()) return;
+  await shutdownRemoteBackend();
+  await disconnectRemote();
+}
+
+/** Stops the backend without deciding what to do with the desktop window. */
+export async function shutdownRemoteBackend() {
+  await call(commands.remoteStopBackend());
+}
+
 // ---------------------------------------------------------------------------
-// Remote project locations: `ssh://<configuration id>/<absolute path>` or
-// `wsl://<distribution>/<absolute path>`, what the session and the recent projects
-// remember for a remote window.
+// Remote project locations: `ssh://<configuration id>/<absolute path>`,
+// `wsl://<distribution>/<absolute path>` or `devcontainer://<local folder>[:<config>]/<container path>`,
+// what the session and the recent projects remember for a remote window.
 
-const SCHEMES = { ssh: "ssh://", wsl: "wsl://" } as const;
+const SCHEMES = { ssh: "ssh://", wsl: "wsl://", devContainer: "devcontainer://" } as const;
 
-/** The SSH configuration id or the WSL distribution name. */
+const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
+  ssh: "SSH",
+  wsl: "WSL",
+  devContainer: "Dev Container",
+};
+
+/** Project name for a local path or remote location (`ssh://…`, `wsl://…`, `devcontainer://…`). */
+export function openingDisplayName(path: string): string {
+  const parsed = parseRemoteLocation(path);
+  const raw = (parsed ? parsed.path : path).replace(/\/+$/, "");
+  return basename(raw) || raw || path;
+}
+
+/** Human-readable path for a local folder or remote location. */
+export function openingDisplayPath(path: string): string {
+  const parsed = parseRemoteLocation(path);
+  if (!parsed) return path;
+  const host =
+    recentRemotes().find((x) => sameTarget(x.target, parsed.target) && x.path === parsed.path)?.host ||
+    targetName(parsed.target);
+  return `${REMOTE_KIND_LABEL[parsed.target.kind]}: ${host} — ${parsed.path}`;
+}
+
+/** The SSH configuration id, the WSL distribution name or the dev container's local folder. */
 export function targetName(target: RemoteTarget): string {
-  return target.kind === "ssh" ? target.config : target.distro;
+  switch (target.kind) {
+    case "ssh":
+      return target.config;
+    case "wsl":
+      return target.distro;
+    case "devContainer":
+      return target.folder;
+  }
 }
 
 export function sameTarget(a: RemoteTarget, b: RemoteTarget): boolean {
-  return a.kind === b.kind && targetName(a) === targetName(b);
+  return (
+    a.kind === b.kind &&
+    targetName(a) === targetName(b) &&
+    (a.kind !== "devContainer" || b.kind !== "devContainer" || a.config === b.config)
+  );
 }
 
 export function remoteLocation(target: RemoteTarget, path: string): string {
-  return `${SCHEMES[target.kind]}${encodeURIComponent(targetName(target))}${path.startsWith("/") ? "" : "/"}${path}`;
+  const config = target.kind === "devContainer" && target.config ? `:${encodeURIComponent(target.config)}` : "";
+  return `${SCHEMES[target.kind]}${encodeURIComponent(targetName(target))}${config}${path.startsWith("/") ? "" : "/"}${path}`;
 }
 
 export function parseRemoteLocation(location: string): { target: RemoteTarget; path: string } | null {
@@ -239,8 +492,12 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
   const rest = location.slice(SCHEMES[kind].length);
   const slash = rest.indexOf("/");
   if (slash <= 0) return null;
-  const name = decodeURIComponent(rest.slice(0, slash));
-  const target: RemoteTarget = kind === "ssh" ? { kind, config: name } : { kind, distro: name };
+  const authority = rest.slice(0, slash);
+  const colon = kind === "devContainer" ? authority.indexOf(":") : -1;
+  const name = decodeURIComponent(colon < 0 ? authority : authority.slice(0, colon));
+  const config = colon < 0 ? "" : decodeURIComponent(authority.slice(colon + 1));
+  const target: RemoteTarget =
+    kind === "ssh" ? { kind, config: name } : kind === "wsl" ? { kind, distro: name } : { kind, folder: name, config };
   return { target, path: rest.slice(slash) };
 }
 
@@ -324,6 +581,21 @@ function saveRemotes(list: RecentRemote[]) {
   } catch {
     /* storage unavailable */
   }
+  syncRemoteRecentMenu();
+}
+
+/** Hands the recent remote projects to File › Open Recent, which lists them among the local ones. */
+export function syncRemoteRecentMenu() {
+  if (!isTauri()) return;
+  const projects = recentRemotes().map((r) => ({
+    location: remoteLocation(r.target, r.path),
+    name: r.name,
+    detail: `${r.host || targetName(r.target)}:${r.path}`,
+    openedAtMs: r.openedAtMs,
+  }));
+  void Promise.resolve()
+    .then(() => commands.menuSetRemoteRecent(projects))
+    .catch(() => {});
 }
 
 const sameRemote = (a: Pick<RecentRemote, "target" | "path">, b: Pick<RecentRemote, "target" | "path">) =>

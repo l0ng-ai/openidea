@@ -1,0 +1,320 @@
+---
+title: "Icon themes"
+description: "Write a file icon theme plugin that maps file names, extensions and folders to SVG icons, with optional patterns, variants and a settings page."
+---
+
+A file icon theme replaces the icons of files and folders in the Project tool window,
+editor tabs, Search Everywhere and other lists, and can override built-in IDE icons. Like a
+colour theme it is **data only**: no code and no capabilities.
+[Material Icons](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/material-icons)
+is the complete example: 106 icons covering 189 extensions, 71 file names and 92 folder
+names.
+
+If a plugin only needs icons for the file types it adds, use `fileIcons` instead (see the
+end of this page): those show whatever icon theme is in use.
+
+## Start
+
+```sh
+openidea-plugin new my-icons --template icon-theme
+```
+
+This writes a manifest, `icons/theme.json` and four SVGs:
+
+```toml
+id = "acme.my-icons"
+name = "My Icons"
+version = "0.1.0"
+description = "File and folder icons."
+engines.openidea = "^1.0"
+
+[[contributes.iconThemes]]
+id = "my-icons"
+label = "My Icons"
+path = "icons/theme.json"
+```
+
+A plugin may contribute several icon themes. Install it like any plugin, then in
+**Settings › Plugins** select it and press **Apply** next to the icon theme (**Use Default
+Icons** switches back), or pick it as **File icon theme** in **Settings › Appearance &
+Behavior › Appearance**. The first icon theme of a plugin is selected automatically when the
+plugin is installed or enabled while no icon theme is selected.
+
+## The theme file
+
+`theme.json` maps names to SVG files (paths relative to the package):
+
+```json
+{
+  "iconDefinitions": { "rust": "icons/rust.svg", "folder-src": "icons/folder-src.svg" },
+  "file": "file",
+  "folder": "folder",
+  "folderExpanded": "folder-open",
+  "fileExtensions": { "rs": "rust", "d.ts": "typescript-def" },
+  "fileNames": { "cargo.toml": "cargo" },
+  "folderNames": { "src": "folder-src" }
+}
+```
+
+| Key                        | Meaning                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------- |
+| `iconDefinitions`          | Icon id to SVG path (or `{ "light", "dark" }`, below).                       |
+| `file`                     | Icon for files nothing else matches.                                         |
+| `folder`, `folderExpanded` | Icons for closed and open folders nothing else matches.                      |
+| `fileExtensions`           | Extension (without the dot) to icon id. Multi-part extensions work (`d.ts`). |
+| `fileNames`                | Exact file name to icon id.                                                  |
+| `folderNames`              | Folder name to icon id.                                                      |
+
+Matching:
+
+- Files match by exact name, then the longest extension (`a.test.ts` tries `test.ts`, then
+  `ts`), then `file`.
+- Folders match by name, then `folder` / `folderExpanded`. Folders with a role (source
+  root, package, excluded, module) keep their role icon, unless the theme lists the role in
+  `roleFolderNames` (below), which makes them match by name too.
+- Names are case-insensitive.
+
+Limits: up to 5000 icons of at most 64 KiB each, and 20,000 mappings in all (patterns, overrides
+and the `overrides` and `groups` entries of choice options). Every SVG is
+sanitised on install: allow-listed elements and attributes only; no scripts, event
+handlers, external references, `url()` or entities.
+
+## Optional fields
+
+```json
+{
+  "iconDefinitions": { "rust": { "light": "icons/rust.svg", "dark": "icons/rust_dark.svg" } },
+  "folderOpen": "folder-open",
+  "patterns": [
+    { "pattern": "^.*\\.spec\\.ts$", "icon": "test-ts", "ignoreCase": true },
+    { "pattern": "/fixtures/", "icon": "fixture", "path": true, "group": "tests" },
+    { "pattern": "^src$", "icon": "folder-src", "target": "folder", "openIcon": "folder-src-open" }
+  ],
+  "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
+  "roleFolderNames": ["folder-source", "package"],
+  "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
+  "choices": [
+    {
+      "id": "arrows",
+      "name": "Arrows",
+      "default": "plain",
+      "options": [
+        { "id": "plain", "name": "Default", "icon": "arrow-right" },
+        { "id": "plus", "name": "Plus-Minus", "overrides": { "chevron-right": "plus" } }
+      ]
+    }
+  ],
+  "accent": true
+}
+```
+
+- **Light and dark.** An `iconDefinitions` value may be `{ "light", "dark" }`; the dark SVG
+  is used with dark themes. Icon ids may not end in `_dark`.
+- **`patterns`** are regular expressions checked in order, before `fileNames` and
+  `fileExtensions`. `target` is `file` (default) or `folder`; with `path` a pattern matches
+  the whole path (with `/` separators) instead of the name; `ignoreCase` ignores case.
+  Patterns that could backtrack badly (a repeated group, too many ways to match one name),
+  lookaround, inline flags and named groups are refused.
+- **`openIcon`** (folder patterns) and **`folderOpen`** (other folders) are used for folders
+  that hold a file open in the editor, when the theme's hollow-folders option is on.
+- **`overrides`** replace built-in IDE icons by name (`chevron-right`, `folder-source`, …);
+  symbol icons (`symbol-<kind>`, `class`, `method`, …) are the code element icons. Spring config
+  files (`application.yml`, `bootstrap.properties`, …) use `spring-config-yaml` and
+  `spring-config-properties`, which fall back to `spring-config` when the theme overrides only that.
+- **`roleFolderNames`** lists folder roles, by their role icon, whose folders also match
+  folder patterns and `folderNames`: `folder-source`, `folder-test`, `folder-resources`,
+  `folder-test-resources`, `folder-generated-source`, `folder-generated-test`,
+  `folder-excluded`, `folder-compiled`, `folder-javadoc`, `folder-library`, `folder-github`,
+  `package`, `module`, `gradle-project`, `gradle-module`, `maven-project` and `maven-module`, each at most once.
+  A folder of a listed role whose name matches nothing keeps its role icon only if the theme
+  overrides that role icon (in `overrides` or the selected `choices` option); otherwise it
+  shows the theme's `folder` (or `folderExpanded` / `folderOpen`), like a plain folder. For
+  example, in a Gradle Kotlin project `src/main/kotlin` is a source root and `config` is a
+  package. With `roleFolderNames` listing `folder-source` and `package`, and `folderNames`
+  set to `{ "kotlin": "folder-kotlin", "config": "folder-config" }`, both folders show their
+  named icons. A package such as `utils` with no entry shows the theme's folder, or the
+  theme's own package icon if `overrides` defines one for `package`.
+- **`groups`** are packs of patterns the user turns on or off; `enabled` is the default.
+- **`choices`** are variants the user picks one of; the chosen option's `overrides` win over
+  the top-level `overrides`. A theme has up to 64 choices of up to 16 options each.
+- **`groups` on a choice option** lists the groups that option turns on, so a choice can switch
+  the file icons of a family between variants (see the example below). A group a choice lists
+  is _owned_ by it: it is on exactly while the selected option (the user's pick, else the
+  choice's `default`) lists it, whatever its own `enabled` or the user's earlier pick of that
+  group. Owned groups are not shown among the `groups` checkboxes. Every id must be a group of
+  the theme; one group can be listed by several options of the same choice, but not by two
+  different choices.
+- **`folder`, `folderExpanded` and `folderOpen` on a choice option** are `iconDefinitions` ids that
+  replace the theme's own top-level `folder`, `folderExpanded` and `folderOpen` (the generic
+  folder, the expanded one, and the one for folders holding open files with hollow folders)
+  while that option is selected. A key an option leaves out keeps the theme's value, so the
+  default option can set none. Named folders and folder patterns are not affected. Only one
+  choice of a theme may set these keys; an unknown id, or a second choice that sets them, is
+  refused.
+- **`icon`** (on a group, or on a choice option) is an `iconDefinitions` id of the same theme.
+  The settings page shows it before the group's checkbox label, or next to the option in the
+  choice's dropdown, so users can see what each pack or variant looks like. It appears even
+  when the theme is not the selected one. An unknown id is refused; without `icon` nothing
+  is shown.
+- **`accent: true`**: elements with `data-tint="true"` take the colour the user picks.
+- Elements with `data-themed="true"` take the accent colour of **Settings › Appearance &
+  Behavior › Appearance**, or the colour theme's custom accent.
+
+### One of several icon sets for a file type
+
+```json
+{
+  "groups": [
+    { "id": "alt-kotlin", "name": "Kotlin, alternative", "enabled": false, "icon": "kotlin-alt" },
+    { "id": "alt-kotlin-2", "name": "Kotlin, alternative 2", "enabled": false, "icon": "kotlin-alt-2" }
+  ],
+  "patterns": [
+    { "pattern": "^.*\\.kts?$", "icon": "kotlin-alt", "group": "alt-kotlin" },
+    { "pattern": "^.*\\.kts?$", "icon": "kotlin-alt-2", "group": "alt-kotlin-2" }
+  ],
+  "fileExtensions": { "kt": "kotlin", "kts": "kotlin" },
+  "choices": [
+    {
+      "id": "family-kotlin",
+      "name": "Kotlin",
+      "default": "base",
+      "options": [
+        { "id": "base", "name": "Base", "icon": "kotlin" },
+        { "id": "alt", "name": "Alternative", "icon": "kotlin-alt", "groups": ["alt-kotlin"] },
+        { "id": "alt-2", "name": "Alternative 2", "icon": "kotlin-alt-2", "groups": ["alt-kotlin-2"] }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "title": "Icons per family",
+      "items": [{ "option": "choice", "choice": "family-kotlin", "presentation": "radio" }]
+    }
+  ]
+}
+```
+
+`Base` lists no group, so Kotlin files get their `fileExtensions` icon; `Alternative` turns on
+`alt-kotlin`, whose pattern wins. The two groups do not appear as checkboxes: the choice
+decides.
+
+### Pick the default folder icon
+
+```json
+{
+  "folder": "folder",
+  "folderExpanded": "folder-open",
+  "choices": [
+    {
+      "id": "default-folder",
+      "name": "Default folder",
+      "default": "plain",
+      "options": [
+        { "id": "plain", "name": "Plain", "icon": "folder" },
+        {
+          "id": "blue",
+          "name": "Blue",
+          "icon": "folder-blue",
+          "folder": "folder-blue",
+          "folderExpanded": "folder-blue-open"
+        },
+        {
+          "id": "green",
+          "name": "Green",
+          "icon": "folder-green",
+          "folder": "folder-green",
+          "folderExpanded": "folder-green-open"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "title": "Folders",
+      "items": [{ "option": "choice", "choice": "default-folder", "presentation": "radio" }]
+    }
+  ]
+}
+```
+
+`Plain` sets no key, so folders keep the theme's `folder` and `folderExpanded`; `Blue` and
+`Green` replace both.
+
+## A settings page
+
+`settings` describes the theme's page under **Settings › Plugins**, named after the theme's
+label. A theme without `settings` has no page. The plugin's details pane in **Settings › Plugins**
+links to the page with a **Settings…** button next to **Apply**.
+
+```json
+{
+  "settings": [
+    {
+      "title": "Icons",
+      "items": [
+        { "option": "hideFiles", "invert": true, "label": "Show file icons", "hint": "In trees, lists and tabs" },
+        { "option": "groups", "columns": 2 },
+        { "option": "choice", "choice": "arrows" },
+        { "option": "iconSize", "label": "Icon size", "default": 16 }
+      ]
+    }
+  ]
+}
+```
+
+Sections have a `title` and `items`. Each item names an `option` the IDE implements, with
+the theme's `label`, an optional `hint` and, where the option needs one, a `default`:
+
+| `option`                                                                                       | Control              | Item fields                                                      |
+| ---------------------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------- |
+| `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders`, `fileIconsForCode` | Checkbox             | `invert`: checked means off                                      |
+| `groups`                                                                                       | A checkbox per group | `columns` (1–4), `label?` (group names are shown)                |
+| `choice`                                                                                       | The choice's options | `choice` (its id), `label?` (default: its name), `presentation?` |
+| `accent`, `monochrome`                                                                         | Checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true`             |
+| `saturation` (0–20), `opacity` (10–100), `iconSize` (12–32), `rowHeight` (16–48 px)            | Checkbox and number  | `default` within the range                                       |
+
+A `choice` item is a dropdown by default. `presentation` takes the values of the plugin
+settings controls: `"select"` (the dropdown), `"radio"` (radio buttons, in a wrapping row) or
+`"segmented"` (a segmented control). Radio buttons and segments are best for a few short
+options. Each option shows its `icon` in all three. `presentation` is refused on other items.
+
+Values are kept per theme in the `appearance.fileIconThemeOptions` setting and apply while
+the theme is selected.
+
+`fileIconsForCode` is off by default. When the user turns it on, Java and Kotlin files in the
+Project tree show the theme's file icon instead of the code element icon (class, interface,
+enum, test, Spring Boot…), with the element kind as a small badge on it. It has no effect while
+`hideFiles` is on.
+
+## Icons for a plugin's own file types
+
+A plugin that adds a language or file type can ship icons for it without being an icon
+theme. They show whatever icon theme is in use:
+
+```toml
+[[contributes.fileIcons]]
+id = "graphviz"
+patterns = ["*.dot", "*.gv"]          # file name globs, no directories
+icon = "icons/graphviz.svg"
+iconDark = "icons/graphviz_dark.svg"  # optional
+```
+
+[Graphviz](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/graphviz) uses it
+for `.dot` files. SVGs are sanitised like icon theme SVGs.
+
+## Older IDEs
+
+`theme.json` is read strictly: an IDE that does not know a field refuses the theme file, and
+the theme does not load. `groups`, `folder`, `folderExpanded` and `folderOpen` on a choice
+option and `presentation` on a choice item are new, like `icon` on groups and options, so a theme that uses them loads only in an IDE release
+that includes them. `engines.openidea` does not enforce this for theme files: if the theme must
+also work in older IDEs, publish a second build without these fields (choices that only use
+`overrides`, and `groups` checkboxes). See [API versions and compatibility](/en/plugins/versioning).
+
+## Tips
+
+- Material Icons generates its SVGs and `theme.json` with a script (`generate.py`, not part
+  of the package); for a large theme, generate rather than hand-edit.
+- Keep icons readable at 16 px and on both light and dark backgrounds, or provide `dark`
+  variants.
+- `openidea-plugin check` validates the theme file and every SVG as installing would.

@@ -4,45 +4,211 @@
  * contributed before-commit checks run on. Its `revision` changes with the message,
  * Amend and the inclusion, so a plugin's message never replaces newer typing.
  */
-import type { CommitOptions, CommitSelection, PartialCommitFile } from "@/bindings";
-import { call, commands } from "@/platform/ipc";
-import { workflowSettings } from "@/platform/workflowSettings";
-import { maybeEditorService, provideCommitService, useCommitCheckProviders } from "@/workbench/contributions";
+import type { CommitOptions, CommitSelection, FileStatus, PartialCommitFile, PartialCommitHunk } from "@/bindings";
+import { EditorView } from "@codemirror/view";
+import { useMemo } from "react";
+import { registerEditorContribution } from "@/editor/api";
+import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
+import {
+  maybeEditorService,
+  provideCommitService,
+  useCommitCheckProviders,
+  type CommitChanges,
+} from "@/workbench/contributions";
 import { commitRepos, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
-import { useChangelists, withListDefaults } from "./changelists";
-import { useCommit } from "./commitStore";
-import { hunkKeys } from "./hunks";
-import { baseName, rootOf } from "./model";
+import { dialogListChecks, useChangelists } from "./changelists";
+import { protectedAmendBranches } from "./amendTargets";
+import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
+import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
+import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
+import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
-import { currentRepo, refreshNow, useVcs } from "./store";
+import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
+import { staleDiff } from "./stagingDiffEdits";
 
 let revision = 1;
 
 /** The draft's revision: bumped whenever the message, Amend or the inclusion changes. */
 export const draftRevision = () => revision;
 
+function sameStatus(a: readonly FileStatus[], b: readonly FileStatus[]): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((entry, i) => {
+        const other = b[i]!;
+        return (
+          entry.path === other.path &&
+          entry.staged === other.staged &&
+          entry.unstaged === other.unstaged &&
+          entry.renamedFrom === other.renamedFrom
+        );
+      }))
+  );
+}
+
+function commitTargetsChanged(current: VcsState, previous: VcsState): boolean {
+  if (current.heads === previous.heads && current.operations === previous.operations) return false;
+  const changed = current.roots.filter((root) => {
+    const head = current.heads[root];
+    const before = previous.heads[root];
+    return (
+      head?.head !== before?.head ||
+      head?.headCommit !== before?.headCommit ||
+      head?.interactiveRebase !== before?.interactiveRebase ||
+      current.operations[root] !== previous.operations[root]
+    );
+  });
+  if (!changed.length) return false;
+  return currentPlan().repositories.some((repo) => {
+    const root = repo ?? current.roots[0] ?? current.root;
+    return !!root && changed.includes(root);
+  });
+}
+
 export function installDraftRevision(): () => void {
+  const invalidateReview = () => {
+    const review = useCommit.getState().checkResult;
+    if (review && !review.stale)
+      useCommit.setState({ checkResult: review.problems.length ? { ...review, stale: true } : null });
+  };
   const offCommit = useCommit.subscribe((s, p) => {
-    if (s.message !== p.message || s.amend !== p.amend || s.checks !== p.checks || s.excludedHunks !== p.excludedHunks)
+    // Amend is Git's: once only another system's files are checked, it goes, with the message
+    // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
+    if (s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
+    if (!sameCommitDraft(s, p)) {
       revision++;
+      invalidateReview();
+    }
   });
-  const offLists = useChangelists.subscribe(() => void revision++);
+  const offLists = useChangelists.subscribe(() => {
+    revision++;
+    invalidateReview();
+  });
+  const offDefault = onWorkflowSettingsChange(
+    (s) => s.vcs.commit.includeChangesByDefault,
+    () => void revision++,
+  );
   const offRepo = useVcs.subscribe((s, p) => {
-    if (s.root !== p.root) revision++;
+    // With the staging area the index is the inclusion: a status change may change the commit.
+    if (s.root !== p.root || (s.status !== p.status && stagingAreaOn())) revision++;
+    if (s.status !== p.status || s.roots !== p.roots) {
+      const { excludedStagedRepos } = useCommit.getState();
+      if (excludedStagedRepos.size) {
+        const staged = stagedRepositories(s.status, s.roots);
+        const present = [...excludedStagedRepos].filter((repo) => staged.has(repo));
+        if (present.length !== excludedStagedRepos.size) useCommit.setState({ excludedStagedRepos: new Set(present) });
+      }
+    }
+    if (!useCommit.getState().checkResult) return;
+    if (s.root !== p.root) useCommit.setState({ checkResult: null });
+    else if (
+      s.repo !== p.repo ||
+      s.roots !== p.roots ||
+      s.branch?.headCommit !== p.branch?.headCommit ||
+      !sameStatus(s.status, p.status) ||
+      commitTargetsChanged(s, p)
+    )
+      invalidateReview();
   });
+  const offFiles = onIdeEvent("fsChanged", (event) => {
+    if (!useCommit.getState().checkResult) return;
+    const changed = new Set([...event.created, ...event.modified, ...event.removed].map(stripSlash));
+    if (currentPlan().included.some((file) => changed.has(stripSlash(file.path)))) invalidateReview();
+  });
+  const offEditor = registerEditorContribution({
+    id: "vcs.commitChecks",
+    extensions: ({ path }) =>
+      EditorView.updateListener.of((update) => {
+        if (
+          update.docChanged &&
+          useCommit.getState().checkResult &&
+          currentPlan().included.some((file) => stripSlash(file.path) === path)
+        )
+          invalidateReview();
+      }),
+  });
+  const offSettings = onWorkflowSettingsChange((s) => s.vcs, invalidateReview);
   return () => {
     offCommit();
     offLists();
+    offDefault();
     offRepo();
+    offFiles();
+    offEditor();
+    offSettings();
   };
 }
 
-/** The included changes, as the status (refreshed by the caller) and the checkboxes say. */
-export function currentPlan(): CommitPlan {
-  const { status, root } = useVcs.getState();
-  const checks = withListDefaults(status, root ?? "", useChangelists.getState().state, useCommit.getState().checks);
-  return planCommit(status, checks);
+export interface PlannedCommit extends CommitPlan {
+  repositories: Array<string | null>;
+  stagedRepositorySelection: boolean;
+  /** Nothing is checked and a merge is in progress: the commit takes the merge as the index holds it. */
+  concludesMerge: boolean;
+}
+
+export function mergeInProgress(repo: string | null): boolean {
+  return repo !== null && useVcs.getState().operations[repo] === "merge";
+}
+
+/**
+ * Whether the commit goes to a Git repository: some checked file is in one (or, with none
+ * checked, the selected root is one). Git's options (Amend, Commit and Push, author, sign-off,
+ * hooks) follow it, not the selected root, in a project with Git and Subversion roots.
+ */
+export function useCommitTargetsGit(): boolean {
+  const checks = useCommit((s) => s.checks);
+  const status = useVcs((s) => s.status);
+  const kinds = useVcs((s) => s.kinds);
+  const roots = useVcs((s) => s.roots);
+  const repo = useVcs((s) => s.repo);
+  // Read when what is checked changes, not on every render (typing the message).
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
+  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo]);
+}
+
+/** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */
+export function commitTargetsGit(): boolean {
+  const { roots, kinds } = useVcs.getState();
+  const git = roots.filter((root) => (kinds[root] ?? "git") === "git").length;
+  if (!roots.length || git === roots.length) return true;
+  if (!git) return false;
+  const repositories = currentPlan().repositories;
+  return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
+}
+
+/** The included changes and their target repositories from a single status snapshot. */
+export function currentPlan(): PlannedCommit {
+  const { status, root, roots, unavailableRoots } = useVcs.getState();
+  const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
+  const staging = stagingAreaOn();
+  const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
+  const files = statusForCommit(status, roots, scope, excludedStagedRepos);
+  const lists = useChangelists.getState().state;
+  const checks = dialogList
+    ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)
+    : inclusionChecks(files, root ?? "", lists, overrides, staging);
+  const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
+  const repositories =
+    (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
+      ? []
+      : commitRepos(plan.included, roots, currentRepo());
+  const concludesMerge = !plan.included.length && !amend && repositories.some(mergeInProgress);
+  return {
+    ...plan,
+    // Excluded files are committed as HEAD has them: the merge would be recorded without its changes.
+    exclude: concludesMerge ? [] : plan.exclude,
+    // A root of another system commits only the files checked in it: with none, it is no target
+    // (Subversion has no staging area or Amend to commit without files).
+    repositories: repositories.filter(
+      (repo) => vcsKindOf(repo) === "git" || plan.included.some((f) => rootOf(f.path, roots) === repo),
+    ),
+    stagedRepositorySelection: scope !== null,
+    concludesMerge,
+  };
 }
 
 /**
@@ -50,47 +216,89 @@ export function currentPlan(): CommitPlan {
  * text on disk (saved just before). A file whose blocks are all included again (e.g. it
  * was edited since) is committed whole.
  */
-async function partialCommitFiles(paths: readonly string[]): Promise<{ files: PartialCommitFile[]; whole: string[] }> {
+export async function partialCommitFiles(
+  paths: readonly string[],
+): Promise<{ files: PartialCommitFile[]; whole: string[] }> {
   const files: PartialCommitFile[] = [];
   const whole: string[] = [];
-  const excludedHunks = useCommit.getState().excludedHunks;
+  const { excludedHunks, excludedHunkLines } = useCommit.getState();
   for (const path of paths) {
+    // oxlint-disable-next-line no-await-in-loop -- head and disk are read together, but paths are processed in order so a stale exclusion aborts before reading later files
     const [head, disk] = await Promise.all([call(commands.vcsFileAt(path, "HEAD")), call(commands.fsReadText(path))]);
-    const hunks = await commands.vcsDiffHunks(head ?? "", disk);
-    const keys = hunkKeys(disk, hunks);
+    const text = disk.replace(/\r\n?/g, "\n");
+    // oxlint-disable-next-line no-await-in-loop -- hunks are diffed per path before the stale-diff check and before pushing to the ordered result arrays
+    const hunks = await commands.vcsDiffHunks(head ?? "", text);
+    const keys = hunkKeys(text, hunks);
+    const starts = lineStarts(text);
     const excluded = excludedHunks.get(path) ?? excludedHunks.get(`${path}/`);
-    const chosen = hunks.filter((_, i) => !excluded?.has(keys[i]!));
-    if (chosen.length === hunks.length) whole.push(path);
-    else
-      files.push({
-        path,
-        hunks: chosen.map(({ start, lines, oldStart, oldLines }) => ({ start, lines, oldStart, oldLines })),
+    const linesByHunk = excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`);
+    if (linesByHunk && [...linesByHunk.keys()].some((key) => !keys.includes(key))) throw staleDiff();
+    const lineHunks: PartialCommitHunk[] = [];
+    const chosen = hunks.flatMap((h, i) => {
+      const key = keys[i]!;
+      if (excluded?.has(key)) return [];
+      const { start, lines, oldStart, oldLines } = h;
+      const range = { start, lines, oldStart, oldLines };
+      const selection = linesByHunk?.get(key);
+      if (!selection) return [range];
+      lineHunks.push({
+        range,
+        oldText: h.oldText,
+        newText: currentHunkText(text, h, starts),
+        deletions: includedOffsets(oldLines, selection.old),
+        additions: includedOffsets(lines, selection.current),
       });
+      return [];
+    });
+    if (chosen.length === hunks.length) whole.push(path);
+    else files.push({ path, hunks: chosen, ...(lineHunks.length ? { lineHunks } : {}) });
   }
   return { files, whole };
+}
+
+function includedOffsets(count: number, excluded: ReadonlySet<number>): number[] {
+  return Array.from({ length: count }, (_, line) => line).filter((offset) => !excluded.has(offset));
 }
 
 /**
  * `plan` per repository with the Commit Options, as `vcs_commit` gets it. Read from disk:
  * the caller saved the editors and refreshed the status.
  */
-export async function selectionOf(plan: CommitPlan): Promise<CommitSelection> {
+export async function selectionOf(plan: PlannedCommit): Promise<CommitSelection> {
   const rev = revision;
-  const { message, amend, signOff, author, runHooks } = useCommit.getState();
-  const partial = await partialCommitFiles(plan.partial);
-  // Like IDEA, every repository with included changes gets a commit with the same message.
+  const { message, amend, amendTarget, signOff, author, authorDate, runHooks } = useCommit.getState();
   const roots = useVcs.getState().roots;
-  const repos = commitRepos(plan.included, roots, currentRepo());
+  const fallback = useVcs.getState().root ?? "";
+  const partial = await partialCommitFiles(plan.partial);
+  const repos = plan.repositories;
+  if (amend && amendTarget && (repos.length !== 1 || (repos[0] ?? fallback) !== amendTarget.root)) {
+    throw new Error(tx("The repository for the amend target has changed."));
+  }
+  const target =
+    amend && amendTarget
+      ? {
+          commit: amendTarget.commit.id,
+          head: amendTarget.head,
+          protectedBranches: await protectedAmendBranches(amendTarget.root),
+        }
+      : null;
   // The commit is made from a copy of the index, so changes left out keep their
   // staged state and the other repositories' indexes stay as they are.
   const stage = [...plan.stage, ...partial.whole];
-  const fallback = useVcs.getState().root ?? "";
   const repositories = repos.map((repo) => {
-    const inRepo = (path: string) => repos.length === 1 || (rootOf(path, roots) ?? null) === repo;
+    // A path in another known repository never goes to this one, even when it is the only one committed.
+    const inRepo = (path: string) => {
+      const root = rootOf(path, roots);
+      return root === null ? repos.length === 1 : root === repo;
+    };
+    // Amend, sign-off and another author are Git's: a Subversion commit is the user's own, now.
+    const git = vcsKindOf(repo ?? fallback) === "git";
     const options: CommitOptions = {
-      amend,
-      signOff,
-      author: author.trim() || null,
+      amend: git && amend,
+      ...(git && target && { amendTarget: target }),
+      signOff: git && signOff,
+      author: git ? author.trim() || null : null,
+      ...(git && authorDate && { authorDate }),
       runHooks,
       partial: partial.files.filter((f) => inRepo(f.path)),
       stage: stage.filter(inRepo),
@@ -113,9 +321,36 @@ async function pendingSelection(): Promise<CommitSelection | null> {
   return { ...selection, revision: rev };
 }
 
+/** What Commit would commit now, one patch per repository: the staged or chosen blocks only. */
+async function pendingChanges(): Promise<CommitChanges | null> {
+  if (!useVcs.getState().root) return null;
+  await saveAll();
+  await refreshNow();
+  if (!useVcs.getState().root) return null;
+  const rev = revision;
+  const plan = currentPlan();
+  if (!plan.included.length && !plan.concludesMerge) return { revision: rev, roots: [], patch: "" };
+  const selection = await selectionOf(plan);
+  const patches = (
+    await Promise.all(
+      selection.repositories.map(({ root, options }) =>
+        vcsKindOf(root || null) === "git"
+          ? call(commands.vcsPendingPatch(root, options))
+          : // Another system has no index: its patch is each chosen file's working-copy diff.
+            Promise.all(
+              (options.stage ?? []).map((path) => call(commands.vcsDiffText(path, false)).catch(() => "")),
+            ).then((diffs) => diffs.join("")),
+      ),
+    )
+  ).filter((patch) => patch.trim());
+  return { revision: rev, roots: selection.repositories.map((r) => r.root), patch: patches.join("\n") };
+}
+
 export function provideCommit(): () => void {
   provideCommitService({
     selection: pendingSelection,
+    changes: pendingChanges,
+    revision: draftRevision,
     setMessage: (rev, message) => {
       if (rev !== revision || !useVcs.getState().root) return false;
       useCommit.setState({ message });
@@ -135,6 +370,7 @@ export async function contributedCheckProblems(selection: CommitSelection): Prom
       .map((c) => c.key)
       .filter((k) => !off.has(k));
     if (!keys.length) continue;
+    // oxlint-disable-next-line no-await-in-loop -- contributed checks are plugin code; providers run in registration order and their problems are collected in that order
     for (const p of await provider.run(selection, keys)) {
       const at = p.path ? `${baseName(p.path)}${p.line === undefined ? "" : `:${p.line + 1}`}` : null;
       const path = p.path;

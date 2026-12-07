@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from "react";
-import { Button, Input, Popup, T } from "@/ui";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { IconButton, Input, Popup, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { loadSystemFonts, useSystemFonts } from "@/platform/systemFonts";
 import styles from "./FontPicker.module.css";
@@ -13,6 +13,7 @@ export function FontPicker({
   disabled,
   monoOnly = false,
   allowEmpty = false,
+  defaultFamily,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -21,18 +22,43 @@ export function FontPicker({
   disabled?: boolean;
   monoOnly?: boolean;
   allowEmpty?: boolean;
+  /** The family used when nothing is chosen: the placeholder of an empty field, marked in the list. */
+  defaultFamily?: string;
 }) {
   const tx = useTx();
-  const { fonts, status } = useSystemFonts();
+  const { fonts, status } = useSystemFonts(!disabled);
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<{ source: string; text: string } | null>(null);
-  const [active, setActive] = useState(-1);
+  const [picked, setActive] = useState<number | null>(null);
   const text = draft?.source === value ? draft.text : value;
   const query = draft?.source === value ? text.trim().toLocaleLowerCase() : "";
-  const suggestions = fonts.filter((f) => (!monoOnly || f.monospaced) && f.name.toLocaleLowerCase().includes(query));
-  const known = fonts.some((f) => f.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase());
+  const suggestions = useMemo(
+    () =>
+      open && !disabled
+        ? fonts.filter((f) => (!monoOnly || f.monospaced) && f.name.toLocaleLowerCase().includes(query))
+        : [],
+    [open, disabled, fonts, monoOnly, query],
+  );
+  const trimmed = value.trim();
+  const known = useMemo(
+    () =>
+      status === "ready" && trimmed
+        ? fonts.some((f) => f.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase())
+        : true,
+    [status, trimmed, fonts],
+  );
+  // Opening the list shows the current family selected, as a combo box does.
+  const current = trimmed.toLocaleLowerCase();
+  const currentIndex = query ? -1 : suggestions.findIndex((f) => f.name.toLocaleLowerCase() === current);
+  const active = picked ?? currentIndex;
+  useLayoutEffect(() => {
+    if (currentIndex >= 0) document.getElementById(`${listId}-${currentIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [currentIndex, listId]);
+  const ensureLoaded = () => {
+    if (status === "idle") void loadSystemFonts();
+  };
   const message =
     status === "loading"
       ? "Loading system fonts…"
@@ -45,7 +71,7 @@ export function FontPicker({
     onChange(name);
     setDraft(null);
     setOpen(false);
-    setActive(-1);
+    setActive(null);
   };
   return (
     <span className={styles.picker}>
@@ -62,28 +88,34 @@ export function FontPicker({
           aria-describedby={`${listId}-status`}
           value={text}
           disabled={disabled}
-          placeholder={allowEmpty ? "None" : undefined}
+          placeholder={defaultFamily ?? (allowEmpty ? "None" : undefined)}
           onFocus={() => {
+            ensureLoaded();
             setOpen(true);
-            setActive(-1);
+            setActive(null);
           }}
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            ensureLoaded();
+            setOpen(true);
+          }}
           onBlur={() => {
             setOpen(false);
             setDraft(null);
           }}
           onChange={(e) => {
+            ensureLoaded();
             const next = e.target.value;
             const valid = allowEmpty || !!next.trim();
             setDraft({ source: valid ? next : value, text: next });
             if (valid) onChange(next);
-            setActive(-1);
+            setActive(null);
             setOpen(true);
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
+              ensureLoaded();
               setOpen(true);
               const next = Math.max(0, Math.min(suggestions.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
               setActive(next);
@@ -100,13 +132,12 @@ export function FontPicker({
             }
           }}
         />
-        <Button
+        <IconButton
+          icon="refresh"
           disabled={disabled || status === "loading"}
           onClick={() => void loadSystemFonts(true)}
-          aria-label={tx("Refresh system fonts")}
-        >
-          <T>Refresh</T>
-        </Button>
+          title={tx("Refresh system fonts")}
+        />
       </span>
       <span id={`${listId}-status`} className={styles.hint} role="status">
         {tx(message)}
@@ -140,11 +171,13 @@ export function FontPicker({
               <span>{font.name}</span>
               <span className={styles.hint}>
                 {tx(
-                  font.name === "JetBrains Mono" || font.name === "Inter"
-                    ? "Bundled"
-                    : font.monospaced
-                      ? "Monospaced"
-                      : "Proportional",
+                  defaultFamily && font.name.toLocaleLowerCase() === defaultFamily.toLocaleLowerCase()
+                    ? "Default"
+                    : font.name === "JetBrains Mono" || font.name === "Inter"
+                      ? "Bundled"
+                      : font.monospaced
+                        ? "Monospaced"
+                        : "Proportional",
                 )}
               </span>
             </div>

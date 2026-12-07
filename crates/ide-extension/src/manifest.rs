@@ -26,13 +26,17 @@
 //! activated at start-up, as before.
 
 use crate::capability::Capability;
+use crate::plugin_point::PointDecl;
+use crate::resolve::Dependency;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.3.0";
+pub const ENGINE_VERSION: &str = "1.22.0";
+/// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
+pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
 pub const LEGACY_API: &str = "0.1";
 /// Marketplace categories, in the order they are shown.
@@ -47,11 +51,15 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Markdown file for Settings › Plugins › Overview (`description-file`).
+    pub description_file: Option<PathBuf>,
     pub authors: Vec<String>,
     pub homepage: Option<String>,
     pub license: Option<String>,
     /// Release notes of this version (Settings › Plugins › What's New).
     pub change_notes: Option<String>,
+    /// Markdown file for Settings › Plugins › What's New (`change-notes-file`).
+    pub change_notes_file: Option<PathBuf>,
     /// Marketplace categories as declared (see [`Manifest::categories`]).
     pub declared_categories: Vec<String>,
     /// SVG shown in Settings › Plugins and the marketplace.
@@ -66,6 +74,10 @@ pub struct Manifest {
     pub wasm: Option<PathBuf>,
     pub activation: Vec<ActivationEvent>,
     pub capabilities: Capabilities,
+    /// `[[depends]]`: plugins this one needs (API 1.5).
+    pub depends: Vec<Dependency>,
+    /// `[[extension-points]]`: what other plugins may contribute to this one (API 1.5).
+    pub extension_points: Vec<PointDecl>,
     /// `contributes.<point>` → its declarations, validated by the extension points.
     pub contributes: toml::Table,
 }
@@ -74,6 +86,10 @@ pub struct Manifest {
 pub struct Capabilities {
     pub required: Vec<Capability>,
     pub optional: Vec<Capability>,
+    /// `[capabilities.reasons]` (API 1.19): the plugin's own words on why it asks for a
+    /// declared capability, keyed by the capability as printed (`net:127.0.0.1`). Shown
+    /// below the host's description, never instead of it.
+    pub reasons: BTreeMap<String, String>,
 }
 
 impl Capabilities {
@@ -83,6 +99,11 @@ impl Capabilities {
 
     pub fn is_optional(&self, cap: &Capability) -> bool {
         self.optional.contains(cap) && !self.required.contains(cap)
+    }
+
+    /// The plugin's explanation of `cap`, if it gave one.
+    pub fn reason(&self, cap: &Capability) -> Option<&str> {
+        self.reasons.get(&cap.to_string()).map(String::as_str)
     }
 }
 
@@ -144,7 +165,30 @@ impl ActivationEvent {
 
 /// Workbench event kinds (`on-event:<kind>`, WIT `events.event-kind`).
 /// `scheduled` comes from `on-schedule` instead.
-pub const EVENT_KINDS: &[&str] = &["file-opened", "file-saved", "editor-focused", "action-performed", "vcs-changed"];
+pub const EVENT_KINDS: &[&str] = &[
+    "document-changed",
+    "websocket-ready",
+    "run-started",
+    "run-output",
+    "run-exited",
+    "terminal-exited",
+    "content-tab-action",
+    "file-closed",
+    "settings-changed",
+    "input-mode-changed",
+    "extensions-changed",
+    "file-opened",
+    "file-saved",
+    "files-changed",
+    "editor-focused",
+    "caret-moved",
+    "action-performed",
+    "vcs-changed",
+    "problems-changed",
+    "project-closed",
+    "watched-files-changed",
+    "project-tree-expanded",
+];
 
 impl std::fmt::Display for ActivationEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -169,6 +213,8 @@ struct Raw {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    description_file: Option<PathBuf>,
+    #[serde(default)]
     authors: Vec<String>,
     #[serde(default)]
     homepage: Option<String>,
@@ -176,6 +222,8 @@ struct Raw {
     license: Option<String>,
     #[serde(default)]
     change_notes: Option<String>,
+    #[serde(default)]
+    change_notes_file: Option<PathBuf>,
     #[serde(default)]
     categories: Vec<String>,
     #[serde(default)]
@@ -197,6 +245,10 @@ struct Raw {
     #[serde(default)]
     permissions: Option<Vec<String>>,
     #[serde(default)]
+    depends: Vec<Dependency>,
+    #[serde(default)]
+    extension_points: Vec<PointDecl>,
+    #[serde(default)]
     contributes: toml::Table,
 }
 
@@ -213,6 +265,8 @@ struct RawCapabilities {
     required: Vec<String>,
     #[serde(default)]
     optional: Vec<String>,
+    #[serde(default)]
+    reasons: BTreeMap<String, String>,
 }
 
 impl Manifest {
@@ -241,8 +295,18 @@ impl Manifest {
             Ok(out)
         };
         let capabilities = match (raw.capabilities, raw.permissions) {
-            (Some(c), _) => Capabilities { required: parse_caps(c.required)?, optional: parse_caps(c.optional)? },
-            (None, Some(p)) => Capabilities { required: parse_caps(p)?, optional: Vec::new() },
+            (Some(c), _) => {
+                let mut reasons = BTreeMap::new();
+                for (key, text) in c.reasons {
+                    // Keyed as the capability prints, so `net:Example.com` finds `net:example.com`.
+                    let cap: Capability = key.parse().map_err(|e| format!("capabilities.reasons: {e}"))?;
+                    reasons.insert(cap.to_string(), text);
+                }
+                Capabilities { required: parse_caps(c.required)?, optional: parse_caps(c.optional)?, reasons }
+            }
+            (None, Some(p)) => {
+                Capabilities { required: parse_caps(p)?, optional: Vec::new(), reasons: BTreeMap::new() }
+            }
             (None, None) => Capabilities::default(),
         };
         let activation = match raw.activation {
@@ -256,10 +320,12 @@ impl Manifest {
             name: raw.name,
             version: raw.version,
             description: raw.description,
+            description_file: raw.description_file,
             authors: raw.authors,
             homepage: raw.homepage,
             license: raw.license,
             change_notes: raw.change_notes,
+            change_notes_file: raw.change_notes_file,
             declared_categories: raw.categories,
             icon: raw.icon,
             icon_dark: raw.icon_dark,
@@ -268,6 +334,8 @@ impl Manifest {
             wasm: raw.wasm,
             activation,
             capabilities,
+            depends: raw.depends,
+            extension_points: raw.extension_points,
             contributes: raw.contributes,
         };
         m.validate()?;
@@ -315,6 +383,73 @@ impl Manifest {
             self.needs_api("`icon`", 2)?;
             check_relative(icon, "icon")?;
         }
+        if let Some(path) = &self.description_file {
+            self.needs_api("`description-file`", 18)?;
+            check_relative(path, "description-file")?;
+        }
+        if let Some(path) = &self.change_notes_file {
+            self.needs_api("`change-notes-file`", 18)?;
+            check_relative(path, "change-notes-file")?;
+        }
+        if !self.capabilities.reasons.is_empty() {
+            self.needs_api("`capabilities.reasons`", 19)?;
+        }
+        let derived = self.derived_capabilities();
+        for (key, text) in &self.capabilities.reasons {
+            if !self.capabilities.all().chain(&derived).any(|c| c.to_string() == *key) {
+                return Err(format!(
+                    "capabilities.reasons: {key:?} is not under `required` or `optional`, nor comes from a contribution"
+                ));
+            }
+            if text.trim().is_empty() || text.chars().count() > MAX_CAPABILITY_REASON {
+                return Err(format!(
+                    "capabilities.reasons: the reason for {key:?} must be 1 to {MAX_CAPABILITY_REASON} characters"
+                ));
+            }
+        }
+        for cap in self.capabilities.required.iter().chain(&self.capabilities.optional) {
+            if matches!(
+                cap,
+                Capability::IdeCommands | Capability::DatabaseSources | Capability::NetHttp(_) | Capability::Ipc(_)
+            ) {
+                self.needs_api(&format!("capability `{cap}`"), 4)?;
+            }
+            if matches!(cap, Capability::ProjectWrite | Capability::FsWrite(_)) {
+                self.needs_api(&format!("capability `{cap}`"), 3)?;
+            }
+            if matches!(cap, Capability::NetAsk) {
+                self.needs_api(&format!("capability `{cap}`"), 5)?;
+            }
+            if matches!(cap, Capability::Lsp(_)) {
+                self.needs_api(&format!("capability `{cap}`"), 9)?;
+            }
+            if matches!(cap, Capability::BuildRead) {
+                self.needs_api(&format!("capability `{cap}`"), 10)?;
+            }
+            if matches!(cap, Capability::ClipboardRead) {
+                self.needs_api(&format!("capability `{cap}`"), 11)?;
+            }
+            if matches!(cap, Capability::DatabaseSchema) {
+                self.needs_api(&format!("capability `{cap}`"), 20)?;
+            }
+            if matches!(cap, Capability::DatabaseQuery) {
+                self.needs_api(&format!("capability `{cap}`"), 21)?;
+            }
+            if matches!(cap, Capability::Agents) {
+                self.needs_api(&format!("capability `{cap}`"), 18)?;
+            }
+            if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
+                self.needs_api(&format!("capability `{cap}`"), 21)?;
+            }
+            if matches!(cap, Capability::NetSetting { .. }) {
+                self.needs_api(&format!("capability `{cap}`"), 18)?;
+            }
+            if matches!(cap, Capability::JavaAgent) {
+                return Err(
+                    "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()
+                );
+            }
+        }
         if let Some(dark) = &self.icon_dark {
             if self.icon.is_none() {
                 return Err("`icon-dark` needs `icon`".into());
@@ -326,6 +461,33 @@ impl Manifest {
         }
         let mut seen = BTreeSet::new();
         for event in &self.activation {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "document-changed" | "websocket-ready"))
+            {
+                self.needs_api(&format!("`{event}`"), 6)?;
+            }
+            // Added after 1.7.0 shipped: a 1.7 host rejects the manifest, so the gate is the minor
+            // that carries it.
+            if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed") {
+                self.needs_api(&format!("`{event}`"), 8)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "file-closed" | "settings-changed" | "input-mode-changed" | "run-exited" | "terminal-exited" | "content-tab-action"))
+            {
+                self.needs_api(&format!("`{event}`"), 4)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "extensions-changed") {
+                self.needs_api("`on-event:extensions-changed`", 5)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "files-changed") {
+                self.needs_api("`on-event:files-changed`", 3)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "project-closed" || kind == "watched-files-changed")
+            {
+                self.needs_api(&format!("`{event}`"), 18)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
+            {
+                self.needs_api(&format!("`{event}`"), 21)?;
+            }
             if !seen.insert(event) {
                 return Err(format!("duplicate activation event {event}"));
             }
@@ -333,6 +495,7 @@ impl Manifest {
         for c in &self.declared_categories {
             validate_item_id(c, "category")?;
         }
+        self.validate_relations()?;
         for (point, decls) in &self.contributes {
             validate_point_id(point)?;
             if !matches!(decls, toml::Value::Array(_) | toml::Value::Table(_)) {
@@ -340,6 +503,53 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    /// `[[depends]]` and `[[extension-points]]`.
+    fn validate_relations(&self) -> Result<(), String> {
+        if !self.depends.is_empty() {
+            self.needs_api("`[[depends]]`", 5)?;
+        }
+        if !self.extension_points.is_empty() {
+            self.needs_api("`[[extension-points]]`", 5)?;
+        }
+        let mut required = BTreeSet::new();
+        for dep in &self.depends {
+            validate_plugin_id(&dep.id)?;
+            if dep.id == self.id {
+                return Err(format!("`depends`: {} cannot depend on itself", self.id));
+            }
+            if let Some(req) = &dep.version
+                && semver::VersionReq::parse(req).is_err()
+            {
+                return Err(format!(
+                    "`depends`: {:?} is not a version requirement like \"^1.2\" (plugin {})",
+                    req, dep.id
+                ));
+            }
+            if !required.insert(&dep.id) {
+                return Err(format!("`depends`: {} is listed twice", dep.id));
+            }
+        }
+        let mut declared = BTreeSet::new();
+        for point in &self.extension_points {
+            point.validate(&self.id)?;
+            if !declared.insert(&point.id) {
+                return Err(format!("extension point {} is declared twice", point.id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Capabilities the plugin's contributions bring without being listed under `[capabilities]`:
+    /// `java.agent` from `[[contributes.javaAgents]]`, `project.read` from
+    /// `[[contributes.documentIndexers]]` (the extension points in `ide-host` add them to the grant).
+    pub fn derived_capabilities(&self) -> Vec<Capability> {
+        [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
+            .into_iter()
+            .filter(|(point, _)| self.contributes.contains_key(*point))
+            .map(|(_, cap)| cap)
+            .collect()
     }
 
     /// The declarations of one extension point: `[[contributes.x]]` gives
@@ -438,11 +648,12 @@ pub fn validate_item_id(id: &str, what: &str) -> Result<(), String> {
 }
 
 /// Extension point ids: `camelCase` or `kebab-case` words, dots allowed (`iconThemes`, `menus`).
+/// Points declared by plugins are `<plugin id>.<name>`, which may be longer and contain `_`.
 pub fn validate_point_id(id: &str) -> Result<(), String> {
     let ok = !id.is_empty()
-        && id.len() <= 64
+        && id.len() <= 128
         && id.starts_with(|c: char| c.is_ascii_lowercase())
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
     if ok { Ok(()) } else { Err(format!("invalid contribution point {id:?}")) }
 }
 
@@ -490,6 +701,16 @@ mod tests {
     fn event_activation() {
         assert_eq!(ActivationEvent::parse("on-event:file-saved"), Ok(ActivationEvent::Event("file-saved".into())));
         assert_eq!(ActivationEvent::Event("vcs-changed".into()).to_string(), "on-event:vcs-changed");
+        assert_eq!(
+            ActivationEvent::parse("on-event:files-changed"),
+            Ok(ActivationEvent::Event("files-changed".into()))
+        );
+        assert!(ActivationEvent::parse("on-event:document-changed").is_ok());
+        assert!(ActivationEvent::parse("on-event:websocket-ready").is_ok());
+        assert_eq!(
+            ActivationEvent::parse("on-event:project-tree-expanded"),
+            Ok(ActivationEvent::Event("project-tree-expanded".into()))
+        );
         let err = ActivationEvent::parse("on-event:keystroke").unwrap_err();
         assert!(err.contains("unknown event kind") && err.contains("action-performed"), "{err}");
         assert!(ActivationEvent::parse("on-event:scheduled").is_err(), "declared with on-schedule");
@@ -584,6 +805,120 @@ mod tests {
     const BASE: &str = "id = \"ok\"\nname = \"N\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.2\"\n";
 
     #[test]
+    fn files_changed_activation_needs_api_1_3() {
+        let activation = "wasm = \"plugin.wasm\"\nactivation = [\"on-event:files-changed\"]\n";
+        for engine in ["^1.0", "^1.2", ">=1.1, <2"] {
+            let base = BASE.replace("^1.2", engine);
+            assert!(err(&format!("{base}{activation}")).contains("new in plugin API 1.3"), "{engine}");
+        }
+        for engine in ["^1.3", ">=1.3, <2"] {
+            Manifest::parse(&format!("{}{activation}", BASE.replace("^1.2", engine))).unwrap();
+        }
+        Manifest::parse(&format!("{BASE}{}", activation.replace("files-changed", "file-saved"))).unwrap();
+    }
+
+    #[test]
+    fn write_capabilities_need_api_1_3() {
+        for cap in ["project.write", "fs.write:~/tool"] {
+            let caps = format!("[capabilities]\noptional = [\"{cap}\"]\n");
+            assert!(err(&format!("{BASE}{caps}")).contains("new in plugin API 1.3"), "{cap}");
+            let m = Manifest::parse(&format!("{}{caps}", BASE.replace("^1.2", "^1.3"))).unwrap();
+            assert_eq!(m.capabilities.optional[0].to_string(), cap);
+        }
+    }
+
+    #[test]
+    fn language_server_capabilities_need_api_1_9() {
+        let caps = "[capabilities]
+required = [\"lsp:phoxite\"]
+";
+        for engine in ["^1.2", "^1.8"] {
+            assert!(
+                err(&format!("{}{caps}", BASE.replace("^1.2", engine))).contains("new in plugin API 1.9"),
+                "{engine}"
+            );
+        }
+        let m = Manifest::parse(&format!("{}{caps}", BASE.replace("^1.2", "^1.9"))).unwrap();
+        assert_eq!(m.capabilities.required, [Capability::Lsp("phoxite".into())]);
+    }
+
+    #[test]
+    fn the_build_capability_needs_api_1_10() {
+        let caps = "[capabilities]\noptional = [\"build.read\"]\n";
+        assert!(err(&format!("{}{caps}", BASE.replace("^1.2", "^1.9"))).contains("new in plugin API 1.10"));
+        let m = Manifest::parse(&format!("{}{caps}", BASE.replace("^1.2", "^1.10"))).unwrap();
+        assert_eq!(m.capabilities.optional, [Capability::BuildRead]);
+    }
+
+    #[test]
+    fn capability_reasons_explain_declared_capabilities_from_api_1_19() {
+        let caps = "[capabilities]\nrequired = [\"net:Example.com\"]\noptional = [\"clipboard.read\"]\n\
+                    [capabilities.reasons]\n\"net:Example.com\" = \"Fetches the schema.\"\n\
+                    \"clipboard.read\" = \"Imports a log you copied.\"\n";
+        assert!(err(&format!("{}{caps}", BASE.replace("^1.2", "^1.18"))).contains("new in plugin API 1.19"));
+        let src = |caps: &str| format!("{}{caps}", BASE.replace("^1.2", "^1.19"));
+        let m = Manifest::parse(&src(caps)).unwrap();
+        // Keyed as the capability prints.
+        assert_eq!(m.capabilities.reason(&Capability::Net("example.com".into())), Some("Fetches the schema."));
+        assert_eq!(m.capabilities.reason(&Capability::ClipboardRead), Some("Imports a log you copied."));
+        assert_eq!(m.capabilities.reason(&Capability::ProjectRead), None);
+
+        let undeclared =
+            "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"project.write\" = \"x\"\n";
+        assert!(err(&src(undeclared)).contains("not under `required` or `optional`"));
+        let invalid = "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"teleport\" = \"x\"\n";
+        assert!(err(&src(invalid)).contains("capabilities.reasons"));
+        let empty = "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"project.read\" = \" \"\n";
+        assert!(err(&src(empty)).contains("1 to 500 characters"));
+        let long = format!(
+            "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"project.read\" = \"{}\"\n",
+            "x".repeat(MAX_CAPABILITY_REASON + 1)
+        );
+        assert!(err(&src(&long)).contains("1 to 500 characters"));
+    }
+
+    #[test]
+    fn capability_reasons_explain_capabilities_that_contributions_bring() {
+        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.19"));
+        let reason = "[capabilities.reasons]\n\"java.agent\" = \"Captures the SQL MyBatis runs.\"\n";
+        let agent = "[[contributes.javaAgents]]\npath = \"agent.jar\"\n";
+        let m = Manifest::parse(&src(&format!("{reason}{agent}"))).unwrap();
+        assert_eq!(m.derived_capabilities(), [Capability::JavaAgent]);
+        assert_eq!(m.capabilities.reason(&Capability::JavaAgent), Some("Captures the SQL MyBatis runs."));
+        assert!(err(&src(reason)).contains("nor comes from a contribution"), "no javaAgents declaration");
+    }
+
+    #[test]
+    fn the_clipboard_read_capability_needs_api_1_11() {
+        let caps = "[capabilities]\noptional = [\"clipboard.read\"]\n";
+        assert!(err(&format!("{}{caps}", BASE.replace("^1.2", "^1.10"))).contains("new in plugin API 1.11"));
+        let m = Manifest::parse(&format!("{}{caps}", BASE.replace("^1.2", "^1.11"))).unwrap();
+        assert_eq!(m.capabilities.optional, [Capability::ClipboardRead]);
+    }
+
+    #[test]
+    fn setting_derived_net_capabilities_need_the_current_api_minor() {
+        for cap in ["net:setting:server", "net.http:setting:server"] {
+            let caps = format!("[capabilities]\noptional = [\"{cap}\"]\n");
+            assert!(
+                err(&format!("{}{caps}", BASE.replace("^1.2", "^1.17"))).contains("new in plugin API 1.18"),
+                "{cap}"
+            );
+            let m = Manifest::parse(&format!("{}{caps}", BASE.replace("^1.2", "^1.18"))).unwrap();
+            assert_eq!(m.capabilities.optional.len(), 1, "{cap}");
+            assert_eq!(m.capabilities.optional[0].to_string(), cap);
+        }
+    }
+
+    #[test]
+    fn java_agent_capability_is_not_declared() {
+        for list in ["required", "optional"] {
+            let caps = format!("[capabilities]\n{list} = [\"java.agent\"]\n");
+            assert!(err(&format!("{}{caps}", BASE.replace("^1.2", "^1.10"))).contains("contributes.javaAgents"));
+        }
+    }
+
+    #[test]
     fn parses_icons() {
         let m = Manifest::parse(&format!("{BASE}icon = \"icon.svg\"\nicon-dark = \"icon_dark.svg\"\n")).unwrap();
         assert_eq!(m.icon.as_deref(), Some(Path::new("icon.svg")));
@@ -617,5 +952,221 @@ mod tests {
         assert!(!engine_compatible("^0.2", false), "0.x components don't run on 1.0");
         assert!(engine_compatible("0.1.3", true));
         assert!(!engine_compatible("0.10", true));
+    }
+}
+
+#[cfg(test)]
+mod api14_tests {
+    use super::*;
+    #[test]
+    fn new_capabilities_and_activations_require_api_1_4() {
+        for declaration in [
+            "[capabilities]\nrequired = [\"net.http:example.com\"]",
+            "[capabilities]\noptional = [\"ipc:$TMPDIR/test-*\"]",
+            "activation = [\"on-event:file-closed\"]",
+            "activation = [\"on-event:settings-changed\"]",
+            "activation = [\"on-event:input-mode-changed\"]",
+            "activation = [\"on-event:run-exited\"]",
+            "activation = [\"on-event:terminal-exited\"]",
+            "activation = [\"on-event:content-tab-action\"]",
+        ] {
+            for engine in ["^1.0", "^1.3", "^1.4"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\n{declaration}\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.4" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.4"));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod relations_tests {
+    use super::*;
+
+    const HEAD: &str = "id = \"acme.app\"\nname = \"App\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.5\"\n";
+
+    fn parse(rest: &str) -> Result<Manifest, String> {
+        Manifest::parse(&format!("{HEAD}{rest}"))
+    }
+
+    #[test]
+    fn parses_depends_and_extension_points() {
+        let m = parse(
+            r#"
+            [[depends]]
+            id = "acme.base"
+            version = "^0.2"
+
+            [[depends]]
+            id = "acme.extra"
+            optional = true
+
+            [[extension-points]]
+            id = "acme.app.hooks"
+            required = ["name"]
+            fields = { name = "string" }
+
+            [[contributes."acme.base.things"]]
+            name = "x"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(m.depends.len(), 2);
+        assert_eq!(m.depends[0].version.as_deref(), Some("^0.2"));
+        assert!(m.depends[1].optional);
+        assert_eq!(m.extension_points[0].id, "acme.app.hooks");
+        assert_eq!(m.declarations("acme.base.things").len(), 1);
+    }
+
+    #[test]
+    fn the_new_keys_need_api_1_5() {
+        let older =
+            "id = \"acme.app\"\nname = \"App\"\nversion = \"1.0.0\"\nwasm = \"p.wasm\"\nengines.openidea = \"^1.4\"\n";
+        let err = Manifest::parse(&format!("{older}[[depends]]\nid = \"acme.base\"\n")).unwrap_err();
+        assert!(err.contains("new in plugin API 1.5"), "{err}");
+        let err = Manifest::parse(&format!("{older}[[extension-points]]\nid = \"acme.app.x\"\n")).unwrap_err();
+        assert!(err.contains("new in plugin API 1.5"), "{err}");
+        let err = Manifest::parse(&format!("{older}activation = [\"on-event:extensions-changed\"]\n")).unwrap_err();
+        assert!(err.contains("new in plugin API 1.5"), "{err}");
+        let current = older.replace("^1.4", "^1.5");
+        assert!(Manifest::parse(&format!("{current}activation = [\"on-event:extensions-changed\"]\n")).is_ok());
+    }
+
+    #[test]
+    fn refuses_bad_dependencies() {
+        assert!(parse("[[depends]]\nid = \"acme.app\"\n").unwrap_err().contains("itself"));
+        assert!(parse("[[depends]]\nid = \"Bad Id\"\n").unwrap_err().contains("invalid plugin id"));
+        assert!(
+            parse("[[depends]]\nid = \"acme.base\"\nversion = \"one\"\n").unwrap_err().contains("version requirement")
+        );
+        let twice = "[[depends]]\nid = \"acme.base\"\n[[depends]]\nid = \"acme.base\"\n";
+        assert!(parse(twice).unwrap_err().contains("listed twice"));
+        assert!(parse("[[depends]]\nid = \"acme.base\"\nunknown = 1\n").is_err());
+    }
+
+    #[test]
+    fn refuses_points_outside_the_plugins_namespace() {
+        let err = parse("[[extension-points]]\nid = \"other.thing\"\n").unwrap_err();
+        assert!(err.contains("acme.app.<name>"), "{err}");
+        let twice = "[[extension-points]]\nid = \"acme.app.x\"\n[[extension-points]]\nid = \"acme.app.x\"\n";
+        assert!(parse(twice).unwrap_err().contains("declared twice"));
+    }
+
+    #[test]
+    fn plugin_ids_with_underscores_work_as_contribution_keys() {
+        assert!(validate_point_id("my_tools.base.things").is_ok());
+        assert!(validate_point_id("Bad").is_err());
+    }
+}
+
+#[cfg(test)]
+mod commands_api_tests {
+    use super::*;
+    #[test]
+    fn ide_commands_requires_api_1_4() {
+        let manifest = "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.3\"\n[capabilities]\nrequired = [\"ide.commands\"]\n";
+        assert!(Manifest::parse(manifest).unwrap_err().contains("1.4"));
+        assert!(Manifest::parse(&manifest.replace("^1.3", "^1.4")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod net_ask_api_tests {
+    use super::*;
+    #[test]
+    fn api_1_5_declarations_require_api_1_5() {
+        for declaration in ["[capabilities]\nrequired = [\"net:ask\"]", "[capabilities]\noptional = [\"net:ask\"]"] {
+            for engine in ["^1.4", "^1.5"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\n{declaration}\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.5" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.5"), "{engine}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn realtime_events_require_api_1_6() {
+        for declaration in
+            ["activation = [\"on-event:document-changed\"]", "activation = [\"on-event:websocket-ready\"]"]
+        {
+            for engine in ["^1.5", "^1.6"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\n{declaration}\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.6" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.6"), "{engine}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn project_closed_and_watched_files_events_require_api_1_18() {
+        for kind in ["project-closed", "watched-files-changed"] {
+            for engine in ["^1.17", "^1.18"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:{kind}\"]\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.18" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{kind} {engine}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn project_tree_expanded_requires_api_1_21() {
+        for engine in ["^1.20", "^1.21"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:project-tree-expanded\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.21" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn doc_files_require_api_1_18_and_relative_paths() {
+        for field in ["description-file", "change-notes-file"] {
+            for engine in ["^1.17", "^1.18"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nengines.openidea = '{engine}'\n{field} = 'docs.md'\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.18" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{field} {engine}");
+                }
+            }
+            for bad in ["../escape.md", "/abs/path.md"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nengines.openidea = '^1.18'\n{field} = '{bad}'\n"
+                );
+                assert!(Manifest::parse(&manifest).unwrap_err().contains("relative path"), "{field} {bad}");
+            }
+        }
     }
 }

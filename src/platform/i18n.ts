@@ -24,7 +24,7 @@
  *   - `{n, number}`.
  *   Branches nest. Unknown parameters are left as written.
  */
-import { useCallback, useMemo } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 import { create } from "zustand";
 import en from "./locales/en.json";
 
@@ -41,11 +41,14 @@ export const DEFAULT_LOCALE = "en";
 export const LOCALES = {
   en: { name: "English", tag: "en" },
   zh: { name: "简体中文 (Chinese, Simplified)", tag: "zh-CN" },
+  "zh-TW": { name: "繁體中文 (Chinese, Traditional)", tag: "zh-TW" },
   ko: { name: "한국어 (Korean)", tag: "ko" },
   fr: { name: "Français (French)", tag: "fr" },
   pl: { name: "Polski (Polish)", tag: "pl" },
   pt: { name: "Português (Portuguese)", tag: "pt-BR" },
   es: { name: "Español (Spanish)", tag: "es-MX" },
+  tr: { name: "Türkçe (Turkish)", tag: "tr-TR" },
+  ru: { name: "Русский (Russian)", tag: "ru" },
 } as const;
 export type Locale = keyof typeof LOCALES;
 export const SUPPORTED_LOCALES = Object.keys(LOCALES) as Locale[];
@@ -68,11 +71,12 @@ interface I18nState {
 
 export const useI18n = create<I18nState>(() => ({ locale: DEFAULT_LOCALE, messages: en as Catalog, texts: {} }));
 
-/** Maps settings values / BCP 47 tags to a supported locale (`zh-CN` → `zh`, `ko-KR` → `ko`, `system` → browser). */
+/** Maps settings values / BCP 47 tags to a supported locale (`zh-CN` → `zh`, `zh-Hant-HK` → `zh-TW`, `ko-KR` → `ko`, `system` → browser). */
 export function resolveLocale(input: string | null | undefined): Locale {
   let tag = (input ?? "").trim();
   if (!tag || tag === "system" || tag === "auto")
     tag = typeof navigator !== "undefined" ? (navigator.language ?? DEFAULT_LOCALE) : DEFAULT_LOCALE;
+  if (/^zh[-_](tw|hk|mo|hant)\b/i.test(tag)) return "zh-TW";
   const base = tag.toLowerCase().split(/[-_]/)[0] ?? "";
   return (SUPPORTED_LOCALES as readonly string[]).includes(base) ? (base as Locale) : DEFAULT_LOCALE;
 }
@@ -107,17 +111,36 @@ async function loadTexts(locale: string): Promise<Catalog> {
   return catalog;
 }
 
+/** English source texts, loaded with any other locale (see `translateText`). */
+let sources: Catalog | undefined;
+
+async function loadSources(): Promise<void> {
+  try {
+    sources ??= await textLoaders["./locales/text/en.json"]!();
+  } catch (e) {
+    console.warn("cannot load the English source texts", e);
+  }
+}
+
+/**
+ * Known text the locale lacks stays in English: a template, or a `tx` tag that built the same
+ * text, would translate only part of it ("…could change the class" → "…could change the 個類別").
+ */
+const keptInEnglish = (text: string) => sources !== undefined && Object.hasOwn(sources, text);
+
 let switchToken = 0;
 
 /** Switches the UI locale (loading its catalog on first use). Unsupported tags fall back to English. */
 export async function setLocale(input: string | null | undefined): Promise<Locale> {
   const locale = resolveLocale(input);
   const token = ++switchToken;
+  const sourcesLoaded = locale !== DEFAULT_LOCALE && loadSources();
   try {
     await Promise.all([loadCatalog(locale), loadTexts(locale)]);
   } catch (e) {
     console.warn(`cannot load locale ${locale}`, e);
   }
+  await sourcesLoaded;
   if (token === switchToken) {
     useI18n.setState({ locale, messages: merged(locale), texts: textCatalogs.get(locale) ?? {} });
     if (typeof document !== "undefined") document.documentElement.lang = LOCALES[locale].tag;
@@ -171,7 +194,8 @@ export function useT(): Translate {
  *
  * As a tag it translates text built at runtime: `` tx`Remove data source '${name}'?` ``
  * looks up `"Remove data source '{name}'?"` (whatever the placeholder names) and fills
- * in the values, each translated as text when the catalog has it. The result is
+ * in the values as written: a file called `tasks` stays `tasks`. UI text among the
+ * values is marked with {@link txPart} to be translated as well. The result is
  * remembered, so the UI primitives, which pass their strings through `tx` as they
  * render, translate it again after a locale change or once the catalog has loaded.
  */
@@ -196,10 +220,44 @@ export function useTx(): typeof tx {
   }, [texts]);
 }
 
+/**
+ * True below UI that shows text from outside the IDE as written: a plugin's
+ * titles, labels and messages. Its own translations come from its package; the
+ * IDE's catalog would turn a plugin's "Pick" or "Log" into the IDE's meaning.
+ */
+export const VerbatimTextContext = createContext(false);
+
+const asWritten = ((text: string | TemplateStringsArray | undefined, ...values: unknown[]) =>
+  text === undefined || typeof text === "string"
+    ? text
+    : text.reduce((out, s, i) => out + String(values[i - 1]) + s)) as typeof tx;
+
+/**
+ * `useTx` for text a component was given (labels, titles, options): as written
+ * below a {@link VerbatimTextContext}, translated elsewhere. A component's own
+ * words keep `tx`.
+ */
+export function useGivenTx(): typeof tx {
+  const bound = useTx();
+  return useContext(VerbatimTextContext) ? asWritten : bound;
+}
+
+/** UI text filling a `tx` template, translated with it: `` tx`Rename ${txPart(kind)} '${name}'` ``. */
+class TxPart {
+  constructor(readonly text: string) {}
+  toString() {
+    return this.text;
+  }
+}
+
+/** Marks a `tx` tag value as UI text to translate; other values are inserted as written. */
+export const txPart = (text: string): unknown => new TxPart(text);
+
 function translateSource(texts: Catalog, text: string | TemplateStringsArray | undefined, values: unknown[]) {
   // A tag without `${}` spells out its whole text, which is looked up as written.
   if (text !== undefined && typeof text !== "string" && !values.length) text = text[0]!;
-  if (text === undefined || typeof text === "string") return text && (texts[text] ?? rebuild(texts, text) ?? text);
+  if (text === undefined || typeof text === "string")
+    return text && (texts[text] ?? (keptInEnglish(text) ? text : (rebuild(texts, text) ?? text)));
   return buildText(texts, { strings: text, values });
 }
 
@@ -237,7 +295,10 @@ const interleave = (strings: readonly string[], parts: readonly string[]) =>
   strings.reduce((out, s, i) => out + parts[i - 1] + s);
 
 function formatBuilt(texts: Catalog, { strings, values }: Built): string {
-  const parts = values.map((v) => (typeof v === "string" ? (texts[v] ?? rebuild(texts, v) ?? v) : String(v)));
+  const parts = values.map((v) => {
+    if (v instanceof TxPart) return texts[v.text] ?? rebuild(texts, v.text) ?? v.text;
+    return typeof v === "string" ? (rebuild(texts, v) ?? v) : String(v);
+  });
   const shape = shapesOf(texts).get(strings.join("{}"));
   if (!shape) return interleave(strings, parts);
   const params: MessageParams = {};
@@ -261,6 +322,12 @@ function rebuild(texts: Catalog, text: string): string | undefined {
 
 type Template = { pattern: RegExp; names: string[]; translation: string; literal: number };
 
+/**
+ * Placeholders that only ever hold a number: they match digits, so `"{total} found"` doesn't
+ * turn an uncatalogued "No implementations found" into "找到 No implementations 项".
+ */
+const NUMERIC_PLACEHOLDERS = new Set(["count", "n", "total", "shown", "done", "limit", "max"]);
+
 const templateCache = new WeakMap<Catalog, Template[]>();
 
 /** Source-text entries with `{name}` placeholders, e.g. `"{name} is not installed"`. */
@@ -273,7 +340,11 @@ function templatesOf(texts: Catalog): Template[] {
     const parts = source.split(/\{(\w+)\}/);
     if (parts.length < 2) continue;
     const pattern = parts
-      .map((part, i) => (i % 2 ? (names.push(part), "(.+?)") : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+      .map((part, i) =>
+        i % 2
+          ? (names.push(part), NUMERIC_PLACEHOLDERS.has(part) ? "(\\d[\\d,.\\s]*?)" : "(.+?)")
+          : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      )
       .join("");
     templates.push({
       pattern: new RegExp(`^${pattern}$`),
@@ -289,8 +360,11 @@ function templatesOf(texts: Catalog): Template[] {
 }
 
 function translateText(texts: Catalog, text: string): string {
-  const exact = texts[text] ?? rebuild(texts, text);
+  const exact = texts[text];
   if (exact !== undefined) return exact;
+  if (keptInEnglish(text)) return text;
+  const rebuilt = rebuild(texts, text);
+  if (rebuilt !== undefined) return rebuilt;
   for (const { pattern, names, translation } of templatesOf(texts)) {
     const m = pattern.exec(text);
     if (!m) continue;

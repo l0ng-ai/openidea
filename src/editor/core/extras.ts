@@ -1,20 +1,24 @@
 /** Edit › Paste from History and Code › Unwrap/Remove: the parts that need popups or the backend. */
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { structure } from "@/editor/structure";
 import { offsetToPos, posToOffset } from "@/editor/lsp/positions";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
+import { clearTemporaryHighlight, highlightRanges } from "@/editor/lsp/tempHighlight";
 import { executeAction } from "@/platform/actions";
-import { clipLabel, clipboardHistory, recordClipboard } from "./clipboardHistory";
+import { tx } from "@/platform/i18n";
+import { clipboardHistory, isLinewiseClipboardText, recordClipboard } from "./clipboardHistory";
+import { openPasteHistory, type PasteMode } from "./view/PasteHistoryDialog";
 import { dispatchPaste } from "./cm/clipboard";
 import { unwrapOptions, type ChainNode, type UnwrapOption } from "./cm/unwrap";
 import type { EditorSlot } from "./model/slot";
 
 const hint = (text: string) => void executeAction("editor.showHint", { text });
 
-export function pasteText(view: EditorView, text: string) {
+export function pasteText(view: EditorView, text: string, mode: PasteMode = "normal") {
   if (view.state.readOnly) return;
-  dispatchPaste(view, text);
+  dispatchPaste(view, text, mode === "plain" ? "input.pastePlain" : "input.paste");
   view.focus();
 }
 
@@ -25,29 +29,10 @@ export function pasteFromHistory(view: EditorView) {
     hint("Nothing to paste: the clipboard history is empty");
     return;
   }
-  openPopup({
-    kind: "list",
-    anchor: caretAnchor(view, view.state.selection.main.head),
-    title: "Choose Content to Paste",
-    items: items.map((text, i) => {
-      const { label, detail } = clipLabel(text);
-      return {
-        id: `${i}`,
-        label,
-        detail,
-        preview:
-          text
-            .split(/\r\n?|\n/)
-            .slice(1, 4)
-            .join("  ⏎  ")
-            .trim() || undefined,
-        run: () => {
-          recordClipboard(text);
-          void navigator.clipboard?.writeText(text).catch(() => {});
-          pasteText(view, text);
-        },
-      };
-    }),
+  openPasteHistory(view, (text, linewise, mode) => {
+    recordClipboard(text, linewise);
+    void writeClipboardText(text).catch(() => {});
+    pasteText(view, text, mode);
   });
 }
 
@@ -100,11 +85,25 @@ export async function unwrapAtCaret(slot: EditorSlot) {
   openPopup({
     kind: "list",
     anchor: caretAnchor(v, head),
-    title: "Choose the Statement to Unwrap/Remove",
+    title: tx("Choose the Statement to Unwrap/Remove"),
+    compact: true,
     items: options.map((o, i) => ({
       id: `${i}`,
       label: o.label,
-      preview: state.sliceDoc(o.target.from, Math.min(o.target.to, state.doc.lineAt(o.target.from).to)).trim(),
+      onActive: () => {
+        if (slot.view !== v || v.state.doc !== state.doc) return;
+        const retained = o.retained ?? { from: o.target.to, to: o.target.to };
+        highlightRanges(
+          v,
+          [
+            { from: o.target.from, to: retained.from, tone: "removed" },
+            retained,
+            { from: retained.to, to: o.target.to, tone: "removed" },
+          ],
+          { scroll: false },
+        );
+        return () => clearTemporaryHighlight(v);
+      },
       run: () => {
         if (slot.view === v && v.state.doc === state.doc) applyUnwrap(v, o);
       },
@@ -120,12 +119,12 @@ export async function pasteAsPlainText(view: EditorView) {
   if (view.state.readOnly) return;
   let text: string;
   try {
-    text = (await navigator.clipboard?.readText()) ?? "";
+    text = await readClipboardPlainText();
   } catch {
     hint("Cannot read the clipboard");
     return;
   }
-  if (!text) return;
+  if (!text && !isLinewiseClipboardText(text)) return;
   dispatchPaste(view, text, "input.pastePlain");
   view.focus();
 }

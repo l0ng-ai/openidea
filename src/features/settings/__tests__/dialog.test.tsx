@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
 
@@ -21,25 +21,36 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-import { registerAction, executeAction } from "@/platform/actions";
+vi.mock("@/platform/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: vi.fn(async () => {}),
+}));
+
+import { getAction, registerAction, executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
+import { setLocale } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
-import { ContextMenuHost } from "@/ui";
+import { ContextMenuHost, hideContextMenu, useContextMenuStore } from "@/ui";
 import { PageContext, useSetting } from "../components/context";
-import { DEFAULT_SETTINGS, setAt } from "../model/schema";
-import { openSettings, stage, useSettingsDialog } from "../model/staging";
+import { DEFAULT_SETTINGS, setAt, validateSettings } from "../model/schema";
+import { closeSettings, openSettings, selectPage, stage, useSettingsDialog } from "../model/staging";
 import { SettingsDialog } from "../dialog/SettingsDialog";
 import { ProjectStructureDialog } from "../languages/ProjectStructurePage";
 import { SettingsWindow } from "../window/SettingsWindow";
 import dialogStyles from "../dialog/SettingsDialog.module.css";
 import { activate } from "..";
+import { copySettingsPath } from "../actions";
 import { MessagesHost } from "@/workbench/messages";
+import { resolveActionId } from "@/features/vim/rc";
 
 let current: Settings;
 let dispose: () => void = () => {};
+const HTTP_PROXY_CONTEXT = { pageId: "general.httpProxy", scope: "global" } as const;
 
 beforeEach(() => {
+  vi.mocked(writeClipboardText).mockClear();
   current = structuredClone(DEFAULT_SETTINGS) as Settings;
   settingsSet.mockReset().mockImplementation(async (_scope: string, key: string, json: string) => {
     current = setAt(current, key, JSON.parse(json));
@@ -52,7 +63,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => useSettingsDialog.setState({ open: false, projectStructureOpen: false }));
+  act(() => {
+    closeSettings();
+    useSettingsDialog.setState({ projectStructureOpen: false });
+  });
+  act(hideContextMenu);
   dispose();
 });
 
@@ -70,6 +85,66 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("applies a whole-number code insight file size limit from Editor General", async () => {
+    const dialog = await openDialog("editor.general");
+    const limit = within(dialog).getByLabelText("Maximum file size for code insight");
+    const apply = within(dialog).getByRole("button", { name: "Apply" });
+    expect(limit).toHaveValue("5");
+    expect(within(dialog).getByText("Reopen files to apply the new limit.")).toBeInTheDocument();
+
+    for (const invalid of ["0", "51", "2.5"]) {
+      fireEvent.change(limit, { target: { value: invalid } });
+      expect(limit).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(limit);
+      expect(limit).toHaveValue("5");
+      expect(apply).toBeDisabled();
+    }
+    fireEvent.change(limit, { target: { value: "10" } });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenCalledWith("global", "editor.maxCodeInsightFileSizeMb", "10");
+    expect(validateSettings(useProject.getState().settings).editor.maxCodeInsightFileSizeMb).toBe(10);
+  });
+
+  it("copies the current Settings page path through the IDEA action", async () => {
+    expect(getAction("settings.copyPath")).toMatchObject({
+      title: "Copy Settings Path",
+      description: "Copy the relative path to the selected configurable option",
+      category: "Settings",
+      when: "settingsOpen",
+    });
+    expect(resolveActionId("CopySettingsPath")).toBe("settings.copyPath");
+    expect(await executeAction("settings.copyPath")).toBe(false);
+    expect(writeClipboardText).not.toHaveBeenCalled();
+
+    await openDialog("editor.font");
+    await act(async () => expect(await executeAction("settings.copyPath")).toBe(true));
+    expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font");
+    expect(await copySettingsPath("missing.page")).toBe(false);
+    expect(writeClipboardText).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Copy Settings Path in the page tree context menu", async () => {
+    const dialog = await openDialog("editor.font");
+    render(<ContextMenuHost />);
+    fireEvent.contextMenu(within(dialog).getByRole("treeitem", { name: "Font" }), { button: 2 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Settings Path" }));
+    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font"));
+  });
+
+  it("offers new window, current window, a new tab and ask, but not attach", async () => {
+    current = setAt(current, "general.openProjectIn", "attach");
+    const dialog = await openDialog("general");
+    const group = within(dialog).getByRole("radiogroup", { name: "Open project in" });
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((r) => r.closest("label")?.textContent),
+    ).toEqual(["New window", "Current window", "New tab in current window", "Ask"]);
+    expect(within(group).getByRole("radio", { name: "Ask" })).toBeChecked();
+    expect(within(group).queryByRole("radio", { name: "Attach" })).not.toBeInTheDocument();
+  });
+
   it("stages properties conversion through its action and applies the checkbox", async () => {
     const dialog = await openDialog("editor.fileEncodings");
     const checkbox = within(dialog).getByRole("checkbox", { name: "Transparent native-to-ascii conversion" });
@@ -100,7 +175,7 @@ describe("Settings dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Build type"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Generator"), { target: { value: "Ninja" } });
-    fireEvent.change(within(dialog).getByLabelText("Build arguments"), { target: { value: "-j 8" } });
+    fireEvent.change(within(dialog).getByLabelText("Build options"), { target: { value: "-j 8" } });
     expect(settingsSet).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     const write = settingsSet.mock.calls.find((c) => c[1] === "cmake.profiles")!;
@@ -131,6 +206,45 @@ describe("Settings dialog", () => {
         ["project", "languages.java.gradle.userHome", '"/gradle-cache"'],
       ]),
     );
+  });
+
+  it("persists Maven toolchains and profiles in project settings", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    const dialog = await openDialog("build.maven");
+    fireEvent.change(within(dialog).getByLabelText("Toolchains file"), {
+      target: { value: "config files/toolchains.xml" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Active profiles"), { target: { value: "a, b,!c" } });
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet.mock.calls).toEqual(
+      expect.arrayContaining([
+        ["project", "languages.java.maven.toolchains", '"config files/toolchains.xml"'],
+        ["project", "languages.java.maven.activeProfiles", '"a, b,!c"'],
+      ]),
+    );
+  });
+
+  it("finds the Maven active profiles setting", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    const dialog = await openDialog("build.maven");
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Active profiles" } });
+    expect(within(dialog).getByLabelText("Active profiles")).toBeInTheDocument();
+  });
+
+  it("finds the Maven toolchains setting", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    const dialog = await openDialog("build.maven");
+    // "Toolchains" alone names the Build › Toolchains page.
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains file" } });
+    expect(within(dialog).getByLabelText("Toolchains file")).toBeInTheDocument();
+  });
+
+  it("selects the page a search names over pages that mention it", async () => {
+    const dialog = await openDialog("appearance");
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Font" } });
+    const tree = within(dialog).getByRole("tree", { name: "Settings pages" });
+    expect(within(tree).getAllByRole("treeitem").length).toBeGreaterThan(1);
+    expect(within(tree).getByRole("treeitem", { selected: true }).textContent).toBe("Font");
   });
 
   it("searches pages and highlights matching option labels", async () => {
@@ -174,6 +288,64 @@ describe("Settings dialog", () => {
     expect(settingsGet).toHaveBeenCalled();
     expect(useProject.getState().settings?.editor?.softWrap).toBe(false);
     expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  });
+
+  it("keeps Ruff safe fixes on save separate from formatting", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    const dialog = await openDialog("python.ruff");
+    const format = within(dialog).getByRole("checkbox", { name: "Format on save" });
+    const fix = within(dialog).getByRole("checkbox", { name: "Fix safe lint issues on save" });
+    expect(format).not.toBeChecked();
+    expect(fix).not.toBeChecked();
+    expect(within(dialog).getByText(/ruff check --fix-only/)).toBeInTheDocument();
+    fireEvent.click(fix);
+    expect(format).not.toBeChecked();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
+  });
+
+  it("notes on both pages that a selected Black wins when Ruff is selected too", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    // The Ruff page names Black as the winner and the way out.
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).getByRole("note")).toHaveTextContent(
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic/,
+    );
+    // The Black page states the same outcome without the switch instruction.
+    cleanup();
+    const black = await openDialog("python.black");
+    expect(within(black).getByRole("note")).toHaveTextContent(
+      /Black is selected here and Ruff is selected on its page too\. When both are selected, Black formats Python\./,
+    );
+  });
+
+  it("shows no overlap note while only one of the tools is selected", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({ settings: setAt(current, "languages.ruff.prefer", true) });
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).queryByRole("note")).not.toBeInTheDocument();
+    // An unrelated formatter page never grows the note, even with both Python tools selected.
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    cleanup();
+    const prettier = await openDialog("languages.prettier");
+    expect(within(prettier).queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("offers Ruff safe fixes as a distinct before-commit modification", async () => {
+    const dialog = await openDialog("vcs.commit");
+    const fix = within(dialog).getByRole("checkbox", { name: "Fix Ruff safe lint issues" });
+    const reformat = within(dialog).getByRole("checkbox", { name: "Reformat code" });
+    expect(fix).not.toBeChecked();
+    expect(reformat).not.toBeChecked();
+    fireEvent.click(fix);
+    expect(reformat).not.toBeChecked();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledWith("global", "vcs.commit.fixOnCommit", "true");
   });
 
   it("stages manual editor and proportional CJK fallback names and applies them", async () => {
@@ -328,8 +500,10 @@ describe("Settings dialog", () => {
     });
     registerAction({ id: "t.mine", title: "My Action", category: "Code", when: "editorFocus", run: () => {} });
     const dialog = await openDialog("keymap");
+    render(<ContextMenuHost />);
     const row = within(dialog).getByText("My Action");
     fireEvent.doubleClick(row);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add Keyboard Shortcut" }));
     const recorder = await screen.findByRole("dialog", { name: /Keyboard Shortcut: My Action/ });
     const first = within(recorder).getByRole("textbox", { name: "First stroke" });
     fireEvent.keyDown(first, { code: "KeyD", key: "d", metaKey: true });
@@ -349,6 +523,67 @@ describe("Settings dialog", () => {
     expect(useSettingsDialog.getState().open).toBe(false);
   });
 
+  it.each(["double-click", "Enter"])(
+    "opens the shortcut menu on %s and clears mouse recording mode",
+    async (activation) => {
+      render(<ContextMenuHost />);
+      registerAction({ id: "t.activate", title: "Activation Target", category: "Code", run: () => {} });
+      const dialog = await openDialog("keymap");
+      const row = within(dialog).getByText("Activation Target").closest('[role="treeitem"]')!;
+      const tree = within(dialog).getByRole("tree", { name: "Actions" });
+      const rect = vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
+        left: 100,
+        bottom: 150,
+        top: 126,
+        right: 500,
+        width: 400,
+        height: 24,
+        x: 100,
+        y: 126,
+        toJSON: () => ({}),
+      });
+      const activateRow = () => {
+        fireEvent.mouseDown(row, { button: 0 });
+        if (activation === "double-click") fireEvent.doubleClick(row, { clientX: 220, clientY: 138 });
+        else fireEvent.keyDown(tree, { key: "Enter" });
+      };
+      activateRow();
+      expect(useContextMenuStore.getState().menu).toMatchObject(
+        activation === "double-click" ? { x: 220, y: 138 } : { x: 100, y: 150 },
+      );
+      expect(screen.queryByRole("dialog", { name: /Shortcut: Activation Target/ })).not.toBeInTheDocument();
+      const keyboard = await screen.findByRole("menuitem", { name: "Add Keyboard Shortcut" });
+      expect(keyboard).toHaveFocus();
+      fireEvent.keyDown(keyboard, { key: "ArrowDown" });
+      const mouse = screen.getByRole("menuitem", { name: "Add Mouse Shortcut" });
+      expect(mouse).toHaveFocus();
+      fireEvent.keyDown(mouse, { key: "Enter" });
+      const recorder = await screen.findByRole("dialog", { name: "Mouse Shortcut: Activation Target" });
+      fireEvent.mouseDown(within(recorder).getByRole("textbox", { name: "Mouse shortcut" }), {
+        button: 0,
+        altKey: true,
+      });
+      fireEvent.click(within(recorder).getByRole("button", { name: "OK" }));
+      const overrides = useSettingsDialog.getState().staged["global|keymapOverrides"]?.value;
+      expect(overrides).toEqual({ "t.activate": ["Alt+Button1"] });
+      activateRow();
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Add Keyboard Shortcut" }));
+      const keys = await screen.findByRole("dialog", { name: "Keyboard Shortcut: Activation Target" });
+      expect(within(keys).getByRole("textbox", { name: "First stroke" })).toBeInTheDocument();
+      fireEvent.click(within(keys).getByRole("button", { name: "Cancel" }));
+      fireEvent.contextMenu(row);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Add Mouse Shortcut" }));
+      fireEvent.click(
+        within(await screen.findByRole("dialog", { name: "Mouse Shortcut: Activation Target" })).getByRole("button", {
+          name: "Cancel",
+        }),
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add Keyboard Shortcut" }));
+      expect(await screen.findByRole("dialog", { name: "Keyboard Shortcut: Activation Target" })).toBeInTheDocument();
+      rect.mockRestore();
+    },
+  );
+
   it("duplicates the keymap from the gear menu and edits the copy", async () => {
     render(<ContextMenuHost />);
     registerAction({ id: "t.dup", title: "Dup Target", category: "Code", run: () => {} });
@@ -364,6 +599,7 @@ describe("Settings dialog", () => {
       "custom.macos-copy": { name: "macOS copy", parent: "intellij-macos", overrides: {} },
     });
     fireEvent.doubleClick(within(dialog).getByText("Dup Target"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add Keyboard Shortcut" }));
     const recorder = await screen.findByRole("dialog", { name: /Keyboard Shortcut: Dup Target/ });
     fireEvent.keyDown(within(recorder).getByRole("textbox", { name: "First stroke" }), {
       code: "F9",
@@ -419,6 +655,58 @@ describe("Settings dialog", () => {
       expect(settingsSet.mock.calls).toEqual([["global", "languages.java.jdtlsVmArgs", '"-Xmx2g"']]);
     });
 
+    it("stages shared JDT LS in the project and writes it on Apply", async () => {
+      const dialog = await openDialog("languages.java");
+      fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+      const checkbox = within(dialog).getByRole("checkbox", { name: "Share JDT LS across builds" });
+      expect(checkbox).not.toBeChecked();
+      fireEvent.click(checkbox);
+      expect(checkbox).toBeChecked();
+      expect(settingsSet).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+      expect(settingsSet.mock.calls).toEqual([["project", "languages.java.jdtlsShared", "true"]]);
+    });
+
+    it("keeps the global shared JDT LS preference separate from the project's override", async () => {
+      global = setAt(global, "languages.java.jdtlsShared", true);
+      current = setAt(global, "languages.java.jdtlsShared", false);
+      useProject.setState({ settings: current });
+      const dialog = await openDialog("languages.java");
+      fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+      expect(within(dialog).getByRole("checkbox", { name: "Share JDT LS across builds" })).not.toBeChecked();
+      fireEvent.click(within(dialog).getByRole("radio", { name: "Global" }));
+      const checkbox = within(dialog).getByRole("checkbox", { name: "Share JDT LS across builds" });
+      expect(checkbox).toBeChecked();
+      fireEvent.click(checkbox);
+      await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+      expect(settingsSet.mock.calls).toEqual([["global", "languages.java.jdtlsShared", "false"]]);
+    });
+
+    it("discards a shared JDT LS toggle on Cancel", async () => {
+      const dialog = await openDialog("languages.java");
+      fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "Share JDT LS across builds" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(settingsSet).not.toHaveBeenCalled();
+      expect(current.languages?.java?.jdtlsShared).toBe(false);
+    });
+
+    it("disables shared JDT LS only in a native Workspace's project scope", async () => {
+      useProject.setState((s) => ({
+        project: { ...s.project!, workspace: { version: 1, name: "Workspace", projects: ["/p/member"] } },
+      }));
+      const dialog = await openDialog("languages.java");
+      fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+      expect(within(dialog).getByRole("checkbox", { name: "Share JDT LS across builds" })).toBeDisabled();
+      expect(within(dialog).getByText(/Open a workspace member as a project/)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("radio", { name: "Global" }));
+      const checkbox = within(dialog).getByRole("checkbox", { name: "Share JDT LS across builds" });
+      expect(checkbox).toBeEnabled();
+      fireEvent.click(checkbox);
+      await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+      expect(settingsSet.mock.calls).toEqual([["global", "languages.java.jdtlsShared", "true"]]);
+    });
+
     it("Settings for New Projects edits the global layer on every page", async () => {
       render(<SettingsDialog />);
       await act(async () => {
@@ -441,7 +729,7 @@ describe("Settings dialog", () => {
     }
     openSettings("general.httpProxy");
     const view = render(
-      <PageContext.Provider value={{ pageId: "general.httpProxy", scope: "global" }}>
+      <PageContext.Provider value={HTTP_PROXY_CONTEXT}>
         <Probe />
       </PageContext.Provider>,
     );
@@ -474,6 +762,79 @@ describe("Settings dialog", () => {
     expect(within(dialog).getByLabelText("UI font size")).toHaveValue("13");
   });
 
+  it("keeps Project Structure out of the Settings page tree", async () => {
+    useProject.setState({ project: { name: "demo", root: "/project" } as never });
+    const dialog = await openDialog("appearance");
+    const tree = within(dialog).getByRole("tree", { name: "Settings pages" });
+    expect(within(tree).queryByText("Project Structure")).toBeNull();
+  });
+
+  it("navigates the page history from breadcrumb links and the Back / Forward buttons", async () => {
+    const dialog = await openDialog("editor.font");
+    // Font sits under the Editor group: its breadcrumb links back up.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Editor" }));
+    expect(useSettingsDialog.getState().pageId).toBe("group:Editor");
+    expect(within(dialog).queryByRole("button", { name: "Editor" })).toBeNull();
+    // Back returns to Font; Forward becomes available again.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+    expect(useSettingsDialog.getState().pageId).toBe("editor.font");
+    expect(within(dialog).getByRole("button", { name: "Forward" })).toBeEnabled();
+    // Forward walks to the Editor group; visiting a new page truncates ahead of it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Forward" }));
+    expect(useSettingsDialog.getState().pageId).toBe("group:Editor");
+    fireEvent.click(within(dialog).getByRole("button", { name: "General" }));
+    expect(useSettingsDialog.getState().pageId).toBe("editor.general");
+    expect(within(dialog).getByRole("button", { name: "Forward" })).toBeDisabled();
+  });
+
+  it("routes navigate.back / navigate.forward to the page history while Settings is open", async () => {
+    await openDialog("appearance");
+    selectPage("keymap");
+    expect(useSettingsDialog.getState().pageId).toBe("keymap");
+    await act(async () => {
+      await executeAction("navigate.back");
+    });
+    expect(useSettingsDialog.getState().pageId).toBe("appearance");
+    await act(async () => {
+      await executeAction("navigate.forward");
+    });
+    expect(useSettingsDialog.getState().pageId).toBe("keymap");
+    await act(async () => {
+      await executeAction("navigate.back");
+    });
+    expect(useSettingsDialog.getState().pageId).toBe("appearance");
+    // Closing hands the actions back: with the dialog shut there is nothing to navigate.
+    await act(async () => {
+      await closeSettings();
+    });
+  });
+
+  it("restores the previous navigate.back / navigate.forward actions on close", async () => {
+    const editorBack = vi.fn();
+    const editorForward = vi.fn();
+    const remove = registerAction({ id: "navigate.back", title: "Back", run: editorBack });
+    const removeForward = registerAction({ id: "navigate.forward", title: "Forward", run: editorForward });
+    try {
+      await openDialog("appearance");
+      selectPage("keymap");
+      await act(async () => {
+        await executeAction("navigate.back");
+      });
+      expect(useSettingsDialog.getState().pageId).toBe("appearance");
+      expect(editorBack).not.toHaveBeenCalled();
+      await act(async () => {
+        await closeSettings();
+      });
+      await act(async () => {
+        await executeAction("navigate.back");
+      });
+      expect(editorBack).toHaveBeenCalledOnce();
+    } finally {
+      remove();
+      removeForward();
+    }
+  });
+
   it("opens Project Structure as its own standalone IDEA-style dialog instead of Settings", async () => {
     useProject.setState({ project: { name: "demo", root: "/project" } as never });
     render(
@@ -492,6 +853,17 @@ describe("Settings dialog", () => {
     const nav = within(psDialog).getByRole("navigation", { name: "Project Structure sections" });
     expect(within(nav).getByText("Project Settings")).toBeInTheDocument();
     expect(within(nav).getByText("Platform Settings")).toBeInTheDocument();
+    const navIcons = within(nav)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("svg")!);
+    expect(navIcons).toHaveLength(7);
+    for (const icon of navIcons) {
+      expect(icon).toHaveAttribute("width", "14");
+      expect(icon).toHaveAttribute("height", "14");
+      expect(icon.innerHTML).toContain("currentColor");
+      expect(icon.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    }
+    expect(new Set(navIcons.map((icon) => icon.innerHTML)).size).toBe(navIcons.length);
     expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     await act(async () => {
       fireEvent.click(within(nav).getByRole("button", { name: "Modules" }));
@@ -499,7 +871,11 @@ describe("Settings dialog", () => {
     expect(within(nav).getByRole("button", { name: "Modules" })).toHaveAttribute("aria-current", "page");
     expect(within(psDialog).getByRole("tab", { name: "Sources" })).toBeInTheDocument();
     expect(within(psDialog).getByRole("tab", { name: "Paths" })).toBeInTheDocument();
-    expect(within(psDialog).getByRole("tab", { name: "Dependencies" })).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(nav).getByRole("button", { name: "Dependencies" }));
+    });
+    expect(within(nav).getByRole("button", { name: "Dependencies" })).toHaveAttribute("aria-current", "page");
+    expect(within(psDialog).getByRole("group", { name: "The project depends on these projects" })).toBeInTheDocument();
   });
 
   it("preserves pending Project Structure edits when its shortcut is invoked again", async () => {
@@ -513,18 +889,77 @@ describe("Settings dialog", () => {
     expect(settingsSet).toHaveBeenCalledWith("project", "projectStructure.compilerOutput", '"out/classes"');
   });
 
+  it("searches Project Structure settings, opens the matching module tab and keeps a draft", async () => {
+    useProject.setState({ project: { name: "demo", root: "/project" } as never });
+    render(<ProjectStructureDialog />);
+    await act(async () => executeAction("file.projectStructure"));
+
+    fireEvent.change(screen.getByLabelText("Compiler output"), { target: { value: "out/classes" } });
+    const nav = screen.getByRole("navigation", { name: "Project Structure sections" });
+    const search = within(nav).getByRole("textbox", { name: "Search settings" });
+    fireEvent.change(search, { target: { value: "test output path" } });
+    expect(within(nav).getByRole("button", { name: "Modules" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("tab", { name: "Paths" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Test output path").closest("[data-search-match]")).toBeInTheDocument();
+    expect(within(nav).queryByRole("button", { name: "Project" })).toBeNull();
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => search.focus());
+    fireEvent.change(search, { target: { value: "jdk" } });
+    expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(within(nav).getByRole("button", { name: "SDKs" })).toHaveAttribute("aria-current", "page");
+    expect(search).toHaveFocus();
+
+    fireEvent.change(search, { target: { value: "missing setting" } });
+    expect(within(nav).getByText("No matches")).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Project" }));
+    expect(screen.getByLabelText("Compiler output")).toHaveValue("out/classes");
+  });
+
+  it("matches translated Project Structure labels and clears the filter for a direct navigation", async () => {
+    try {
+      await act(async () => setLocale("zh"));
+      useProject.setState({ project: { name: "demo", root: "/project" } as never });
+      render(<ProjectStructureDialog />);
+      await act(async () => executeAction("file.projectStructure"));
+
+      const nav = screen.getByRole("navigation", { name: "项目结构分区" });
+      const search = within(nav).getByRole("textbox", { name: "搜索设置" });
+      fireEvent.change(search, { target: { value: "测试输出路径" } });
+      expect(within(nav).getByRole("button", { name: "模块" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("tab", { name: "路径" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("测试输出路径").closest("[data-search-match]")).toBeInTheDocument();
+
+      await act(async () => executeAction("file.projectStructure", "project"));
+      expect(search).toHaveValue("");
+      expect(within(nav).getByRole("button", { name: "项目" })).toHaveAttribute("aria-current", "page");
+    } finally {
+      await act(async () => setLocale("en"));
+    }
+  });
+
   it("disables Project Structure controls whose settings have no execution support", async () => {
     useProject.setState({ project: { name: "demo", root: "/project" } as never });
     render(<ProjectStructureDialog />);
     await act(async () => executeAction("file.projectStructure", "modules"));
     fireEvent.click(screen.getByRole("tab", { name: "Paths" }));
-    expect(screen.getByLabelText("Test output path")).toBeDisabled();
-    fireEvent.click(screen.getByRole("tab", { name: "Dependencies" }));
-    expect(screen.getByRole("button", { name: "Add Library" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Add Module Dependency" })).toBeDisabled();
+    // Without Maven or Gradle, the IDE compiles against the module's custom output and test output paths.
+    expect(screen.getByLabelText("Output path")).toBeEnabled();
+    expect(screen.getByLabelText("Test output path")).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Dependencies" }));
+    // Project dependencies are supported: the checklist is live, no disabled placeholder.
+    expect(screen.getByRole("group", { name: "The project depends on these projects" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Project…" })).toBeEnabled();
+    // Without a build tool the IDE packs artifacts itself (Build Artifacts, Tomcat deployment).
     fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
-    expect(screen.getByRole("button", { name: "JAR" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "WAR" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "JAR" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "WAR" })).toBeEnabled();
+    expect(screen.queryByText(/built by Maven or Gradle/)).toBeNull();
   });
 
   it("shows the selected module's source tree", async () => {
@@ -541,6 +976,61 @@ describe("Settings dialog", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Paths" }));
     expect(screen.getByLabelText("Module language level")).toBeDisabled();
     expect(screen.getByLabelText("Output path")).toBeDisabled();
+    expect(screen.getByLabelText("Test output path")).toBeDisabled();
+  });
+
+  it.each([
+    { os: "windows", modifier: { ctrlKey: true } },
+    { os: "macos", modifier: { metaKey: true } },
+  ] as const)("marks and unmarks multiple selected module folders on $os", async ({ os, modifier }) => {
+    current = setAt(current, "projectStructure.sourceRoots", ["alpha", "beta"]);
+    useProject.setState({ settings: current, project: { name: "demo", root: "/project" } as never });
+    const platform = usePlatform.getState();
+    usePlatform.setState({ os });
+    const readDir = vi.spyOn(commands, "fsReadDir").mockResolvedValue({
+      status: "ok",
+      data: ["alpha", "beta", "gamma"].map((name) => ({
+        name,
+        path: `/project/${name}`,
+        kind: "dir",
+        size: 0,
+        mtimeMs: null,
+        ignored: false,
+        excluded: false,
+        hidden: false,
+      })),
+    });
+    try {
+      render(<ProjectStructureDialog />);
+      await act(async () => executeAction("file.projectStructure", "modules"));
+      const tree = within(screen.getByRole("tree", { name: "Content root" }));
+      const alpha = await tree.findByRole("treeitem", { name: "alpha" });
+      const beta = tree.getByRole("treeitem", { name: "beta" });
+      const gamma = tree.getByRole("treeitem", { name: "gamma" });
+      fireEvent.mouseDown(alpha);
+      fireEvent.mouseDown(gamma, { shiftKey: true });
+      expect(beta).toHaveAttribute("aria-selected", "true");
+      fireEvent.mouseDown(beta, modifier);
+      expect(beta).toHaveAttribute("aria-selected", "false");
+
+      const mark = within(screen.getByRole("toolbar", { name: "Mark as" })).getByRole("button", { name: "Sources" });
+      const marked = within(screen.getByRole("region", { name: "Marked folders" }));
+      expect(mark).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(mark);
+      expect(mark).toHaveAttribute("aria-pressed", "true");
+      expect(marked.getByText("gamma")).toBeInTheDocument();
+      fireEvent.click(mark);
+      expect(marked.queryByText("alpha")).toBeNull();
+      expect(marked.queryByText("gamma")).toBeNull();
+      expect(marked.getByText("beta")).toBeInTheDocument();
+      expect(settingsSet).not.toHaveBeenCalled();
+
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledWith("project", "projectStructure.sourceRoots", '["beta"]');
+    } finally {
+      readDir.mockRestore();
+      act(() => usePlatform.setState(platform));
+    }
   });
 });
 
@@ -585,4 +1075,95 @@ describe("native Settings window background", () => {
       native.mockRestore();
     }
   });
+});
+
+describe("Open Settings in a separate window (#3797)", () => {
+  // Action, its argument, the page it shows, Settings for New Projects.
+  const actions: Array<[string, string | undefined, string | null, boolean]> = [
+    ["file.settings", undefined, null, false],
+    ["file.settings", "editor.inlayHints", "editor.inlayHints", false],
+    ["settings.keymap", undefined, "keymap", false],
+    ["settings.appearance", undefined, "appearance", false],
+    ["file.newProjectsSettings", undefined, "languages.java", true],
+  ];
+
+  it.each(actions)("off: %s %s opens the in-page dialog, with no new window", async (id, arg, page, newProjects) => {
+    current = setAt(current, "appearance.settingsInSeparateWindow", false);
+    useProject.setState({ settings: current });
+    const native = vi.spyOn(commands, "windowOpenSettings").mockResolvedValue({ status: "ok", data: null });
+    try {
+      await act(async () => executeAction(id, arg));
+      expect(native).not.toHaveBeenCalled();
+      const s = useSettingsDialog.getState();
+      expect(s.open).toBe(true);
+      if (page) expect(s.pageId).toBe(page);
+      expect(s.newProjects).toBe(newProjects);
+    } finally {
+      native.mockRestore();
+    }
+  });
+
+  it.each(actions)("on (default): %s %s opens the native window", async (id, arg, page, newProjects) => {
+    expect(validateSettings(current).appearance.settingsInSeparateWindow).toBe(true);
+    const native = vi.spyOn(commands, "windowOpenSettings").mockResolvedValue({ status: "ok", data: null });
+    try {
+      await act(async () => executeAction(id, arg));
+      expect(native).toHaveBeenCalledWith(page, newProjects, null);
+      expect(useSettingsDialog.getState().open).toBe(false);
+    } finally {
+      native.mockRestore();
+    }
+  });
+
+  it("a link into the open dialog goes to its page and keeps the edits, as in the window", async () => {
+    current = setAt(current, "appearance.settingsInSeparateWindow", false);
+    useProject.setState({ settings: current });
+    await openDialog("appearance");
+    act(() => {
+      stage("appearance", "global", "appearance.compactMode", true);
+      useSettingsDialog.setState({ query: "compact" });
+    });
+    await act(async () => executeAction("file.settings", "tools.sshConfigurations"));
+    const s = useSettingsDialog.getState();
+    expect(s.pageId).toBe("tools.sshConfigurations");
+    expect(s.query).toBe("");
+    expect(Object.values(s.staged)).toEqual([expect.objectContaining({ key: "appearance.compactMode", value: true })]);
+  });
+
+  it("is a toggle under Appearance › UI Options", async () => {
+    current = setAt(current, "appearance.settingsInSeparateWindow", false);
+    useProject.setState({ settings: current });
+    const dialog = await openDialog("appearance");
+    const toggle = within(dialog).getByRole("checkbox", { name: /Open Settings in a separate window/ });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledWith("global", "appearance.settingsInSeparateWindow", "true");
+  });
+});
+
+it("uses the attached primary name for run-target paths", async () => {
+  useProject.setState({ project: { name: "primary", displayName: "primary, other", root: "/primary" } as never });
+  await openDialog("build.runTargets");
+  fireEvent.click(
+    within(screen.getByRole("toolbar", { name: "Run targets actions" })).getByRole("button", { name: "Add" }),
+  );
+  expect(screen.getByPlaceholderText("~/primary")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Type" }));
+  fireEvent.click(screen.getByRole("option", { name: "Docker" }));
+  expect(screen.getByPlaceholderText("/workspaces/primary")).toBeInTheDocument();
+});
+
+it("uses the primary name for module labels and artifact defaults", async () => {
+  useProject.setState({ project: { name: "primary", displayName: "primary, other", root: "/primary" } as never });
+  render(<ProjectStructureDialog />);
+  await act(async () => executeAction("file.projectStructure", "modules"));
+  expect(screen.getByRole("button", { name: /primary\s*custom/ })).toBeInTheDocument();
+  expect(screen.getByRole("tree", { name: "Content root" })).toHaveTextContent("primary");
+  fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
+  // Packaging is pending, but its default generator must still use the primary name.
+  screen.getByRole("button", { name: "JAR" }).closest("fieldset")!.removeAttribute("disabled");
+  fireEvent.click(screen.getByRole("button", { name: "JAR" }));
+  expect(screen.getByLabelText("Name")).toHaveValue("primary:jar");
+  expect(screen.getByLabelText("Output directory")).toHaveValue("out/artifacts/primary_jar");
 });

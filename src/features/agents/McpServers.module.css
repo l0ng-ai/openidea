@@ -1,0 +1,554 @@
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-feedback-info);
+  box-shadow: inset 0 0 0 1px var(--border-feedback-info);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.noticeMain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.builtinCard {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.sectionNote {
+  margin: 0;
+  padding: 0 4px 2px 20px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.serverName {
+  font-weight: 600;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tagSuccess {
+  color: var(--success);
+}
+
+.subtitle {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusProbing {
+  background: var(--warning);
+}
+
+.statusError {
+  background: var(--danger);
+}
+
+.toolsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.toolsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--fg-secondary);
+  font-weight: 600;
+}
+
+.toolsMeta {
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+
+.toolsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.toolRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: 5px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.toolName {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.toolDesc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--fg-muted);
+  line-height: 1.35;
+}
+
+/* Discovered external agent CLI sources. */
+.importToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.importControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.sourceCard {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.sourceHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sourceTitleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.sourceTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-weight: 600;
+}
+
+.sourcePath {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discoveredList {
+  display: flex;
+  flex-direction: column;
+}
+
+.discoveredRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 12px;
+}
+
+.discoveredRow + .discoveredRow {
+  border-top: 1px solid var(--border);
+}
+
+.discoveredMain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.discoveredInfo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+/* Modal Form / JSON switcher and agent pills. */
+.modalModeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 16px 0;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.segmentBtn {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: var(--fs-small);
+}
+
+.segmentActive {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+
+.agentPicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.agentChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border-button);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--fs-small);
+}
+
+.agentChip:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.agentChipSelected {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--fg-strong);
+}
+
+/* Server form: a label column, controls filling the rest. */
+.form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 10px var(--space-3);
+  padding: 12px 16px 4px;
+}
+
+.formWide {
+  grid-column: 1 / -1;
+}
+
+.formLabel {
+  line-height: var(--h-field, 28px);
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.formControl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.formDivider {
+  grid-column: 1 / -1;
+  margin: 2px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* Multi-line field framed like Input. */
+.textarea {
+  width: 100%;
+  min-height: 64px;
+  padding: 6px 8px;
+  appearance: none;
+  border: 0;
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-field, var(--bg-input));
+  box-shadow: inset 0 0 0 1px var(--border-button);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+  transition: box-shadow var(--dur-fast) var(--ease);
+}
+
+.jsonArea {
+  min-height: 168px;
+}
+
+.textarea::placeholder {
+  color: var(--fg-faint);
+}
+
+.textarea:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
+}
+
+.hint {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  line-height: 1.4;
+}
+
+/* MCP Registry browser. */
+.registryExpandBtn {
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.registryExpandBtn > svg {
+  margin-top: 9px;
+}
+
+.registryCount {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.customRegistryBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.loadingRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.registryDesc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.registryOptions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border);
+}
+
+.registryOptionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.registryOptionInfo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.optionLabel {
+  font-weight: 600;
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
+}
+
+.scrollSentinel {
+  min-height: 1px;
+}
+
+.loadingMoreRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.loadMoreError {
+  align-items: center;
+}
+
+.loadMoreErrorText {
+  flex: 1;
+  min-width: 0;
+}
+
+.previewBox {
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
+.runtimeWarn {
+  color: var(--warning);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.requiredMark {
+  color: var(--danger);
+}
+
+.filterSelect {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.registryTabPage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  cursor: default;
+}
+
+.registryToolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.registrySearch {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+.registryScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 20px;
+}
+
+.registryActionBtn {
+  min-width: 86px;
+  justify-content: center;
+}
+
+.registryRowHeader {
+  padding: 8px 12px;
+}
+
+.ideServerWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 780px;
+}
+
+.ideToolsSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.ideToolsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ideToolsTitle {
+  margin: 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.noticeStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-small);
+}

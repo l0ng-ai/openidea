@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion = "1600" version = "1.7">
+   <BuildAction parallelizeBuildables = "YES" buildImplicitDependencies = "YES">
+   </BuildAction>
+   <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB">
+      <TestPlans>
+         <TestPlanReference reference = "container:Tests/Unit.xctestplan">
+         </TestPlanReference>
+         <TestPlanReference reference = "container:Tests/All.xctestplan" default = "YES">
+         </TestPlanReference>
+      </TestPlans>
+      <CommandLineArguments>
+         <CommandLineArgument argument = "-test-only" isEnabled = "YES">
+         </CommandLineArgument>
+      </CommandLineArguments>
+   </TestAction>
+   <LaunchAction buildConfiguration = "Staging" launchStyle = "0">
+      <BuildableProductRunnable runnableDebuggingMode = "0">
+         <BuildableReference BuildableIdentifier = "primary" BuildableName = "App.app" BlueprintName = "App" ReferencedContainer = "container:App.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+      <CommandLineArguments>
+         <CommandLineArgument argument = "-com.apple.CoreData.SQLDebug 1" isEnabled = "YES">
+         </CommandLineArgument>
+         <CommandLineArgument argument = "-disabled" isEnabled = "NO">
+         </CommandLineArgument>
+         <CommandLineArgument argument = "--name=&quot;A &amp; B&quot;" isEnabled = "YES">
+         </CommandLineArgument>
+      </CommandLineArguments>
+      <EnvironmentVariables>
+         <EnvironmentVariable key = "API_HOST" value = "localhost:8080" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "OFF" value = "1" isEnabled = "NO">
+         </EnvironmentVariable>
+      </EnvironmentVariables>
+   </LaunchAction>
+   <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>

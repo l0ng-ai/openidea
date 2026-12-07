@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.8571" branch-rate="0.5" version="1.9" timestamp="1796282470" lines-covered="6" lines-valid="7" branches-covered="1" branches-valid="2">
+  <sources>
+    <source>/</source>
+  </sources>
+  <packages>
+    <package name="Calc" line-rate="0.8571" branch-rate="0.5" complexity="3">
+      <classes>
+        <class name="Calc.Calculator" filename="home/dev/dn app/Calc/Calculator.cs" line-rate="0.8571" branch-rate="0.5" complexity="3">
+          <methods>
+            <method name="Add" signature="(System.Int32,System.Int32)" line-rate="1" branch-rate="1" complexity="1">
+              <lines>
+                <line number="5" hits="1" branch="False" />
+              </lines>
+            </method>
+            <method name="Sign" signature="(System.Int32)" line-rate="0.8332999999999999" branch-rate="0.5" complexity="2">
+              <lines>
+                <line number="8" hits="1" branch="False" />
+                <line number="9" hits="1" branch="True" condition-coverage="50% (1/2)">
+                  <conditions>
+                    <condition number="7" type="jump" coverage="50%" />
+                  </conditions>
+                </line>
+                <line number="10" hits="1" branch="False" />
+                <line number="11" hits="1" branch="False" />
+                <line number="13" hits="0" branch="False" />
+                <line number="14" hits="1" branch="False" />
+              </lines>
+            </method>
+          </methods>
+          <lines>
+            <line number="5" hits="1" branch="False" />
+            <line number="8" hits="1" branch="False" />
+            <line number="9" hits="1" branch="True" condition-coverage="50% (1/2)">
+              <conditions>
+                <condition number="7" type="jump" coverage="50%" />
+              </conditions>
+            </line>
+            <line number="10" hits="1" branch="False" />
+            <line number="11" hits="1" branch="False" />
+            <line number="13" hits="0" branch="False" />
+            <line number="14" hits="1" branch="False" />
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>

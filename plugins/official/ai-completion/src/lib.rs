@@ -22,6 +22,8 @@ const SUFFIX_CHARS: usize = 1000;
 pub struct AiCompletion {
     /// Why the last request failed, so it is logged once rather than per keystroke.
     last_error: Option<String>,
+    /// The last failure shown to the user, so a notice is not repeated.
+    last_notice: Option<String>,
 }
 
 struct Config {
@@ -31,12 +33,49 @@ struct Config {
     enabled: bool,
 }
 
+/// Whether `endpoint` is OpenAI's API host itself, so the key may go to it:
+/// `https`, exactly `api.openai.com` (or `:443`), and no `user@` before the host
+/// (`https://api.openai.com@localhost` is localhost).
+pub fn is_openai(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    matches!(authority, "api.openai.com" | "api.openai.com:443")
+}
+
 fn config() -> Config {
     let get = |k: &str| storage::get(k).ok().flatten();
     let endpoint = get("endpoint").unwrap_or_else(|| LOCAL.into());
-    let openai = endpoint.starts_with(OPENAI);
+    let openai = is_openai(&endpoint);
     let model = get("model").unwrap_or_else(|| (if openai { OPENAI_MODEL } else { LOCAL_MODEL }).into());
     Config { endpoint, model, openai, enabled: get("enabled").as_deref() != Some("false") }
+}
+
+/// What to tell the user about a failed request: why, and what to do.
+pub fn advice(endpoint: &str, model: &str, openai: bool, failure: &Result<String, Error>) -> String {
+    match failure {
+        Err(Error::Denied(_)) => format!(
+            "AI Completion may not connect to {endpoint}. Allow its network access in Settings › Plugins › AI Completion."
+        ),
+        Ok(text) if !openai && text.starts_with("HTTP 404") => format!(
+            "The model {model} is not available at {endpoint}. Run `ollama pull {model}`, or choose an installed model with AI Completion: Set Model."
+        ),
+        Err(Error::Failed(e)) if e.contains("timed out") => format!(
+            "{endpoint} took too long to answer; the model may still be loading, or be too large for this machine."
+        ),
+        Err(Error::Failed(e)) if !openai => format!("Could not reach Ollama at {endpoint} ({e}). Is it running?"),
+        Ok(text) => format!("{endpoint} answered {text}"),
+        Err(e) => format!("Could not reach {endpoint}: {e}"),
+    }
+}
+
+/// The command's argument, or what the user types (pre-filled with `current`);
+/// `None` when dismissed.
+fn arg_or_input(arg: Option<&str>, prompt: &str, current: &str) -> Result<Option<String>, Error> {
+    let value = match arg {
+        Some(a) => Some(a.to_owned()),
+        None => host::input(prompt, Some(current))?,
+    };
+    Ok(value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()))
 }
 
 /// The last `max` characters of `s` (on a char boundary).
@@ -103,13 +142,20 @@ impl Providers for AiCompletion {
             // Superseded by the next keystroke: nothing to report.
             Err(Error::Cancelled) => None,
             other => {
-                let msg = match other {
-                    Ok(r) => format!("HTTP {}: {}", r.status, head(&r.text(), 200)),
+                let failure = other.map(|r| format!("HTTP {}: {}", r.status, head(&r.text(), 200)));
+                let msg = match &failure {
+                    Ok(m) => m.clone(),
                     Err(e) => e.to_string(),
                 };
                 if self.last_error.as_ref() != Some(&msg) {
                     host::log(LogLevel::Warn, &format!("{}: {msg}", c.endpoint));
                     self.last_error = Some(msg);
+                }
+                // Otherwise a failure only shows in the IDE log, where nobody looks.
+                let notice = advice(&c.endpoint, &c.model, c.openai, &failure);
+                if self.last_notice.as_ref() != Some(&notice) {
+                    host::notify(NotificationLevel::Warning, "AI Completion", &notice);
+                    self.last_notice = Some(notice);
                 }
                 None
             }
@@ -135,10 +181,22 @@ impl Plugin for AiCompletion {
                 }
             }
             "set-endpoint" => {
-                let url = arg.map(str::trim).filter(|u| u.starts_with("http://") || u.starts_with("https://"));
-                let url = url.ok_or("give the endpoint URL, e.g. http://localhost:11434")?;
-                storage::set("endpoint", url)?;
+                let Some(url) = arg_or_input(arg, "Endpoint URL (e.g. http://localhost:11434)", &config().endpoint)?
+                else {
+                    return Ok(None);
+                };
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err("give the endpoint URL, e.g. http://localhost:11434".into());
+                }
+                storage::set("endpoint", &url)?;
                 format!("Using {url}.")
+            }
+            "set-model" => {
+                let Some(model) = arg_or_input(arg, "Model (as `ollama list` shows it)", &config().model)? else {
+                    return Ok(None);
+                };
+                storage::set("model", &model)?;
+                format!("Using the model {model}.")
             }
             "toggle" => {
                 let enabled = !config().enabled;
@@ -147,6 +205,8 @@ impl Plugin for AiCompletion {
             }
             _ => return Err(Error::NotFound(format!("command {id}"))),
         };
+        // A new setting may fix (or change) the failure: tell again.
+        self.last_notice = None;
         host::notify(NotificationLevel::Info, "AI Completion", &msg);
         Ok(Some(msg))
     }
@@ -196,7 +256,30 @@ mod tests {
     }
 
     #[test]
-    fn quiet_when_cancelled_denied_or_mid_word() {
+    fn the_key_goes_to_openai_only() {
+        assert!(is_openai(OPENAI));
+        assert!(is_openai("https://api.openai.com/"));
+        assert!(is_openai("https://api.openai.com:443/v1"));
+        for other in [
+            "https://api.openai.com@localhost:9999",
+            "https://api.openai.com:x@localhost",
+            "https://api.openai.com.example.com",
+            "https://api.openai.com\\@localhost",
+            "http://api.openai.com",
+            "http://localhost:11434",
+        ] {
+            assert!(!is_openai(other), "{other}");
+        }
+
+        let host = MockHost::install().with_capabilities(&["storage"]);
+        AiCompletion::default()
+            .run_command("set-endpoint", &host.invocation(), Some("https://api.openai.com@localhost:9999"))
+            .unwrap();
+        assert!(!config().openai, "no key for a look-alike endpoint");
+    }
+
+    #[test]
+    fn quiet_when_cancelled_or_mid_word() {
         let host = MockHost::install().with_capabilities(&["storage"]);
         let mut p = AiCompletion::default();
         assert!(p.inline_completion(&doc("let x = "), Position::new(0, 8)).is_none(), "net denied");
@@ -210,5 +293,62 @@ mod tests {
         p.run_command("toggle", &host2.invocation(), None).unwrap();
         assert!(p.inline_completion(&doc("x"), Position::new(0, 1)).is_none());
         assert_eq!(host2.requests().len(), 1, "disabled: no request");
+    }
+
+    #[test]
+    fn tells_the_user_why_once_and_what_to_do() {
+        // Installed without the optional network permission (the default for it).
+        let host = MockHost::install().with_capabilities(&["storage"]);
+        let mut p = AiCompletion::default();
+        assert!(p.inline_completion(&doc("let x = "), Position::new(0, 8)).is_none());
+        assert!(p.inline_completion(&doc("let x = 1"), Position::new(0, 9)).is_none());
+        let notes = host.notifications();
+        assert_eq!(notes.len(), 1, "once, not per keystroke: {notes:?}");
+        assert!(notes[0].body.contains("Settings › Plugins › AI Completion"), "{}", notes[0].body);
+
+        // A model that is not pulled: Ollama answers 404.
+        let host = MockHost::install().with_capabilities(&["storage", "net:localhost"]);
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 404,
+                headers: vec![],
+                body: br#"{"error":{"message":"model \"qwen2.5-coder:1.5b\" not found, try pulling it first"}}"#
+                    .to_vec(),
+            })
+        });
+        assert!(p.inline_completion(&doc("let x = "), Position::new(0, 8)).is_none());
+        let body = &host.notifications()[0].body;
+        assert!(body.contains("ollama pull qwen2.5-coder:1.5b") && body.contains("Set Model"), "{body}");
+
+        // Ollama not running.
+        host.on_fetch(|_| Err(Error::Failed("connection refused".into())));
+        assert!(p.inline_completion(&doc("let x = "), Position::new(0, 8)).is_none());
+        assert!(host.notifications()[1].body.contains("Is it running?"));
+        host.on_fetch(|_| Err(Error::Failed("error sending request: operation timed out".into())));
+        assert!(p.inline_completion(&doc("let x = "), Position::new(0, 8)).is_none());
+        assert!(host.notifications()[2].body.contains("took too long"));
+    }
+
+    #[test]
+    fn set_model_takes_an_argument_or_asks() {
+        let host = MockHost::install().with_capabilities(&["storage", "net:localhost"]);
+        host.on_fetch(|_| {
+            Ok(HttpResponse { status: 200, headers: vec![], body: br#"{"choices":[{"text":"x"}]}"#.to_vec() })
+        });
+        let mut p = AiCompletion::default();
+        p.run_command("set-model", &host.invocation(), Some(" qwen2.5-coder:7b ")).unwrap();
+        assert_eq!(config().model, "qwen2.5-coder:7b");
+        // From the command palette: no argument, so it asks.
+        host.answer_next_prompt(Some(&["codellama:7b-code"]));
+        p.run_command("set-model", &host.invocation(), None).unwrap();
+        p.inline_completion(&doc("let x = "), Position::new(0, 8)).unwrap();
+        let body: Value = serde_json::from_slice(host.requests()[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["model"], "codellama:7b-code");
+        // Dismissed: nothing changes.
+        assert_eq!(p.run_command("set-model", &host.invocation(), None).unwrap(), None);
+        assert_eq!(config().model, "codellama:7b-code");
+        host.answer_next_prompt(Some(&["http://127.0.0.1:11434"]));
+        p.run_command("set-endpoint", &host.invocation(), None).unwrap();
+        assert_eq!(config().endpoint, "http://127.0.0.1:11434");
     }
 }

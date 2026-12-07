@@ -1,53 +1,172 @@
-/** Agents tool window: tasks grouped by what they need from the user. */
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+/** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { AgentStatus as Status, AgentTask } from "@/bindings";
+import type { AgentTask } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
   EmptyState,
+  HighlightedText,
   Icon,
   IconButton,
   Popup,
+  SearchField,
   Spinner,
   T,
   Tree,
   registerDropTarget,
   showContextMenu,
   startPointerDrag,
+  type TreeHandle,
 } from "@/ui";
-import { SESSION_KIND, TASK_DRAG, age, branchLabel, groupTasks, sessionKey, type TaskGroup } from "./model";
-import { openHome, useAgents } from "./store";
-import { taskMenu } from "./taskActions";
+import {
+  GROUP_DRAG,
+  REGISTRY_PAGE,
+  SESSION_KIND,
+  TASK_DRAG,
+  age,
+  branchLabel,
+  interruptionBannerText,
+  isInterrupted,
+  isWaitingForNetwork,
+  providerIcon,
+  sessionKey,
+  taskDisplayTitle,
+  taskGroupStatus,
+  type TaskGroup,
+} from "./model";
+import {
+  PINNED_SECTION,
+  canReorderTask,
+  customSection,
+  groupMembers,
+  pinnedMembers,
+  projectGroups,
+  projectSection,
+  sectionOfTask,
+  statusGroups,
+  statusSection,
+  type OrganizeGroup,
+} from "./organize";
+import { setTaskListOptions, useTaskListOptions } from "./taskListOptions";
+import {
+  agentIcon,
+  externalKey,
+  forkExternalSession,
+  importExternalSession,
+  moveTasksToGroup,
+  moveTasksToStatusGroup,
+  openHome,
+  pinTasks,
+  refreshExternalSessions,
+  reorderTaskGroup,
+  reorderTasks,
+  showImportSessions,
+  useAgents,
+} from "./store";
+import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
+import { setFocusedTaskList } from "./taskListFocus";
+import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
+import {
+  automatedTaskVisible,
+  formatShortTimestamp,
+  latestAutomatedTaskIds,
+  openAutomations,
+  useAutomations,
+  useAutomationsSync,
+} from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 
-export function AgentsHeaderActions() {
-  return <IconButton icon="plus" action="agents.newTask" size="small" />;
+/** The window's projects when it holds several (a workspace), else none. */
+function useWorkspaceProjects(): readonly string[] {
+  const projects = useProject((s) => s.project?.workspace?.projects);
+  return projects && projects.length > 1 ? projects : NO_PROJECTS;
 }
+const NO_PROJECTS: readonly string[] = [];
 
-export function AgentsLocationActions() {
-  const location = useAgents((s) => s.sessionLocation);
-  const tx = useTx();
+export function AgentsHeaderActions() {
+  const several = useWorkspaceProjects().length > 1;
+  const byProject = useTaskListOptions((s) => s.groupByProject);
   return (
-    <div role="group" aria-label={tx("Conversation location")} className={styles.location}>
-      <IconButton
-        icon="open-in-tool-window"
-        action="agents.useToolWindow"
-        pressed={location === "toolWindow"}
-        size="small"
-      />
-      <IconButton icon="editor-only" action="agents.useEditor" pressed={location === "editor"} size="small" />
-    </div>
+    <>
+      {several && (
+        <IconButton
+          icon="folder"
+          title="Group by Project"
+          pressed={byProject}
+          onClick={() => setTaskListOptions({ groupByProject: !byProject })}
+        />
+      )}
+      <IconButton icon="plus" action="agents.newTask" />
+      <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
+    </>
   );
 }
 
-type Node = { kind: "group"; group: TaskGroup } | { kind: "task"; task: AgentTask };
+type Node =
+  | { kind: "pinned"; tasks: AgentTask[] }
+  | { kind: "custom"; group: OrganizeGroup; tasks: AgentTask[] }
+  | { kind: "group"; group: TaskGroup }
+  | { kind: "project"; root: string; tasks: AgentTask[] }
+  | { kind: "task"; task: AgentTask };
 
-const nodeKey = (n: Node) => (n.kind === "group" ? `g:${n.group.status}` : n.task.id);
+function nodeKey(n: Node): string {
+  switch (n.kind) {
+    case "pinned":
+      return PINNED_SECTION;
+    case "custom":
+      return customSection(n.group.id);
+    case "group":
+      return statusSection(n.group.status);
+    case "project":
+      return projectSection(n.root);
+    case "task":
+      return n.task.id;
+  }
+}
+
+/** Where a task shows: the pinned section first, else its group, else its status group (or its project's). */
+function keysOf(task: AgentTask, rootOf: ((task: AgentTask) => string) | null): string[] {
+  const section = sectionOfTask(task, useAgents.getState().organize);
+  const kept = section === statusSection("archived") || section === statusSection("automated");
+  return [rootOf && section.startsWith("g:") && !kept ? projectSection(rootOf(task)) : section];
+}
+
+type DropIndicator = { kind: "section"; key: string } | { kind: "row"; key: string; position: "before" | "after" };
+
+const sameIndicator = (a: DropIndicator | null, b: DropIndicator | null) =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.kind === b.kind &&
+    a.key === b.key &&
+    (a.kind !== "row" || b.kind !== "row" || a.position === b.position));
+
+/** A group header row inside the task tree. */
+function GroupRow({
+  icon,
+  label,
+  count,
+  actions,
+}: {
+  icon?: string;
+  label: ReactNode;
+  count: number;
+  actions?: ReactNode;
+}) {
+  return (
+    <span className={styles.row}>
+      {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
+      <span className={styles.groupLabel}>{label}</span>
+      <span className={styles.count}>{count}</span>
+      {actions && <span className={styles.rowActions}>{actions}</span>}
+    </span>
+  );
+}
 
 const sessionTask = (input: EditorInput | null | undefined) =>
   input?.kind === SESSION_KIND ? (input.data as { task?: string } | undefined)?.task : undefined;
@@ -64,8 +183,14 @@ const sessionPayloadTask = (payload: string): string | null => {
   }
 };
 
-export function TaskStatusIcon({ status }: { status: Status }) {
-  switch (status) {
+function TaskStatusIcon({ task }: { task: AgentTask }) {
+  if (isWaitingForNetwork(task)) {
+    return <Icon name="clock" size={13} className={styles.interrupted} label="Waiting for network" />;
+  }
+  if (isInterrupted(task)) {
+    return <Icon name="pause" size={13} className={styles.interrupted} label="Interrupted" />;
+  }
+  switch (task.status) {
     case "needsInput":
       return <Icon name="warning" size={13} label="Needs input" />;
     case "running":
@@ -83,6 +208,7 @@ export function TaskStatusIcon({ status }: { status: Status }) {
 }
 
 export function AgentsView() {
+  useAutomationsSync();
   const project = useProject((s) => s.project);
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
@@ -92,14 +218,47 @@ export function AgentsView() {
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
+  const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
+  const automationsLoaded = useAutomations((s) => s.loaded);
+  const automationsList = useAutomations((s) => s.snapshot.automations);
+  const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const external = useAgents((s) => s.external);
+  const externalError = useAgents((s) => s.externalError);
+  const importing = useAgents((s) => s.importing);
+  // Sessions started elsewhere (a terminal, another editor) list on demand (#312).
+  useEffect(() => {
+    if (historyOpen) void refreshExternalSessions();
+  }, [historyOpen]);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["g:archived"]));
   const [selected, setSelected] = useState<Set<string>>(() => {
     const task = sessionTask(maybeEditorService()?.activeInput?.());
     return new Set(task ? [task] : []);
   });
+  const selectedRef = useRef(selected);
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
+  const organize = useAgents((s) => s.organize);
+  const pinned = useMemo(() => new Set(organize.pinned), [organize.pinned]);
+  const workspaceProjects = useWorkspaceProjects();
+  const groupByProject = useTaskListOptions((s) => s.groupByProject);
+  // Tasks list under their project only while the window holds several.
+  const rootOf = useMemo(
+    () =>
+      groupByProject && workspaceProjects.length > 1 && project
+        ? (task: AgentTask) => task.projectRoot ?? project.root
+        : null,
+    [groupByProject, workspaceProjects, project],
+  );
+  const rootOfRef = useRef(rootOf);
+  useEffect(() => {
+    rootOfRef.current = rootOf;
+  }, [rootOf]);
+  const [query, setQuery] = useState("");
+  const treeRef = useRef<TreeHandle>(null);
   // Follow the active session tab.
   useEffect(
     () =>
@@ -107,14 +266,202 @@ export function AgentsView() {
         const task = sessionTask(input);
         if (!task) return;
         setSelected((current) => (current.has(task) ? current : new Set([task])));
-        const group = groupTasks(useAgents.getState().tasks.values()).find((g) => g.tasks.some((t) => t.id === task));
-        const key = group && `g:${group.status}`;
-        if (key) setCollapsed((c) => (c.has(key) ? new Set([...c].filter((k) => k !== key)) : c));
+        const known = useAgents.getState().tasks.get(task);
+        const keys = known ? keysOf(known, rootOfRef.current) : [];
+        if (keys.length)
+          setCollapsed((c) => (keys.some((k) => c.has(k)) ? new Set([...c].filter((k) => !keys.includes(k))) : c));
       }),
     [],
   );
-  const roots = useMemo<Node[]>(() => groupTasks(tasks.values()).map((group) => ({ kind: "group", group })), [tasks]);
-  const expanded = useMemo(() => new Set(roots.map(nodeKey).filter((k) => !collapsed.has(k))), [roots, collapsed]);
+  // While searching: the matching tasks of every section, collapsed ones included; empty sections go.
+  const matches = useMemo(() => {
+    if (!query.trim()) return null;
+    const found = new Map<string, number[]>();
+    for (const task of tasks.values()) {
+      const hit = matchTask(task, query);
+      if (hit) found.set(task.id, hit);
+    }
+    return found;
+  }, [tasks, query]);
+  const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
+  const roots = useMemo<Node[]>(() => {
+    const all = [...tasks.values()].filter((t) =>
+      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated),
+    );
+    const pinned = pinnedMembers(all, organize);
+    return [
+      ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as Node] : []),
+      ...organize.groups.flatMap((group): Node[] => {
+        const members = groupMembers(all, organize, group.id);
+        return matches && !members.length ? [] : [{ kind: "custom", group, tasks: members }];
+      }),
+      ...(() => {
+        const groups = statusGroups(all, organize);
+        if (!rootOf) return groups.map((group): Node => ({ kind: "group", group }));
+        const split = projectGroups(groups, workspaceProjects, rootOf);
+        return [
+          ...split.projects.map((p): Node => ({ kind: "project", ...p })),
+          ...split.rest.map((group): Node => ({ kind: "group", group })),
+        ];
+      })(),
+    ];
+  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects]);
+  const expanded = useMemo(
+    () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
+    [roots, collapsed, matches],
+  );
+  const searchingRef = useRef(false);
+  useEffect(() => {
+    searchingRef.current = matches !== null;
+  }, [matches]);
+  const cancelDragRef = useRef<(() => void) | undefined>(undefined);
+  /** Every task the current drag carries, in list order; set when it starts. */
+  const draggedIdsRef = useRef<string[]>([]);
+  const [tasksEl, setTasksEl] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!tasksEl) return;
+    // A focused element that React removes gets no blur: a row's button, or the list behind a docked session.
+    const onFocusIn = (e: FocusEvent) => {
+      if (!(e.target instanceof Element && tasksEl.contains(e.target))) setFocusedTaskList(null);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      setFocusedTaskList(null);
+    };
+  }, [tasksEl]);
+  const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
+  useEffect(() => {
+    if (!tasksEl) return;
+    let frame = 0;
+    let pointer: { data: { type: string; payload: string }; x: number; y: number } | null = null;
+    const resolveDrop = (data: { type: string; payload: string }, x: number, y: number) => {
+      const rowEl = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tree-key]");
+      if (!rowEl || !tasksEl.contains(rowEl)) return null;
+      const targetKey = rowEl.dataset.treeKey;
+      if (!targetKey) return null;
+      const rect = rowEl.getBoundingClientRect();
+      const position: "before" | "after" = y < rect.top + rect.height / 2 ? "before" : "after";
+
+      if (data.type === GROUP_DRAG) {
+        if (searchingRef.current || !targetKey.startsWith("ug:")) return null;
+        const targetGroup = targetKey.slice(3);
+        if (targetGroup === data.payload) return null;
+        return {
+          indicator: { kind: "row", key: targetKey, position } as DropIndicator,
+          apply: () => reorderTaskGroup(data.payload, targetGroup, position),
+        };
+      }
+
+      if (data.type !== TASK_DRAG) return null;
+      const { tasks, organize } = useAgents.getState();
+      const source = tasks.get(data.payload);
+      if (!source) return null;
+      // Dragging a selected task moves the whole selection.
+      const ids = draggedIdsRef.current.includes(source.id) ? draggedIdsRef.current : [source.id];
+      const sources = ids.flatMap((id) => {
+        const task = tasks.get(id);
+        return task ? [task] : [];
+      });
+      const sourceIds = sources.map((t) => t.id);
+
+      if (targetKey === PINNED_SECTION) {
+        return {
+          indicator: { kind: "section", key: targetKey } as DropIndicator,
+          apply: () => pinTasks(sourceIds, true),
+        };
+      }
+      if (targetKey.startsWith("ug:")) {
+        const groupId = targetKey.slice(3);
+        if (!organize.groups.some((g) => g.id === groupId)) return null;
+        return {
+          indicator: { kind: "section", key: targetKey } as DropIndicator,
+          apply: () => moveTasksToGroup(sourceIds, groupId),
+        };
+      }
+      if (targetKey.startsWith("g:")) {
+        // A status group takes the tasks of its status that are elsewhere.
+        const movable = sources.filter(
+          (t) => sectionOfTask(t, organize) !== targetKey && statusSection(taskGroupStatus(t)) === targetKey,
+        );
+        if (!movable.length) return null;
+        return {
+          indicator: { kind: "section", key: targetKey } as DropIndicator,
+          apply: () => moveTasksToStatusGroup(movable.map((t) => t.id)),
+        };
+      }
+      // Manual order is per status group; rows under a project keep its attention order.
+      if (searchingRef.current || rootOfRef.current) return null;
+      const target = tasks.get(targetKey);
+      if (!target || sourceIds.includes(target.id)) return null;
+      const movable = sources.filter((t) => canReorderTask(t, target, organize));
+      if (!movable.length) return null;
+      return {
+        indicator: { kind: "row", key: targetKey, position } as DropIndicator,
+        apply: () =>
+          reorderTasks(
+            movable.map((t) => t.id),
+            target.id,
+            position,
+          ),
+      };
+    };
+    const update = () => {
+      const next = pointer ? (resolveDrop(pointer.data, pointer.x, pointer.y)?.indicator ?? null) : null;
+      setDropIndicator((cur) => (sameIndicator(cur, next) ? cur : next));
+    };
+    const scroll = () => {
+      frame = 0;
+      if (!pointer) return;
+      const scroller = tasksEl.querySelector<HTMLElement>('[role="tree"]');
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const delta = pointer.y < rect.top + 24 ? -8 : pointer.y > rect.bottom - 24 ? 8 : 0;
+      if (!delta) return;
+      const before = scroller.scrollTop;
+      scroller.scrollTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, before + delta));
+      if (scroller.scrollTop !== before) {
+        update();
+        frame = requestAnimationFrame(scroll);
+      }
+    };
+    const leave = () => {
+      pointer = null;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      setDropIndicator(null);
+    };
+    const unregister = registerDropTarget(tasksEl, {
+      accepts: (type) => type === TASK_DRAG || type === GROUP_DRAG,
+      over: (data, x, y) => {
+        pointer = { data, x, y };
+        update();
+        if (!frame) frame = requestAnimationFrame(scroll);
+      },
+      leave,
+      drop: (data, x, y) => {
+        const hit = resolveDrop(data, x, y);
+        leave();
+        hit?.apply();
+      },
+    });
+    return () => {
+      cancelDragRef.current?.();
+      leave();
+      unregister();
+    };
+  }, [tasksEl]);
+  const suppressClickRef = useRef(false);
+  const mouseSelectingRef = useRef(false);
+  const mouseSelectTimerRef = useRef<number | undefined>(undefined);
+  const resetMouseSelecting = () => {
+    mouseSelectingRef.current = false;
+    if (mouseSelectTimerRef.current !== undefined) {
+      window.clearTimeout(mouseSelectTimerRef.current);
+      mouseSelectTimerRef.current = undefined;
+    }
+  };
+  useEffect(() => resetMouseSelecting, []);
   // Dropping a session editor tab anywhere on the tool window docks it.
   const viewRef = useRef<HTMLDivElement>(null);
   const [tabOver, setTabOver] = useState(false);
@@ -145,21 +492,173 @@ export function AgentsView() {
     setHistoryOpen(false);
     void executeAction("agents.openTask", task);
   };
+  // A click or arrow key in the list opens the session but keeps focus in the list, so its
+  // shortcuts (Delete) still act on the selection; Enter and double-click focus the session.
+  const previewTask = (task: string) => {
+    if (inline) showTask(task);
+    else void executeAction("agents.openTask", { task, focus: false });
+  };
   const dockedTitle = docked ? (tasks.get(docked)?.title ?? docked) : null;
-  const dragTask = (e: ReactPointerEvent<HTMLSpanElement>, task: string) =>
-    startPointerDrag(e, e.currentTarget, { type: TASK_DRAG, payload: task });
+  const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
+    suppressClickRef.current = false;
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    cancelDragRef.current?.();
+    // A selected row drags the whole selection, in list order.
+    const current = selectedRef.current;
+    draggedIdsRef.current =
+      current.size > 1 && current.has(task)
+        ? roots
+            .flatMap((n) => (n.kind === "group" ? n.group.tasks : n.kind === "task" ? [n.task] : n.tasks))
+            .map((t) => t.id)
+            .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
+        : [task];
+    cancelDragRef.current = startPointerDrag(
+      e,
+      source,
+      { type: TASK_DRAG, payload: task },
+      {
+        onEnd: (dragged) => {
+          suppressClickRef.current = dragged;
+          cancelDragRef.current = undefined;
+        },
+      },
+    );
+  };
+  const dragGroup = (e: ReactPointerEvent<HTMLElement>, group: string, source: HTMLElement = e.currentTarget) => {
+    if (matches || organize.groups.length < 2 || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    cancelDragRef.current?.();
+    cancelDragRef.current = startPointerDrag(
+      e,
+      source,
+      { type: GROUP_DRAG, payload: group },
+      {
+        onEnd: () => {
+          cancelDragRef.current = undefined;
+        },
+      },
+    );
+  };
+
+  // The tasks under `task` in its section, for Archive All Below.
+  const tasksBelow = (task: string): AgentTask[] => {
+    for (const root of roots) {
+      const members = root.kind === "group" ? root.group.tasks : root.kind === "task" ? [] : root.tasks;
+      const at = members.findIndex((t) => t.id === task);
+      if (at >= 0) return members.slice(at + 1);
+    }
+    return [];
+  };
+  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume" | "external-link", run: () => void) => (
+    <button
+      type="button"
+      className={styles.rowAction}
+      aria-label={tx(label)}
+      title={tx(label)}
+      // The row selects on mouse down and opens on double click; these buttons do neither.
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        run();
+      }}
+    >
+      <Icon name={icon} size={14} />
+    </button>
+  );
 
   const taskList = (
-    <div className={styles.tasks}>
+    <div
+      ref={setTasksEl}
+      className={styles.tasks}
+      onPointerDownCapture={() => {
+        suppressClickRef.current = false;
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
+        const rowEl = (e.target as Element).closest<HTMLElement>("[data-tree-key]");
+        const key = rowEl?.dataset.treeKey;
+        if (!rowEl || !key) return;
+        const ghostSource = rowEl.querySelector<HTMLElement>(`.${styles.row}`) ?? rowEl;
+        if (tasks.has(key)) dragTask(e, key, ghostSource);
+        else if (key.startsWith("ug:")) dragGroup(e, key.slice(3), ghostSource);
+      }}
+      onMouseDownCapture={(e) => {
+        if (e.button !== 0 || (e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
+        // Macrotask fallback (not microtask): browsers flush microtasks between React's capture
+        // and bubble root listeners on real user clicks, which would clear this flag too early.
+        mouseSelectingRef.current = true;
+        if (mouseSelectTimerRef.current !== undefined) window.clearTimeout(mouseSelectTimerRef.current);
+        mouseSelectTimerRef.current = window.setTimeout(resetMouseSelecting, 0);
+      }}
+      onMouseDown={resetMouseSelecting}
+      onKeyDownCapture={resetMouseSelecting}
+      onClick={(e) => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+        if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
+        const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
+        if (key && tasks.has(key)) previewTask(key);
+      }}
+      onFocus={() => setFocusedTaskList(() => [...selectedRef.current])}
+      onBlur={(e) => {
+        if (!(e.relatedTarget instanceof Element && e.currentTarget.contains(e.relatedTarget)))
+          setFocusedTaskList(null);
+      }}
+    >
+      {tasks.size > 0 && (
+        <SearchField
+          className={styles.taskSearch}
+          variant="bare"
+          value={query}
+          onChange={setQuery}
+          clearable
+          placeholder={tx("Search tasks")}
+          aria-label={tx("Search tasks")}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              treeRef.current?.moveSelection(e.key === "ArrowDown" ? 1 : -1);
+            } else if (e.key === "Enter") {
+              const lead = treeRef.current?.leadKey();
+              if (lead && tasks.has(lead)) {
+                e.preventDefault();
+                showTask(lead);
+              }
+            } else if (e.key === "Escape" && query) {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
+        />
+      )}
       <Tree<Node>
         aria-label="Agent tasks"
+        handleRef={treeRef}
         roots={roots}
         getKey={nodeKey}
-        getLabel={(n) => (n.kind === "group" ? n.group.label : n.task.title)}
-        getChildren={(n) =>
-          n.kind === "group" ? n.group.tasks.map((task) => ({ kind: "task", task }) as Node) : undefined
+        getLabel={(n) =>
+          n.kind === "task"
+            ? taskDisplayTitle(n.task)
+            : n.kind === "pinned"
+              ? "Pinned"
+              : n.kind === "custom"
+                ? n.group.name
+                : n.kind === "project"
+                  ? basename(n.root)
+                  : n.group.label
         }
-        isExpandable={(n) => n.kind === "group"}
+        getChildren={(n) =>
+          n.kind === "task"
+            ? undefined
+            : (n.kind === "group" ? n.group.tasks : n.tasks).map((task) => ({ kind: "task", task }) as Node)
+        }
+        isExpandable={(n) => n.kind !== "task"}
         expanded={expanded}
         onExpandedChange={(_next, node, open) =>
           setCollapsed((c) => {
@@ -170,63 +669,164 @@ export function AgentsView() {
           })
         }
         selected={selected}
-        onSelectionChange={(sel, lead) => {
+        onSelectionChange={(sel, lead, reason) => {
           setSelected(sel);
-          if (!inline && sel.size === 1 && lead?.kind === "task" && sel.has(lead.task.id)) showTask(lead.task.id);
+          // Mouse clicks open on release (`onClick`) so starting a drag never opens the task.
+          if (
+            reason !== "contextMenu" &&
+            !mouseSelectingRef.current &&
+            !inline &&
+            sel.size === 1 &&
+            lead?.kind === "task" &&
+            sel.has(lead.task.id)
+          )
+            previewTask(lead.task.id);
         }}
         onActivate={(n) => n.kind === "task" && showTask(n.task.id)}
         onContextMenu={(n, sel, e) => {
-          if (n?.kind !== "task") return;
+          if (!n) return;
+          if (n.kind === "custom") {
+            showContextMenu(e, groupMenu(n.group));
+            return;
+          }
+          if (n.kind === "group" && n.group.status === "automated") {
+            showContextMenu(e, automationsGroupMenu());
+            return;
+          }
+          if (n.kind !== "task") return;
           const selection = [...sel].flatMap((id) => {
             const task = tasks.get(id);
             return task ? [task] : [];
           });
-          showContextMenu(e, taskMenu(selection));
+          showContextMenu(e, taskMenu(selection, selection.length === 1 ? tasksBelow(n.task.id) : []));
         }}
-        renderNode={(n) =>
-          n.kind === "group" ? (
-            <span className={styles.row}>
-              <span className={styles.groupLabel}>
-                <T>{n.group.label}</T>
-              </span>
-              <span className={styles.count}>{n.group.tasks.length}</span>
-            </span>
-          ) : (
-            <span
-              className={styles.row}
-              title={n.task.error ?? n.task.title}
-              onPointerDown={(e) => dragTask(e, n.task.id)}
-              onClick={(e) => {
-                if (inline && !e.metaKey && !e.ctrlKey && !e.shiftKey) showTask(n.task.id);
-              }}
-            >
-              <TaskStatusIcon status={n.task.status} />
-              <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
-                {n.task.title}
-              </span>
-              {unread.has(n.task.id) && (
-                <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
-              )}
-              {project?.workspace && (
-                <span className={styles.taskProject} title={n.task.projectRoot ?? project.root}>
-                  {basename(n.task.projectRoot ?? project.root)}
+        rowClassName={(n) => {
+          if (!dropIndicator || dropIndicator.key !== nodeKey(n)) return undefined;
+          if (dropIndicator.kind === "section") return styles.dropOver;
+          return dropIndicator.position === "before" ? styles.dropBefore : styles.dropAfter;
+        }}
+        renderNode={(n) => {
+          switch (n.kind) {
+            case "pinned":
+              return <GroupRow label={<T>Pinned</T>} count={n.tasks.length} />;
+            case "custom":
+              return <GroupRow label={n.group.name} count={n.tasks.length} />;
+            case "project":
+              return <GroupRow icon="folder" label={basename(n.root)} count={n.tasks.length} />;
+            case "group":
+              return (
+                <GroupRow
+                  icon={n.group.status === "automated" ? "clock" : undefined}
+                  label={<T>{n.group.label}</T>}
+                  count={n.group.tasks.length}
+                  actions={
+                    n.group.status === "automated"
+                      ? rowButton("Open Automations", "external-link", () => openAutomations())
+                      : undefined
+                  }
+                />
+              );
+            case "task": {
+              const interrupted = isInterrupted(n.task);
+              const autoMeta = n.task.automation;
+              const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
+              const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
+              const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
+              const displayTitle = taskDisplayTitle(n.task);
+              const tooltipParts: string[] = [];
+              if (interrupted) {
+                tooltipParts.push(
+                  tx(interruptionBannerText(n.task.interrupted!.reason, n.task.interrupted!.wasWaitingForInput)),
+                );
+              } else if (n.task.error) {
+                tooltipParts.push(n.task.error);
+              } else {
+                tooltipParts.push(autoMeta ? `${displayTitle} #${autoMeta.runNumber}` : displayTitle);
+              }
+              if (autoMeta) {
+                if (detached) {
+                  tooltipParts.push(tx("Parent automation was deleted"));
+                } else if (parentAuto) {
+                  if (parentAuto.enabled && parentAuto.nextRunMs) {
+                    const nextLabel = parentAuto.nextRunOverrideMs != null ? tx("Next (by agent):") : tx("Next:");
+                    tooltipParts.push(`${nextLabel} ${formatShortTimestamp(parentAuto.nextRunMs)}`);
+                  } else if (!parentAuto.enabled) {
+                    tooltipParts.push(tx("Schedule paused"));
+                  }
+                }
+              }
+              const tooltip = tooltipParts.join(" · ");
+              return (
+                <span className={styles.row} title={tooltip}>
+                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
+                  <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
+                    {matches?.get(n.task.id)?.length ? (
+                      <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />
+                    ) : (
+                      displayTitle
+                    )}
+                  </span>
+                  {autoMeta && <span className={styles.runNumber}>#{autoMeta.runNumber}</span>}
+                  {autoMeta && !inAutomatedGroup && (
+                    <Icon name="clock" size={12} className={styles.autoCue} label={tx("Automated")} />
+                  )}
+                  {detached && (
+                    <span className={styles.autoTag}>
+                      <T>Detached</T>
+                    </span>
+                  )}
+                  {unread.has(n.task.id) && (
+                    <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
+                  )}
+                  {project?.workspace && !rootOf && (
+                    <span className={styles.taskProject} title={n.task.projectRoot ?? project.root}>
+                      {basename(n.task.projectRoot ?? project.root)}
+                    </span>
+                  )}
+                  {n.task.isolation === "worktree" && (
+                    <span className={styles.detail}>{branchLabel(n.task.branch)}</span>
+                  )}
+                  <span className={styles.rowActions}>
+                    {(interrupted || isWaitingForNetwork(n.task)) &&
+                      rowButton("Resume", "agent-resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
+                    {pinned.has(n.task.id)
+                      ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
+                      : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
+                    {canArchive(n.task) &&
+                      rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
+                  </span>
+                  {/* Plain Ready tasks say so by their group; interrupted and active tasks show their mark
+                      beside the age so the marks line up whatever the title length. */}
+                  {(n.task.status !== "ready" || interrupted) && (
+                    <span className={styles.status}>
+                      <TaskStatusIcon task={n.task} />
+                    </span>
+                  )}
+                  <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>
                 </span>
-              )}
-              <span className={styles.detail}>
-                {providerName(n.task.provider)}
-                {n.task.isolation === "worktree" ? ` · ${branchLabel(n.task.branch)}` : ""}
-              </span>
-              <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>
-            </span>
-          )
-        }
+              );
+            }
+          }
+        }}
         empty={
-          <div className={styles.empty}>
-            <T>No agent tasks yet</T>
-            <button type="button" className={styles.link} onClick={() => openHome()}>
-              <T>New Task…</T>
-            </button>
-          </div>
+          matches ? (
+            <div className={styles.empty}>
+              <T>No matching tasks</T>
+            </div>
+          ) : (
+            <div className={styles.empty}>
+              <T>No agent tasks yet</T>
+              <button type="button" className={styles.link} onClick={() => openHome()}>
+                <T>New Task…</T>
+              </button>
+              {/* Docked, the list shows in the history popup, which lists the sessions itself. */}
+              {!inline && (
+                <button type="button" className={styles.link} onClick={showImportSessions}>
+                  <T>Import Sessions…</T>
+                </button>
+              )}
+            </div>
+          )
         }
       />
     </div>
@@ -242,7 +842,6 @@ export function AgentsView() {
                 ref={historyRef}
                 icon="history"
                 title="Agent sessions"
-                size="small"
                 aria-haspopup="dialog"
                 aria-expanded={historyOpen}
                 onClick={() => {
@@ -289,6 +888,57 @@ export function AgentsView() {
               <T>Agent sessions</T>
             </div>
             {taskList}
+            {(external.length > 0 || externalError) && (
+              <>
+                <div className={styles.historyTitle}>
+                  <T>Sessions from other apps</T>
+                </div>
+                {externalError ? (
+                  <div className={styles.empty}>{externalError}</div>
+                ) : (
+                  <div className={styles.external}>
+                    {external.slice(0, 50).map((s) => {
+                      const key = externalKey(s.provider, s.sessionId);
+                      return (
+                        <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
+                          <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
+                          <span className={styles.title}>{s.title}</span>
+                          {s.inUse && (
+                            <span className={styles.inUse} title={tx("Open in another app")}>
+                              <T>In use</T>
+                            </span>
+                          )}
+                          <span className={styles.age}>{age(s.updatedMs ?? 0)}</span>
+                          <button
+                            type="button"
+                            className={styles.link}
+                            disabled={importing.has(key)}
+                            onClick={() => void importExternalSession(s.provider, s.sessionId).catch(() => {})}
+                          >
+                            <T>Import</T>
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.link}
+                            disabled={importing.has(key)}
+                            title={tx("Fork into a new task")}
+                            onClick={() =>
+                              void forkExternalSession(
+                                s.provider,
+                                s.sessionId,
+                                s.cwd ?? useProject.getState().project?.root ?? "",
+                              ).catch(() => {})
+                            }
+                          >
+                            <T>Fork</T>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
           </Popup>
         )}
       </div>

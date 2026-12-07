@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 import clsx from "clsx";
 import { Icon } from "./icons";
 import styles from "./Checkbox.module.css";
-import { useTx } from "@/platform/i18n";
+import { useGivenTx } from "@/platform/i18n";
 
 export interface CheckboxProps {
   checked: boolean;
@@ -12,12 +12,24 @@ export interface CheckboxProps {
   /** Tri-state display. */
   indeterminate?: boolean;
   className?: string;
+  /** `-1` keeps it out of the Tab order, e.g. inside a grid that moves between cells itself. */
+  tabIndex?: number;
   "aria-label"?: string;
+  "aria-describedby"?: string;
 }
 
-export function Checkbox({ checked, onChange, label, disabled, indeterminate, className, ...aria }: CheckboxProps) {
+export function Checkbox({
+  checked,
+  onChange,
+  label,
+  disabled,
+  indeterminate,
+  className,
+  tabIndex,
+  ...aria
+}: CheckboxProps) {
   const id = useId();
-  const tx = useTx();
+  const tx = useGivenTx();
   return (
     <label className={clsx(styles.row, disabled && styles.disabled, className)} htmlFor={id}>
       <span className={styles.boxWrap}>
@@ -27,8 +39,10 @@ export function Checkbox({ checked, onChange, label, disabled, indeterminate, cl
           className={styles.native}
           checked={checked}
           disabled={disabled}
+          tabIndex={tabIndex}
           aria-checked={indeterminate ? "mixed" : checked}
           aria-label={tx(aria["aria-label"])}
+          aria-describedby={aria["aria-describedby"]}
           onChange={(e) => onChange(e.target.checked)}
           ref={(el) => {
             if (el) el.indeterminate = !!indeterminate;
@@ -51,12 +65,14 @@ export interface RadioProps {
   label?: ReactNode;
   disabled?: boolean;
   className?: string;
+  "aria-label"?: string;
+  "aria-describedby"?: string;
 }
 
 /** Radio button, drawn like the checkbox with a round box and a dot. */
-export function Radio({ checked, onChange, name, label, disabled, className }: RadioProps) {
+export function Radio({ checked, onChange, name, label, disabled, className, ...aria }: RadioProps) {
   const id = useId();
-  const tx = useTx();
+  const tx = useGivenTx();
   return (
     <label className={clsx(styles.row, disabled && styles.disabled, className)} htmlFor={id}>
       <span className={styles.boxWrap}>
@@ -67,6 +83,8 @@ export function Radio({ checked, onChange, name, label, disabled, className }: R
           className={styles.native}
           checked={checked}
           disabled={disabled}
+          aria-label={tx(aria["aria-label"])}
+          aria-describedby={aria["aria-describedby"]}
           onChange={onChange}
         />
         <span className={clsx(styles.box, styles.radio, checked && styles.on)} aria-hidden />

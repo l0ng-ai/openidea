@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import { buildRows } from "../everywhere/model";
+import type { ResolvedFilter } from "../everywhere/filters";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -39,6 +40,28 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  it("filters recent actions when disabled actions are excluded", async () => {
+    const { c, last } = setup({
+      actions: () => [
+        { id: "blocked", title: "Blocked", run: () => {} },
+        { id: "available", title: "Available", run: () => {} },
+      ],
+      isEnabled: (a) => a.id === "available",
+      recentActions: () => ["blocked", "available"],
+    });
+    const recent = () => last().sections.get("recentActions")!.items;
+    c.run({ query: "", tab: "actions", includeNonProject: false, includeDisabled: false, extra: {} });
+    await flush();
+    expect(recent()).toMatchObject([{ id: "available", enabled: true }]);
+
+    c.run({ query: "", tab: "actions", includeNonProject: true, includeDisabled: true, extra: {} });
+    await flush();
+    expect(recent()).toMatchObject([
+      { id: "blocked", enabled: false },
+      { id: "available", enabled: true },
+    ]);
+  });
+
   it("streams each section independently", async () => {
     const files = deferred<ReturnType<typeof fm>[]>();
     const { c, last } = setup({
@@ -83,6 +106,158 @@ describe("SeController", () => {
     expect(deps.cancel).toHaveBeenCalled();
   });
 
+  it("lists directories with the files, by score, files first on a tie", async () => {
+    const { c, last } = setup({
+      findFiles: async () => [
+        { ...fm("src/util.ts"), score: 5 },
+        { ...fm("lib/utils/a.ts"), score: 2 },
+      ],
+      findDirs: async () => [
+        { path: "/p/src/utils", relPath: "src/utils/", score: 5, indices: [4, 5, 6, 7] },
+        { path: "/p/lib/utils", relPath: "lib/utils/", score: 3, indices: [] },
+      ],
+    });
+    c.run({ query: "util", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    const items = last().sections.get("files")!.items;
+    expect(items.map((i) => i.key)).toEqual([
+      "f:/p/src/util.ts",
+      "d:/p/src/utils",
+      "d:/p/lib/utils",
+      "f:/p/lib/utils/a.ts",
+    ]);
+    expect(items[1]).toMatchObject({
+      kind: "file",
+      folder: true,
+      name: "utils",
+      dir: "src",
+      nameIndices: [0, 1, 2, 3],
+    });
+
+    // A `File.kt:42` query asks for a file.
+    c.run({ query: "util:3", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.every((i) => !("folder" in i) || !i.folder),
+    ).toBe(true);
+  });
+
+  it("lists scratch files with the indexed files, ranked by name", async () => {
+    const outsideFiles = vi.fn(async () => [
+      { path: "/data/scratches/scratch_3.md", relPath: "Scratches/scratch_3.md" },
+      { path: "/data/scratches/notes.txt", relPath: "Scratches/notes.txt" },
+    ]);
+    const { c, last } = setup({
+      findFiles: async () => [{ ...fm("tests/test_scratch_dir.py"), score: (1 << 20) + 50 }],
+      outsideFiles,
+      inFileSet: (set, path) => path.startsWith("/p/") && (set === "all" || set === "test"),
+    });
+    c.run({ query: "scratch_3", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(last().sections.get("files")!.items[0]).toMatchObject({
+      key: "f:/data/scratches/scratch_3.md",
+      name: "scratch_3.md",
+      dir: "Scratches",
+      nameIndices: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    });
+
+    c.run({ query: "scratch", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key),
+    ).toEqual(["f:/data/scratches/scratch_3.md", "f:/p/tests/test_scratch_dir.py"]);
+
+    // Production / test file sets are project scopes.
+    c.run({ query: "scratch", tab: "files", includeNonProject: false, fileSet: "test", extra: {} });
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key),
+    ).not.toContain("f:/data/scratches/scratch_3.md");
+  });
+
+  it("reads * in a Files query as a wildcard when the query as typed finds nothing", async () => {
+    const index: Record<string, string[]> = {
+      "User*Service": ["src/User*Service.kt"],
+      UserService: ["src/User*Service.kt", "src/UserService.java"],
+      "foo*.txt": [],
+      "foo.txt": ["foo.txt"],
+      "*Account*": [],
+      Account: ["src/UserAccountService.java"],
+    };
+    const findFiles = vi.fn(async (q: string) => (index[q] ?? []).map(fm));
+    const { c, last } = setup({
+      findFiles,
+      outsideFiles: async () => [{ path: "/data/scratches/foo*.txt", relPath: "Scratches/foo*.txt" }],
+    });
+    const files = () =>
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key);
+    const run = async (query: string, filter?: ResolvedFilter) => {
+      c.run({ query, tab: "files", includeNonProject: false, filter, extra: {} });
+      await flush();
+      await flush();
+    };
+
+    await run("*Account*");
+    expect(files()).toEqual(["f:/p/src/UserAccountService.java"]);
+    await run("User*Service");
+    expect(files()).toEqual(["f:/p/src/User*Service.kt"]);
+    // The match as typed is filtered out: what is shown decides, not what the index found.
+    await run("User*Service", {
+      excludedLanguages: ["kotlin"],
+      languageOf: (p) => (p.endsWith(".kt") ? "kotlin" : "java"),
+    });
+    expect(files()).toEqual(["f:/p/src/UserService.java"]);
+    // A scratch file named with a `*` keeps the project's `foo.txt` out.
+    await run("foo*.txt");
+    expect(files()).toEqual(["f:/data/scratches/foo*.txt"]);
+    // Nothing but wildcards stays a query that finds nothing.
+    findFiles.mockClear();
+    await run("./*");
+    expect(findFiles.mock.calls.map(([q]) => q)).toEqual(["./*"]);
+  });
+
+  it("still searches without the * when another section shows more meanwhile", async () => {
+    const typed = deferred<ReturnType<typeof fm>[]>();
+    const findFiles = vi.fn(async (q: string) =>
+      q === "Account" ? [fm("src/UserAccountService.java")] : typed.promise,
+    );
+    const { c, last } = setup({ findFiles });
+    c.run({ query: "*Account*", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    c.run({ query: "*Account*", tab: "all", includeNonProject: false, extra: { text: 50 } });
+    typed.resolve([]);
+    await flush();
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key),
+    ).toEqual(["f:/p/src/UserAccountService.java"]);
+  });
+
+  // #4079 follow-up: a plain Windows absolute path names an indexed file.
+  it("searches a pasted Windows absolute path as its project-relative path", async () => {
+    const findFiles = vi.fn(async () => [fm("pkg/service/Config.go")]);
+    const { c, last } = setup({ findFiles, root: () => "E:/work/sample" });
+    c.run({
+      query: String.raw`e:\work\sample\pkg\service\Config.go`,
+      tab: "files",
+      includeNonProject: false,
+      extra: {},
+    });
+    await flush();
+    expect(findFiles).toHaveBeenCalledWith("pkg/service/Config.go", expect.any(Number));
+    expect(last().sections.get("files")!.items[0]).toMatchObject({ key: "f:/p/pkg/service/Config.go" });
+  });
+
   it("parses File.kt:42 and opens files at the line", async () => {
     const findFiles = vi.fn(async () => [fm("File.kt")]);
     const { c, last } = setup({ findFiles });
@@ -91,6 +266,28 @@ describe("SeController", () => {
     expect(findFiles).toHaveBeenCalledWith("File.kt", 51);
     const item = last().sections.get("files")!.items[0]!;
     expect(item.kind === "file" && [item.line, item.col]).toEqual([41, 2]);
+  });
+
+  // #4080: `:digits` is a location only where a result opens at it.
+  it.each([
+    ["http://localhost:8080", "http://localhost", 8079, null],
+    ["a:1", "a", 0, null],
+    ["key: 2", "key: 2", null, null],
+    ["10:30", "10", 29, null],
+    ["foo.ts:12:3", "foo.ts", 11, 2],
+  ])("%s: files look up %s, text search takes the query as typed", async (query, file, line, col) => {
+    const findFiles = vi.fn(async (_q: string, _limit: number) => [fm("x.ts")]);
+    const searchText = vi.fn(async (_r: number, _q: SearchQuery) => {});
+    const { c, last } = setup({ findFiles, searchText });
+    c.run({ query, tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(findFiles.mock.calls.at(-1)![0]).toBe(file);
+    const item = last().sections.get("files")!.items[0]!;
+    expect(item.kind === "file" && [item.line ?? null, item.col ?? null]).toEqual([line, col]);
+    expect(searchText.mock.calls.at(-1)![1].pattern).toBe(query);
+    c.run({ query, tab: "text", includeNonProject: false, extra: {} });
+    await flush();
+    expect(searchText.mock.calls.at(-1)![1].pattern).toBe(query);
   });
 
   it("shows recent files for an empty query", async () => {
@@ -113,7 +310,7 @@ describe("SeController", () => {
     c.run({ query: "a", tab: "all", includeNonProject: false, extra: { files: 15 } });
     await flush();
     expect(findFiles).toHaveBeenCalledTimes(2);
-    expect(findFiles).toHaveBeenLastCalledWith("a", 22);
+    expect(findFiles).toHaveBeenLastCalledWith("a", 31);
     expect(findSymbols).toHaveBeenCalledTimes(2); // classes + symbols once each
   });
 
@@ -128,6 +325,7 @@ describe("SeController", () => {
           path: "/p/A.kt",
           relPath: "A.kt",
           range: { start: { line: 1, col: 0 }, end: { line: 1, col: 5 } },
+          definition: true,
           score: 1,
           indices: [0],
         },
@@ -144,10 +342,143 @@ describe("SeController", () => {
     expect(last().sections.get("symbols")!.items).toHaveLength(1);
   });
 
+  it("asks the language server for the name of a qualified symbol query", async () => {
+    const workspaceSymbols = vi.fn(async () => [
+      {
+        name: "getTypeList",
+        kind: "method" as const,
+        container: "App\\Models\\Category",
+        location: { path: "/p/Category.php", range: { start: { line: 4, col: 2 }, end: { line: 4, col: 13 } } },
+      },
+    ]);
+    const { c, last } = setup({ findSymbols: async () => [], workspaceSymbols });
+    c.run({ query: "Category::getTypeList", tab: "symbols", includeNonProject: false, extra: {} });
+    await flush();
+    expect(workspaceSymbols).toHaveBeenCalledWith(expect.anything(), "getTypeList");
+    expect(
+      last()
+        .sections.get("symbols")!
+        .items.map((i) => i.key),
+    ).toEqual(["s:/p/Category.php:4:2:getTypeList"]);
+  });
+
+  it("reads * in a Classes or Symbols query as a wildcard when the query as typed finds nothing", async () => {
+    const sm = (name: string, kind: "class") => ({
+      name,
+      kind,
+      container: null,
+      path: `/p/src/${name}.java`,
+      relPath: `src/${name}.java`,
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+      definition: true,
+      score: 1,
+      indices: [],
+    });
+    const index: Record<string, ReturnType<typeof sm>[]> = {
+      UserService: [sm("UserAccountService", "class")],
+    };
+    const findSymbols = vi.fn(async (q: string) => index[q] ?? []);
+    const ws = (name: string, kind: "class" | "method", container: string) => ({
+      name,
+      kind,
+      container,
+      location: { path: `/p/src/${name}.java`, range: { start: { line: 2, col: 0 }, end: { line: 2, col: 1 } } },
+    });
+    const servers: Record<string, ReturnType<typeof ws>[]> = {
+      Service: [ws("OrderService", "class", "com.x")],
+      find: [ws("findUser", "method", "com.x.UserAccountService")],
+      "operator*": [ws("operator*", "method", "V"), ws("operatorPlus", "method", "V")],
+      // A server that reads `*` as a pattern itself: its answer is kept when the retry finds nothing.
+      "*Repo": [ws("UserRepo", "class", "com.x")],
+    };
+    const workspaceSymbols = vi.fn(async (_id: number, q: string) => servers[q] ?? []);
+    const { c, last } = setup({ findSymbols, workspaceSymbols });
+    const keys = (id: "classes" | "symbols") =>
+      last()
+        .sections.get(id)!
+        .items.map((i) => i.key);
+    const run = async (query: string, tab: "classes" | "symbols") => {
+      c.run({ query, tab, includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      await flush();
+    };
+
+    await run("User*Service", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/UserAccountService.java:0:0:UserAccountService"]);
+    await run("*Service", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/OrderService.java:2:0:OrderService"]);
+    await run("*Repo", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/UserRepo.java:2:0:UserRepo"]);
+    // The container of a qualified query loses its `*` too.
+    await run("*Account*.find", "symbols");
+    expect(keys("symbols")).toEqual(["s:/p/src/findUser.java:2:0:findUser"]);
+    // A match as typed is shown alone: nothing is matched without the `*` then.
+    await run("operator*", "symbols");
+    expect(keys("symbols")).toEqual(["s:/p/src/operator*.java:2:0:operator*"]);
+    // Nothing but wildcards stays a query that finds nothing.
+    findSymbols.mockClear();
+    await run("*", "classes");
+    expect(findSymbols.mock.calls.map(([q]) => q)).toEqual(["*"]);
+  });
+
+  it("keeps language-server classes next to index classes found without the *", async () => {
+    const sm = (name: string, rel: string) => ({
+      name,
+      kind: "class" as const,
+      container: null,
+      path: `/p/${rel}`,
+      relPath: rel,
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+      definition: true,
+      score: 1,
+      indices: [],
+    });
+    const index: Record<string, ReturnType<typeof sm>[]> = {
+      // A literal match the filter hides: what is shown decides, not what the index found.
+      "User*Service": [sm("User*Service", "src/User*Service.kt")],
+      UserService: [sm("UserAccountService", "src/UserAccountService.java")],
+    };
+    const workspaceSymbols = vi.fn(async (_id: number, q: string) =>
+      q === "UserService"
+        ? [
+            {
+              name: "UserBillingService",
+              kind: "class" as const,
+              container: "com.x",
+              location: {
+                path: "/p/src/UserBillingService.java",
+                range: { start: { line: 1, col: 0 }, end: { line: 1, col: 1 } },
+              },
+            },
+          ]
+        : [],
+    );
+    const { c, last } = setup({ findSymbols: vi.fn(async (q: string) => index[q] ?? []), workspaceSymbols });
+    c.run({
+      query: "User*Service",
+      tab: "classes",
+      includeNonProject: false,
+      filter: { excludedLanguages: ["kotlin"], languageOf: (p) => (p.endsWith(".kt") ? "kotlin" : "java") },
+      extra: {},
+    });
+    await flush();
+    await flush();
+    await flush();
+    expect(
+      last()
+        .sections.get("classes")!
+        .items.map((i) => i.key),
+    ).toEqual([
+      "s:/p/src/UserAccountService.java:0:0:UserAccountService",
+      "s:/p/src/UserBillingService.java:1:0:UserBillingService",
+    ]);
+  });
+
   it("streams text matches up to the limit", async () => {
     const searchText = vi.fn(async (_id: number, q: SearchQuery, onFile: (f: FileMatches) => void) => {
-      expect(q.maxMatches).toBe(7);
-      for (let i = 0; i < 3; i++)
+      expect(q.maxMatches).toBe(16);
+      for (let i = 0; i < 6; i++)
         onFile({
           path: `/p/${i}.kt`,
           relPath: `${i}.kt`,
@@ -158,9 +489,43 @@ describe("SeController", () => {
     c.run({ query: "order", tab: "all", includeNonProject: false, extra: {} });
     await flush();
     const text = last().sections.get("text")!;
-    expect(text.items).toHaveLength(6);
+    expect(text.items).toHaveLength(15);
     expect(text.hasMore).toBe(true);
     expect(text.loading).toBe(false);
+  });
+
+  it("forwards Text matching options and defaults omitted ones to false", async () => {
+    const searchText = vi.fn(async (_id: number, _q: SearchQuery) => {});
+    const { c } = setup({ searchText });
+    c.run({
+      query: "order",
+      tab: "text",
+      includeNonProject: false,
+      filter: { mask: "", caseSensitive: true, wholeWord: true, isRegex: true },
+      extra: {},
+    });
+    await flush();
+    expect(searchText.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "order",
+      caseSensitive: true,
+      wholeWord: true,
+      isRegex: true,
+    });
+
+    c.run({
+      query: "other",
+      tab: "text",
+      includeNonProject: false,
+      filter: { mask: "" },
+      extra: {},
+    });
+    await flush();
+    expect(searchText.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "other",
+      caseSensitive: false,
+      wholeWord: false,
+      isRegex: false,
+    });
   });
 
   it("narrows Files / Symbols / Text to Project Production or Test Files", async () => {
@@ -220,5 +585,84 @@ describe("Endpoints in the All tab", () => {
     // The All tab mixes its sections into one list; an endpoint has to be in it.
     const rows = buildRows(last().sections, { headers: false, mix: "/tg-tenant/deeplink/menu/search" });
     expect(rows.map((r) => (r.kind === "symbol" ? r.container : r.kind))).toContain("DeepLinkController.searchMenus");
+  });
+});
+
+describe("plugin search categories", () => {
+  const id = "plugin:sample:routes" as const;
+  const page = (title: string) => ({
+    items: [
+      {
+        id: "same",
+        title,
+        description: "Handler",
+        target: { kind: "command" as const, value: { id: "open", arg: "/files /users:42" } },
+      },
+    ],
+    hasMore: true,
+  });
+  const request = (query: string) => ({ query, tab: id, includeNonProject: false, extra: {} });
+  it("passes the raw query, preserves provider order, bounds show more and does not query custom categories in All", async () => {
+    const search = vi.fn(async () => page("Request"));
+    const category = {
+      id,
+      title: "Routes",
+      search,
+      command: (c: string) => ({ id: `plugin.sample.${c}`, title: "Open", run: vi.fn() }),
+    };
+    const { c, last } = setup({
+      categories: () => [category],
+      actions: () => [{ id: "plugin.sample.open", title: "Open", run: () => {} }],
+    });
+    c.run(request("/files /users:42"));
+    await flush();
+    expect(search).toHaveBeenLastCalledWith(1, "/files /users:42", 50);
+    const item = last().sections.get(id)!.items[0]!;
+    expect(item).toMatchObject({ key: `${id}:same`, enabled: true });
+    expect(buildRows(last().sections, { headers: false })).toHaveLength(2);
+    c.run({ ...request(""), extra: { [id]: 10000 } });
+    await flush();
+    expect(search).toHaveBeenLastCalledWith(2, "", 200);
+    expect(last().sections.get(id)!.hasMore).toBe(false);
+    c.run({ ...request("query"), tab: "all" });
+    await flush();
+    expect(search).toHaveBeenCalledTimes(2);
+  });
+  it("cancels superseded work, ignores late answers and withdraws removed providers", async () => {
+    const old = deferred<ReturnType<typeof page>>();
+    const search = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue(page("New"));
+    let categories = [{ id, title: "Routes", search, command: (c: string) => ({ id: c, title: c, run: vi.fn() }) }];
+    const { c, deps, last } = setup({ categories: () => categories });
+    c.run(request("old"));
+    c.run(request("new"));
+    await flush();
+    expect(deps.cancel).toHaveBeenCalledWith(1);
+    old.resolve(page("Old"));
+    await flush();
+    expect(last().sections.get(id)!.items[0]).toMatchObject({ title: "New" });
+    categories = [];
+    c.invalidateCategories();
+    c.run(request("new"));
+    await flush();
+    expect(last().sections.has(id)).toBe(false);
+    c.dispose();
+  });
+  it("cancels close and tab switches and completes failed providers without hanging", async () => {
+    const search = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("bad provider"))
+      .mockReturnValue(new Promise(() => {}));
+    const { c, deps, last } = setup({
+      categories: () => [{ id, title: "Routes", search, command: (c) => ({ id: c, title: c, run: vi.fn() }) }],
+    });
+    c.run(request("bad"));
+    await flush();
+    expect(last().loading).toBe(false);
+    c.run(request("pending"));
+    c.run({ ...request("q"), tab: "files" });
+    expect(deps.cancel).toHaveBeenCalledWith(2);
+    c.run(request("pending"));
+    c.dispose();
+    expect(deps.cancel).toHaveBeenCalledWith(3);
   });
 });

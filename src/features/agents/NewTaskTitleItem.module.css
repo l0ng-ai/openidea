@@ -1,0 +1,44 @@
+.root {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-0-5);
+  margin-inline-start: var(--space-3);
+}
+/* Splits the button from its ▾, as the toolbar's split buttons do. */
+.root::after {
+  content: "";
+  order: 1;
+  flex: none;
+  width: 1px;
+  height: var(--space-4);
+  background: var(--border-strong);
+}
+.main {
+  min-width: 0;
+  margin: 0;
+  gap: var(--space-1-5);
+  font-size: var(--fs-chrome);
+}
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chevron {
+  order: 2;
+  height: var(--h-toolbar-widget);
+  border-radius: var(--radius-toolbar-button);
+  color: var(--fg-muted);
+}
+/* A narrow window keeps the toolbar's existing widgets; New Agent Task stays on ⇧⌘I and the Agents tool window. */
+@media (max-width: 560px) {
+  .root {
+    margin-inline-start: 0;
+  }
+}
+@media (max-width: 480px) {
+  .root {
+    display: none;
+  }
+}

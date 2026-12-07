@@ -1,24 +1,35 @@
 /**
  * Agent messages: Markdown → sanitized HTML (marked + DOMPurify). Fenced code is
- * highlighted and gets a Copy button; inline code naming a file of the task opens it.
+ * highlighted and gets a Copy button; inline code naming a file of the task, or a symbol
+ * the index has, opens it.
  * Mermaid fences become `[data-mermaid]` placeholders drawn by the Markdown viewer's
  * shared renderer after each render; the block keeps a Copy button of its own, since
  * the drawn diagram hides the code block, and `onDiagramDrawn` lets the conversation
  * follow the end when a diagram draws after the last streamed chunk.
  */
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { highlightInto } from "@/editor/lsp/markdown";
-import { iconNode } from "@/editor/lsp/iconMarkup";
-import { call, commands } from "@/platform/ipc";
+import { mathExtension } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
+import { iconNode } from "@/ui/iconNode";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
-import { copyText } from "@/ui";
-import { editorService } from "@/workbench/contributions";
+import { basename, useProject } from "@/platform/project";
+import { copyText, fileIconName } from "@/ui";
+import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
-import { fileHref, pathLink, type PathLink } from "./conversation";
-import { loadImages } from "./markdownImages";
+import { subscribeTheme, themeKey } from "@/platform/themeWatch";
+import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { fetchGithubMeta, getResolvedMeta, issueIcon, openGithubItem, parseGithubItemUrl, prIcon } from "./ghMeta";
+import { useAgentsHomeDir } from "./home";
+import { loadImages, type MessageImages } from "./markdownImages";
+import { fileExists, referenceHover } from "./ReferenceChip";
+import { parseRemoteCoordinates, type IssueAssetState, type PullRequestAssetState } from "./sessionAssetsModel";
+import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
 import styles from "./Session.module.css";
 
 const escapeHtml = (s: string) =>
@@ -28,12 +39,16 @@ const marked = new Marked({
   gfm: true,
   breaks: true,
   renderer: {
-    code({ text, lang }) {
+    code({ text, lang, raw }) {
       if (lang?.trim().split(/\s+/)[0]?.toLowerCase() !== "mermaid") return false;
-      return `<div data-mermaid=""><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+      // Marked emits a code token even while its closing fence is still arriving.
+      const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+      const closing = /\n {0,3}(`{3,}|~{3,}) *\n?$/.exec(raw)?.[1];
+      const source = `<pre><code class="language-mermaid">${escapeHtml(text)}</code></pre>`;
+      return opening && closing?.startsWith(opening) ? `<div data-mermaid="">${source}</div>\n` : `${source}\n`;
     },
   },
-});
+}).use(mathExtension());
 
 /** Rendered messages by text, least recently used first: reopening a conversation renders it again. */
 const rendered = new Map<string, string>();
@@ -41,9 +56,25 @@ const RENDERED_MAX = 500;
 
 let purifier: ReturnType<typeof DOMPurify> | null = null;
 
+/** Whether the webview would read `value` as an address on another host: it drops blanks and takes `\` for `/`. */
+const namesHost = (value: string) =>
+  /^(https?:|[\\/]{2})/i.test([...value].filter((c) => c.charCodeAt(0) > 32).join(""));
+
 function purify(): ReturnType<typeof DOMPurify> {
   if (purifier) return purifier;
   const p = DOMPurify(window);
+  // A reply reaches another host only when the user asks: a link they click, an image `loadImages` holds.
+  // `poster`, `background` and the `src` of other tags would fetch as soon as the reply renders.
+  p.addHook("uponSanitizeAttribute", (node, data) => {
+    if (data.attrName === "alt" || data.attrName === "title") return;
+    if (data.attrName === "href" && node.tagName === "A") {
+      // A drive letter looks like a URL scheme to DOMPurify. Keep only validated local paths.
+      const link = fileHref(data.attrValue, "");
+      if (link && /^[a-z]:\//i.test(link.path)) data.forceKeepAttr = true;
+      return;
+    }
+    if (namesHost(data.attrValue)) data.keepAttr = false;
+  });
   const sources = new WeakMap<Node, string>();
   // Preserve image-only file URLs without relaxing URI sanitizing for links or other tags.
   p.addHook("beforeSanitizeAttributes", (node) => {
@@ -57,6 +88,40 @@ function purify(): ReturnType<typeof DOMPurify> {
   });
   purifier = p;
   return p;
+}
+
+/**
+ * `text` cut into its top-level blocks (a paragraph, a list, a fence…), each with the
+ * blank lines after it, so they join back into `text`. While a reply streams only its
+ * last block changes: the others keep their rendering. Reference links reach across
+ * blocks, and an HTML block can open in one token and close in another, so a text with
+ * either stays whole. The blocks before the last of `previous` (this text's blocks
+ * before it streamed on) have ended: when `text` still starts with them, only the rest
+ * is cut again.
+ */
+export function markdownBlocks(text: string, previous: readonly string[] = []): string[] {
+  let stable = 0;
+  let offset = 0;
+  while (stable < previous.length - 1 && text.startsWith(previous[stable]!, offset))
+    offset += previous[stable++]!.length;
+  if (stable) {
+    const rest = lexBlocks(text.slice(offset));
+    if (rest) return [...previous.slice(0, stable), ...rest];
+  }
+  return lexBlocks(text) ?? [text];
+}
+
+/** `text`'s blocks, or `null` when it has to render whole. */
+function lexBlocks(text: string): string[] | null {
+  const tokens = marked.lexer(text);
+  if (Object.keys(tokens.links).length || tokens.some((t) => t.type === "html")) return null;
+  const blocks: string[] = [];
+  for (const t of tokens) {
+    if (t.type === "space" && blocks.length) blocks[blocks.length - 1] += t.raw;
+    else blocks.push(t.raw);
+  }
+  // The lexer can drop what it doesn't keep in a token (trailing whitespace); keep the text whole.
+  return blocks.join("") === text ? blocks : null;
 }
 
 export function markdownHtml(text: string): string {
@@ -79,10 +144,11 @@ function renderHtml(text: string): string {
     FORBID_TAGS: ["style", "form", "source"],
     FORBID_ATTR: ["style", "srcset"],
     ALLOW_DATA_ATTR: false,
-    // Only the mermaid placeholder written by the renderer above; data attributes
+    // Only the mermaid and math placeholders written by the renderer above; data attributes
     // quoted in a reply stay out.
-    ADD_ATTR: ["data-mermaid"],
+    ADD_ATTR: ["data-mermaid", "data-math"],
   }) as HTMLElement;
+  renderMath(root);
   root.querySelectorAll("li").forEach(wrapLooseText);
   // WebKit cuts controls inside <pre> out of a text selection, even when transparent.
   root.querySelectorAll("pre").forEach((pre) => {
@@ -121,29 +187,223 @@ function wrapLooseText(li: Element) {
   flush();
 }
 
-/** Whether a path names an existing file, per path (agents name the same files again and again). */
-const existing = new Map<string, Promise<boolean>>();
-function fileExists(path: string): Promise<boolean> {
-  let known = existing.get(path);
-  if (!known) {
-    known = call(commands.fsProbe(path)).then(
-      () => true,
-      () => false,
-    );
-    existing.set(path, known);
-  }
-  return known;
-}
-
 export function openPathLink(link: PathLink) {
   const selection = link.line === undefined ? undefined : { line: link.line, col: link.col ?? 0 };
+  if (selection) {
+    void editorService().openFile(link.path, { selection, focus: true });
+    return;
+  }
+  const trimmed = link.path.replace(/[\\/]+$/, "");
+  if (link.path.endsWith("/") || link.path.endsWith("\\")) {
+    void executeAction("navigate.selectInProjectView", trimmed || link.path);
+    return;
+  }
+  const name = trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
+  // Paths without a file extension (e.g. `fixtures/java-app` from Find/Search tool locations)
+  // are often directories; probe first so we select them in the Project view instead of opening
+  // a broken "is a directory" editor tab.
+  const looksLikeFile = name.includes(".") && !name.startsWith(".");
+  if (!looksLikeFile && isTauri() && typeof commands.fsProbe === "function") {
+    void call(commands.fsProbe(link.path)).then(
+      () => void editorService().openFile(link.path, { focus: true }),
+      (err: unknown) => {
+        const msg =
+          typeof err === "object" && err && "message" in err
+            ? String((err as { message: unknown }).message)
+            : String(err);
+        if (/is a directory/i.test(msg)) {
+          void executeAction("navigate.selectInProjectView", trimmed || link.path);
+        } else {
+          void editorService().openFile(link.path, { focus: true });
+        }
+      },
+    );
+    return;
+  }
   void editorService().openFile(link.path, { selection, focus: true });
 }
 
+/** The symbol each inline code span names. */
+const symbolRefs = new WeakMap<Element, SymbolRef>();
+/** Whether inline code that names a symbol also names an existing file (which it then opens). */
+const fileChecks = new WeakMap<Element, Promise<boolean>>();
+/** Inline code naming a symbol defined in several places: the chooser's targets. */
+const choices = new WeakMap<Element, DeclarationChoice[]>();
+/** How long a reply's text stays unchanged before its symbols are looked up. */
+const SETTLE_MS = 400;
+
+function mentionedPaths(root: HTMLElement): string[] {
+  const codePaths = [...root.querySelectorAll("code")].map((code) => pathLink(code.textContent ?? "", "")?.path);
+  const linkPaths = [...root.querySelectorAll("a[href]")].map(
+    (anchor) => fileHref(anchor.getAttribute("href") ?? "", "")?.path,
+  );
+  return [...codePaths, ...linkPaths].filter((path): path is string => !!path);
+}
+
+/** Cached GitHub `owner/repo` per workspace root so PR/Issue clicks know if an item is local. */
+const repoOwnerCache = new Map<string, Promise<string | null>>();
+
+function currentGithubRepo(repoRoot: string | null): Promise<string | null> {
+  if (!isTauri() || typeof commands.vcsRemotes !== "function") return Promise.resolve(null);
+  const key = repoRoot ?? "";
+  let cached = repoOwnerCache.get(key);
+  if (!cached) {
+    cached = call(commands.vcsRemotes(repoRoot))
+      .then((remotes) => {
+        const origin = remotes.find((r) => r.name === "origin");
+        const parsed = parseRemoteCoordinates(origin ? (origin.resolvedUrl ?? origin.url) : null);
+        return parsed?.kind === "github" ? parsed.repo : null;
+      })
+      .catch(() => null);
+    repoOwnerCache.set(key, cached);
+  }
+  return cached;
+}
+
+function relativeDisplay(path: string, cwd: string): string {
+  const normCwd = cwd.replace(/[\\/]+$/, "");
+  if (normCwd && (path.startsWith(`${normCwd}/`) || path.startsWith(`${normCwd}\\`))) {
+    return path.slice(normCwd.length + 1);
+  }
+  return basename(path.replace(/[\\/]+$/, "")) || path;
+}
+
+function setLeadingIcon(el: HTMLElement, icon: string, size: number) {
+  let holder = el.querySelector<HTMLElement>(`:scope > .${styles.inlineEntityIcon}`);
+  if (!holder) {
+    holder = document.createElement("span");
+    holder.className = styles.inlineEntityIcon!;
+    holder.setAttribute("aria-hidden", "true");
+    el.prepend(holder);
+  }
+  holder.replaceChildren(iconNode(icon, size));
+}
+
+function markPath(element: HTMLElement, link: PathLink, cwd = "", showIcon = true) {
+  element.classList.add(styles.fileLink!);
+  element.dataset.path = link.path;
+  if (link.line !== undefined) element.dataset.line = String(link.line);
+  if (link.col !== undefined) element.dataset.col = String(link.col);
+  element.title = tx`Open ${link.path}`;
+  const isDir = link.path.endsWith("/") || link.path.endsWith("\\");
+  const rel = relativeDisplay(link.path, cwd);
+  element.dataset.refPath = link.path;
+  element.dataset.refRel = isDir && !rel.endsWith("/") ? `${rel}/` : rel;
+  if (link.line !== undefined) element.dataset.refLines = String(link.line + 1);
+  if (showIcon) {
+    const clean = link.path.replace(/[\\/]+$/, "");
+    const icon = isDir ? "folder" : fileIconName(basename(clean), clean);
+    setLeadingIcon(element, icon, 13);
+  }
+}
+
+/** Matches a 7–40 char lowercase hex commit SHA containing both digits and a–f letters. */
+function isCommitSha(text: string): boolean {
+  return /^[0-9a-f]{7,40}$/.test(text) && /[0-9]/.test(text) && /[a-f]/.test(text);
+}
+
+/** Links `spans` of the reply in `root` to their definitions: one index lookup for all their names. */
+async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string) {
+  const projectRoot = useProject.getState().project?.root ?? cwd;
+  const refs = spans.map((code) => symbolRefs.get(code)!);
+  const answers = lookupSymbols(
+    projectRoot,
+    refs.map((ref) => ref.name),
+  );
+  const mentioned = mentionedPaths(root);
+  await Promise.all(
+    spans.map(async (code, at) => {
+      if (await fileChecks.get(code)) return;
+      const ref = refs[at]!;
+      const found = (await answers.get(ref.name)!).map((symbol) => inTaskFolder(symbol, projectRoot, cwd));
+      const targets = symbolTargets(ref, found, mentioned, cwd);
+      if (!code.isConnected || !targets.length) return;
+      if (targets.length > 1) {
+        code.classList.add(styles.fileLink!);
+        choices.set(code, targets);
+        return;
+      }
+      const { path, range } = targets[0]!;
+      markPath(code, { path, line: range.start.line, col: range.start.col }, cwd, false);
+    }),
+  );
+}
+
+const COPIED_MS = 2000;
+const copiedTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+function setCopyState(button: HTMLElement, copied: boolean) {
+  const label = tx(copied ? "Copied" : "Copy Code");
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.replaceChildren(iconNode(copied ? "check" : "copy", 14));
+  button.toggleAttribute("data-copied", copied);
+}
+
+/** Shows a check on a code block's Copy button for a moment. */
+function flashCopied(button: HTMLElement) {
+  clearTimeout(copiedTimers.get(button));
+  setCopyState(button, true);
+  copiedTimers.set(
+    button,
+    setTimeout(() => setCopyState(button, false), COPIED_MS),
+  );
+}
+
 /** Highlighting, Copy buttons and file links over freshly rendered `root`. */
-function enhance(root: HTMLElement, cwd: string, images: Map<string, Promise<string>>): () => void {
+function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
   const disposeImages = loadImages(root, cwd, images);
+  root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
+    const href = anchor.getAttribute("href")!;
+    const link = fileHref(href, cwd, home);
+    const location =
+      link?.line === undefined ? "" : `:${link.line + 1}${link.col === undefined ? "" : `:${link.col + 1}`}`;
+    const target = link ? `${link.path}${location}` : href;
+    anchor.title = anchor.title && anchor.title !== target ? `${anchor.title}\n${target}` : target;
+    if (link) {
+      const isDir = link.path.endsWith("/") || link.path.endsWith("\\");
+      const clean = link.path.replace(/[\\/]+$/, "");
+      const rel = relativeDisplay(link.path, cwd);
+      anchor.classList.add(styles.fileLink!);
+      anchor.dataset.refPath = link.path;
+      anchor.dataset.refRel = isDir && !rel.endsWith("/") ? `${rel}/` : rel;
+      if (link.line !== undefined) anchor.dataset.refLines = String(link.line + 1);
+      if (!anchor.querySelector("img")) {
+        setLeadingIcon(anchor, isDir ? "folder" : fileIconName(basename(clean), clean), 13);
+      }
+      return;
+    }
+    const gh = parseGithubItemUrl(href);
+    if (gh && !anchor.querySelector("img")) {
+      const cached = getResolvedMeta(gh.cacheKey);
+      const state = cached?.state ?? "open";
+      anchor.classList.add(styles.entityPill!);
+      anchor.dataset.ghKind = gh.kind;
+      anchor.dataset.ghRepo = gh.ownerRepo;
+      anchor.dataset.ghNumber = String(gh.number);
+      anchor.dataset.ghState = state;
+      setLeadingIcon(
+        anchor,
+        gh.kind === "pr" ? prIcon(state as PullRequestAssetState) : issueIcon(state as IssueAssetState),
+        13,
+      );
+      if (cached?.title) anchor.title = `#${gh.number} — ${cached.title}\n${href}`;
+      if (isTauri() && cached === undefined) {
+        void fetchGithubMeta(null, gh.cacheKey, gh.ownerRepo, gh.kind, gh.number).then((meta) => {
+          if (!alive || !anchor.isConnected || !meta) return;
+          const nextState = meta.state ?? "open";
+          anchor.dataset.ghState = nextState;
+          setLeadingIcon(
+            anchor,
+            gh.kind === "pr" ? prIcon(nextState as PullRequestAssetState) : issueIcon(nextState as IssueAssetState),
+            13,
+          );
+          if (meta.title) anchor.title = `#${gh.number} — ${meta.title}\n${href}`;
+        });
+      }
+    }
+  });
   const copies: HTMLButtonElement[] = [];
   root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
     const pre = code.parentElement!;
@@ -153,52 +413,170 @@ function enhance(root: HTMLElement, cwd: string, images: Map<string, Promise<str
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = styles.codeCopy!;
-    const label = tx("Copy Code");
-    copy.title = label;
-    copy.setAttribute("aria-label", label);
-    copy.appendChild(iconNode("copy", 14));
+    setCopyState(copy, false);
     copy.dataset.copy = text;
     const block = pre.parentElement!;
     block.appendChild(copy);
     copies.push(copy);
-    if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
+    if (lang === "mermaid") {
+      const pending = document.createElement("span");
+      pending.className = styles.diagramPending!;
+      pending.textContent = tx("Generating diagram…");
+      block.append(pending);
+    } else if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
   });
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
     if (code.parentElement?.tagName === "PRE" || code.closest("a")) return;
-    const link = pathLink(code.textContent ?? "", cwd);
-    if (!link) return;
-    void fileExists(link.path).then((exists) => {
-      if (!alive || !exists) return;
-      code.classList.add(styles.fileLink!);
-      code.dataset.path = link.path;
-      if (link.line !== undefined) code.dataset.line = String(link.line);
-      if (link.col !== undefined) code.dataset.col = String(link.col);
-      code.title = tx`Open ${link.path}`;
-    });
+    const text = code.textContent ?? "";
+    const ref = symbolRef(text);
+    if (ref) symbolRefs.set(code, ref);
+    const link = pathLink(text, cwd, home);
+    if (link) {
+      const exists = fileExists(link.path);
+      if (ref) fileChecks.set(code, exists);
+      void exists.then((found) => {
+        if (alive && found) markPath(code, link, cwd, true);
+      });
+      return;
+    }
+    if (isCommitSha(text.trim())) {
+      const sha = text.trim();
+      code.classList.add(styles.commitChip!);
+      code.dataset.commitSha = sha;
+      code.title = tx("Show Commit in Git Log");
+      setLeadingIcon(code, "commit", 12);
+    }
   });
   return () => {
     alive = false;
-    copies.forEach((copy) => copy.remove());
+    copies.forEach((copy) => {
+      clearTimeout(copiedTimers.get(copy));
+      copy.remove();
+    });
     disposeImages();
   };
 }
 
+interface PaintedBlock {
+  source: string;
+  nodes: ChildNode[];
+  dispose: () => void;
+}
+
+/** Removes the painted blocks from `from` on. */
+function clearBlocks(painted: PaintedBlock[], from: number) {
+  for (const block of painted.splice(from)) {
+    block.dispose();
+    block.nodes.forEach((n) => n.remove());
+  }
+}
+
+/**
+ * Brings `root` to `sources`: blocks whose source is unchanged keep their nodes (and
+ * whatever was drawn into them); the rest are rendered after them. The nodes go straight
+ * into `root`, as a single rendering would put them, so styles and selections see one
+ * message.
+ */
+function paintBlocks(
+  root: HTMLElement,
+  painted: PaintedBlock[],
+  sources: string[],
+  cwd: string,
+  home: string | null,
+  images: MessageImages,
+) {
+  let same = 0;
+  while (same < painted.length && same < sources.length && painted[same]!.source === sources[same]) same++;
+  clearBlocks(painted, same);
+  sources.slice(same).forEach((source, i, rest) => {
+    const holder = document.createElement("div");
+    // A streaming reply changes its last block on every frame: kept, those would push
+    // the finished blocks of other messages out of the cache.
+    holder.innerHTML = i === rest.length - 1 && !rendered.has(source) ? renderHtml(source) : markdownHtml(source);
+    const dispose = enhance(holder, cwd, home, images);
+    const nodes = [...holder.childNodes];
+    root.append(...nodes);
+    painted.push({ source, nodes, dispose });
+  });
+}
+
 export function Markdown({
   text,
+  streaming = false,
   cwd,
   onDiagramDrawn,
 }: {
   text: string;
+  streaming?: boolean;
   cwd: string;
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
 }) {
-  const html = useMemo(() => markdownHtml(text), [text]);
+  const home = useAgentsHomeDir();
   const ref = useRef<HTMLDivElement>(null);
-  const images = useRef(new Map<string, Promise<string>>());
+  const images = useRef<MessageImages>({ reads: new Map(), asked: new Set() });
+  /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
+  const painted = useRef<PaintedBlock[]>([]);
+  const paintedScope = useRef(`${cwd}\0${home ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
-  useLayoutEffect(() => (ref.current ? enhance(ref.current, cwd, images.current) : undefined), [html, cwd]);
+  // Diagrams are drawn in the active theme's colours: a theme change redraws them.
+  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
+  useLayoutEffect(() => {
+    images.current.onLoaded = onDiagramDrawn;
+  }, [onDiagramDrawn]);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const scope = `${cwd}\0${home ?? ""}`;
+    if (paintedScope.current !== scope) {
+      clearBlocks(painted.current, 0);
+      paintedScope.current = scope;
+    }
+    const sources = markdownBlocks(
+      text,
+      painted.current.map((b) => b.source),
+    );
+    paintBlocks(root, painted.current, sources, cwd, home, images.current);
+  }, [text, cwd, home]);
+  useLayoutEffect(() => {
+    const blocks = painted.current;
+    return () => clearBlocks(blocks, 0);
+  }, []);
+  useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
+  /** Symbol spans already looked up (or being looked up). */
+  const looked = useRef(new WeakSet<Element>());
+  // Symbols: once the text stops changing (a streamed reply changes its last block on every
+  // chunk), the spans not looked up yet, as they come into view.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    let observer: IntersectionObserver | null = null;
+    const lookUp = (spans: HTMLElement[]) => {
+      spans.forEach((span) => looked.current.add(span));
+      if (spans.length) void linkSymbols(root, spans, cwd);
+    };
+    const timer = setTimeout(() => {
+      const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(
+        (code) => symbolRefs.has(code) && !looked.current.has(code),
+      );
+      if (!spans.length) return;
+      if (typeof IntersectionObserver === "undefined") {
+        lookUp(spans);
+        return;
+      }
+      observer = new IntersectionObserver((entries) => {
+        const shown = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target as HTMLElement);
+        shown.forEach((span) => observer!.unobserve(span));
+        lookUp(shown);
+      });
+      spans.forEach((span) => observer!.observe(span));
+    }, SETTLE_MS);
+    return () => {
+      clearTimeout(timer);
+      observer?.disconnect();
+    };
+  }, [text, cwd]);
   // Mermaid diagrams: before paint, so cached ones don't flash their source. Only a
   // draw that lands after the render needs the follow — cached ones are in place by
   // the time the conversation's own render pass scrolls.
@@ -212,16 +590,25 @@ export function Markdown({
       live = false;
       pass.cancel();
     };
-  }, [html, onDiagramDrawn]);
+  }, [text, theme, onDiagramDrawn]);
   return (
     <div
       ref={ref}
       className={styles.markdown}
+      data-streaming={streaming || undefined}
       onClick={(e) => {
         const target = e.target as HTMLElement;
         const copy = target.closest<HTMLElement>("button[data-copy]");
         if (copy) {
-          void copyText(copy.dataset.copy ?? "");
+          void copyText(copy.dataset.copy ?? "").then(() => flashCopied(copy));
+          return;
+        }
+        const code = target.closest<HTMLElement>("code");
+        const targets = code && choices.get(code);
+        if (targets && !window.getSelection()?.toString()) {
+          const rect = code.getBoundingClientRect();
+          const name = symbolRefs.get(code)!.name;
+          void editorService().chooseDeclaration?.(targets, name, { x: rect.left, y: rect.bottom + 2 });
           return;
         }
         const file = target.closest<HTMLElement>("code[data-path]");
@@ -231,17 +618,30 @@ export function Markdown({
           openPathLink({ path: file.dataset.path!, line, col });
           return;
         }
+        const commitEl = target.closest<HTMLElement>("code[data-commit-sha]");
+        if (commitEl && !window.getSelection()?.toString()) {
+          void executeAction("vcs.showCommit", commitEl.dataset.commitSha!);
+          return;
+        }
         const a = target.closest("a");
         if (!a) return;
         e.preventDefault();
         const href = a.getAttribute("href") ?? "";
+        if (a.dataset.ghKind && a.dataset.ghNumber) {
+          const kind = a.dataset.ghKind as "pr" | "issue";
+          const number = Number(a.dataset.ghNumber);
+          const ownerRepo = a.dataset.ghRepo ?? null;
+          void currentGithubRepo(null).then((localRepo) =>
+            openGithubItem({ kind, number, ownerRepo, url: href }, localRepo),
+          );
+          return;
+        }
         if (/^https?:/i.test(href)) void openExternalUrl(href);
         else {
-          const link = fileHref(href, cwd);
+          const link = fileHref(href, cwd, home);
           if (link) openPathLink(link);
         }
       }}
-      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 }

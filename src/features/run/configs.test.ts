@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { registerRunConfigType } from "@/workbench/contributions";
 import {
+  categoryOf,
+  kindLabel,
   commandLine,
+  createdConfigs,
   duplicateConfig,
   formatArgs,
   groupConfigs,
@@ -17,6 +21,9 @@ import {
 import { contextConfig, fileRole } from "./context";
 import { cacheRunTemplates } from "./runTemplates";
 import { registerBuiltinTypes } from "./types";
+// After "./types": tomcat → buildUpdate → store → types is a cycle; importing tomcat first
+// would freeze tomcatType at undefined inside BUILTIN_TYPES.
+import { tomcatType } from "./tomcat";
 import { envFromRows } from "./EnvDialog";
 import { configRemoved, defaultSelection, rerunConfig, useRun, type RunSession } from "./store";
 
@@ -43,6 +50,16 @@ describe("config merge / override", () => {
       ["npm:test", "npm:test"],
       ["npm:dev", "dev (custom)"],
     ]);
+  });
+
+  it("keeps saved CMake names when generated context changes", () => {
+    const id = "cmake:build:Debug:hello";
+    const saved = cfg({ id, kind: "cmake-application", name: "My hello (build)", detected: false });
+    for (const name of ["hello", "hello [Debug · build/]"]) {
+      const generated = cfg({ id, kind: "cmake-application", name });
+      const merged = mergeConfigs([generated], [saved]);
+      expect(merged).toEqual([saved]);
+    }
   });
 
   it("editing a detected config creates a user copy with the same id", () => {
@@ -90,6 +107,19 @@ describe("config merge / override", () => {
       cfg({ id: "application:demo.App", kind: "spring-boot" }),
     ];
     expect(defaultSelection(spring)?.id).toBe("application:demo.App");
+  });
+
+  it("prefers the root Xcode project's first scheme over scripts in subfolders", () => {
+    const list = [
+      cfg({ id: "npm:Scripts/slack_ios/worker:dev", kind: "npm", cwd: "Scripts/slack_ios/worker" }),
+      cfg({ id: "xcode:run:Tools/Tools.xcodeproj:Tool", kind: "xcode", cwd: "Tools" }),
+      cfg({ id: "xcode:run:wasai.xcworkspace:wasai", name: "wasai", kind: "xcode" }),
+      cfg({ id: "xcode:run:wasai.xcworkspace:WasaiKit", name: "WasaiKit", kind: "xcode" }),
+      cfg({ id: "xcode:test:wasai.xcworkspace:wasai", kind: "xcode-test", isTest: true }),
+    ];
+    expect(defaultSelection(list)?.id).toBe("xcode:run:wasai.xcworkspace:wasai");
+    // An Xcode project in a subfolder leaves the root's own run script first.
+    expect(defaultSelection([cfg({ id: "npm:dev", kind: "npm" }), list[1]!])?.id).toBe("npm:dev");
   });
 });
 
@@ -173,6 +203,14 @@ describe("context configuration", () => {
     expect(fileRole("lib/tasks/gen.rb")).toBe("script");
     expect(fileRole("src/main.rs")).toBe("main");
     expect(fileRole("cmd/main.go", "package main\nfunc main() {}")).toBe("main");
+    // A JVM class with a `main` runs as a program even under a test-like name.
+    expect(
+      fileRole("src/test/java/com/example/Test.java", "class Test { public static void main(String[] a) {} }"),
+    ).toBe("main");
+    expect(fileRole("src/test/kotlin/Spec.kt", "fun main() {}")).toBe("main");
+    // Without content (the menu's first pass) the name still says test.
+    expect(fileRole("src/test/java/com/example/Test.java")).toBe("test");
+    expect(fileRole("src/test/java/com/example/OrderBookTest.java", "@Test void totals() {}")).toBe("test");
     expect(fileRole("tools/gen.py")).toBe("script");
     expect(fileRole("scripts/build.bat", undefined, true)).toBe("script");
     expect(fileRole("scripts/run.cmd", undefined, true)).toBe("script");
@@ -183,13 +221,32 @@ describe("context configuration", () => {
   it("runs a JS test file through the closest test script", () => {
     const c = contextConfig("web/src/cart.test.ts", configs)!;
     expect(c).toMatchObject({
-      args: ["run", "test", "--", "src/cart.test.ts"],
+      args: ["run", "test", "src/cart.test.ts"],
       cwd: "web",
       isTest: true,
       name: "cart.test.ts",
     });
     expect(c.id).toBe("context:npm:web:test:web/src/cart.test.ts");
-    expect(contextConfig("src/a.spec.js", configs)!.args).toEqual(["run", "test", "--", "src/a.spec.js"]);
+    expect(contextConfig("src/a.spec.js", configs)!.args).toEqual(["run", "test", "src/a.spec.js"]);
+  });
+
+  it.each([
+    ["npm", ["--"]],
+    ["pnpm", []],
+    ["/opt/bin/pnpm", []],
+    ["C:\\tools\\pnpm.CMD", []],
+    ["yarn", ["--"]],
+    ["bun", ["--"]],
+  ])("forwards test files through %s", (command, separator) => {
+    const base = cfg({ id: "js:test", kind: "npm", command, args: ["run", "test"], isTest: true });
+    expect(contextConfig("tests/cart.test.ts", [base])!.args).toEqual([
+      "run",
+      "test",
+      ...separator,
+      "tests/cart.test.ts",
+    ]);
+    const explicit = { ...base, args: ["run", "test", "--", "--reporter=verbose"] };
+    expect(contextConfig("tests/cart.test.ts", [explicit])!.args).toEqual([...explicit.args, "tests/cart.test.ts"]);
   });
 
   it("narrows rspec and rake test runs to the file", () => {
@@ -281,7 +338,12 @@ describe("context configuration", () => {
       command: ".venv/bin/python",
       args: ["tools/gen.py"],
     });
-    expect(contextConfig("scripts/build.sh", configs)).toMatchObject({ command: "sh", args: ["scripts/build.sh"] });
+    // Run in a terminal, as IDEA's Shell Script "Execute in the terminal": interactive scripts work.
+    expect(contextConfig("scripts/build.sh", configs)).toMatchObject({
+      command: "sh",
+      args: ["scripts/build.sh"],
+      emulateTerminal: true,
+    });
     expect(contextConfig("scripts/build.bat", configs, undefined, true)).toMatchObject({
       command: "cmd.exe",
       args: ["/c", "build.bat"],
@@ -360,6 +422,17 @@ describe("context configuration", () => {
     expect(contextConfig("tools/gen.py", venv)).toMatchObject({ command: ".venv/bin/python", args: ["tools/gen.py"] });
     const uv = [cfg({ id: "pytest", kind: "pytest", command: "uv", args: ["run", "pytest"], isTest: true })];
     expect(contextConfig("tools/gen.py", uv)).toMatchObject({ command: "uv", args: ["run", "python", "tools/gen.py"] });
+  });
+
+  it("prefers a detected Python config's interpreter over one made by hand", () => {
+    const configs = [
+      cfg({ id: "mine", kind: "python", command: "python3", args: ["tool.py"], detected: false }),
+      cfg({ id: "found", kind: "python", command: "uv", args: ["run", "python", "-m", "app"], detected: true }),
+    ];
+    expect(contextConfig("tools/gen.py", configs)).toMatchObject({
+      command: "uv",
+      args: ["run", "python", "tools/gen.py"],
+    });
   });
 
   it("takes the interpreter from a Django runserver config without its arguments", () => {
@@ -496,5 +569,51 @@ describe("rerunning a session after its configuration changed (#1497)", () => {
     useRun.setState({ configs: [base] });
     expect(rerunConfig(session(derived, base))).toBe(derived);
     useRun.setState({ configs: [] });
+  });
+});
+
+describe("categoryOf", () => {
+  it("maps kinds to their language categories and unlisted ones to Others", () => {
+    expect(categoryOf("spring-boot")).toBe("Java");
+    expect(categoryOf("maven")).toBe("Build Tools");
+    expect(categoryOf("npm")).toBe("JavaScript");
+    expect(categoryOf("cargo")).toBe("Rust");
+    expect(categoryOf("godot")).toBe("Others");
+  });
+
+  it("prefers a registered type's group (Servers, Docker) over the category map", () => {
+    const disposeTomcat = registerRunConfigType(tomcatType);
+    expect(categoryOf("tomcat")).toBe("Servers");
+    expect(kindLabel("tomcat")).toBe("Tomcat Server");
+    disposeTomcat();
+    const dispose = registerRunConfigType({
+      id: "fake-server",
+      label: "Fake",
+      icon: "server",
+      group: "Servers",
+      fields: [],
+      commandLine: () => null,
+    });
+    expect(categoryOf("fake-server")).toBe("Servers");
+    dispose();
+  });
+});
+
+describe("createdConfigs", () => {
+  const gutter = cfg({ id: "docker:dockerfile:Dockerfile", detected: false, params: { tag: "app" } });
+
+  it("saves a new configuration after the saved ones, leaving out detected and temporary ones", () => {
+    const configs = [cfg({ id: "d" }), cfg({ id: "u", detected: false }), cfg({ id: "t", detected: false })];
+    expect(createdConfigs(configs, ["t"], gutter)?.map((c) => c.id)).toEqual(["u", gutter.id]);
+  });
+
+  it("keeps a saved configuration with the same id as the user edited it (#6047)", () => {
+    const saved = { ...gutter, params: { tag: "app", ports: "8080:80" } };
+    expect(createdConfigs([saved], [], gutter)).toBeNull();
+  });
+
+  it("saves over a detected or temporary configuration with the same id", () => {
+    expect(createdConfigs([cfg({ id: gutter.id })], [], gutter)).toEqual([gutter]);
+    expect(createdConfigs([{ ...gutter, detected: false }], [gutter.id], gutter)).toEqual([gutter]);
   });
 });

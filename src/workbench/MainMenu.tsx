@@ -1,19 +1,23 @@
 /** Main menu for the frameless title bar, with hamburger and persistent title modes. */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
+import { useContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { lookup, t, useI18n } from "@/platform/i18n";
 import { commands, type MenuNode } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { hiddenMenuEntries, useWorkflowSettings } from "@/platform/workflowSettings";
+import { useOtherVcsRoots } from "@/platform/gitEnabled";
 import { Icon, MenuList, Popup, type MenuItem } from "@/ui";
+import { useChromeIconSize } from "@/ui/density";
 import menuStyles from "@/ui/Menu.module.css";
-import { isDistractionFree } from "./distractionFree";
+import { javaFileNameOf, menuLabelParams } from "./menuLabels";
 import styles from "./TitleBar.module.css";
 
 function label(id: string, fallback: string): string {
   const key = `menu.${id}`;
   if (lookup(key) === undefined) return fallback;
-  return t(key, { os: usePlatform.getState().os, distractionFree: isDistractionFree() ? "on" : "off" });
+  return t(key, menuLabelParams(usePlatform.getState().os));
 }
 
 type Submenu = Extract<MenuNode, { kind: "submenu" }>;
@@ -25,11 +29,27 @@ export function menuItems(nodes: MenuNode[]): MenuItem[] {
       case "separator":
         return { kind: "separator" };
       case "placeholder":
+        if (n.id === "recent.local" || n.id.startsWith("recent.section:")) {
+          return { kind: "header", label: label(n.id, n.label), verbatim: n.id.startsWith("recent.section:") };
+        }
         return { id: n.id, label: label(n.id, n.label), disabled: true };
       case "submenu":
-        return { id: n.id, label: label(n.id, n.label), submenu: menuItems(n.children) };
+        return {
+          id: n.id,
+          label: n.current == null ? label(n.id, n.label) : n.label,
+          verbatim: n.current != null,
+          current: n.current ?? undefined,
+          icon: n.current ? "check" : undefined,
+          submenu: menuItems(n.children),
+        };
       case "action":
-        return { kind: "action", action: n.id, arg: n.arg ?? undefined, label: n.arg ? n.label : label(n.id, n.label) };
+        return {
+          kind: "action",
+          action: n.id,
+          arg: n.arg ?? undefined,
+          label: n.arg ? n.label : label(n.id, n.label),
+          ...(n.checked != null && { checked: n.checked }),
+        };
     }
   });
 }
@@ -65,20 +85,37 @@ export function onLoneAlt(target: Window, onAlt: () => void): () => void {
   };
 }
 
+/** `nodes` without the entries `hidden` names (the backend may not have the latest list yet). */
+function withoutHidden(nodes: MenuNode[], hidden: readonly string[]): MenuNode[] {
+  if (!hidden.length) return nodes;
+  return nodes.flatMap((n): MenuNode[] => {
+    if ((n.kind === "submenu" || n.kind === "action") && hidden.includes(n.id)) return [];
+    return n.kind === "submenu" ? [{ ...n, children: withoutHidden(n.children, hidden) }] : [n];
+  });
+}
+
 async function loadMenus(): Promise<Submenu[]> {
   const model: MenuNode[] = await commands.menuModel().catch(() => []);
-  return model.filter(isSubmenu);
+  return withoutHidden(model, hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present)).filter(isSubmenu);
 }
 
-type MainMenuProps = { onExpandedChange?: (expanded: boolean) => void };
+type MainMenuProps = {
+  onExpandedChange?: (expanded: boolean) => void;
+  /** The menu's own row below the title bar ("Separate toolbar"): the titles always show. */
+  row?: boolean;
+};
 
-export function MainMenu(props: MainMenuProps) {
+export function MainMenu({ row = false, ...props }: MainMenuProps) {
   const merged = useProject((s) => s.settings?.appearance?.mainMenuStyle === "merged");
-  return <MainMenuBar key={String(merged)} merged={merged} {...props} />;
+  return <MainMenuBar key={`${merged}:${row}`} merged={merged} row={row} {...props} />;
 }
 
-function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boolean }) {
+function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged: boolean; row: boolean }) {
   useI18n((s) => s.locale);
+  useContextKeys((s) => javaFileNameOf(s.editorPath));
+  const gitEnabled = useWorkflowSettings((w) => w.vcs.git.enabled);
+  const otherVcs = useOtherVcsRoots((s) => s.present);
+  const iconSize = useChromeIconSize();
   const [menus, setMenus] = useState<Submenu[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
@@ -90,21 +127,32 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
   const previousFocus = useRef<HTMLElement | null>(null);
   const [fits, setFits] = useState(false);
   const pressedTitle = useRef(false);
-  const persistent = merged && fits;
+  const persistent = (merged && fits) || row;
   const showTitles = persistent || (!merged && expanded);
+
+  const rememberFocus = (target: EventTarget | null) => {
+    if (
+      target instanceof HTMLElement &&
+      target !== document.body &&
+      target !== hamburger.current &&
+      !bar?.contains(target) &&
+      !target.closest('[role="menu"]')
+    )
+      previousFocus.current = target;
+  };
 
   useEffect(() => {
     let disposed = false;
-    if (merged)
+    if (merged || row)
       void loadMenus().then((top) => {
         if (!disposed) setMenus(top);
       });
     return () => {
       disposed = true;
     };
-  }, [merged]);
+  }, [merged, row, gitEnabled, otherVcs]);
   useEffect(() => {
-    if (!merged || open === null) return;
+    if (!(merged || row) || open === null) return;
     let disposed = false;
     void loadMenus().then((top) => {
       if (!disposed && top.length) setMenus(top);
@@ -112,18 +160,22 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
     return () => {
       disposed = true;
     };
-  }, [merged, open]);
+  }, [merged, row, open]);
   useEffect(() => {
     onExpandedChange?.(!merged && expanded);
     return () => onExpandedChange?.(false);
   }, [merged, expanded, onExpandedChange]);
 
-  // The invisible copy keeps the natural flex basis even while the slot shrinks.
-  // Measuring the allocated slot includes all neighbouring toolbar/caption controls.
+  // The invisible copy gives the full menu width; the visible presentation sizes the slot.
+  // Free space in the bar (its flex spacers) plus the slot is what the menu may take, so the
+  // collapsed slot shrinks to the hamburger instead of holding a blank gap.
   useLayoutEffect(() => {
     if (!merged || !slot.current || !measure.current) return;
     const update = () => {
-      const next = menus.length > 0 && slot.current!.clientWidth >= measure.current!.scrollWidth;
+      const free = [
+        ...(slot.current!.parentElement?.querySelectorAll<HTMLElement>("[data-toolbar-spacer]") ?? []),
+      ].reduce((w, el) => w + el.clientWidth, 0);
+      const next = menus.length > 0 && slot.current!.clientWidth + free >= measure.current!.scrollWidth;
       setFits(next);
       // Each presentation's menu closes with it, and must not reopen when it returns.
       if (next) setExpanded(false);
@@ -132,6 +184,7 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
     const observer = new ResizeObserver(update);
     observer.observe(slot.current);
     observer.observe(measure.current);
+    if (slot.current.parentElement) observer.observe(slot.current.parentElement);
     update();
     return () => observer.disconnect();
   }, [merged, menus]);
@@ -139,6 +192,13 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
   const close = () => {
     setOpen(null);
     setExpanded(false);
+  };
+  // MenuList runs the action synchronously after onDone, before Popup unmounts.
+  const closeForAction = () => {
+    const target = previousFocus.current;
+    previousFocus.current = null;
+    close();
+    if (target?.isConnected) target.focus({ preventScroll: true });
   };
   const expand = async () => {
     const top = await loadMenus();
@@ -161,20 +221,27 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
       else close();
     });
   };
-  useEffect(() =>
-    onLoneAlt(window, () => {
+  // IDEA `ide.windows.main.menu.focus.on.alt`: when off, a lone Alt press does
+  // nothing instead of opening or focusing the menu.
+  const altMenu = useProject((s) => s.settings?.appearance?.mainMenuAlt !== false);
+  useEffect(() => {
+    if (!altMenu) return;
+    return onLoneAlt(window, () => {
       if (open !== null || expanded) {
         close();
         if (persistent) focusTitle(focused);
       } else if (persistent) {
         if (bar?.contains(document.activeElement)) previousFocus.current?.focus();
         else {
-          previousFocus.current = document.activeElement as HTMLElement;
+          rememberFocus(document.activeElement);
           focusTitle(0);
         }
-      } else void expand();
-    }),
-  );
+      } else {
+        rememberFocus(document.activeElement);
+        void expand();
+      }
+    });
+  });
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       if (!menus.length) return;
@@ -200,12 +267,16 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
       title={t("menu.mainMenu")}
       aria-haspopup="menu"
       aria-expanded={expanded}
+      onFocus={(event) => rememberFocus(event.relatedTarget)}
       onClick={() => {
         if (expanded) close();
-        else void expand();
+        else {
+          rememberFocus(document.activeElement);
+          void expand();
+        }
       }}
     >
-      <Icon name="main-menu" size={16} />
+      <Icon name="main-menu" size={iconSize} />
     </button>
   );
   const titles = (
@@ -219,7 +290,10 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
           aria-haspopup="menu"
           aria-expanded={open === i}
           className={clsx(styles.menuTitle, open === i && styles.menuTitleOpen)}
-          onFocus={() => setFocused(i)}
+          onFocus={(event) => {
+            rememberFocus(event.relatedTarget);
+            setFocused(i);
+          }}
           onPointerDown={() => {
             pressedTitle.current = true;
             setTimeout(() => {
@@ -233,6 +307,7 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
             if (open !== null) setOpen(i);
           }}
           onClick={() => {
+            rememberFocus(document.activeElement);
             if (open === i) close();
             else setOpen(i);
           }}
@@ -255,7 +330,7 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
         >
           <MenuList
             items={menuItems(menus[open].children)}
-            onDone={close}
+            onDone={closeForAction}
             aria-label={label(menus[open].id, menus[open].label)}
           />
         </Popup>
@@ -283,7 +358,7 @@ function MainMenuBar({ merged, onExpandedChange }: MainMenuProps & { merged: boo
           autoFocus={false}
           className={menuStyles.popup}
         >
-          <MenuList items={menuItems(menus)} onDone={close} aria-label={t("menu.mainMenu")} />
+          <MenuList items={menuItems(menus)} onDone={closeForAction} aria-label={t("menu.mainMenu")} />
         </Popup>
       )}
     </div>

@@ -1,78 +1,367 @@
-/* A framed text area (IDEA text field frame), with the pickers in its bottom row. */
+/* A framed text area (IDEA Islands surface), with compact pickers in its bottom row. */
 .composer {
   container: agent-composer / inline-size;
   min-width: 0;
   position: relative;
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-popup);
-  background: var(--bg-field, var(--bg-button));
-  box-shadow: inset 0 0 0 1px var(--border-button);
+  border-radius: var(--island-radius);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border-popup);
   cursor: text;
-  transition: box-shadow var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.composer:hover:not(:focus-within) {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 .composer:focus-within {
+  background: var(--bg-field, var(--bg-button));
   box-shadow:
     inset 0 0 0 1px var(--focus-ring),
     0 0 0 1px var(--focus-ring);
 }
-.textarea {
-  display: block;
-  width: 100%;
-  min-height: 44px;
-  resize: none;
-  border: 0;
-  outline: none;
+/* A file or folder dragged over it from the Project view, the Commit tool window or the OS. */
+.fileOver {
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
+}
+/* The CodeMirror text field: the UI font, wrapping, growing with the text up to a limit. */
+.fieldWrap {
+  position: relative;
+  min-width: 0;
+}
+.field {
+  position: relative;
+  min-width: 0;
+  /* Keep top breathing room outside the scroller so scrolled content never clips against the frame. */
+  padding-top: 10px;
+}
+.expandButton {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  opacity: 0.45;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.composer:hover .expandButton,
+.composer:focus-within .expandButton,
+.expanded .expandButton,
+.expandButton:focus-visible {
+  opacity: 1;
+}
+.hasExpand .field :global(.cm-content) {
+  padding-right: 34px;
+}
+.expanded .field :global(.cm-scroller) {
+  max-height: min(65vh, 560px);
+}
+.expanded .field :global(.cm-content) {
+  min-height: min(40vh, 280px);
+}
+.field :global(.cm-editor) {
+  --composer-selection-bg: var(--bg-editor-selection-inactive);
   background: transparent;
   color: var(--fg-strong);
-  font: inherit;
-  font-size: var(--fs-ui);
-  line-height: 1.5;
-  padding: 10px 12px 2px;
-  -webkit-user-select: text;
-  user-select: text;
+  font-size: var(--agent-fs-ui, var(--fs-ui));
 }
-.textarea:focus-visible {
+.field :global(.cm-editor.cm-focused) {
+  --composer-selection-bg: var(--bg-editor-selection);
   outline: none;
 }
-.textarea::placeholder {
+.field :global(.cm-scroller) {
+  height: auto;
+  max-height: 280px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  font-family: inherit;
+  line-height: 1.5;
+}
+/* The minimum height goes on the text itself, not the scroller: clicks below the last line
+   must land in the editable text, or they focus the bare scroller and no caret appears.
+   A host sets --composer-min-height rather than overriding the rule, so stylesheet order can't undo it. */
+.field :global(.cm-content) {
+  min-height: calc(var(--composer-min-height, 44px) - 10px);
+  padding: 2px 12px 6px;
+  caret-color: var(--fg-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.field :global(.cm-line) {
+  padding: 0;
+}
+/* A wide card (a ``` block) takes the text's width, its code scrolling inside, rather than
+   widening the text past the box. */
+.field :global(.cm-content) {
+  min-width: 0;
+}
+.field :global(.cm-placeholder) {
   color: var(--fg-faint);
+}
+.ghostWrap {
+  display: inline;
+  color: var(--fg-faint);
+}
+.ghostKey {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 4px;
+  height: 16px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-keys, inherit);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1;
+  vertical-align: 1px;
+}
+.ghostCount {
+  margin-left: 4px;
+  color: var(--fg-faint);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
+}
+.field :global(.cm-cursor) {
+  border-left-color: var(--fg-strong);
+}
+.field :global(.cm-content)::selection {
+  background: transparent;
+}
+.field :global(.cm-selectionBackground),
+.field
+  :global(.cm-editor.cm-focused)
+  > :global(.cm-scroller)
+  > :global(.cm-selectionLayer)
+  :global(.cm-selectionBackground) {
+  background: var(--composer-selection-bg);
+}
+/* A dragged file over the box: what dropping does. */
+.dropOverlay {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--bg-popup) 82%, transparent);
+  color: var(--fg-strong);
+  pointer-events: none;
 }
 .bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 2px;
-  padding: 4px 6px 6px;
+  gap: var(--space-1);
+  padding: 4px 8px 8px;
   cursor: default;
 }
-.toolbar {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
-  min-width: 0;
-  gap: 2px;
-}
-.actions {
+.leading {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
-  margin-left: auto;
+  gap: var(--space-0-5);
 }
-.spacer {
-  flex: 1;
+.leadingDivider {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border);
 }
-.configPicker {
+.stashButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  height: var(--h-control);
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-toolbar-button);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.stashButton:hover,
+.stashButton[aria-expanded="true"] {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.stashCount {
+  line-height: 1;
+}
+.stashPopup {
+  width: min(360px, calc(100vw - 24px));
+  padding: 6px 0;
+}
+.stashHeader {
+  padding: 2px 12px 6px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.stashList {
   display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.stashRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0 6px;
+  padding: 4px 4px 4px 8px;
+  border-radius: var(--radius-row);
+}
+.stashRow:hover {
+  background: var(--bg-list-selected);
+}
+.stashRestore {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-strong);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stashPreview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.stashMeta {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
+}
+.toolbar {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  gap: var(--space-0-5);
+  font-size: var(--fs-small);
+}
+.toolbar > button {
+  flex: 0 1 auto;
   min-width: 0;
 }
+.actions {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+}
+.actions > button {
+  flex: none;
+}
+@container agent-composer (max-width: 420px) {
+  .actions [data-composer-meters] {
+    display: none;
+  }
+}
+/* Attach/reference buttons share the send button's 24px footprint and chrome. */
+/* Plain toolbar icons, framed only on hover like the rest of the IDE's toolbars. */
+.composerButton {
+  width: var(--h-control);
+  height: var(--h-control);
+}
+.spacer {
+  display: none;
+}
+.configPicker,
+.modelControl {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.modelControl {
+  align-items: center;
+}
+.modelControl > .chip {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.modelPrimary {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.modelPrimarySplit {
+  padding-right: 4px;
+}
+.modelDot {
+  flex: none;
+  color: var(--fg-faint);
+  font-size: var(--fs-small);
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+.modelSettingsChip {
+  padding-left: 4px;
+  color: var(--fg-muted);
+}
 .configPicker > button {
+  min-width: 0;
   max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inlineSetting {
+  flex: none;
+}
+.collapsed {
+  display: none;
+}
+.compactDetail {
+  display: none;
 }
 .settingsMenu {
   display: none;
+  flex: none;
+}
+.settingsMenuVisible {
+  display: flex;
+}
+/* Applied only synchronously during JS overflow measurement (never painted). */
+.toolbarMeasuring > *,
+.toolbarMeasuring .configPicker,
+.toolbarMeasuring .modelControl,
+.toolbarMeasuring .modelControl > .chip,
+.toolbarMeasuring .chip,
+.toolbarMeasuring .configPicker > button {
+  flex: none;
+  max-width: none;
+}
+.toolbarMeasuring .collapsed,
+.toolbarMeasuring .settingsMenu {
+  display: flex;
+}
+.toolbarMeasuring .compactDetail {
+  display: inline-grid;
 }
 .settingsPopup {
   width: min(320px, calc(100vw - 24px));
@@ -86,7 +375,7 @@
   display: grid;
   grid-template-columns: minmax(0, 80px) minmax(0, 1fr);
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 8px;
 }
 .settingsLabel {
@@ -98,19 +387,33 @@
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   height: var(--h-control);
   min-width: 0;
   padding: 0 4px 0 6px;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-toolbar-button);
   color: var(--fg-secondary);
+  font-size: var(--fs-small);
   white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.chip.chipLoading,
+.chip.chipLoading:hover {
+  color: var(--fg-muted);
+  background: none;
 }
 .chip:hover,
 .chip[aria-expanded="true"] {
   background: var(--bg-toolbar-hover);
   color: var(--fg-strong);
+}
+/* Active non-default collaboration / plan mode emphasis. */
+.chipActive,
+.chipActive:hover,
+.chipActive[aria-expanded="true"] {
+  color: var(--accent);
 }
 .chipValue {
   min-width: 0;
@@ -124,76 +427,178 @@
 .chipDetail > span {
   grid-area: 1 / 1;
 }
-.chipSizer {
-  visibility: hidden;
-}
 .chipChevron {
   flex: none;
   color: var(--fg-muted);
 }
 .modelEffortPopup {
-  width: min(300px, calc(100vw - 24px));
-  padding: 4px 12px 12px;
+  width: min(356px, calc(100vw - 24px));
+  padding: 6px 0;
 }
-.effortHeader {
+/* The list takes the height of its models; with many it scrolls inside the popup. */
+.modelEffortPopup .modelList {
+  max-height: 240px;
+}
+.catalogFooter {
+  margin-top: 6px;
+  padding: 8px 12px 2px;
+  border-top: 1px solid var(--border);
+}
+.catalogNote,
+.catalogError {
+  margin: 0;
+  padding: 6px 12px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+.catalogError {
+  color: var(--danger);
+}
+.catalogFooter .catalogError {
+  padding: 0 0 8px;
+}
+.refreshModels {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+.refreshModels:hover:not(:disabled) {
+  color: var(--fg-strong);
+}
+.refreshModels:disabled {
+  color: var(--fg-muted);
+}
+/* Compact subscription usage limits shown inside the model popup when reported. */
+.modelLimitsFooter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.modelLimitRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.modelLimitMeta {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  margin-top: 12px;
+  gap: var(--space-2);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
 }
-.effortValue {
+.modelLimitName {
+  color: var(--fg-secondary);
+}
+.modelLimitRight {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  font-variant-numeric: tabular-nums;
+}
+.modelLimitReset {
+  color: var(--fg-muted);
+}
+.modelLimitPercent {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.modelLimitRow[data-tone="warning"] .modelLimitPercent {
+  color: var(--warning);
+}
+.modelLimitRow[data-tone="danger"] .modelLimitPercent {
+  color: var(--danger);
+}
+.modelLimitTrack {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.modelLimitFill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.modelLimitWarning {
+  background: var(--warning);
+}
+.modelLimitDanger {
+  background: var(--danger);
+}
+.quickSettings {
+  display: flex;
+  flex-direction: column;
+}
+.quickRow {
+  display: flex;
+  flex-direction: column;
+}
+.quickRow + .quickRow {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.quickLabel {
+  padding: 2px 14px 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.quickToggleRow {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 2px 14px;
+}
+.quickToggleRow .quickLabel {
+  padding: 0;
+}
+.modelEffortPopup [role="option"] .modelRowConfigure {
+  opacity: 0;
+}
+.modelEffortPopup [role="option"]:hover .modelRowConfigure,
+.modelEffortPopup [role="option"][aria-selected="true"] .modelRowConfigure,
+.modelEffortPopup [role="option"]:focus-within .modelRowConfigure {
+  opacity: 1;
+}
+.modelRowConfigure {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+}
+.modelRowConfigure:hover,
+.modelRowConfigure:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
   color: var(--fg-strong);
 }
-.effortSlider {
-  --thumb: 14px;
-  margin-top: 8px;
+/* The model's relative cost: plain text; only an expensive model is coloured. */
+.costBadge {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
 }
-.effortSlider input {
-  display: block;
-  width: 100%;
-  height: var(--thumb);
-  margin: 0;
-  appearance: none;
-  background: transparent;
+.costBadgeHigh {
+  color: var(--warning);
 }
-.effortSlider input::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 2px;
-  background: linear-gradient(to right, var(--accent) var(--fill), var(--control-off) var(--fill));
-}
-.effortSlider input::-webkit-slider-thumb {
-  width: var(--thumb);
-  height: var(--thumb);
-  margin-top: calc((4px - var(--thumb)) / 2);
-  border-radius: 50%;
-  appearance: none;
-  background: var(--fg-on-accent);
-  box-shadow:
-    0 0 0 1px var(--border-button),
-    var(--shadow-tooltip);
-}
-.effortSlider input:focus-visible {
-  outline: none;
-}
-.effortSlider input:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px var(--focus-ring);
-}
-/* One dot per level, centred under the thumb's positions. */
-.effortTicks {
-  display: flex;
-  justify-content: space-between;
-  padding: 0 calc(var(--thumb) / 2 - 2px);
-  margin-top: 4px;
-}
-.effortTicks > span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--control-off);
-}
-.effortTicks > .effortTickActive {
-  background: var(--accent);
+
+.pinnedButton {
+  color: var(--accent);
 }
 .modePopup {
   min-width: 200px;
@@ -206,8 +611,8 @@
 .modeOption {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
+  gap: var(--space-1-5);
+  height: var(--h-row);
   margin: 0 6px;
   padding: 0 8px;
   border-radius: var(--radius-row);
@@ -229,41 +634,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 6px;
   padding: 8px 14px 2px;
   border-top: 1px solid var(--border);
-}
-@container agent-composer (max-width: 600px) {
-  .bar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-  }
-  .toolbar {
-    flex-wrap: nowrap;
-  }
-  .toolbar > button,
-  .toolbar > .configPicker {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: calc((100% - 28px) / 2);
-  }
-  .configPicker > button {
-    width: 100%;
-  }
-  .inlineSetting {
-    display: none;
-  }
-  .settingsMenu {
-    display: flex;
-    flex: none;
-    margin-left: auto;
-  }
-  .actions {
-    width: 100%;
-    margin-left: 0;
-  }
 }
 .pickerValue {
   display: inline-flex;
@@ -271,21 +645,20 @@
   gap: 5px;
   white-space: nowrap;
 }
-.pickerName {
-  color: var(--fg-subtle);
-}
 
-.images {
+/* Above the text: the current file to reference, attached files and images. */
+.context {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 10px 0;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 10px 12px 0;
   cursor: default;
 }
 .image {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border-radius: var(--radius-small);
   box-shadow: inset 0 0 0 1px var(--border);
   overflow: hidden;
@@ -304,6 +677,21 @@
   height: 100%;
   object-fit: cover;
 }
+.inlineImage {
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+.inlineImagePreview {
+  padding: 4px;
+  background: var(--bg-popup);
+}
+.inlineImagePreview img {
+  display: block;
+  max-width: min(620px, 80vw);
+  max-height: min(440px, 55vh);
+  object-fit: contain;
+}
 .removeImage {
   position: absolute;
   top: 2px;
@@ -316,52 +704,75 @@
   border: 0;
   border-radius: 50%;
   background: var(--bg-popup);
+  box-shadow: 0 0 0 1px var(--border);
   color: var(--fg);
-  cursor: pointer;
   opacity: 0;
 }
 .image:hover .removeImage,
 .removeImage:focus-visible {
   opacity: 1;
 }
-
-/* `@` / `/` completion; Popup keeps the list within the viewport. */
-.caretMirror {
-  position: fixed;
-  top: 0;
-  left: 0;
-  box-sizing: border-box;
-  visibility: hidden;
-  pointer-events: none;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
+/* Opaque on hover too: the icon button's own hover fill is translucent over the image. */
+.image .removeImage:not(:disabled):hover {
+  background: color-mix(in srgb, var(--fg-strong) 8%, var(--bg-popup));
+  color: var(--fg-strong);
 }
+
+/* Attached files: one height, like the chips in the text. */
+.attachment {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: var(--h-control);
+  padding: 0 4px 0 7px;
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
+}
+.removeChip {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-muted);
+}
+.removeChip:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.attachmentName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* `@` / `/` completion; capped to the composer width to fit narrow panes. */
 .popup {
-  width: min(560px, calc(100vw - 12px));
+  display: flex;
+  flex-direction: column;
+  width: min(560px, var(--composer-popup-width, 560px), calc(100vw - 12px));
   border-radius: var(--radius-popup);
   cursor: default;
 }
 .items {
   max-height: 300px;
-  overflow: auto;
-  padding: 4px 0;
-}
-.item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--h-row);
-  margin: 0 4px;
-  padding: 0 8px;
-  border-radius: var(--radius-row);
-  white-space: nowrap;
-}
-.active {
-  background: var(--bg-list-selected);
+  margin: 4px 0;
 }
 .itemName {
   flex: none;
   color: var(--fg-strong);
+}
+.itemCommandPrefix {
+  color: var(--accent);
+  font-weight: 500;
 }
 .itemHint {
   flex: none;
@@ -374,4 +785,31 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--fg-subtle);
+}
+.match {
+  background: none;
+  color: var(--fg-completion-match, var(--accent));
+  font-weight: 600;
+}
+.popupFooter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) 14px;
+  padding: 5px 12px 6px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+.popupFooter kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  margin-right: 2px;
+  padding: 0 3px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-keys, inherit);
+  font-size: var(--fs-tiny, 11px);
 }

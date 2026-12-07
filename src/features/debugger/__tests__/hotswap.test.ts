@@ -1,10 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const executeAction = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/actions")>()),
+  executeAction,
+}));
 
 const ipc = vi.hoisted(() => {
   const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
   return {
     ok,
-    javaBuildWorkspace: vi.fn(() => ok("succeed" as string)),
+    cancelRequest: vi.fn((_request: number) => Promise.resolve()),
+    javaBuildWorkspace: vi.fn((_module: string, _request?: number) => ok("succeeded" as string)),
     debugRedefineClasses: vi.fn(() =>
       ok({ changedClasses: ["com.x.A", "com.x.B"], errorMessage: null as string | null }),
     ),
@@ -17,7 +24,15 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...cmds } };
 });
 
-const notes = vi.hoisted(() => [] as Array<{ level: string; title: string; body?: unknown; actions?: unknown[] }>);
+const resolveJavaLaunch = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/javaLaunch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/javaLaunch")>()),
+  resolveJavaLaunch,
+}));
+
+const notes = vi.hoisted(
+  () => [] as Array<{ level: string; title: string; body?: unknown; actions?: { label: string; run: () => void }[] }>,
+);
 vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
   return {
@@ -27,10 +42,22 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   };
 });
 
-import type { DebugCapabilities, DebugSessionId } from "@/platform/ipc";
-import { getContext } from "@/platform/context";
+import { IpcError, type DebugCapabilities, type DebugSessionId } from "@/platform/ipc";
+import { getContext, setContext } from "@/platform/context";
+import { _emitEditorEvent } from "@/editor/api";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
-import { hotSwapMenuItems, hotSwapMessage, onHotCodeReplace, reloadChangedClasses } from "../hotswap";
+import { useProject } from "@/platform/project";
+import { notifyBuildCompleted } from "@/workbench/contributions";
+import {
+  cancelHotSwapBuild,
+  hotSwapMenuItems,
+  hotSwapMessage,
+  installAnalyzerSaveHotSwap,
+  installBuildHotSwap,
+  onHotCodeReplace,
+  onJavaBuildCompleted,
+  reloadChangedClasses,
+} from "../hotswap";
 import { publishContext, useDebug, type DebugSession } from "../state";
 
 function session(id: number, hotCodeReplace: boolean): DebugSession {
@@ -59,6 +86,7 @@ function session(id: number, hotCodeReplace: boolean): DebugSession {
     frames: [],
     selectedFrame: null,
     hits: 0,
+    stops: 0,
     exitCode: null,
     caps: { hotCodeReplace } as DebugCapabilities,
   };
@@ -67,10 +95,24 @@ function session(id: number, hotCodeReplace: boolean): DebugSession {
 describe("HotSwap", () => {
   beforeEach(() => {
     notes.length = 0;
+    useProject.setState({ project: null, settings: undefined });
+    executeAction.mockClear();
+    ipc.cancelRequest.mockClear();
     ipc.javaBuildWorkspace.mockClear();
-    ipc.debugRedefineClasses.mockClear();
+    ipc.debugRedefineClasses.mockReset();
+    ipc.debugRedefineClasses.mockImplementation(() =>
+      ipc.ok({ changedClasses: ["com.x.A", "com.x.B"], errorMessage: null }),
+    );
+    resolveJavaLaunch.mockReset();
+    resolveJavaLaunch.mockImplementation(() =>
+      Promise.resolve({ build: "succeeded", outputDirs: ["/p/app/target/classes"], writtenClasses: [] }),
+    );
     useDebug.setState({ sessions: { 1: session(1, true), 2: session(2, false) }, active: 1 });
     publishContext();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("is enabled only with a session whose adapter can redefine classes", () => {
@@ -89,10 +131,174 @@ describe("HotSwap", () => {
 
   it("builds, reloads in Java sessions and reports the count", async () => {
     await reloadChangedClasses();
-    expect(ipc.javaBuildWorkspace).toHaveBeenCalledWith("/p/app");
+    expect(ipc.javaBuildWorkspace).toHaveBeenCalledWith("/p/app", expect.any(Number));
     expect(ipc.debugRedefineClasses).toHaveBeenCalledTimes(1);
-    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1);
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, null, null);
     expect(notes.at(-1)).toMatchObject({ level: "info", title: "2 classes reloaded" });
+  });
+
+  function analyzerSession(): DebugSession {
+    const s = session(1, true);
+    return {
+      ...s,
+      adapter: "java-analyzer",
+      launch: { ...s.launch!, adapter: "java-analyzer", extraJson: JSON.stringify({ projectRoot: "/p/app" }) },
+      runConfig: {
+        id: "boot",
+        kind: "spring-boot",
+        args: ["-cp", "${classpath}", "com.x.App"],
+        params: { module: "app" },
+      } as unknown as NonNullable<DebugSession["runConfig"]>,
+    };
+  }
+
+  it("builds a java-analyzer session's module and reloads its compiled outputs", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    await reloadChangedClasses();
+    // java-analyzer has no build of its own: the IDE's Java build compiles the module.
+    expect(ipc.javaBuildWorkspace).not.toHaveBeenCalled();
+    expect(resolveJavaLaunch).toHaveBeenCalledWith("/p/app", false, "make", expect.any(Number), expect.anything());
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, ["/p/app/target/classes"], null);
+  });
+
+  it("reuses the outputs a build that just finished wrote, without building again", async () => {
+    const s = analyzerSession();
+    s.launch = {
+      ...s.launch!,
+      extraJson: JSON.stringify({ projectRoot: "/p/app", outputDirs: ["/p/app/target/classes"] }),
+    };
+    useDebug.setState({ sessions: { 1: s }, active: 1 });
+    await reloadChangedClasses(true, undefined, false, true);
+    expect(resolveJavaLaunch).not.toHaveBeenCalled();
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, ["/p/app/target/classes"], null);
+  });
+
+  it("reloads the class files a build reported, without scanning its outputs", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    await reloadChangedClasses(true, undefined, false, true, ["/p/app/out/A.class"]);
+    expect(resolveJavaLaunch).not.toHaveBeenCalled();
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, [], ["/p/app/out/A.class"]);
+  });
+
+  it("offers a reload after saving a Java file in a java-analyzer session", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "ask" } } as never });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+    const off = installAnalyzerSaveHotSwap();
+    try {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      await vi.waitFor(() => expect(notes.at(-1)?.title).toBe("Classes changed"), { timeout: 3_000 });
+      expect(notes.at(-1)).toMatchObject({
+        level: "info",
+        body: "Reload 'Main.java' into the running debug session?",
+      });
+      // Plan A: the module is compiled only when the user accepts.
+      expect(resolveJavaLaunch).not.toHaveBeenCalled();
+      notes.at(-1)!.actions![0]!.run();
+      await vi.waitFor(
+        () => expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, ["/p/app/target/classes"], null),
+        { timeout: 3_000 },
+      );
+      expect(resolveJavaLaunch).toHaveBeenCalledWith("/p/app", false, "make", expect.any(Number), expect.anything());
+      expect(notes.at(-1)).toMatchObject({ level: "info", title: "2 classes reloaded" });
+    } finally {
+      off();
+    }
+  });
+
+  it("reloads on save without asking when the policy is always", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "always" } } as never });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 240_000);
+    const off = installAnalyzerSaveHotSwap();
+    try {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      await vi.waitFor(
+        () => expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, ["/p/app/target/classes"], null),
+        { timeout: 3_000 },
+      );
+      expect(notes.some((n) => n.title === "Classes changed")).toBe(false);
+    } finally {
+      off();
+    }
+  });
+
+  it("leaves saves to jdtls for java-debug sessions", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 360_000);
+    const off = installAnalyzerSaveHotSwap();
+    try {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(notes).toEqual([]);
+      expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
+  });
+
+  it("drops a pending save prompt when the project changes before it fires", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    useProject.setState({
+      project: { root: "/p/app" } as never,
+      settings: { debugger: { hotSwapAfterCompile: "ask" } } as never,
+    });
+    // Past the quiet window an earlier test's reload left behind, so the debounce actually runs.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000_000);
+    const off = installAnalyzerSaveHotSwap();
+    try {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      useProject.setState({ project: { root: "/p/other" } as never });
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(notes).toEqual([]);
+    } finally {
+      off();
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("offers a save made while a reload is running once the reload finishes", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "ask" } } as never });
+    // Real elapsed time, far past any quiet window an earlier test left behind.
+    const now = Date.now;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + 1_000_000);
+    const off = installAnalyzerSaveHotSwap();
+    let finish!: () => void;
+    resolveJavaLaunch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ build: "succeeded", outputDirs: [], writtenClasses: [] });
+        }),
+    );
+    try {
+      const reload = reloadChangedClasses(true);
+      await vi.waitFor(() => expect(resolveJavaLaunch).toHaveBeenCalled(), { timeout: 3_000 });
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      finish();
+      await reload;
+      await vi.waitFor(() => expect(notes.at(-1)?.title).toBe("Classes changed"), { timeout: 5_000 });
+      expect(notes.at(-1)).toMatchObject({ body: "Reload 'Main.java' into the running debug session?" });
+    } finally {
+      off();
+    }
+  });
+
+  it("offers a save made while a build runs after the build ends", async () => {
+    useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
+    useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "ask" } } as never });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000_000);
+    const off = installAnalyzerSaveHotSwap();
+    try {
+      setContext("build.running", true);
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(notes).toEqual([]);
+      setContext("build.running", false);
+      await vi.waitFor(() => expect(notes.at(-1)?.title).toBe("Classes changed"), { timeout: 3_000 });
+    } finally {
+      off();
+      setContext("build.running", false);
+    }
   });
 
   it("limits a configuration update to that configuration's debug session", async () => {
@@ -102,7 +308,103 @@ describe("HotSwap", () => {
     await reloadChangedClasses(false, "tomcat:two");
     expect(ipc.javaBuildWorkspace).not.toHaveBeenCalled();
     expect(ipc.debugRedefineClasses).toHaveBeenCalledTimes(1);
-    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(2);
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(2, null, null);
+  });
+
+  it("does not reload after a cancelled build", async () => {
+    ipc.javaBuildWorkspace.mockImplementationOnce(() => ipc.ok("cancelled"));
+    await reloadChangedClasses();
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ level: "info", title: "Hot Swap cancelled" });
+  });
+
+  it("treats a cancellation error as cancellation and requires a restart before reloading", async () => {
+    ipc.javaBuildWorkspace.mockRejectedValueOnce(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    await reloadChangedClasses();
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ level: "info", title: "Hot Swap cancelled" });
+    expect(getContext().debugHotSwapBuilding).toBe(false);
+    cancelHotSwapBuild();
+    expect(ipc.cancelRequest).not.toHaveBeenCalled();
+    await reloadChangedClasses();
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({
+      level: "error",
+      title: "Hot Swap failed",
+      body: expect.stringContaining("Restart"),
+    });
+    useDebug.setState({ sessions: { 1: session(1, true) } });
+    await reloadChangedClasses();
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledExactlyOnceWith(1, null, null);
+  });
+
+  it("keeps the first request when reloads overlap and stops at the cancelled module", async () => {
+    const two = session(3, true);
+    two.launch = { ...two.launch!, cwd: "/p/other" };
+    useDebug.setState({ sessions: { 1: session(1, true), 3: two } });
+    let finish!: (result: { status: "ok"; data: string }) => void;
+    ipc.javaBuildWorkspace.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const pending = reloadChangedClasses();
+    await vi.waitFor(() => expect(ipc.javaBuildWorkspace).toHaveBeenCalledTimes(1));
+    const request = ipc.javaBuildWorkspace.mock.calls[0]![1];
+    expect(getContext().debugHotSwapBuilding).toBe(true);
+    expect(notes.at(-1)).toMatchObject({ title: "Compiling changed classes…", actions: [expect.any(Object)] });
+    await reloadChangedClasses();
+    await reloadChangedClasses(false);
+    expect(ipc.javaBuildWorkspace).toHaveBeenCalledTimes(1);
+    cancelHotSwapBuild();
+    cancelHotSwapBuild();
+    expect(ipc.cancelRequest).toHaveBeenCalledExactlyOnceWith(request);
+    // A success response racing the cancel must not reload partially compiled classes.
+    finish({ status: "ok", data: "succeeded" });
+    await pending;
+    expect(ipc.javaBuildWorkspace).toHaveBeenCalledTimes(1);
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ level: "info", title: "Hot Swap cancelled" });
+    expect(getContext().debugHotSwapBuilding).toBe(false);
+    cancelHotSwapBuild();
+    expect(ipc.cancelRequest).toHaveBeenCalledTimes(1);
+    await reloadChangedClasses();
+    expect(ipc.javaBuildWorkspace).toHaveBeenCalledTimes(3);
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(useDebug.getState().sessions[3]?.hotSwapNeedsRestart).toBe(true);
+  });
+
+  it("does not report a partial reload after edit, cancel, edit, cancel, reload", async () => {
+    // The cancelled builds wrote OrderBook.class, but the next build only reports OrderBookTest.
+    ipc.javaBuildWorkspace.mockResolvedValueOnce({ status: "ok", data: "cancelled" });
+    await reloadChangedClasses();
+    ipc.javaBuildWorkspace.mockResolvedValueOnce({ status: "ok", data: "cancelled" });
+    await reloadChangedClasses();
+    ipc.debugRedefineClasses.mockResolvedValueOnce({
+      status: "ok",
+      data: { changedClasses: ["com.example.orders.OrderBookTest"], errorMessage: null },
+    });
+    await reloadChangedClasses();
+    await reloadChangedClasses(false);
+    expect(ipc.javaBuildWorkspace).toHaveBeenCalledTimes(3);
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(notes.slice(-2)).toEqual([
+      expect.objectContaining({ level: "error", title: "Hot Swap failed", body: expect.stringContaining("Restart") }),
+      expect.objectContaining({ level: "error", title: "Hot Swap failed", body: expect.stringContaining("Restart") }),
+    ]);
+  });
+
+  it("invalidates all live Java sessions when a configuration's workspace build is cancelled", async () => {
+    const one = { ...session(1, true), runConfig: { id: "one" } as NonNullable<DebugSession["runConfig"]> };
+    const two = { ...session(3, true), runConfig: { id: "two" } as NonNullable<DebugSession["runConfig"]> };
+    useDebug.setState({ sessions: { 1: one, 2: session(2, false), 3: two } });
+    ipc.javaBuildWorkspace.mockResolvedValueOnce({ status: "ok", data: "cancelled" });
+    await reloadChangedClasses(true, "one");
+    await reloadChangedClasses(false, "two");
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(useDebug.getState().sessions[2]?.hotSwapNeedsRestart).toBeUndefined();
+    useDebug.setState((state) => ({ sessions: { ...state.sessions, 4: session(4, true) } }));
+    await reloadChangedClasses(false);
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    useDebug.setState({ sessions: { 4: session(4, true) } });
+    await reloadChangedClasses(false);
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledExactlyOnceWith(4, null, null);
   });
 
   it("does not reload after a failed build", async () => {
@@ -117,6 +419,141 @@ describe("HotSwap", () => {
     expect(hotSwapMessage(1, []).title).toBe("1 class reloaded");
     expect(hotSwapMessage(3, []).title).toBe("3 classes reloaded");
     expect(hotSwapMessage(3, ["boom"])).toMatchObject({ level: "error", body: "boom" });
+  });
+
+  it.each([0, 1, 3])("reports obsolete methods as a reload warning even with %s returned classes", (changed) => {
+    expect(hotSwapMessage(changed, ["JVM contains obsolete methods"])).toMatchObject({
+      level: "warning",
+      title: "Classes reloaded",
+      body: expect.stringContaining("Active frames keep running the old code"),
+    });
+    expect(hotSwapMessage(changed, ["JVM contains obsolete methods"], true).body).toContain(
+      "bottom frame cannot be reset",
+    );
+  });
+
+  it.each([
+    "Failed to redefine classes: add method not implemented",
+    "Failed to redefine classes: schema change not implemented",
+    "Failed to redefine classes: JVM contains obsolete methods",
+  ])("keeps a real failure even alongside obsolete methods: %s", (failure) => {
+    for (const errors of [[failure], ["JVM contains obsolete methods", failure]]) {
+      expect(hotSwapMessage(1, errors)).toMatchObject({ level: "error", title: "Hot Swap failed" });
+    }
+  });
+
+  it("points a refused structural change to Enhanced class redefinition when the configuration has it off", async () => {
+    const refused = "Failed to redefine classes: add method not implemented";
+    const hint = "turn on Enhanced class redefinition in the run configuration";
+    expect(hotSwapMessage(0, [refused], false, true).body).toContain(hint);
+    expect(hotSwapMessage(0, [refused], false, false).body).toBe(refused);
+    expect(hotSwapMessage(0, ["boom"], false, true).body).toBe("boom");
+
+    const withConfig = (kind: string, params: Record<string, string>) => ({
+      ...session(1, true),
+      runConfig: { id: kind, kind, params } as unknown as NonNullable<DebugSession["runConfig"]>,
+    });
+    ipc.debugRedefineClasses.mockImplementation(() => ipc.ok({ changedClasses: [], errorMessage: refused }));
+    for (const [s, shown] of [
+      [withConfig("application", {}), true],
+      [withConfig("spring-boot", {}), true],
+      [withConfig("application", { enhancedClassRedefinition: "true" }), false],
+      [withConfig("tomcat", {}), false],
+      [session(1, true), false],
+    ] as const) {
+      useDebug.setState({ sessions: { 1: s } });
+      // oxlint-disable-next-line no-await-in-loop -- one reload per session shape; each assertion reads its notification
+      await reloadChangedClasses(false);
+      expect(notes.at(-1)).toMatchObject({ level: "error", title: "Hot Swap failed" });
+      expect(String(notes.at(-1)!.body).includes(hint)).toBe(shown);
+    }
+
+    useDebug.setState({ sessions: { 1: withConfig("application", {}) } });
+    onHotCodeReplace(1 as DebugSessionId, { kind: "hotCodeReplace", changeType: "ERROR", message: refused });
+    expect(notes.at(-1)).toMatchObject({ title: "Hot Swap", body: expect.stringContaining(hint) });
+  });
+
+  function pausedFrames(names: string[], restartFrame = true): DebugSession {
+    return {
+      ...session(1, true),
+      status: "paused",
+      caps: { hotCodeReplace: true, restartFrame } as DebugCapabilities,
+      selectedThread: 1,
+      selectedFrame: 11,
+      frames: names.map((name, i) => ({
+        id: 11 + i,
+        name,
+        path: "/p/App.java",
+        line: 11,
+        column: 0,
+        presentationHint: null,
+      })),
+    };
+  }
+
+  it.each([
+    [true, ["App.main(String[])"], false],
+    [false, ["OrderBook.place()", "App.main(String[])"], false],
+    [true, ["OrderBook.place()", "Native.call()[native method]"], false],
+    [true, ["Native.call()[native method]", "App.main(String[])"], false],
+    [true, ["OrderBook.place()", "App.main(String[])"], true],
+  ])("offers Reset Frame only when supported and droppable (%s, %j)", async (supported, names, offered) => {
+    useDebug.setState({ sessions: { 1: pausedFrames(names, supported) } });
+    ipc.debugRedefineClasses.mockImplementationOnce(() =>
+      ipc.ok({ changedClasses: [], errorMessage: "JVM contains obsolete methods" }),
+    );
+    await reloadChangedClasses(false);
+    const note = notes.at(-1)!;
+    expect(note).toMatchObject({ level: "warning", title: "Classes reloaded" });
+    expect(note.actions).toHaveLength(offered ? 1 : 0);
+    if (offered) {
+      useDebug.setState({ active: 2 });
+      note.actions![0]!.run();
+      expect(executeAction).toHaveBeenCalledWith("debug.resetFrame");
+      expect(useDebug.getState().active).toBe(1);
+      expect(useDebug.getState().sessions[1]?.selectedFrame).toBe(11);
+    }
+  });
+
+  it("does not reset a stale frame from an earlier suspension", async () => {
+    const s = pausedFrames(["OrderBook.place()", "App.main(String[])"]);
+    useDebug.setState({ sessions: { 1: s } });
+    ipc.debugRedefineClasses.mockImplementationOnce(() =>
+      ipc.ok({ changedClasses: [], errorMessage: "JVM contains obsolete methods" }),
+    );
+    await reloadChangedClasses(false);
+    useDebug.setState({ sessions: { 1: { ...s, frames: [...s.frames] } } });
+    notes.at(-1)!.actions![0]!.run();
+    expect(executeAction).not.toHaveBeenCalled();
+  });
+
+  it("maps java-debug's obsolete-method ERROR event to the same warning", () => {
+    useDebug.setState({ sessions: { 1: pausedFrames(["App.main(String[])"]) } });
+    onHotCodeReplace(1 as DebugSessionId, {
+      kind: "hotCodeReplace",
+      changeType: "ERROR",
+      message: "JVM contains obsolete methods",
+    });
+    expect(notes.at(-1)).toMatchObject({
+      level: "warning",
+      title: "Classes reloaded",
+      body: expect.stringContaining("bottom frame cannot be reset"),
+      actions: [],
+    });
+  });
+
+  it("does not let the obsolete-method event replace the response's real failure", async () => {
+    ipc.debugRedefineClasses.mockImplementationOnce(async () => {
+      onHotCodeReplace(1 as DebugSessionId, {
+        kind: "hotCodeReplace",
+        changeType: "ERROR",
+        message: "JVM contains obsolete methods",
+      });
+      return ipc.ok({ changedClasses: [], errorMessage: "Failed to redefine classes: add method not implemented" });
+    });
+    await reloadChangedClasses(false);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ level: "error", title: "Hot Swap failed" });
   });
 
   it("translates the reload count with the sentence", async () => {
@@ -139,5 +576,48 @@ describe("HotSwap", () => {
     const before = notes.length;
     onHotCodeReplace(99 as DebugSessionId, { kind: "hotCodeReplace", changeType: "ERROR", message: "not ours" });
     expect(notes.length).toBe(before);
+  });
+
+  it("asks or auto-reloads after Recompile or Java build according to debugger.hotSwapAfterCompile", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 240_000);
+    const off = installBuildHotSwap();
+    try {
+      // Never policy stays silent on both user builds and JDT BUILD_COMPLETE events.
+      useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "never" } } as never });
+      notifyBuildCompleted({ kind: "compileFile", file: "/p/app/src/Main.java", system: "javac", userInitiated: true });
+      onHotCodeReplace(1 as DebugSessionId, { kind: "hotCodeReplace", changeType: "BUILD_COMPLETE", message: "" });
+      expect(notes).toEqual([]);
+      expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+
+      // Ask policy prompts with the recompiled filename and allows redefineClasses even if JDT sees a sibling error.
+      useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "ask" } } as never });
+      notifyBuildCompleted({ kind: "compileFile", file: "/p/app/src/Main.java", system: "maven", userInitiated: true });
+      expect(notes.at(-1)).toMatchObject({
+        level: "info",
+        title: "Classes changed",
+        body: "Reload 'Main.java' into the running debug session?",
+      });
+      ipc.javaBuildWorkspace.mockImplementationOnce(() => ipc.ok("withErrors"));
+      notes.at(-1)!.actions![0]!.run();
+      await vi.waitFor(() => expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, null, null));
+      expect(notes.at(-1)).toMatchObject({ level: "info", title: "2 classes reloaded" });
+
+      // Non-user-initiated or non-Java builds do not prompt.
+      const before = notes.length;
+      onJavaBuildCompleted({ kind: "build", file: null, system: "maven", userInitiated: false });
+      onJavaBuildCompleted({ kind: "build", file: null, system: "cargo", userInitiated: true });
+      expect(notes.length).toBe(before);
+
+      // Always policy reloads immediately without a confirmation prompt.
+      useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "always" } } as never });
+      ipc.javaBuildWorkspace.mockClear();
+      ipc.debugRedefineClasses.mockClear();
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 360_000);
+      notifyBuildCompleted({ kind: "build", file: null, system: "gradle", userInitiated: true });
+      await vi.waitFor(() => expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, null, null));
+      expect(notes.at(-1)).toMatchObject({ level: "info", title: "2 classes reloaded" });
+    } finally {
+      off();
+    }
   });
 });

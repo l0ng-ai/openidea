@@ -2,15 +2,51 @@
 @import "@fontsource-variable/jetbrains-mono";
 @import "./tokens.css";
 
-/* Monochrome icons default to the theme icon grey; callers override for selected / disabled. */
+/* Monochrome icons default to the theme icon grey; callers override for selected / disabled.
+   Programming ligatures follow `editor.ligatures` (`data-ligatures`), inherited by the editors and
+   every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
+  font-variant-ligatures: none;
+}
+
+:root[data-ligatures] {
+  font-variant-ligatures: normal;
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* Appearance › Reduce motion, or the system's reduced-motion preference: animations jump to their
+   end state and transitions apply at once, so spinners stand still and popups appear without a
+   fade. Animation events still fire. Transitions get no duration at all: with the default
+   `transition-property: all`, any non-zero one would make every element, CodeMirror's height
+   gaps included, report its old size for a frame after a change and throw off layout reads. */
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before,
+:root[data-reduce-motion] *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -20,6 +56,11 @@ body,
   margin: 0;
 }
 
+/* The page never scrolls: `clip` on the body leaves the viewport nothing to scroll into view. */
+html {
+  overflow: hidden;
+}
+
 body {
   background: var(--bg-frame);
   color: var(--fg);
@@ -27,15 +68,39 @@ body {
   font-size: var(--fs-ui);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  overflow: clip;
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
 }
 
+/* Output panes follow their last line. Keep macOS elastic offsets out of that position. */
+[role="log"] {
+  overscroll-behavior-y: none;
+}
+
+[data-scrollbar-drag-surface] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip);
+  cursor: default !important;
+}
+
+[data-drag-cursor-surface] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip);
+}
+
 html[data-selection-lock] *:not([data-selection-scope], [data-selection-scope] *) {
   -webkit-user-select: none !important;
   user-select: none !important;
+}
+/* WebKit keeps editable text selectable whatever its user-select, so a drag passing over a
+   text field would extend into it; take fields outside the scope out of hit testing instead. */
+html[data-selection-lock]
+  :is(input, textarea, [contenteditable]):not([data-selection-scope], [data-selection-scope] *) {
+  pointer-events: none !important;
 }
 
 input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
@@ -237,14 +302,14 @@ a:hover {
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
-/* An outer scroller whose scrollbar the editor's overview lane draws (cm/lanes.ts `overviewLaneIn`). */
-.cm-openidea-overviewScroller::-webkit-scrollbar:vertical {
-  width: 0;
-}
 
-/* Settings › Appearance › Antialiasing (IDE / Editor). */
+/* Settings › Appearance › Antialiasing (IDE / Editor). Windows defaults to ClearType subpixel. */
+:root[data-os="windows"] body,
 :root[data-aa-ide="subpixel"] body {
   -webkit-font-smoothing: subpixel-antialiased;
+}
+:root[data-aa-ide="greyscale"] body {
+  -webkit-font-smoothing: antialiased;
 }
 :root[data-aa-ide="none"] body {
   -webkit-font-smoothing: none;
@@ -257,4 +322,14 @@ a:hover {
 }
 :root[data-aa-editor="none"] .cm-editor {
   -webkit-font-smoothing: none;
+}
+
+/* Plugin foreground pairs. The mark sets only these two variables; this rule
+   is the only place that turns them into a colour. Light uses the light pair.
+   Dark and high-contrast dark use the dark pair. */
+.cm-plugin-fg {
+  color: var(--plugin-fg-dark);
+}
+:root[data-theme="light"] .cm-plugin-fg {
+  color: var(--plugin-fg-light);
 }

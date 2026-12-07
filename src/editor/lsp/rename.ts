@@ -12,8 +12,10 @@
  * symbols — is left to the server. Ambiguous cases ask first.
  */
 import type { EditorView } from "@codemirror/view";
+import type { PythonMention } from "@/bindings";
 import {
   commands,
+  IpcError,
   isCancelled,
   isNoServer,
   nextRequestId,
@@ -26,9 +28,9 @@ import { executeAction } from "@/platform/actions";
 import { whenAllSynced, whenSynced, type EditorDocContext } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { docOf, incompleteNote, isUnavailable, lspRequest, reportLspError } from "./lsp";
-import { comparePos, offsetToPos, rangeToOffsets } from "./positions";
+import { offsetToPos, rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
-import { caretAnchor, openPopup, type PreviewOccurrence } from "./popupStore";
+import { openPopup, type PreviewOccurrence } from "./popupStore";
 import { needsPreview, summarizeWorkspaceEdit } from "./workspaceEdit";
 import { endInplaceRename, inplaceSession, startInplaceRename, type Span } from "./inplaceRename";
 import { shortcutLabel } from "@/platform/keymap";
@@ -41,6 +43,9 @@ import {
   type LocalRenamePlan,
 } from "./syntaxFallback";
 import { tx } from "@/platform/i18n";
+import { synchronizeDocumentIndexes } from "@/workbench/contributions";
+import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
+import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
 
 async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
   try {
@@ -48,6 +53,17 @@ async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
     await lspRequest(() => commands.applyWorkspaceEdit(edit));
   } catch (e) {
     reportLspError(view, e, true);
+  }
+}
+
+async function prepareIndexes(view: EditorView, path: string): Promise<boolean> {
+  const before = view.state.doc;
+  try {
+    await synchronizeDocumentIndexes(path, "refactor");
+    return view.state.doc === before;
+  } catch (e) {
+    reportLspError(view, e, true);
+    return false;
   }
 }
 
@@ -59,9 +75,16 @@ async function hasSyntaxErrors(doc: number): Promise<boolean> {
   }
 }
 
+const renamePreparations = new WeakMap<EditorView, object>();
+
 export async function startRename(view: EditorView) {
   const doc = docOf(view);
   if (!doc) return;
+  const preparation = {};
+  renamePreparations.set(view, preparation);
+  const before = view.state.doc;
+  const current = () =>
+    renamePreparations.get(view) === preparation && view.state.doc === before && docOf(view) === doc;
   // ⇧F6 while renaming in place: the dialog with more options, keeping what was typed.
   const session = inplaceSession(view.state);
   if (session) {
@@ -74,14 +97,37 @@ export async function startRename(view: EditorView) {
     return;
   }
   await whenSynced(view);
+  if (!current()) return;
   const head = view.state.selection.main.head;
   const pos = offsetToPos(view.state.doc, head);
+  // Names the server doesn't connect (pytest fixtures): their provider renames them.
+  const own = await contributedRename(view, head);
+  if (!current()) return;
+  if (own) {
+    if (own.refused) return showHint(view, own.refused);
+    const oldName = view.state.sliceDoc(own.from, own.to);
+    openPopup({
+      kind: "symbolRename",
+      title: tx`Rename '${oldName}'`,
+      initial: oldName,
+      themeClasses: view.themeClasses,
+      onSubmit: (newName) => void finishContributedRename(view, own, oldName, newName),
+    });
+    return;
+  }
+  if (!(await prepareIndexes(view, doc.path)) || !current()) return;
   let range;
   try {
     range = await lspRequest(() => commands.lspPrepareRename(doc.doc, pos));
+    if (!current()) return;
   } catch (e) {
+    if (!current()) return;
     if (isCancelled(e)) return;
-    if (await startSyntaxRename(view, doc, pos, e)) return;
+    if (e instanceof IpcError && (e.kind === "outOfSync" || e.kind === "invalidInput")) {
+      reportLspError(view, e, true);
+      return;
+    }
+    if (await startSyntaxRename(view, doc, pos, e, current)) return;
     // No server covers this file (a plain text file): Shift+F6 renames the file, like IDEA.
     if (isNoServer(e) && (await executeAction("project.rename"))) return;
     reportLspError(view, e, true);
@@ -89,7 +135,9 @@ export async function startRename(view: EditorView) {
   }
   if (!range) {
     // A normal "can't rename" is respected; over broken code the server may just have given up.
-    if ((await hasSyntaxErrors(doc.doc)) && (await startSyntaxRename(view, doc, pos))) return;
+    if ((await hasSyntaxErrors(doc.doc)) && current() && (await startSyntaxRename(view, doc, pos, undefined, current)))
+      return;
+    if (!current()) return;
     showHint(view, "This element can't be renamed");
     return;
   }
@@ -97,10 +145,11 @@ export async function startRename(view: EditorView) {
   const oldName = view.state.sliceDoc(from, to);
   const dialog = (initial: string) =>
     openPopup({
-      kind: "rename",
-      anchor: caretAnchor(view, from),
+      kind: "symbolRename",
       title: tx`Rename '${oldName}'`,
       initial,
+      themeClasses: view.themeClasses,
+      commentsOption: searchInCommentsAvailable(doc.path),
       onSubmit: (newName) => void finishRename(view, doc, pos, oldName, newName),
     });
   if (from === to) {
@@ -110,7 +159,7 @@ export async function startRename(view: EditorView) {
   // IDEA renames in place by default: occurrences in this file follow live.
   const state = view.state;
   const others = await linkedOccurrences(view, doc.doc, pos, { from, to }, oldName);
-  if (view.state.doc !== state.doc) return;
+  if (view.state.doc !== state.doc || !current()) return;
   const keys = shortcutLabel("refactor.rename");
   startInplaceRename(view, {
     primary: { from, to },
@@ -160,11 +209,16 @@ export async function renameNamePart(view: EditorView, part: Span, replacement: 
     );
     return true;
   };
+  if (!(await prepareIndexes(view, doc.path))) return;
   let range;
   try {
     range = await lspRequest(() => commands.lspPrepareRename(doc.doc, pos));
   } catch (e) {
     if (isCancelled(e)) return;
+    if (e instanceof IpcError && (e.kind === "outOfSync" || e.kind === "invalidInput")) {
+      reportLspError(view, e, true);
+      return;
+    }
     if (!(await viaSyntax())) refuse("no language server can rename this symbol");
     return;
   }
@@ -232,31 +286,100 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   const request = nextRequestId();
   renameRequest = request;
   let renamed;
+  let edit;
+  let preview;
+  let mentions: PythonMention[] = [];
+  const before = view.state.doc;
   try {
+    await synchronizeDocumentIndexes(doc.path, "refactor");
+    if (renameRequest !== request || view.state.doc !== before) return;
     renamed = await lspRequest(() => commands.lspRename(request, doc.doc, pos, newName));
+    if (renameRequest !== request) return;
+    ({ edit } = renamed);
+    preview = !!renamed.preview;
+    if (searchInCommentsAvailable(doc.path) && searchInComments() && edit.files.length) {
+      const server = edit;
+      ({ edit, mentions } = await lspRequest(() =>
+        commands.refactorPythonMentionEdits(request, oldName, newName, server),
+      ));
+      if (renameRequest !== request) return;
+      if (view.state.doc !== before) {
+        showHint(view, "The file changed; rename cancelled", { tone: "warning" });
+        return;
+      }
+      // Text matches are guesses: never applied unseen.
+      preview ||= mentions.length > 0;
+    }
   } catch (e) {
+    if (renameRequest !== request) return;
     reportLspError(view, e, true);
     return;
   } finally {
     if (renameRequest === request) renameRequest = null;
   }
-  const { edit, incomplete } = renamed;
+  const { incomplete } = renamed;
   const note = incomplete && incompleteNote(incomplete, oldName);
+  await presentRename(
+    view,
+    edit,
+    oldName,
+    newName,
+    note || null,
+    preview,
+    async () => {
+      if (!(await hasSyntaxErrors(doc.doc))) return false;
+      const plan = await syntaxPlan(view, doc, pos);
+      if (!plan || plan.symbol.name !== oldName) return false;
+      await commitSyntaxRename(view, doc, plan, newName);
+      return true;
+    },
+    mentions,
+  );
+}
+
+async function finishContributedRename(view: EditorView, own: ContributedRename, oldName: string, newName: string) {
+  if (!newName || newName === oldName) return;
+  if (renameRequest !== null) void commands.cancelRequest(renameRequest).catch(() => {});
+  const request = nextRequestId();
+  renameRequest = request;
+  let renamed;
+  try {
+    await whenAllSynced();
+    renamed = await own.edit(newName, request);
+    if (renameRequest !== request) return;
+  } catch (e) {
+    if (renameRequest !== request || isCancelled(e)) return;
+    reportLspError(view, e, true);
+    return;
+  } finally {
+    if (renameRequest === request) renameRequest = null;
+  }
+  await presentRename(view, renamed.edit, oldName, newName, renamed.note ?? null, false, async () => false);
+}
+
+/**
+ * Applies a rename's edit, after a preview when it spans several files or may have missed
+ * usages; `fallback` gets a chance when the edit changes nothing.
+ */
+async function presentRename(
+  view: EditorView,
+  edit: WorkspaceEdit,
+  oldName: string,
+  newName: string,
+  note: string | null,
+  preview: boolean,
+  fallback: () => Promise<boolean>,
+  mentions: PythonMention[] = [],
+) {
   const summary = summarizeWorkspaceEdit(edit);
   if (!summary.files) {
-    if (await hasSyntaxErrors(doc.doc)) {
-      const plan = await syntaxPlan(view, doc, pos);
-      if (plan && plan.symbol.name === oldName) {
-        await commitSyntaxRename(view, doc, plan, newName);
-        return;
-      }
-    }
+    if (await fallback()) return;
     if (note) showHint(view, note, { tone: "warning" });
     else showHint(view, "Nothing to rename");
     return;
   }
   // An edit that may leave usages behind is never applied unseen.
-  if (!note && !needsPreview(summary)) {
+  if (!preview && !note && !needsPreview(summary)) {
     await applyEdit(view, edit);
     return;
   }
@@ -264,10 +387,43 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
     kind: "preview",
     title: tx`Rename '${oldName}' to '${newName}'`,
     summary,
+    renameThemeClasses: view.themeClasses,
     ...(note ? { warnings: [note] } : {}),
     confirmLabel: note ? "Rename Anyway" : "Do Refactor",
-    onConfirm: () => void applyEdit(view, edit),
+    ...(mentions.length
+      ? {
+          textMatches: mentions.map((m) => ({
+            path: m.path,
+            line: m.range.start.line,
+            text: m.line,
+            from: m.range.start.col,
+            to: m.range.end.col,
+          })),
+        }
+      : {}),
+    onConfirm: (excluded) =>
+      void applyEdit(
+        view,
+        excluded?.size
+          ? withoutMatches(
+              edit,
+              mentions.filter((_, i) => excluded.has(i)),
+            )
+          : edit,
+      ),
   });
+}
+
+/** `edit` without the replacements at `dropped`; its preconditions stay. */
+function withoutMatches(edit: WorkspaceEdit, dropped: PythonMention[]): WorkspaceEdit {
+  const key = (path: string, at: Pos) => `${path}:${at.line}:${at.col}`;
+  const keys = new Set(dropped.map((m) => key(m.path, m.range.start)));
+  const files = edit.files.flatMap<WorkspaceEdit["files"][number]>((f) => {
+    if (f.kind !== "edit") return [f];
+    const edits = f.edits.filter((e) => !keys.has(key(f.path, e.range.start)));
+    return edits.length ? [{ ...f, edits }] : [];
+  });
+  return { ...edit, files };
 }
 
 // ---------------------------------------------------------------------------
@@ -286,15 +442,23 @@ async function syntaxPlan(view: EditorView, doc: EditorDocContext, pos: Pos): Pr
 }
 
 /** Opens the rename popup for a syntax-based local rename. False when the fallback can't help. */
-async function startSyntaxRename(view: EditorView, doc: EditorDocContext, pos: Pos, cause?: unknown): Promise<boolean> {
+async function startSyntaxRename(
+  view: EditorView,
+  doc: EditorDocContext,
+  pos: Pos,
+  cause: unknown,
+  current: () => boolean,
+): Promise<boolean> {
   let result;
   try {
     await whenSynced(view);
     result = await planLocalRename(doc, pos);
   } catch (e) {
+    if (!current()) return true;
     if (!isCancelled(e)) console.debug("[syntax] rename fallback", e);
     return false;
   }
+  if (!current()) return true;
   if (result.kind === "unsupported") return false;
   if (result.kind === "refused") {
     const reason = isUnavailable(cause) ? unavailableText(cause) : cause instanceof Error ? cause.message : null;
@@ -302,13 +466,12 @@ async function startSyntaxRename(view: EditorView, doc: EditorDocContext, pos: P
     return true;
   }
   const { plan } = result;
-  const at = plan.occurrences.find((o) => comparePos(o.range.start, pos) <= 0 && comparePos(pos, o.range.end) <= 0);
   openPopup({
-    kind: "rename",
-    anchor: caretAnchor(view, rangeToOffsets(view.state.doc, (at ?? plan.occurrences[0]!).range).from),
+    kind: "symbolRename",
     title: tx`Rename '${plan.symbol.name}'`,
     initial: plan.symbol.name,
     note: `${SYNTAX_NOTE}: local occurrences only`,
+    themeClasses: view.themeClasses,
     onSubmit: (newName) => void commitSyntaxRename(view, doc, plan, newName),
   });
   return true;
@@ -370,6 +533,7 @@ export async function commitSyntaxRename(
     },
     warnings: [...risks, `${SYNTAX_NOTE}. Only the occurrences below will be renamed.`],
     occurrences,
+    renameThemeClasses: view.themeClasses,
     confirmLabel: "Rename Anyway",
     onConfirm: apply,
   });

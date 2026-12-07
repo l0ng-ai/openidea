@@ -6,8 +6,8 @@
 //! other project files are silently missing. So, as a word index would, the
 //! project files of the server's languages that contain the symbol's name as a
 //! whole word (found through the host's [`CandidateFn`]) and that the first
-//! answer did not cover are opened on the server for a second request, then
-//! closed again. Diagnostics the server publishes for them are dropped.
+//! answer and the server's analysis scope did not cover are opened for a second
+//! request, then closed again. Diagnostics the server publishes for them are dropped.
 
 use crate::server::{Running, Server};
 use crate::text::DocText;
@@ -25,10 +25,17 @@ use std::time::Duration;
 
 /// Files opened for one search at most.
 pub const MAX_CANDIDATES: usize = 300;
+/// Candidates checked against a server's analysis scope ([`COVERED_FILES`]) at most: most
+/// are usually covered, so a common name only exceeds [`MAX_CANDIDATES`] after that check.
+const MAX_SCOPE_CANDIDATES: usize = 5000;
 /// Larger files (generated code, bundles) are not opened.
 const MAX_CANDIDATE_BYTES: u64 = 1 << 20;
 /// How long a search that found nothing waits for a server to finish indexing.
 const INDEX_WAIT: Duration = Duration::from_secs(10);
+/// Optional server command: candidate URIs in, already analysed candidate URIs out.
+const COVERED_FILES: &str = "openidea.workspace.coveredFiles";
+/// Optional server command: directories whose files of its languages it all analyses.
+const COVERED_ROOTS: &str = "openidea.workspace.coveredRoots";
 
 /// Project files that may mention a symbol.
 #[derive(Clone, Debug)]
@@ -40,6 +47,8 @@ pub struct CandidateQuery {
     /// Only files of these languages.
     pub languages: Vec<LanguageId>,
     pub limit: usize,
+    /// Directories not to look in: the server already analyses every file there.
+    pub skip: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,7 +80,7 @@ pub(crate) struct Widened<R> {
 impl<R> Widened<R> {
     /// An answer from the server's analysis scope alone; `empty`: it found nothing.
     pub fn only(first: R, empty: bool, server: &Server) -> Self {
-        let incomplete = (empty && server.is_busy()).then_some(ReferencesIncomplete::Indexing);
+        let incomplete = (empty && server.indexing()).then_some(ReferencesIncomplete::Indexing);
         Self { first, second: None, incomplete }
     }
 }
@@ -90,22 +99,25 @@ impl LspManager {
         *self.candidates_hook.write() = Some(Arc::from(hook));
     }
 
-    async fn candidates(&self, t: &Target, word: String, cancel: &CancellationToken) -> Option<CandidateFiles> {
+    async fn candidates(
+        &self,
+        t: &Target,
+        word: String,
+        limit: usize,
+        skip: Vec<PathBuf>,
+        cancel: &CancellationToken,
+    ) -> Option<CandidateFiles> {
         let hook = self.candidates_hook.read().clone()?;
-        let query = CandidateQuery {
-            word,
-            root: t.server.root.clone(),
-            languages: t.server.languages(),
-            limit: MAX_CANDIDATES,
-        };
+        let query = CandidateQuery { word, root: t.server.root.clone(), languages: t.server.languages(), limit, skip };
         let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || hook(&query, &cancel)).await.ok()
     }
 
     /// Runs `query` on `t`; then again with the project files that mention the
-    /// symbol at `pos` and are not in `covered(first)` opened on the server.
+    /// symbol at `pos` outside `covered(first)` and the server's analysis scope opened.
     /// A first answer that is empty while the server indexes is retried once
-    /// indexing ends.
+    /// indexing ends. `first_found` gets the first answer before the other files are searched.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn widened<R, F, Fut>(
         &self,
         snap: &DocSnap,
@@ -114,24 +126,26 @@ impl LspManager {
         cancel: &CancellationToken,
         query: F,
         covered: impl Fn(&R) -> Vec<PathBuf>,
+        first_found: impl Fn(&R),
     ) -> IdeResult<Widened<R>>
     where
         F: Fn() -> Fut,
         Fut: Future<Output = IdeResult<R>>,
     {
-        let busy = t.server.is_busy();
+        let indexing = t.server.indexing();
         // gopls searches the view of the file asked about; files opened for it only get views of
         // their own (see `go_scope`).
         let word = search_word(snap, pos).filter(|_| t.caps().open_close && snap.language.as_str() != "go");
+        let reports_scope = has_command(t, COVERED_FILES);
+        let limit = if reports_scope { MAX_SCOPE_CANDIDATES } else { MAX_CANDIDATES };
         let candidates = async {
-            match word {
-                Some(w) => self.candidates(t, w, cancel).await,
-                None => None,
-            }
+            let w = word?;
+            let skip = if reports_scope { self.covered_roots(t, cancel).await } else { Vec::new() };
+            self.candidates(t, w, limit, skip, cancel).await
         };
         let (first, candidates) = futures::join!(query(), candidates);
         let mut first = first?;
-        if busy && covered(&first).is_empty() && t.server.wait_idle(INDEX_WAIT, cancel).await {
+        if indexing && covered(&first).is_empty() && t.server.wait_indexed(INDEX_WAIT, cancel).await {
             first = query().await?;
         }
         if cancel.is_cancelled() {
@@ -139,13 +153,24 @@ impl LspManager {
         }
         // Servers report analysis progress often; only "nothing found" while it lasts is suspect.
         let mut incomplete =
-            (t.server.is_busy() && covered(&first).is_empty()).then_some(ReferencesIncomplete::Indexing);
+            (t.server.indexing() && covered(&first).is_empty()).then_some(ReferencesIncomplete::Indexing);
         let Some(candidates) = candidates else { return Ok(Widened { first, second: None, incomplete }) };
         if candidates.limit_hit {
             incomplete = incomplete.or(Some(ReferencesIncomplete::TooManyFiles));
         }
+        // Opening the other candidate files and asking again takes the server a while: what it
+        // found in its own scope can be shown meanwhile.
+        first_found(&first);
         let known: HashSet<PathBuf> = covered(&first).into_iter().chain([snap.path.clone()]).collect();
         let files: Vec<PathBuf> = candidates.files.into_iter().filter(|f| !known.contains(f)).collect();
+        let mut files = self.files_beyond_scope(t, files, cancel).await;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if files.len() > MAX_CANDIDATES {
+            files.truncate(MAX_CANDIDATES);
+            incomplete = incomplete.or(Some(ReferencesIncomplete::TooManyFiles));
+        }
         if files.is_empty() {
             return Ok(Widened { first, second: None, incomplete });
         }
@@ -174,6 +199,44 @@ impl LspManager {
         }
     }
 
+    /// Directories whose files `t` analyses all ([`COVERED_ROOTS`]); none when it can't say.
+    async fn covered_roots(&self, t: &Target, cancel: &CancellationToken) -> Vec<PathBuf> {
+        if !has_command(t, COVERED_ROOTS) {
+            return Vec::new();
+        }
+        let params = json!({ "command": COVERED_ROOTS, "arguments": [] });
+        let roots: IdeResult<Vec<String>> =
+            self.call(t, "workspace/executeCommand", params, Some(cancel), crate::DEFAULT_TIMEOUT).await;
+        match roots {
+            Ok(roots) => roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect(),
+            Err(e) => {
+                tracing::debug!("{}: covered roots unavailable: {}", t.server.name, e.message);
+                Vec::new()
+            }
+        }
+    }
+
+    async fn files_beyond_scope(&self, t: &Target, files: Vec<PathBuf>, cancel: &CancellationToken) -> Vec<PathBuf> {
+        if files.is_empty() || !has_command(t, COVERED_FILES) {
+            return files;
+        }
+        let uris: Vec<String> = files.iter().map(|p| crate::uri::path_to_uri_string(p)).collect();
+        let params = json!({ "command": COVERED_FILES, "arguments": [uris] });
+        // An unsupported, failed or malformed scope answer must not remove candidates.
+        let covered: IdeResult<Vec<String>> =
+            self.call(t, "workspace/executeCommand", params, Some(cancel), crate::DEFAULT_TIMEOUT).await;
+        match covered {
+            Ok(covered) => {
+                let covered: HashSet<_> = covered.into_iter().collect();
+                files.into_iter().zip(uris).filter_map(|(f, uri)| (!covered.contains(&uri)).then_some(f)).collect()
+            }
+            Err(e) => {
+                tracing::debug!("{}: analysis scope unavailable: {}", t.server.name, e.message);
+                files
+            }
+        }
+    }
+
     /// Go: usages of the symbol at `pos` that the search at `pos` does not reach (see
     /// `go_scope`), each mention of the name resolved in its own file's view; with `callers`,
     /// also the declarations containing them, as incoming calls.
@@ -197,7 +260,9 @@ impl LspManager {
             .filter(|l| l.uri.is_none())
             .collect();
         let Some(declaration) = declarations.first() else { return GoMentions::default() };
-        let Some(candidates) = self.candidates(t, word.clone(), cancel).await else { return GoMentions::default() };
+        let Some(candidates) = self.candidates(t, word.clone(), MAX_CANDIDATES, Vec::new(), cancel).await else {
+            return GoMentions::default();
+        };
         let (origin, declared) = (snap.path.clone(), declaration.path.to_path_buf());
         let files = tokio::task::spawn_blocking(move || {
             crate::go_scope::files_beyond_search(&origin, &declared, candidates.files)
@@ -337,6 +402,7 @@ impl LspManager {
                     range: *r,
                     selection_range: *selection,
                     from_ranges: vec![*call],
+                    from_path: None,
                 }),
             }
         }
@@ -388,10 +454,15 @@ impl LspManager {
                 continue;
             }
             let uri = crate::uri::path_to_uri(&path);
+            let language = self.languages.detect(&path, text.lines().next());
+            if language.as_str() == "razor" && t.server.name == crate::razor::ROSLYN {
+                self.open_razor_document(uri.as_str(), false);
+                guard.razor.push(uri.clone());
+            }
             if t.server.hold_transient(&path, t.run.generation) {
-                let language = self.languages.detect(&path, text.lines().next());
+                let language = self.languages.server_language_id(&language, &t.server.name);
                 let params = json!({
-                    "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text }
+                    "textDocument": { "uri": uri, "languageId": language, "version": 0, "text": text }
                 });
                 if let Err(e) = t.run.peer.notify("textDocument/didOpen", params) {
                     tracing::debug!("{}: didOpen: {e}", t.server.name);
@@ -403,12 +474,32 @@ impl LspManager {
     }
 }
 
+/// A separate URI in the source directory, with the language's existing extension.
+pub(crate) fn snapshot_path(path: &Path, purpose: &str) -> IdeResult<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let name = path.file_name().ok_or_else(|| IdeError::invalid("a text snapshot requires a file path"))?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut unique = std::ffi::OsString::from(format!(".openidea-{purpose}-{}-{serial}-", std::process::id()));
+        unique.push(name);
+        let candidate = path.with_file_name(unique);
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+}
+
 /// Files opened by [`LspManager::open_transient`]; closed on drop.
 pub(crate) struct TransientFiles<'a> {
     mgr: &'a LspManager,
     server: Arc<Server>,
     run: Running,
     pub files: Vec<(PathBuf, lsp::Uri)>,
+    /// The Razor documents among `files` held on Roslyn, whose HTML Roslyn sends
+    /// ([`crate::razor`]): each hold keeps the document's projection until this guard drops,
+    /// whichever holder opens or closes the file on Roslyn (or an editor takes it over).
+    razor: Vec<lsp::Uri>,
     /// Candidates that could not be opened.
     pub skipped: bool,
 }
@@ -416,38 +507,72 @@ pub(crate) struct TransientFiles<'a> {
 impl TransientFiles<'_> {
     /// Opens one file outside a references search (a file operation needs a loaded project).
     pub(crate) fn hold(&mut self, path: &Path, language: &LanguageId, text: &str) {
+        self.hold_file(path, language, text, false);
+    }
+
+    pub(crate) fn hold_for_diagnostics(
+        &mut self,
+        path: &Path,
+        language: &LanguageId,
+        text: &str,
+    ) -> tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>> {
+        self.hold_file(path, language, text, true).expect("diagnostics subscription")
+    }
+
+    fn hold_file(
+        &mut self,
+        path: &Path,
+        language: &LanguageId,
+        text: &str,
+        diagnostics: bool,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>> {
         let _docs = self.mgr.docs.lock();
         let uri = crate::uri::path_to_uri(path);
-        if self.server.hold_transient(path, self.run.generation) {
-            let params =
-                json!({ "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text } });
+        if language.as_str() == "razor" && self.server.name == crate::razor::ROSLYN {
+            self.mgr.open_razor_document(uri.as_str(), false);
+            self.razor.push(uri.clone());
+        }
+        let open = self.server.hold_transient(path, self.run.generation);
+        let receiver = diagnostics.then(|| self.server.watch_transient_diagnostics(path));
+        if open {
+            let language = self.mgr.languages.server_language_id(language, &self.server.name);
+            let params = json!({ "textDocument": { "uri": uri, "languageId": language, "version": 0, "text": text } });
             if let Err(e) = self.run.peer.notify("textDocument/didOpen", params) {
                 tracing::debug!("{}: didOpen: {e}", self.server.name);
             }
         }
         self.files.push((path.to_owned(), uri));
+        receiver
     }
 }
 
 impl<'a> TransientFiles<'a> {
     pub(crate) fn empty(mgr: &'a LspManager, t: &Target) -> Self {
-        Self { mgr, server: t.server.clone(), run: t.run.clone(), files: Vec::new(), skipped: false }
+        Self { mgr, server: t.server.clone(), run: t.run.clone(), files: Vec::new(), razor: Vec::new(), skipped: false }
     }
 }
 
 impl Drop for TransientFiles<'_> {
     fn drop(&mut self) {
-        if self.files.is_empty() {
-            return;
-        }
-        // Under the documents lock, so a user `didOpen` of the same file can't interleave.
-        let _docs = self.mgr.docs.lock();
-        for (path, uri) in self.files.drain(..) {
-            if self.server.release_transient(&path, self.run.generation)
-                && let Err(e) = self.run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
-            {
-                tracing::debug!("{}: didClose: {e}", self.server.name);
+        if !self.files.is_empty() {
+            // Under the documents lock, so a user `didOpen` of the same file can't interleave.
+            let _docs = self.mgr.docs.lock();
+            for (path, uri) in self.files.drain(..) {
+                if self.server.release_transient(&path, self.run.generation)
+                    && let Err(e) =
+                        self.run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+                {
+                    tracing::debug!("{}: didClose: {e}", self.server.name);
+                }
             }
         }
+        // After Roslyn's `didClose`, if this was the last holder of the file.
+        for uri in self.razor.drain(..) {
+            self.mgr.close_razor_document(uri.as_str(), std::slice::from_ref(&self.server));
+        }
     }
+}
+
+fn has_command(t: &Target, command: &str) -> bool {
+    t.caps().commands().iter().any(|c| c == command)
 }

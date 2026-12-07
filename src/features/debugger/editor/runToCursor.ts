@@ -1,13 +1,14 @@
 /**
- * Inlay Run to Cursor: while the debugger is paused, hovering the start of a
+ * Inlay Run to Cursor: while the debugger is paused, hovering the gutter or the start of a
  * line shows a small button left of its text that runs to that line (Resume on
  * the execution line itself). Settings › Debugger › "Show inlay Run to Cursor popup".
  */
-import { classFileBreakpointReason } from "@/platform/classFiles";
+import { classFileBreakpointReason, isClassFile } from "@/platform/classFiles";
+import { useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import type { Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
-import { iconNode } from "@/editor/lsp/iconMarkup";
+import { iconNode } from "@/ui/iconNode";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -19,35 +20,48 @@ import styles from "./editor.module.css";
 const HOVER_CHARS = 4;
 const BUTTON = 20;
 
-/** The 0-based line whose start the pointer is over, or null. */
+/**
+ * The 0-based line whose start the pointer is over, or null: the gutter and the first
+ * characters of the line. `reach` extends the area to the right edge of the button shown on
+ * this line, so moving to a button drawn further right (a deep indent) keeps it.
+ */
 export function hoveredLine(
   textLeft: number,
   charWidth: number,
   x: number,
   line: { number: number; text: string },
+  reach = -Infinity,
 ): number | null {
-  if (x < textLeft || x - textLeft > charWidth * HOVER_CHARS) return null;
+  if (x > Math.max(textLeft + charWidth * HOVER_CHARS, reach)) return null;
   return line.text.trim() ? line.number - 1 : null;
 }
 
 export function runToCursorInlay(ctx: EditorDocContext): Extension {
-  if (classFileBreakpointReason(ctx.path) || (ctx.virtual && !ctx.path.startsWith("jdt:"))) return [];
+  if (isClassFile(ctx.path) || (ctx.virtual && !ctx.path.startsWith("jdt:"))) return [];
   const path = ctx.path;
   return ViewPlugin.fromClass(
     class {
       private button: HTMLButtonElement | null = null;
       private line = -1;
       private unsub: () => void;
+      private unsubOrigins: () => void;
       constructor(readonly view: EditorView) {
         view.scrollDOM.addEventListener("mousemove", this.onMove);
         view.scrollDOM.addEventListener("mouseleave", this.onLeave);
         view.scrollDOM.addEventListener("scroll", this.hide);
         // Resumed / stopped / moved: the button's action may no longer apply.
         this.unsub = useExecutionPoint.subscribe(this.hide);
+        this.unsubOrigins = useLibrarySourceOrigins.subscribe(() => {
+          if (classFileBreakpointReason(path)) this.hide();
+        });
       }
 
       private enabled() {
-        return workflowSettings().debugger.runToCursorInlay && activeSession()?.status === "paused";
+        return (
+          workflowSettings().debugger.runToCursorInlay &&
+          activeSession()?.status === "paused" &&
+          !classFileBreakpointReason(path)
+        );
       }
 
       private onMove = (e: MouseEvent) => {
@@ -60,7 +74,11 @@ export function runToCursorInlay(ctx: EditorDocContext): Extension {
         const line = view.state.doc.lineAt(block.from);
         const textLeft = view.coordsAtPos(line.from, 1)?.left;
         if (textLeft == null) return this.hide();
-        const target = hoveredLine(textLeft, view.defaultCharacterWidth, e.clientX, line);
+        // The button sits left of the first non-space character, over the indent or the gutter:
+        // the way to it stays inside the area.
+        const shown =
+          this.button && this.line === line.number - 1 ? this.button.getBoundingClientRect().right : undefined;
+        const target = hoveredLine(textLeft, view.defaultCharacterWidth, e.clientX, line, shown);
         if (target == null) return this.hide();
         if (target !== this.line) this.show(target, block.top + view.documentTop, line.from);
       };
@@ -113,6 +131,7 @@ export function runToCursorInlay(ctx: EditorDocContext): Extension {
       destroy() {
         this.hide();
         this.unsub();
+        this.unsubOrigins();
         this.view.scrollDOM.removeEventListener("mousemove", this.onMove);
         this.view.scrollDOM.removeEventListener("mouseleave", this.onLeave);
         this.view.scrollDOM.removeEventListener("scroll", this.hide);

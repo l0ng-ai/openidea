@@ -1,10 +1,11 @@
 /**
  * Emmet, as in IDEA's Settings › Editor › Emmet: abbreviation expansion
- * (`ul>li.item*3` + Tab) in HTML-like and stylesheet files, and "Update Tag
+ * (`ul>li.item*3` + Tab) in HTML-like, JSX and stylesheet files, and "Update Tag
  * with Emmet" on the enclosing tag. Pure functions over document text; the
  * editor glue lives in `./editor`.
  */
 import type { UserConfig } from "emmet";
+import { razorContextAt } from "@/editor/core/cm/razor/scan";
 
 type Emmet = typeof import("emmet");
 let emmet: Emmet | null = null;
@@ -27,11 +28,14 @@ export interface EmmetSyntax {
 }
 
 /** Languages with markup expansion; `<style>` / `<script>` regions are handled. */
-const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte"]);
+const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "razor"]);
 const STYLESHEET_LANGUAGES: Record<string, string> = { css: "css", scss: "scss", less: "less", sass: "sass" };
+/** Languages with JSX expansion (`.card` → `<div className="card">`); the context comes from the syntax tree. */
+export const JSX_LANGUAGES = new Set(["typescriptreact", "javascriptreact"]);
 
 /** Whether `language` files expand Emmet abbreviations. */
-export const hasEmmet = (language: string) => MARKUP_LANGUAGES.has(language) || language in STYLESHEET_LANGUAGES;
+export const hasEmmet = (language: string) =>
+  MARKUP_LANGUAGES.has(language) || JSX_LANGUAGES.has(language) || language in STYLESHEET_LANGUAGES;
 
 /** Text before the caret that is scanned for context. */
 const CONTEXT_LIMIT = 200_000;
@@ -67,7 +71,15 @@ export function syntaxAt(language: string, before: string): EmmetSyntax | null {
   const css = STYLESHEET_LANGUAGES[language];
   if (css) return stylesheetContext(text) ? { type: "stylesheet", syntax: css } : null;
   if (!MARKUP_LANGUAGES.has(language)) return null;
+  // Razor: only in markup, not in C# (`@{ var a = 1; }`) or a comment (`@* … *@`).
+  if (language === "razor" && razorContextAt(text, text.length) !== "markup") return null;
   if (lastMatch(text, /<!--/g) > lastMatch(text, /-->/g)) return null;
+  // Not inside a Django or Jinja tag, variable or comment (`{% if user|`).
+  if (
+    (language === "django-html" || language === "jinja-html") &&
+    lastMatch(text, /\{[%{#]/g) > lastMatch(text, /[%}#]\}/g)
+  )
+    return null;
   if (openRegion(text, "script")) return null;
   const style = openRegion(text, "style");
   if (style) {
@@ -100,6 +112,8 @@ function config(syntax: EmmetSyntax, fields: boolean): UserConfig {
       "output.text": fields ? escapeSnippet : (t: string) => t,
       // Snippets turn leading tabs into the editor's indent unit.
       "output.indent": "\t",
+      // JSX has no void elements: `<img />`.
+      ...(syntax.syntax === "jsx" ? { "output.selfClosingStyle": "xhtml" as const } : {}),
     },
   };
 }

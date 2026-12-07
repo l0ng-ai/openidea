@@ -1,0 +1,556 @@
+//! `build.dependencies`: the Dependency Analyzer's Maven / Gradle trees as the flat
+//! list the plugin API passes (records can't nest), each module a root.
+
+use ide_build::{BuildModel, GradleDependency, GradleReport, MavenDependency, MavenProject, Omission};
+use ide_core::ipc_path::to_ipc;
+use ide_core::settings::{ArtifactKind as SettingsArtifactKind, Settings};
+use ide_plugin::{ArtifactInfo, ArtifactKind, ArtifactOrigin, DependencyNode, DependencyStatus, HostError, SdkInfo};
+use ide_sdk::SdkKind;
+use std::path::{Path, PathBuf};
+
+/// Most nodes one call returns.
+const MAX_NODES: usize = 100_000;
+
+/// What the IDE has resolved of a project's builds, without running a build tool.
+#[derive(Clone, Debug, Default)]
+pub struct BuildGraph {
+    /// Maven modules with their dependencies (with the transitive ones after a sync).
+    pub maven: Vec<MavenProject>,
+    pub gradle: Vec<GradleModule>,
+}
+
+/// A Gradle project and the reports the Dependency Analyzer read for it.
+#[derive(Clone, Debug, Default)]
+pub struct GradleModule {
+    /// Gradle path (`:`, `:app`).
+    pub path: String,
+    /// One per configuration read.
+    pub reports: Vec<GradleReport>,
+}
+
+/// The graph of `module` (a Maven `groupId:artifactId` or a Gradle path), or of every module.
+pub fn dependency_nodes(graph: &BuildGraph, module: Option<&str>) -> Result<Vec<DependencyNode>, HostError> {
+    let mut out = Nodes(Vec::new());
+    let mut found = false;
+    for p in graph.maven.iter().filter(|p| module.is_none_or(|m| m == p.key())) {
+        found = true;
+        let root = out.push(DependencyNode {
+            group: p.group_id.clone(),
+            artifact: p.artifact_id.clone(),
+            version: p.version.clone(),
+            scope: String::new(),
+            status: DependencyStatus::Resolved,
+            requested_version: None,
+            parent: None,
+        })?;
+        out.maven(&p.dependencies, root)?;
+    }
+    for g in graph.gradle.iter().filter(|g| module.is_none_or(|m| m == g.path)) {
+        found = true;
+        let root = out.push(DependencyNode {
+            group: String::new(),
+            artifact: g.path.clone(),
+            version: String::new(),
+            scope: String::new(),
+            status: DependencyStatus::Resolved,
+            requested_version: None,
+            parent: None,
+        })?;
+        for report in &g.reports {
+            out.gradle(&report.dependencies, &report.configuration, root)?;
+        }
+    }
+    match module {
+        Some(m) if !found => Err(HostError::NotFound(format!("no Maven or Gradle module `{m}` in this project"))),
+        _ => Ok(out.0),
+    }
+}
+
+const ALL_SDK_KINDS: [(&str, SdkKind); 14] = [
+    ("jdk", SdkKind::Jdk),
+    ("maven", SdkKind::Maven),
+    ("python", SdkKind::Python),
+    ("node", SdkKind::Node),
+    ("php", SdkKind::Php),
+    ("package-manager", SdkKind::PackageManager),
+    ("rust", SdkKind::Rust),
+    ("go", SdkKind::Go),
+    ("typescript", SdkKind::TypeScript),
+    ("ruby", SdkKind::Ruby),
+    ("zig", SdkKind::Zig),
+    ("dotnet", SdkKind::Dotnet),
+    ("flutter", SdkKind::Flutter),
+    ("xcode", SdkKind::Xcode),
+];
+
+pub(super) fn parse_sdk_kind_list(kind: Option<&str>) -> Result<Vec<(&'static str, SdkKind)>, HostError> {
+    match kind {
+        None => Ok(ALL_SDK_KINDS.to_vec()),
+        Some(raw) => ALL_SDK_KINDS
+            .iter()
+            .copied()
+            .find(|(name, _)| *name == raw)
+            .map(|pair| vec![pair])
+            .ok_or_else(|| HostError::Invalid(format!("unknown SDK kind `{raw}`"))),
+    }
+}
+
+fn normalized_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn active_sdk_path(root: &Path, settings: &Settings, kind: SdkKind) -> Option<PathBuf> {
+    match kind {
+        SdkKind::Jdk => ide_sdk::apply::project_jdk(root, settings).map(|j| j.home),
+        SdkKind::Maven => ide_sdk::apply::setting_path(root, &settings.languages.java.maven.home),
+        SdkKind::Python => ide_sdk::apply::python_interpreter(root, settings),
+        SdkKind::Node => ide_sdk::apply::setting_path(root, &settings.languages.node.interpreter),
+        SdkKind::Php => ide_sdk::apply::setting_path(root, &settings.languages.php.interpreter),
+        SdkKind::PackageManager => ide_sdk::apply::setting_path(root, &settings.languages.node.package_manager),
+        SdkKind::Rust => ide_sdk::apply::setting_path(root, &settings.languages.rust.toolchain),
+        SdkKind::Go => ide_sdk::apply::setting_path(root, &settings.languages.go.goroot),
+        SdkKind::TypeScript => ide_sdk::apply::tsdk(root, settings),
+        SdkKind::Ruby => ide_sdk::apply::ruby_interpreter(root, settings),
+        SdkKind::Zig => ide_sdk::apply::setting_path(root, &settings.languages.zig.zig),
+        SdkKind::Dotnet => None,
+        SdkKind::Flutter => ide_sdk::apply::setting_path(root, &settings.languages.flutter.sdk),
+        SdkKind::Xcode => ide_sdk::apply::setting_path(root, &settings.languages.swift.xcode),
+    }
+    .map(|p| normalized_path(&p))
+}
+
+/// Discovers installed SDKs / toolchains relevant to the project at `root`,
+/// marking the active configured selection per kind.
+pub fn discover_sdks(
+    host: &crate::Host,
+    root: &Path,
+    settings: &Settings,
+    kind: Option<&str>,
+) -> Result<Vec<SdkInfo>, HostError> {
+    let kinds = parse_sdk_kind_list(kind)?;
+    if kinds.iter().any(|(_, k)| *k == SdkKind::Jdk) {
+        host.apply_added_jdks();
+    }
+    let mut out = Vec::new();
+    for (kind_name, sdk_kind) in kinds {
+        let active = active_sdk_path(root, settings, sdk_kind);
+        let mut sdks = ide_sdk::detect(sdk_kind, Some(root));
+        if sdk_kind == SdkKind::Python
+            && let Some(py_path) = ide_sdk::apply::python_interpreter(root, settings)
+            && !sdks.iter().any(|s| normalized_path(&s.path) == normalized_path(&py_path))
+            && let Some(sdk) = ide_sdk::python_interpreter_sdk(&py_path, Some(root))
+        {
+            sdks.push(sdk);
+        }
+        for sdk in sdks {
+            let is_active = active.as_ref().is_some_and(|act| {
+                normalized_path(&sdk.path) == *act || sdk.home.as_deref().is_some_and(|h| normalized_path(h) == *act)
+            });
+            out.push(SdkInfo {
+                kind: kind_name.to_owned(),
+                name: sdk.name,
+                path: to_ipc(&sdk.path),
+                version: sdk.version,
+                source: sdk.source,
+                home: sdk.home.as_deref().map(to_ipc),
+                active: is_active,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Returns deployable WAR modules discovered from the project's build model
+/// followed by user-configured `projectStructure.artifacts`.
+pub fn discover_artifacts(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<ArtifactInfo> {
+    let mut out: Vec<ArtifactInfo> = ide_build::web::artifacts(root, model)
+        .into_iter()
+        .map(|a| ArtifactInfo {
+            id: a.id,
+            origin: ArtifactOrigin::BuildModel,
+            tool: a.tool,
+            name: a.name,
+            kind: ArtifactKind::War,
+            module: a.module,
+            output_directory: String::new(),
+            main_class: String::new(),
+            include_libraries: Vec::new(),
+        })
+        .collect();
+    out.extend(settings.project_structure.artifacts.iter().map(|a| ArtifactInfo {
+        id: format!("project:{}", a.name),
+        origin: ArtifactOrigin::ProjectStructure,
+        tool: "project".into(),
+        name: a.name.clone(),
+        kind: match a.kind {
+            SettingsArtifactKind::Jar => ArtifactKind::Jar,
+            SettingsArtifactKind::War => ArtifactKind::War,
+            SettingsArtifactKind::WarExploded => ArtifactKind::WarExploded,
+        },
+        module: a.module.clone(),
+        output_directory: a.output_directory.clone(),
+        main_class: a.main_class.clone(),
+        include_libraries: a.include_libraries.clone(),
+    }));
+    out
+}
+
+struct Nodes(Vec<DependencyNode>);
+
+impl Nodes {
+    fn push(&mut self, node: DependencyNode) -> Result<u32, HostError> {
+        if self.0.len() >= MAX_NODES {
+            return Err(HostError::Failed(format!(
+                "the dependency graph has more than {MAX_NODES} nodes; ask for one module"
+            )));
+        }
+        self.0.push(node);
+        Ok((self.0.len() - 1) as u32)
+    }
+
+    fn maven(&mut self, deps: &[MavenDependency], parent: u32) -> Result<(), HostError> {
+        for d in deps {
+            let version = d.version.clone().unwrap_or_default();
+            let (status, version, requested) = match d.omitted {
+                // `version` lost to `conflict_with`.
+                Some(Omission::Conflict) => (
+                    DependencyStatus::OmittedForConflict,
+                    d.conflict_with.clone().unwrap_or_else(|| version.clone()),
+                    Some(version),
+                ),
+                Some(Omission::Duplicate | Omission::Cycle) => {
+                    (DependencyStatus::OmittedForDuplicate, version, d.managed_from.clone())
+                }
+                None if d.managed_from.is_some() => (DependencyStatus::VersionManaged, version, d.managed_from.clone()),
+                None => (DependencyStatus::Resolved, version, None),
+            };
+            let index = self.push(DependencyNode {
+                group: d.group_id.clone(),
+                artifact: d.artifact_id.clone(),
+                requested_version: requested.filter(|r| *r != version),
+                version,
+                scope: d.scope.clone(),
+                status,
+                parent: Some(parent),
+            })?;
+            self.maven(&d.children, index)?;
+        }
+        Ok(())
+    }
+
+    fn gradle(&mut self, deps: &[GradleDependency], configuration: &str, parent: u32) -> Result<(), HostError> {
+        // A constraint is not a dependency: it occurs as one elsewhere in the tree.
+        for d in deps.iter().filter(|d| !d.constraint) {
+            let (status, version, requested) = if d.project || d.unresolved {
+                (DependencyStatus::Resolved, String::new(), None)
+            } else {
+                match (&d.requested, &d.selected) {
+                    (_, None) => (DependencyStatus::Resolved, d.requested.clone().unwrap_or_default(), None),
+                    // A platform or a constraint supplies the version.
+                    (None, Some(selected)) => (DependencyStatus::VersionManaged, selected.clone(), None),
+                    // Conflict resolution picked another version than this exact request.
+                    (Some(requested), Some(selected)) if exact_version(requested) => {
+                        (DependencyStatus::OmittedForConflict, selected.clone(), Some(requested.clone()))
+                    }
+                    // A range or a rich version (`1.+`, `{strictly 2.0}`) resolved as asked.
+                    (Some(requested), Some(selected)) => {
+                        (DependencyStatus::Resolved, selected.clone(), Some(requested.clone()))
+                    }
+                }
+            };
+            let status = if d.repeated && status == DependencyStatus::Resolved {
+                DependencyStatus::OmittedForDuplicate
+            } else {
+                status
+            };
+            let index = self.push(DependencyNode {
+                group: d.group.clone(),
+                artifact: d.name.clone(),
+                requested_version: requested.filter(|r| *r != version),
+                version,
+                scope: configuration.to_owned(),
+                status,
+                parent: Some(parent),
+            })?;
+            self.gradle(&d.children, configuration, index)?;
+        }
+        Ok(())
+    }
+}
+
+/// `1.2.3`, not a range, dynamic or rich version (`[1,2)`, `1.+`, `latest.release`, `{strictly 1}`).
+fn exact_version(v: &str) -> bool {
+    !v.is_empty() && !v.starts_with("latest.") && !v.contains(['[', ']', '(', ')', ',', '+', '{', '}', ' '])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn maven(group: &str, artifact: &str, version: &str, scope: &str) -> MavenDependency {
+        MavenDependency {
+            group_id: group.into(),
+            artifact_id: artifact.into(),
+            version: Some(version.into()),
+            kind: "jar".into(),
+            scope: scope.into(),
+            ..Default::default()
+        }
+    }
+
+    fn gradle(group: &str, name: &str, requested: Option<&str>, selected: Option<&str>) -> GradleDependency {
+        GradleDependency {
+            group: group.into(),
+            name: name.into(),
+            requested: requested.map(Into::into),
+            selected: selected.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    /// (group, artifact, version, scope, status, requested, parent) of every node.
+    type Row<'a> = (&'a str, &'a str, &'a str, &'a str, DependencyStatus, Option<&'a str>, Option<u32>);
+
+    fn rows(nodes: &[DependencyNode]) -> Vec<Row<'_>> {
+        nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.group.as_str(),
+                    n.artifact.as_str(),
+                    n.version.as_str(),
+                    n.scope.as_str(),
+                    n.status,
+                    n.requested_version.as_deref(),
+                    n.parent,
+                )
+            })
+            .collect()
+    }
+
+    fn graph() -> BuildGraph {
+        let mut lang3_lost = maven("org.apache.commons", "commons-lang3", "3.12.0", "compile");
+        lang3_lost.omitted = Some(Omission::Conflict);
+        lang3_lost.conflict_with = Some("3.14.0".into());
+        let mut text = maven("org.apache.commons", "commons-text", "1.11.0", "compile");
+        text.children = vec![lang3_lost];
+        let mut logging = maven("commons-logging", "commons-logging", "1.3.0", "compile");
+        logging.managed_from = Some("1.2".into());
+        let mut junit_again = maven("junit", "junit", "4.13.2", "test");
+        junit_again.omitted = Some(Omission::Duplicate);
+        let mut hamcrest = maven("org.hamcrest", "hamcrest", "2.2", "test");
+        hamcrest.children = vec![junit_again];
+        let app = MavenProject {
+            group_id: "com.example".into(),
+            artifact_id: "app".into(),
+            version: "1.0".into(),
+            dependencies: vec![
+                maven("org.apache.commons", "commons-lang3", "3.14.0", "compile"),
+                text,
+                logging,
+                hamcrest,
+            ],
+            ..Default::default()
+        };
+        let mut databind = gradle("com.fasterxml.jackson.core", "jackson-databind", Some("2.15.0"), Some("2.15.3"));
+        databind.repeated = true;
+        let mut web = gradle("org.springframework.boot", "spring-boot-starter-web", None, Some("3.2.0"));
+        web.children = vec![databind];
+        let mut constraint = gradle("com.google.guava", "guava", Some("32.1.3-jre"), None);
+        constraint.constraint = true;
+        let mut core = gradle("", ":core", None, None);
+        core.project = true;
+        core.children = vec![constraint];
+        let mut failed = gradle("org.missing", "gone", Some("9"), None);
+        failed.unresolved = true;
+        let report = GradleReport {
+            project: ":web".into(),
+            configuration: "runtimeClasspath".into(),
+            dependencies: vec![
+                web,
+                core,
+                gradle("org.slf4j", "slf4j-api", Some("2.+"), Some("2.0.13")),
+                gradle("org.yaml", "snakeyaml", Some("2.2"), None),
+                failed,
+            ],
+        };
+        BuildGraph {
+            maven: vec![app],
+            gradle: vec![
+                GradleModule { path: ":web".into(), reports: vec![report] },
+                GradleModule { path: ":".into(), reports: Vec::new() },
+            ],
+        }
+    }
+
+    #[test]
+    fn modules_are_roots_with_their_trees_flattened_under_them() {
+        use DependencyStatus::*;
+        let nodes = dependency_nodes(&graph(), None).unwrap();
+        assert_eq!(
+            rows(&nodes),
+            [
+                ("com.example", "app", "1.0", "", Resolved, None, None),
+                ("org.apache.commons", "commons-lang3", "3.14.0", "compile", Resolved, None, Some(0)),
+                ("org.apache.commons", "commons-text", "1.11.0", "compile", Resolved, None, Some(0)),
+                (
+                    "org.apache.commons",
+                    "commons-lang3",
+                    "3.14.0",
+                    "compile",
+                    OmittedForConflict,
+                    Some("3.12.0"),
+                    Some(2)
+                ),
+                ("commons-logging", "commons-logging", "1.3.0", "compile", VersionManaged, Some("1.2"), Some(0)),
+                ("org.hamcrest", "hamcrest", "2.2", "test", Resolved, None, Some(0)),
+                ("junit", "junit", "4.13.2", "test", OmittedForDuplicate, None, Some(5)),
+                ("", ":web", "", "", Resolved, None, None),
+                (
+                    "org.springframework.boot",
+                    "spring-boot-starter-web",
+                    "3.2.0",
+                    "runtimeClasspath",
+                    VersionManaged,
+                    None,
+                    Some(7)
+                ),
+                (
+                    "com.fasterxml.jackson.core",
+                    "jackson-databind",
+                    "2.15.3",
+                    "runtimeClasspath",
+                    OmittedForConflict,
+                    Some("2.15.0"),
+                    Some(8)
+                ),
+                ("", ":core", "", "runtimeClasspath", Resolved, None, Some(7)),
+                ("org.slf4j", "slf4j-api", "2.0.13", "runtimeClasspath", Resolved, Some("2.+"), Some(7)),
+                ("org.yaml", "snakeyaml", "2.2", "runtimeClasspath", Resolved, None, Some(7)),
+                ("org.missing", "gone", "", "runtimeClasspath", Resolved, None, Some(7)),
+                ("", ":", "", "", Resolved, None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_module_by_its_maven_key_or_gradle_path() {
+        let maven = dependency_nodes(&graph(), Some("com.example:app")).unwrap();
+        assert_eq!((maven.len(), maven[0].artifact.as_str()), (7, "app"));
+        let gradle = dependency_nodes(&graph(), Some(":web")).unwrap();
+        assert_eq!((gradle.len(), gradle[0].artifact.as_str(), gradle[1].parent), (7, ":web", Some(0)));
+        // A Gradle project with no report read yet is known, with nothing under it.
+        assert_eq!(dependency_nodes(&graph(), Some(":")).unwrap().len(), 1);
+        let err = dependency_nodes(&graph(), Some("app")).unwrap_err();
+        assert!(matches!(err, HostError::NotFound(_)), "{err:?}");
+        assert!(dependency_nodes(&BuildGraph::default(), None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_graph_too_large_for_one_call_fails() {
+        let app = MavenProject {
+            group_id: "g".into(),
+            artifact_id: "a".into(),
+            dependencies: vec![maven("g", "d", "1", "compile"); MAX_NODES],
+            ..Default::default()
+        };
+        let graph = BuildGraph { maven: vec![app], gradle: Vec::new() };
+        assert!(matches!(dependency_nodes(&graph, None), Err(HostError::Failed(_))));
+    }
+
+    #[test]
+    fn exact_versions() {
+        for v in ["1.0", "32.1.3-jre", "2.15.0"] {
+            assert!(exact_version(v), "{v}");
+        }
+        for v in ["", "1.+", "[1.0,2.0)", "latest.release", "{strictly 1.0}"] {
+            assert!(!exact_version(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn sdk_kinds_and_artifacts() {
+        assert_eq!(parse_sdk_kind_list(None).unwrap().len(), 14);
+        assert_eq!(parse_sdk_kind_list(Some("jdk")).unwrap(), vec![("jdk", SdkKind::Jdk)]);
+        assert!(matches!(parse_sdk_kind_list(Some("unknown")), Err(HostError::Invalid(_))));
+
+        let mut maven = ide_build::MavenModel::default();
+        maven.projects = vec![
+            MavenProject {
+                pom: "app/pom.xml".into(),
+                dir: "app".into(),
+                artifact_id: "demo-app".into(),
+                packaging: "war".into(),
+                ..Default::default()
+            },
+            MavenProject {
+                pom: "core/pom.xml".into(),
+                dir: "core".into(),
+                artifact_id: "core".into(),
+                packaging: "jar".into(),
+                ..Default::default()
+            },
+        ];
+        let model = BuildModel {
+            maven: Some(maven),
+            gradle: vec![ide_build::GradleModel {
+                projects: vec![ide_build::GradleProject {
+                    path: ":web".into(),
+                    name: "web".into(),
+                    dir: "web".into(),
+                    tasks: vec![ide_build::GradleTask { name: "war".into(), group: "build".into(), description: None }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            sbt: Vec::new(),
+        };
+        let mut settings = Settings::default();
+        settings.project_structure.artifacts.push(ide_core::settings::ArtifactConfig {
+            name: "app:war exploded".into(),
+            kind: SettingsArtifactKind::WarExploded,
+            module: "web".into(),
+            output_directory: "web/target/app".into(),
+            main_class: String::new(),
+            include_libraries: vec!["spring".into()],
+        });
+        assert_eq!(
+            discover_artifacts(Path::new("/project"), &model, &settings),
+            vec![
+                ArtifactInfo {
+                    id: "maven:app/pom.xml".into(),
+                    origin: ArtifactOrigin::BuildModel,
+                    tool: "maven".into(),
+                    name: "demo-app".into(),
+                    kind: ArtifactKind::War,
+                    module: "app".into(),
+                    output_directory: String::new(),
+                    main_class: String::new(),
+                    include_libraries: Vec::new(),
+                },
+                ArtifactInfo {
+                    id: "gradle::web".into(),
+                    origin: ArtifactOrigin::BuildModel,
+                    tool: "gradle".into(),
+                    name: "web".into(),
+                    kind: ArtifactKind::War,
+                    module: "web".into(),
+                    output_directory: String::new(),
+                    main_class: String::new(),
+                    include_libraries: Vec::new(),
+                },
+                ArtifactInfo {
+                    id: "project:app:war exploded".into(),
+                    origin: ArtifactOrigin::ProjectStructure,
+                    tool: "project".into(),
+                    name: "app:war exploded".into(),
+                    kind: ArtifactKind::WarExploded,
+                    module: "web".into(),
+                    output_directory: "web/target/app".into(),
+                    main_class: String::new(),
+                    include_libraries: vec!["spring".into()],
+                },
+            ]
+        );
+    }
+}

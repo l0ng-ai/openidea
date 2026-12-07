@@ -1,5 +1,14 @@
 /** Per-dialect SQL vocabulary: reserved words, statement starters and built-in functions. */
-import type { DbDriver } from "@/platform/ipc";
+import type { DataSource, DbDriver } from "@/platform/ipc";
+
+/** DuckDB speaks its own SQL over the generic JDBC transport. */
+export type SqlDriver = DbDriver | "duckdb";
+
+export function sqlDriverOf(source: Pick<DataSource, "driver" | "vendor" | "url"> | null | undefined): SqlDriver {
+  if (source?.driver === "jdbc" && (source.vendor === "duckdb" || /^jdbc:duckdb:/i.test(source.url?.trim() ?? "")))
+    return "duckdb";
+  return source?.driver ?? "sqlite";
+}
 
 export interface SqlFunction {
   name: string;
@@ -7,6 +16,7 @@ export interface SqlFunction {
   params: string;
   returns?: string;
   aggregate?: boolean;
+  table?: boolean;
 }
 
 /** Words that must be quoted when used as identifiers (the common core of the three dialects). */
@@ -20,12 +30,44 @@ const RESERVED = new Set(
   ).split(" "),
 );
 
-export function isReserved(word: string): boolean {
-  return RESERVED.has(word.toUpperCase());
+/** Snowflake's reserved words, and the keywords that end a FROM item there (never an implicit alias). */
+const SNOWFLAKE_RESERVED = new Set(
+  (
+    "ACCOUNT ALTER ASOF CONNECT CONNECTION CURRENT CURRENT_USER DATABASE FOLLOWING GSCLUSTER ILIKE INCREMENT ISSUE " +
+    "LATERAL LOCALTIME LOCALTIMESTAMP MATCH_RECOGNIZE MINUS OF ORGANIZATION PIVOT QUALIFY REGEXP REVOKE RLIKE ROW " +
+    "ROWS SAMPLE SCHEMA SOME START TABLESAMPLE TRIGGER TRY_CAST UNPIVOT VIEW WHENEVER"
+  ).split(" "),
+);
+
+// Public keyword categories from DuckDB 1.5's duckdb_keywords().
+const DUCKDB_RESERVED = new Set(
+  (
+    "ANALYSE ANALYZE ARRAY ASYMMETRIC BOTH DEFERRABLE DESCRIBE DO INITIALLY LAMBDA LATERAL LEADING ONLY " +
+    "PIVOT PIVOT_LONGER PIVOT_WIDER PLACING QUALIFY RETURNING SHOW SOME SUMMARIZE SYMMETRIC TRAILING UNPIVOT VARIADIC"
+  ).split(" "),
+);
+
+export function isReserved(word: string, driver?: SqlDriver): boolean {
+  const upper = sqlWordUpper(word, driver);
+  return (
+    RESERVED.has(upper) ||
+    (driver === "snowflake" && SNOWFLAKE_RESERVED.has(upper)) ||
+    (driver === "duckdb" && DUCKDB_RESERVED.has(upper))
+  );
 }
 
-export const nameMatcher = (driver: DbDriver) => (a: string | null | undefined, b: string | null | undefined) =>
-  !!a && !!b && (driver === "clickhouse" ? a === b : a.toLowerCase() === b.toLowerCase());
+export function sqlWordUpper(word: string, driver?: SqlDriver): string {
+  return driver === "duckdb" ? word.replace(/[a-z]/g, (letter) => letter.toUpperCase()) : word.toUpperCase();
+}
+
+export function identifierKey(name: string, driver: SqlDriver): string {
+  if (driver === "clickhouse") return name;
+  // DuckDB folds ASCII letters in quoted and unquoted names.
+  return driver === "duckdb" ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name.toLowerCase();
+}
+
+export const nameMatcher = (driver: SqlDriver) => (a: string | null | undefined, b: string | null | undefined) =>
+  !!a && !!b && identifierKey(a, driver) === identifierKey(b, driver);
 
 /** Clause keywords: a word in this set ends a table alias or expression. */
 export const CLAUSE_WORDS = new Set(
@@ -36,7 +78,7 @@ export const CLAUSE_WORDS = new Set(
   ).split(" "),
 );
 
-export function statementStarters(driver: DbDriver): string[] {
+export function statementStarters(driver: SqlDriver): string[] {
   if (driver === "clickhouse")
     return [
       "SELECT",
@@ -61,6 +103,59 @@ export function statementStarters(driver: DbDriver): string[] {
       "SET",
       "OPTIMIZE TABLE",
     ];
+  if (driver === "snowflake")
+    return [
+      "SELECT",
+      "INSERT INTO",
+      "UPDATE",
+      "DELETE FROM",
+      "MERGE INTO",
+      "WITH",
+      "CREATE TABLE",
+      "CREATE OR REPLACE TABLE",
+      "CREATE OR REPLACE VIEW",
+      "CREATE VIEW",
+      "CREATE SCHEMA",
+      "CREATE DATABASE",
+      "CREATE STAGE",
+      "CREATE FILE FORMAT",
+      "CREATE SEQUENCE",
+      "CREATE OR REPLACE FUNCTION",
+      "CREATE OR REPLACE PROCEDURE",
+      "ALTER TABLE",
+      "ALTER SESSION SET",
+      "ALTER WAREHOUSE",
+      "DROP TABLE",
+      "DROP VIEW",
+      "UNDROP TABLE",
+      "TRUNCATE TABLE",
+      "COPY INTO",
+      "PUT",
+      "GET",
+      "LIST",
+      "REMOVE",
+      "CALL",
+      "EXECUTE IMMEDIATE",
+      "USE DATABASE",
+      "USE SCHEMA",
+      "USE WAREHOUSE",
+      "USE ROLE",
+      "SHOW TABLES",
+      "SHOW VIEWS",
+      "SHOW SCHEMAS",
+      "SHOW DATABASES",
+      "SHOW WAREHOUSES",
+      "SHOW PARAMETERS",
+      "DESCRIBE TABLE",
+      "EXPLAIN",
+      "GRANT",
+      "REVOKE",
+      "SET",
+      "UNSET",
+      "BEGIN",
+      "COMMIT",
+      "ROLLBACK",
+    ];
   const common = [
     "SELECT",
     "INSERT INTO",
@@ -79,6 +174,24 @@ export function statementStarters(driver: DbDriver): string[] {
     "COMMIT",
     "ROLLBACK",
   ];
+  if (driver === "jdbc") return common;
+  if (driver === "duckdb")
+    return [
+      ...common,
+      "FROM",
+      "ATTACH",
+      "DETACH",
+      "USE",
+      "COPY",
+      "CREATE SCHEMA",
+      "CREATE MACRO",
+      "DESCRIBE",
+      "SHOW TABLES",
+      "SHOW DATABASES",
+      "SUMMARIZE",
+      "PIVOT",
+      "UNPIVOT",
+    ];
   if (driver === "sqlite") return [...common, "PRAGMA", "VACUUM", "ATTACH DATABASE", "REPLACE INTO", "CREATE TRIGGER"];
   if (driver === "mysql")
     return [
@@ -119,16 +232,17 @@ export function statementStarters(driver: DbDriver): string[] {
   ];
 }
 
-export function joinKeywords(driver: DbDriver): string[] {
+export function joinKeywords(driver: SqlDriver): string[] {
   const j = ["JOIN", "LEFT JOIN", "INNER JOIN", "CROSS JOIN", "RIGHT JOIN"];
   if (driver !== "mysql") j.push("FULL JOIN");
   if (driver === "postgres") j.push("JOIN LATERAL", "LEFT JOIN LATERAL");
   if (driver === "oracle") j.push("JOIN", "(+)");
+  if (driver === "snowflake") j.push("NATURAL JOIN", "ASOF JOIN", "LATERAL FLATTEN");
   return j;
 }
 
 /** Comparison / predicate keywords of WHERE, ON and HAVING. */
-export function predicateKeywords(driver: DbDriver): string[] {
+export function predicateKeywords(driver: SqlDriver): string[] {
   const k = [
     "AND",
     "OR",
@@ -148,10 +262,73 @@ export function predicateKeywords(driver: DbDriver): string[] {
   if (driver === "mysql") k.push("REGEXP");
   if (driver === "sqlite") k.push("GLOB", "REGEXP");
   if (driver === "oracle") k.push("CONNECT BY PRIOR", "START WITH", "NOT IN", "IS NOT NULL");
+  if (driver === "snowflake") k.push("ILIKE", "RLIKE", "REGEXP", "IS DISTINCT FROM", "ANY");
+  if (driver === "duckdb") k.push("ILIKE", "GLOB", "IS DISTINCT FROM", "SIMILAR TO");
   return k;
 }
 
-export const DATA_TYPES: Record<DbDriver, string[]> = {
+export const DATA_TYPES: Record<SqlDriver, string[]> = {
+  duckdb: [
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "HUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "UHUGEINT",
+    "DECIMAL",
+    "FLOAT",
+    "DOUBLE",
+    "VARCHAR",
+    "BOOLEAN",
+    "DATE",
+    "TIME",
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "INTERVAL",
+    "BLOB",
+    "UUID",
+    "JSON",
+    "STRUCT",
+    "MAP",
+    "UNION",
+    "ARRAY",
+  ],
+  jdbc: ["INTEGER", "BIGINT", "DECIMAL", "DOUBLE PRECISION", "VARCHAR", "BOOLEAN", "DATE", "TIME", "TIMESTAMP"],
+  snowflake: [
+    "NUMBER",
+    "INTEGER",
+    "BIGINT",
+    "FLOAT",
+    "DOUBLE",
+    "VARCHAR",
+    "STRING",
+    "TEXT",
+    "BOOLEAN",
+    "DATE",
+    "TIME",
+    "TIMESTAMP",
+    "TIMESTAMP_NTZ",
+    "TIMESTAMP_LTZ",
+    "TIMESTAMP_TZ",
+    "VARIANT",
+    "OBJECT",
+    "ARRAY",
+    "BINARY",
+    "GEOGRAPHY",
+    "GEOMETRY",
+    "VECTOR",
+    "DECIMAL",
+    "NUMERIC",
+    "SMALLINT",
+    "REAL",
+    "CHAR",
+    "DATETIME",
+    "DECFLOAT",
+  ],
   sqlite: ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOLEAN", "DATETIME"],
   postgres: [
     "integer",
@@ -300,7 +477,134 @@ const COMMON: SqlFunction[] = [
   f("cast", "expr AS type"),
 ];
 
-const FUNCTIONS: Record<DbDriver, SqlFunction[]> = {
+const FUNCTIONS: Record<SqlDriver, SqlFunction[]> = {
+  jdbc: COMMON,
+  duckdb: [
+    ...COMMON,
+    f("count_if", "condition", "bigint", true),
+    f("string_agg", "expr, delimiter", "varchar", true),
+    f("list", "expr", undefined, true),
+    f("arg_max", "arg, value", undefined, true),
+    f("arg_min", "arg, value", undefined, true),
+    f("approx_count_distinct", "expr", "bigint", true),
+    f("quantile_cont", "expr, fraction", undefined, true),
+    f("regexp_matches", "text, pattern", "boolean"),
+    f("date_trunc", "part, timestamp"),
+    f("date_diff", "part, start, end", "bigint"),
+    f("list_transform", "list, lambda"),
+    f("list_filter", "list, lambda"),
+    f("struct_pack", "name := expr, ...", "struct"),
+    f("json_extract", "json, path", "json"),
+    f("unnest", "value"),
+    f("row_number", "", "bigint"),
+    f("rank", "", "bigint"),
+    f("dense_rank", "", "bigint"),
+    f("lag", "expr, offset, default"),
+    f("lead", "expr, offset, default"),
+    { ...f("read_csv", "path, options..."), table: true },
+    { ...f("read_parquet", "path, options..."), table: true },
+    { ...f("read_json", "path, options..."), table: true },
+    { ...f("range", "start, stop, step"), table: true },
+    { ...f("generate_series", "start, stop, step"), table: true },
+    { ...f("duckdb_tables", ""), table: true },
+    { ...f("duckdb_columns", ""), table: true },
+  ],
+  snowflake: [
+    ...COMMON,
+    f("listagg", "expr, delimiter", "varchar", true),
+    f("array_agg", "expr", "array", true),
+    f("object_agg", "key, value", "object", true),
+    f("count_if", "condition", "number", true),
+    f("approx_count_distinct", "expr", "number", true),
+    f("any_value", "expr", undefined, true),
+    f("median", "expr", undefined, true),
+    f("iff", "condition, then, else"),
+    f("ifnull", "a, b"),
+    f("nvl", "a, b"),
+    f("nvl2", "expr, not_null, null"),
+    f("zeroifnull", "expr"),
+    f("decode", "expr, search, result, ..."),
+    f("try_cast", "expr AS type"),
+    f("to_varchar", "expr, format", "varchar"),
+    f("to_number", "expr, format", "number"),
+    f("to_date", "expr, format", "date"),
+    f("to_timestamp", "expr, format", "timestamp"),
+    f("try_to_number", "expr", "number"),
+    f("try_to_date", "expr", "date"),
+    f("current_date", "", "date"),
+    f("current_timestamp", "", "timestamp_ltz"),
+    f("current_user", "", "varchar"),
+    f("current_role", "", "varchar"),
+    f("current_warehouse", "", "varchar"),
+    f("current_database", "", "varchar"),
+    f("current_schema", "", "varchar"),
+    f("dateadd", "part, value, date"),
+    f("datediff", "part, start, end", "number"),
+    f("date_trunc", "part, date"),
+    f("date_part", "part, date", "number"),
+    f("last_day", "date, part", "date"),
+    f("convert_timezone", "source_tz, target_tz, timestamp"),
+    f("concat", "value, ...", "varchar"),
+    f("concat_ws", "separator, value, ...", "varchar"),
+    f("split", "text, separator", "array"),
+    f("split_part", "text, delimiter, part", "varchar"),
+    f("regexp_replace", "subject, pattern, replacement", "varchar"),
+    f("regexp_substr", "subject, pattern", "varchar"),
+    f("regexp_like", "subject, pattern", "boolean"),
+    f("startswith", "text, prefix", "boolean"),
+    f("contains", "text, search", "boolean"),
+    f("ilike", "subject, pattern", "boolean"),
+    f("parse_json", "text", "variant"),
+    f("try_parse_json", "text", "variant"),
+    f("to_json", "variant", "varchar"),
+    f("object_construct", "key, value, ...", "object"),
+    f("array_construct", "value, ...", "array"),
+    f("array_size", "array", "number"),
+    f("array_contains", "value, array", "boolean"),
+    f("get", "variant, key_or_index", "variant"),
+    f("get_path", "variant, path", "variant"),
+    f("flatten", "input => expr"),
+    f("typeof", "variant", "varchar"),
+    f("row_number", "", "number"),
+    f("rank", "", "number"),
+    f("dense_rank", "", "number"),
+    f("lag", "expr, offset, default"),
+    f("lead", "expr, offset, default"),
+    f("first_value", "expr"),
+    f("last_value", "expr"),
+    f("hash", "expr, ...", "number"),
+    f("md5", "text", "varchar"),
+    f("sha2", "text, digest_size", "varchar"),
+    f("uuid_string", "", "varchar"),
+    f("seq4", "", "number"),
+    f("uniform", "min, max, gen"),
+    f("random", "", "number"),
+    f("generator", "rowcount => n"),
+    f("result_scan", "query_id"),
+    f("last_query_id", "", "varchar"),
+    f("get_ddl", "object_type, name", "varchar"),
+    f("system$wait", "amount, unit", "varchar"),
+    f("to_variant", "expr", "variant"),
+    f("to_array", "expr", "array"),
+    f("to_object", "expr", "object"),
+    f("to_boolean", "expr", "boolean"),
+    f("to_double", "expr", "float"),
+    f("to_time", "expr, format", "time"),
+    f("try_to_timestamp", "expr", "timestamp"),
+    f("object_keys", "object", "array"),
+    f("array_to_string", "array, separator", "varchar"),
+    f("array_distinct", "array", "array"),
+    f("endswith", "text, suffix", "boolean"),
+    f("charindex", "search, text", "number"),
+    f("equal_null", "a, b", "boolean"),
+    f("div0", "dividend, divisor", "number"),
+    f("ratio_to_report", "expr", "number"),
+    f("conditional_true_event", "condition", "number"),
+    f("sysdate", "", "timestamp_ntz"),
+    f("current_account", "", "varchar"),
+    f("current_region", "", "varchar"),
+    f("current_session", "", "varchar"),
+  ],
   sqlite: [
     ...COMMON,
     f("group_concat", "expr, separator", "text", true),
@@ -459,6 +763,6 @@ const FUNCTIONS: Record<DbDriver, SqlFunction[]> = {
   ],
 };
 
-export function functions(driver: DbDriver): SqlFunction[] {
+export function functions(driver: SqlDriver): SqlFunction[] {
   return FUNCTIONS[driver];
 }

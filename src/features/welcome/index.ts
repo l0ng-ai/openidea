@@ -1,17 +1,27 @@
 /** Welcome screen, recent projects (File › Open Recent) and reopening the last project on startup. */
 import { registerActions } from "@/platform/actions";
+import { onIdeEvent } from "@/platform/ipc";
+import { loadRecent } from "./recent";
 import { lazyComponent } from "@/ui";
-import { provideProjectPopup, provideWelcomeView, registerOverlay } from "@/workbench/contributions";
+import {
+  provideProjectPopup,
+  provideWelcomeView,
+  registerOverlay,
+  registerRunAnythingProvider,
+} from "@/workbench/contributions";
 import { RecentProjectsPopup, showRecentProjectsPopup } from "./RecentProjectsPopup";
+import { projectsRunAnything } from "./runAnything";
 import { reopenLastProject, trackSession } from "./session";
 import { WelcomeView } from "./WelcomeView";
 
 export function activate(): () => void {
   const disposers = [
     trackSession(),
+    onIdeEvent("windowGroupsChanged", () => void loadRecent()),
     provideWelcomeView(WelcomeView),
-    provideProjectPopup(lazyComponent(() => import("./ProjectPopup").then((m) => m.ProjectPopup))),
+    provideProjectPopup(lazyComponent(() => import("./ProjectPopup").then((m) => m.ProjectPopup), { prefetch: true })),
     registerOverlay({ id: "welcome.recentProjects", component: RecentProjectsPopup }),
+    registerRunAnythingProvider(projectsRunAnything),
     registerActions([
       {
         id: "welcome.recentProjects",

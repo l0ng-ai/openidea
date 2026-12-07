@@ -3,20 +3,24 @@
 /// API"); a 2.0 keeps 1.0 running through an adapter in the host.
 ///
 /// A plugin is a WebAssembly component targeting the `plugin` world (or
-/// `plugin-syntax`). It runs sandboxed: no filesystem, network, environment
-/// or processes beyond WASI's clocks and randomness; everything else goes
-/// through the imports below, gated by the capabilities granted in
-/// `plugin.toml` (a missing one returns `error::denied`).
-package openidea:plugin@1.3.0;
+/// `plugin-syntax`). It runs sandboxed: no file system, network, environment
+/// or processes beyond WASI's clocks and randomness; files are read through
+/// `fs` and `workspace`, and everything else goes through the imports below,
+/// gated by the capabilities granted in `plugin.toml` (a missing one returns
+/// `error::denied`).
+package openidea:plugin@1.22.0;
 
 world plugin {
     import log;
     import ui;
     import storage;
+    import fs;
     import workspace;
     import editor;
+    import decorations;
     import invocation;
     import vcs;
+    import build;
     import commit;
     import events;
     import tasks;
@@ -24,8 +28,21 @@ world plugin {
     import net;
     import secrets;
     import process;
+    import ipc;
+    import output;
+    import auth;
+    import command-runner;
+    import language-servers;
     import views;
+    import project-view-types;
+    import project-view;
+    import run;
+    import run-targets;
+    import database;
+    import mcp;
     import settings;
+    import extensions;
+    import agents;
 
     export lifecycle;
     export commands;
@@ -57,11 +74,13 @@ world plugin-indexing {
     export document-indexer;
 }
 
+/// A plugin with semantic tokens (`semantic-tokens` under `[[contributes.providers]]`).
 world plugin-semantic-tokens {
     include plugin;
     export semantic-tokens-provider;
 }
 
+/// A plugin adding to hovers (`hover` under `[[contributes.providers]]`).
 world plugin-hover {
     include plugin;
     export hover-provider;
@@ -113,10 +132,12 @@ world indexing {
     export document-indexer;
 }
 
+/// Only the `semantic-tokens-provider` export, generated next to `plugin` like `syntax`.
 world semantic-tokens {
     export semantic-tokens-provider;
 }
 
+/// Only the `hover-provider` export, generated next to `plugin` like `syntax`.
 world hover {
     export hover-provider;
 }
@@ -140,3 +161,86 @@ world commit-checks {
 world file-actions-provider {
     export file-actions;
 }
+
+/// A plugin with project HTTP endpoints (`[[contributes.endpoints]]`).
+world plugin-endpoints {
+    include plugin;
+    export endpoints-provider;
+}
+
+/// Only the `endpoints-provider` export, generated next to `plugin` like `syntax`.
+world endpoints {
+    export endpoints-provider;
+}
+
+/// A plugin with diagnostics under `[[contributes.providers]]`.
+world plugin-diagnostics {
+    include plugin;
+    export diagnostics-provider;
+}
+
+/// `diagnostics` is already the released host interface name.
+world editor-diagnostics {
+    export diagnostics-provider;
+}
+
+/// A plugin that exports project run configurations.
+world plugin-run-configurations { include plugin; export run-configurations; }
+/// Export-only configurations world, composed with plugin by SDK macros.
+world configurations-provider { export run-configurations; }
+/// A plugin that exports configurations with an environment and a debugger (API 1.9).
+world plugin-launch-configurations { include plugin; export launch-configurations; }
+/// Export-only launch configurations world, composed with plugin by SDK macros.
+world launch-configurations-provider { export launch-configurations; }
+/// A plugin that exports configurations with environment, debugger, and output mode (API 1.18).
+world plugin-execution-configurations { include plugin; export execution-configurations; }
+/// Export-only execution configurations world, composed with plugin by SDK macros.
+world execution-configurations-provider { export execution-configurations; }
+/// A plugin that parses its test output.
+world plugin-test-results { include plugin; export test-results; }
+/// Export-only test parser world, composed with plugin by SDK macros.
+world test-results-provider { export test-results; }
+
+/// A plugin with additional API 1.4 language features.
+world plugin-language-features { include plugin; export language-features; }
+/// Export-only language features, composed with the base plugin world.
+world editor-language-features { export language-features; }
+/// A plugin that identifies embedded language ranges.
+world plugin-injections { include plugin; export injections; }
+/// Export-only injections, composed with the base plugin world.
+world language-injections { export injections; }
+
+/// A plugin contributing tools to the built-in MCP server.
+world plugin-mcp { include plugin; export mcp-provider; }
+/// Export-only MCP tools, composed with the base plugin world.
+world mcp-tools { export mcp-provider; }
+
+/// A plugin that validates launches through its run targets (API 1.5).
+world plugin-run-target-validation { include plugin; export run-target-validation; }
+/// Export-only validation, composed with the base plugin world.
+world run-target-validator { export run-target-validation; }
+
+/// A plugin with Run Anything entries for its prefixes (API 1.18).
+world plugin-run-anything { include plugin; export run-anything-provider; }
+/// Export-only Run Anything provider, composed with the base plugin world.
+world run-anything-exports { export run-anything-provider; }
+
+/// A plugin completing fields of its own run configurations (API 1.18).
+world plugin-run-configuration-completion { include plugin; export run-configuration-completion; }
+/// Export-only run configuration completion, composed with the base plugin world.
+world run-configuration-completion-exports { export run-configuration-completion; }
+
+/// A plugin with custom Search Everywhere categories.
+world plugin-search { include plugin; export search-provider; }
+/// Optional export composed with the base plugin by the SDK.
+world search { export search-provider; }
+
+/// A plugin that paints theme-token foreground marks from a syntax snapshot (API 1.20).
+world plugin-syntax-decorations { include plugin; export syntax-decorations-provider; }
+
+/// A native Project tool window pane (API 1.21).
+world plugin-project-view { include plugin; export project-view-provider; }
+
+world project-view-exports { export project-view-provider; }
+/// Export-only syntax decorations, composed with the base plugin world.
+world syntax-decorations { export syntax-decorations-provider; }

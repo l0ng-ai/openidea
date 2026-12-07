@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
+import { setLocale } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
+import { ContextMenuHost, hideContextMenu } from "@/ui/Menu";
 import { registerStatusItem, registerToolWindow, type StatusItemContribution } from "./contributions";
 import { orderStatusItems, StatusBar, TaskStatus } from "./StatusBar";
 import { orderTitleItems } from "./TitleBar";
+import { setTabColorOverride, tabColorVars } from "./tabColors";
 import { Balloons, NOTIFICATIONS_TOOL_WINDOW, notificationActions, NotificationsToolWindow } from "./Notifications";
 import {
   BALLOON_TIMEOUT,
@@ -16,7 +20,14 @@ import {
 } from "./notificationStore";
 import { installTaskEvents, useTasks } from "./tasks";
 import { ToolWindowLayout, ToolWindowStripe } from "./toolwindows/ToolWindows";
-import { isToolWindowVisible, loadToolWindowLayout, showToolWindow, type SlotRecord } from "./toolwindows/store";
+import { installToolWindowActions } from "./toolwindows/actions";
+import {
+  isToolWindowVisible,
+  loadToolWindowLayout,
+  showToolWindow,
+  toggleMaximizeToolWindow,
+  type SlotRecord,
+} from "./toolwindows/store";
 
 const NO_SLOTS: SlotRecord = {
   left: null,
@@ -200,7 +211,30 @@ describe("notifications", () => {
     uninstall();
   });
 
+  it.each(["en", "zh"])("adds Gradle JVM recovery before translating backend messages (%s)", async (locale) => {
+    await setLocale(locale);
+    const uninstall = installNotifyEvents();
+    try {
+      act(() =>
+        emitLocalIdeEvent({
+          type: "notify",
+          level: "error",
+          title: "jdtls",
+          body: "Can't use Java 27.0.1.0.3 and Gradle 9.7.1 to import Gradle project kotlin-gradle.",
+        }),
+      );
+      const item = useNotifications.getState().items[0]!;
+      expect(item.actions?.map((a) => a.label)).toEqual([locale === "zh" ? "选择 Gradle JVM" : "Choose Gradle JVM"]);
+      expect(item.body).toContain(locale === "zh" ? "下载 JDK" : "Download JDK");
+    } finally {
+      uninstall();
+      await setLocale("en");
+    }
+  });
+
   it("the Notifications tool window lists history, marks it read and hides balloons", () => {
+    const previousProject = useProject.getState().project;
+    useProject.setState({ project: { root: "/notifications", name: "notifications" } as never });
     const dispose = registerToolWindow({
       id: NOTIFICATIONS_TOOL_WINDOW,
       title: "Notifications",
@@ -222,10 +256,78 @@ describe("notifications", () => {
     expect(screen.getAllByText("Hello")).toHaveLength(1);
     expect(useNotifications.getState().items.every((n) => n.read && !n.balloon)).toBe(true);
     dispose();
+    useProject.setState({ project: previousProject });
+  });
+
+  it("pops up the answer to a command the user ran even when balloons are off for its group", async () => {
+    const { useProject } = await import("@/platform/project");
+    useProject.setState({
+      settings: { notifications: { balloons: false, groups: { updates: { display: "none", log: true } } } } as never,
+    });
+    try {
+      act(() => {
+        notify({ level: "info", title: "Checking for updates…", key: "app.update", userInitiated: true });
+        notify({ level: "info", title: "Update available", key: "app.update.background" });
+      });
+      const balloon = (title: string) => useNotifications.getState().items.find((n) => n.title === title)?.balloon;
+      expect(balloon("Checking for updates…")).toBe(true);
+      // What the IDE raises on its own still follows the settings.
+      expect(balloon("Update available")).toBe(false);
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 });
 
 describe("tool window stripe", () => {
+  it("moves More Tool Windows to an empty right stripe and back", () => {
+    const disposeActions = installToolWindowActions();
+    const disposeWindow = registerToolWindow({
+      id: "hidden-tool",
+      title: "Hidden Tool",
+      icon: "folder",
+      anchor: "left",
+      stripe: "onUse",
+      requiresProject: false,
+      component: () => null,
+    });
+    loadToolWindowLayout("/stripe-more");
+    const { unmount } = render(
+      <>
+        <ToolWindowLayout editor={null} />
+        <ContextMenuHost />
+      </>,
+    );
+    const button = () => screen.getByRole("button", { name: "More Tool Windows" });
+    const move = (label: string) => {
+      fireEvent.contextMenu(button());
+      fireEvent.click(screen.getByRole("menuitem", { name: label }));
+    };
+    try {
+      expect(button().closest("[data-stripe-side]")).toHaveAttribute("data-stripe-side", "left");
+      expect(screen.queryByRole("toolbar", { name: "Right tool windows" })).not.toBeInTheDocument();
+      move("Move to Right");
+      expect(button().closest("[data-stripe-side]")).toHaveAttribute("data-stripe-side", "right");
+      expect(screen.queryByRole("toolbar", { name: "Tool windows" })).not.toBeInTheDocument();
+      fireEvent.click(button());
+      const menu = screen.getByRole("menu", { name: "Tool windows" });
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Hidden Tool" }));
+      expect(isToolWindowVisible("hidden-tool")).toBe(true);
+      expect(screen.getByRole("button", { name: "Hidden Tool" }).closest("[data-stripe-side]")).toHaveAttribute(
+        "data-stripe-side",
+        "left",
+      );
+      move("Move to Left");
+      expect(button().closest("[data-stripe-side]")).toHaveAttribute("data-stripe-side", "left");
+      expect(screen.queryByRole("toolbar", { name: "Right tool windows" })).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      hideContextMenu();
+      disposeWindow();
+      disposeActions();
+    }
+  });
+
   it("renders left + bottom windows on the left stripe and toggles on click", () => {
     const C = () => null;
     const disposers = [
@@ -277,8 +379,9 @@ describe("tool window stripe", () => {
     expect(ids("bottom")).toEqual(["terminal"]);
     expect(ids("right")).toEqual(["db"]);
     expect(ids("bottom-split")).toEqual(["services"]);
-    // The separator only shows while a button is dragged.
-    expect(document.querySelectorAll("[data-stripe-separator]")).toHaveLength(0);
+    // The separator shows between non-empty primary and split groups (left has both; right has no split).
+    expect(document.querySelectorAll('[data-stripe-side="left"] [data-stripe-separator]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-stripe-side="right"] [data-stripe-separator]')).toHaveLength(0);
     unmount();
   });
 });
@@ -322,6 +425,45 @@ describe("tool window split areas", () => {
     unmount();
     disposers.forEach((d) => d());
   });
+
+  it("unhides the editor and other tool windows if a maximized window unregisters", () => {
+    useProject.setState({ project: { root: "/max", name: "max", trusted: true, isGit: false, settings: {} } });
+    const disposeProject = registerToolWindow({
+      id: "project",
+      title: "Project",
+      icon: "folder",
+      anchor: "left",
+      component: () => <div>project-tree</div>,
+    });
+    const disposeK8s = registerToolWindow({
+      id: "plugin.k8s.view:kubernetes",
+      title: "Kubernetes",
+      icon: "cloud",
+      anchor: "right",
+      secondary: true,
+      component: () => <div>k8s-explorer</div>,
+    });
+    loadToolWindowLayout("/max");
+    const { container, unmount } = render(<ToolWindowLayout editor={<div>editor-surface</div>} />);
+    try {
+      act(() => {
+        showToolWindow("plugin.k8s.view:kubernetes", true);
+        toggleMaximizeToolWindow("plugin.k8s.view:kubernetes");
+      });
+      expect(screen.getByText("editor-surface").parentElement).toHaveAttribute("hidden");
+      expect(container.querySelector('[data-anchor="left"]')).toHaveAttribute("hidden");
+
+      act(() => disposeK8s());
+
+      expect(screen.getByText("editor-surface").parentElement).not.toHaveAttribute("hidden");
+      expect(container.querySelector('[data-anchor="left"]')).not.toHaveAttribute("hidden");
+      expect(container.querySelector("[data-maximized]")).toBeNull();
+    } finally {
+      unmount();
+      disposeProject();
+      useProject.setState({ project: null });
+    }
+  });
 });
 
 describe("workbench shell", () => {
@@ -341,22 +483,214 @@ describe("workbench shell", () => {
       openingPath: null,
     });
     loadToolWindowLayout("/old");
-    const { unmount } = render(<Workbench />);
+    setTabColorOverride("/old", "1");
+    setTabColorOverride("/work/new-project", "2");
+    const { container, unmount } = render(<Workbench />);
     const input = screen.getByRole("textbox", { name: "old project input" });
+    const color = () => (container.firstElementChild as HTMLElement).style.getPropertyValue("--project-color");
     try {
       act(() => useProject.setState({ opening: true, openingPath: "/work/new-project" }));
       expect(screen.getByRole("status", { name: "Opening new-project…" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "new-project" })).toBeVisible();
       expect(screen.getByText("/work/new-project")).toBeVisible();
+      expect(color()).toBe(tabColorVars("new-project", "2")["--project-color"]);
       expect(input.closest("[inert]")).not.toBeNull();
       expect(input).toBeInTheDocument();
       act(() => useProject.setState({ opening: false, openingPath: null }));
       expect(screen.queryByText("Opening new-project…")).toBeNull();
+      expect(color()).toBe(tabColorVars("old", "1")["--project-color"]);
       expect(input.closest("[inert]")).toBeNull();
       expect(screen.getByRole("textbox", { name: "old project input" })).toBe(input);
     } finally {
       unmount();
       dispose();
+      setTabColorOverride("/old", null);
+      setTabColorOverride("/work/new-project", null);
       useProject.setState({ project: null, opening: false, openingPath: null });
+    }
+  });
+
+  it("keeps the title bar and project tabs visible while a project opens", async () => {
+    const { useProject } = await import("@/platform/project");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const { Workbench } = await import("./Workbench");
+    useProject.setState({ project: null, opening: true, openingPath: "/work/new-project" });
+    useWindowGroup.setState({
+      tabs: [
+        { label: "main", name: "old", root: "/old", current: false },
+        { label: "project-1", name: "new-project", root: "/work/new-project", current: true },
+      ],
+    });
+    const { unmount } = render(<Workbench />);
+    try {
+      expect(screen.getByRole("status", { name: "Opening new-project…" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "new-project" })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "new-project" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "old" })).toBeInTheDocument();
+    } finally {
+      unmount();
+      useProject.setState({ project: null, opening: false, openingPath: null });
+      useWindowGroup.setState({ tabs: [] });
+    }
+  });
+
+  it("shows remote download progress inside the new tab instead of the welcome chrome", async () => {
+    const { useProject } = await import("@/platform/project");
+    const { useRemoteProgress } = await import("@/platform/remote");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const { Workbench } = await import("./Workbench");
+    const location = "ssh://mac@100.89.104.17/Users/mac/repo/idea";
+    useProject.setState({ project: null, opening: true, openingPath: location });
+    useRemoteProgress.setState({
+      location,
+      progress: { stage: "uploading", fraction: 0.68 },
+    });
+    useWindowGroup.setState({
+      tabs: [
+        { label: "main", name: "opengui", root: "/Users/me/opengui", current: false },
+        { label: "project-2", name: "idea", root: location, current: true },
+      ],
+    });
+    const { container, unmount } = render(<Workbench />);
+    try {
+      const opening = container.querySelector<HTMLElement>("[data-project-opening]")!;
+      expect(opening).not.toBeNull();
+      expect(within(opening).queryByText("Welcome to OpenIDEA")).toBeNull();
+      expect(screen.getByText("Welcome to OpenIDEA").closest("[inert]")).not.toBeNull();
+      expect(within(opening).getByRole("status", { name: "Opening idea…" })).toBeVisible();
+      expect(within(opening).getByRole("button", { name: "idea" })).toBeInTheDocument();
+      expect(within(opening).getByRole("tab", { name: "opengui" })).toBeInTheDocument();
+      expect(within(opening).getByRole("tab", { name: /idea/ })).toHaveAttribute("aria-selected", "true");
+      expect(within(opening).getByText("Installing the IDE backend on the host… 68%")).toBeVisible();
+      expect(within(opening).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "68");
+      expect(within(opening).getByText("SSH: mac@100.89.104.17 — /Users/mac/repo/idea")).toBeVisible();
+      fireEvent.click(within(opening).getByRole("button", { name: "Cancel" }));
+      expect(useRemoteProgress.getState()).toEqual({ progress: null, location: null });
+      expect(useProject.getState()).toMatchObject({ opening: false, openingPath: null });
+    } finally {
+      unmount();
+      useProject.setState({ project: null, opening: false, openingPath: null });
+      useRemoteProgress.setState({ progress: null, location: null });
+      useWindowGroup.setState({ tabs: [] });
+    }
+  });
+
+  it("keeps project tabs visible if a grouped tab falls back to the welcome view", async () => {
+    const { useProject } = await import("@/platform/project");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const { Workbench } = await import("./Workbench");
+    useProject.setState({ project: null, opening: false, openingPath: null });
+    useWindowGroup.setState({
+      tabs: [
+        { label: "main", name: "opengui", root: "/Users/me/opengui", current: false },
+        { label: "project-2", name: "idea", root: "ssh://box/srv/idea", current: true },
+      ],
+    });
+    const { unmount } = render(<Workbench />);
+    try {
+      expect(screen.getByRole("tab", { name: "opengui" })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /idea/ })).toHaveAttribute("aria-selected", "true");
+    } finally {
+      unmount();
+      useWindowGroup.setState({ tabs: [] });
+    }
+  });
+
+  it("lets the user switch to another project tab while a remote backend is installing", async () => {
+    const { registerActions } = await import("@/platform/actions");
+    const { windowActions } = await import("@/features/app/windows");
+    const { useProject } = await import("@/platform/project");
+    const { useRemoteProgress } = await import("@/platform/remote");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const { Workbench } = await import("./Workbench");
+    const invoke = vi.fn().mockResolvedValue(null);
+    const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> };
+    const previousTauri = tauriWindow.__TAURI_INTERNALS__;
+    tauriWindow.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: { currentWindow: { label: "project-2" }, currentWebview: { windowLabel: "project-2" } },
+    };
+    const dispose = registerActions(windowActions());
+    const location = "ssh://mac@100.89.104.17/Users/mac/repo/idea";
+    useWindowGroup.setState({
+      tabs: [
+        { label: "main", name: "opengui", root: "/Users/me/opengui", current: false },
+        { label: "project-2", name: "idea", root: location, current: true },
+      ],
+    });
+    useProject.setState({ project: null, opening: true, openingPath: location });
+    useRemoteProgress.setState({ location, progress: { stage: "uploading", fraction: 0.74 } });
+    const { container, unmount } = render(<Workbench />);
+    try {
+      const opening = container.querySelector<HTMLElement>("[data-project-opening]")!;
+      fireEvent.click(within(opening).getByRole("tab", { name: "opengui" }));
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("window_group_select", { label: "main" }, undefined));
+    } finally {
+      unmount();
+      dispose();
+      if (previousTauri === undefined) delete tauriWindow.__TAURI_INTERNALS__;
+      else tauriWindow.__TAURI_INTERNALS__ = previousTauri;
+      useProject.setState({ project: null, opening: false, openingPath: null });
+      useRemoteProgress.setState({ progress: null, location: null });
+      useWindowGroup.setState({ tabs: [] });
+    }
+  });
+
+  it("closes an empty grouped tab when cancelling a remote open, but keeps a window with an open project", async () => {
+    const { useProject } = await import("@/platform/project");
+    const { useRemoteProgress } = await import("@/platform/remote");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const { Workbench } = await import("./Workbench");
+    const invoke = vi.fn().mockResolvedValue(null);
+    const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> };
+    const previousTauri = tauriWindow.__TAURI_INTERNALS__;
+    tauriWindow.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: { currentWindow: { label: "project-2" }, currentWebview: { windowLabel: "project-2" } },
+    };
+    const location = "ssh://box/srv/idea";
+    useWindowGroup.setState({
+      tabs: [
+        { label: "main", name: "opengui", root: "/Users/me/opengui", current: false },
+        { label: "project-2", name: "idea", root: location, current: true },
+      ],
+    });
+    useProject.setState({ project: null, opening: true, openingPath: location });
+    useRemoteProgress.setState({ location, progress: { stage: "downloading", fraction: 0.4 } });
+    const { container, unmount } = render(<Workbench />);
+    try {
+      fireEvent.click(
+        within(container.querySelector<HTMLElement>("[data-project-opening]")!).getByRole("button", { name: "Cancel" }),
+      );
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(
+          "plugin:window|close",
+          expect.objectContaining({ label: "project-2" }),
+          undefined,
+        ),
+      );
+      invoke.mockClear();
+      act(() => {
+        useProject.setState({
+          project: { root: "/Users/me/opengui", name: "opengui", trusted: true, isGit: false, settings: {} },
+          opening: true,
+          openingPath: location,
+        });
+        useRemoteProgress.setState({ location, progress: { stage: "downloading", fraction: 0.4 } });
+      });
+      fireEvent.click(
+        within(container.querySelector<HTMLElement>("[data-project-opening]")!).getByRole("button", { name: "Cancel" }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      expect(invoke).not.toHaveBeenCalledWith("plugin:window|close", expect.anything(), expect.anything());
+      expect(useProject.getState().project?.root).toBe("/Users/me/opengui");
+    } finally {
+      unmount();
+      if (previousTauri === undefined) delete tauriWindow.__TAURI_INTERNALS__;
+      else tauriWindow.__TAURI_INTERNALS__ = previousTauri;
+      useProject.setState({ project: null, opening: false, openingPath: null });
+      useRemoteProgress.setState({ progress: null, location: null });
+      useWindowGroup.setState({ tabs: [] });
     }
   });
 
@@ -400,6 +734,9 @@ describe("Don't Show Again", () => {
       "Don't Show Again",
     ]);
     expect(notificationActions({ ...base, level: "error", group: "vcs" })).toEqual([]);
+    expect(
+      notificationActions({ ...base, level: "info", group: "vcs", actions: own, suppressGroupAction: false }),
+    ).toEqual(own);
     useProject.setState({ settings: { notifications: { groups: { vcs: { display: "none" } } } } as never });
     try {
       expect(canSuppress({ level: "warning", group: "vcs" })).toBe(false);

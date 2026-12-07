@@ -10,18 +10,28 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Pinned Compose Specification JSON Schema URL associated with `yaml-language-server`.
+pub const COMPOSE_SCHEMA_URL: &str =
+    "https://raw.githubusercontent.com/compose-spec/compose-go/v2.16.2/schema/compose-spec.json";
+
 mod markers;
 pub mod plugin_point;
 mod registry;
 mod syntax;
-pub use markers::marked_root;
+pub use markers::{arduino_sketch_root, is_arduino_sketch_dir, marked_root, project_spelling};
 pub use plugin_point::PluginLanguages;
 pub use registry::{FileTypes, LanguageRegistry};
 pub use syntax::{
-    CSS_CLASS, CSS_ID, CSS_VARIABLE, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax, ExternalToken,
-    FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind, SpellingRegion,
-    Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError, WebReference,
-    WebReferenceKind, merge_visibility, set_external_syntax,
+    CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
+    ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
+    SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_impl_traits, merge_kinds,
+    merge_visibility, set_external_syntax, shift_pos, shift_range,
+};
+pub use syntax::{
+    MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
+    PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression, bundler_aliases,
+    resolve_fixture, visible_fixtures,
 };
 
 /// Parsed form of `languages/<id>.toml`. Backend-only; the UI gets [`LanguageInfo`].
@@ -51,6 +61,10 @@ pub struct LanguageConfig {
     /// the first one whose root marker is found applies.
     #[serde(default)]
     pub framework_ui_modes: Vec<FrameworkUiMode>,
+    /// Files of this language in a framework's projects that their extension alone would
+    /// give to another language (Django templates are `.html` files in `templates`).
+    #[serde(default)]
+    pub framework_files: Vec<FrameworkFiles>,
     #[serde(default)]
     pub tree_sitter: Option<String>,
     #[serde(default)]
@@ -63,6 +77,81 @@ pub struct LanguageConfig {
     /// Content of a new scratch file; `$END$` marks where the caret goes.
     #[serde(default)]
     pub scratch_template: Option<String>,
+    /// Syntax nodes of the editor's grammar whose `<` `>` rainbow brackets colour.
+    #[serde(default)]
+    pub rainbow_brackets: RainbowBracketNodes,
+    /// Typing rules for the editor's generic indentation and pairing.
+    #[serde(default)]
+    pub editing: EditingRules,
+}
+
+/// `[editing]` of a language definition: plain data for the editor's typing rules where the
+/// language has no editor mode of its own (indentation) and everywhere (pairing), like the
+/// rules built in for Python.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EditingRules {
+    /// A line whose code ends with one of these indents the next line (`{ ( [` always do).
+    #[serde(alias = "indent-after")]
+    pub indent_after: Vec<String>,
+    /// A statement starting with one of these words dedents the next line.
+    #[serde(alias = "dedent-after")]
+    pub dedent_after: Vec<String>,
+    /// Quotes auto-closed besides `'` and `"`, such as triple quotes.
+    pub pairs: Vec<String>,
+    /// String prefixes that may come right before a paired quote (`r`, `b`).
+    #[serde(alias = "string-prefixes")]
+    pub string_prefixes: Vec<String>,
+    /// Backspace in leading whitespace goes to the nearest indent position.
+    #[serde(alias = "indentation-based")]
+    pub indentation_based: bool,
+}
+
+impl EditingRules {
+    const MAX_ENTRIES: usize = 16;
+    const MAX_ENTRY: usize = 8;
+
+    /// The definition's `[editing]` lists: 1–8 characters each, no whitespace, at most 16.
+    pub fn validate(&self) -> Result<(), String> {
+        for (key, list) in [
+            ("indent-after", &self.indent_after),
+            ("dedent-after", &self.dedent_after),
+            ("pairs", &self.pairs),
+            ("string-prefixes", &self.string_prefixes),
+        ] {
+            if list.len() > Self::MAX_ENTRIES {
+                return Err(format!("editing.{key}: at most {} entries", Self::MAX_ENTRIES));
+            }
+            if let Some(bad) = list
+                .iter()
+                .find(|e| e.is_empty() || e.chars().count() > Self::MAX_ENTRY || e.chars().any(char::is_whitespace))
+            {
+                return Err(format!(
+                    "editing.{key}: {bad:?} must be 1–{} characters without whitespace",
+                    Self::MAX_ENTRY
+                ));
+            }
+        }
+        if let Some(bad) = self.dedent_after.iter().find(|w| !w.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+            return Err(format!("editing.dedent-after: {bad:?} is not a word"));
+        }
+        if let Some(bad) = self.string_prefixes.iter().find(|w| !w.chars().all(char::is_alphanumeric)) {
+            return Err(format!("editing.string-prefixes: {bad:?} must be letters or digits"));
+        }
+        Ok(())
+    }
+}
+
+/// `[rainbow-brackets]` of a language definition: node names of its editor (Lezer)
+/// grammar, so angle brackets are coloured only where the syntax tree says they
+/// delimit something, never in comparisons or shifts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct RainbowBracketNodes {
+    /// Nodes spanning `<` … `>` whose delimiters pair up: type argument and parameter lists.
+    pub angle: Vec<String>,
+    /// Markup tags (`<a>`, `</a>`, `<a/>`); an element's start and end tags pair up.
+    pub tags: Vec<String>,
 }
 
 /// An external formatting tool and its language-specific parser.
@@ -84,6 +173,29 @@ pub struct FrameworkUiMode {
     /// folder, marks the framework's project, e.g. `angular.json`; matched like
     /// language servers' `root-markers`.
     pub root_markers: Vec<String>,
+}
+
+/// Files in a framework's folder: a file with one of `extensions` below a folder named
+/// `folder`, which has a root marker in a directory above it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct FrameworkFiles {
+    pub folder: String,
+    /// Without the dot, compared ignoring case.
+    pub extensions: Vec<String>,
+    /// Matched like language servers' `root-markers`, e.g. `manage.py`.
+    pub root_markers: Vec<String>,
+    /// Require the marker directly beside `folder`.
+    #[serde(default)]
+    pub root_marker_in_parent: bool,
+    /// Markers of a project the rule is not for. With these or `stop-markers`, the nearest
+    /// directory above decides (`exclude-markers` first), and the user's File Types
+    /// associations of the extension win over the rule.
+    #[serde(default)]
+    pub exclude_markers: Vec<String>,
+    /// The search does not go above a directory with one of these, nor into the home folder.
+    #[serde(default)]
+    pub stop_markers: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
@@ -113,9 +225,14 @@ pub struct LanguageServerConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Environment variables the server can't start without (PowerShell Editor
+    /// Services' `PSES_BUNDLE_PATH`): while one is unset it counts as missing.
+    #[serde(default)]
+    pub requires_env: Vec<String>,
     /// Files whose presence marks a workspace root, e.g. `Cargo.toml`;
     /// `file#table` requires the TOML file to contain that dotted table, e.g.
-    /// `pyproject.toml#tool.ruff`.
+    /// `pyproject.toml#tool.ruff`, or the JSON file that dotted key, e.g.
+    /// `package.json#devDependencies.tailwindcss`.
     #[serde(default)]
     pub root_markers: Vec<String>,
     /// Serve only files below a root marker, not the whole project: a framework's
@@ -144,6 +261,29 @@ pub struct LanguageServerConfig {
     /// basedpyright): only used while none of those is installed.
     #[serde(default)]
     pub fallback: bool,
+    /// Names of servers listed after this one that it makes redundant (a PHP server
+    /// with its own Laravel support replaces `laravel-lsp`): they aren't used while
+    /// this one serves the file.
+    #[serde(default)]
+    pub replaces: Vec<String>,
+    /// The server registers for the documents of other languages it reads (a framework's
+    /// configuration files), by document selector: it is sent those too, wherever it runs.
+    #[serde(default)]
+    pub dynamic_documents: bool,
+    /// The `languageId` this server is told for the language's documents, when it
+    /// knows them under another one (`php` for a PHP server on a Blade view).
+    #[serde(default)]
+    pub language_id: Option<String>,
+    /// Another language whose server of this name also reads this language's files
+    /// (the PHP server on the project's Twig templates and `.env`). The server is
+    /// used only below one of its root markers, and only while it is the one that
+    /// language uses there. Joins use the other language's direct server definitions.
+    #[serde(default)]
+    pub joins: Option<String>,
+    /// Glob patterns of the files of the language the server reads (`**/lang/**/*.json`);
+    /// empty means every one. `*` stays within a path segment.
+    #[serde(default)]
+    pub files: Vec<String>,
     /// What the server is used for (`completion`, `code-action`, `diagnostics`,
     /// … `FEATURES` in `ide-lsp/src/caps.rs`); empty means everything. The other
     /// capabilities it announces are ignored, so a refactoring-only server next
@@ -173,6 +313,14 @@ pub struct LanguageServerConfig {
     /// it parses a document.
     #[serde(default)]
     pub resync_on_configuration: bool,
+    /// Server-created work-done tokens to ignore, including slash-delimited suffixes.
+    /// Client-created request tokens are handled independently.
+    #[serde(default)]
+    pub ignored_progress_token_prefixes: Vec<String>,
+    /// Set by the settings hook: what the user sees as the server when another program serves
+    /// in its place (TypeScript 7's own `tsc --lsp` for vtsls).
+    #[serde(skip)]
+    pub display_name: Option<String>,
     /// Set on plugin languages: start exactly this approved program.
     #[serde(skip)]
     pub pinned: Option<ProgramPin>,
@@ -195,6 +343,11 @@ pub struct DebuggerConfig {
     pub connect: Option<String>,
     #[serde(default)]
     pub install_hint: Option<String>,
+    /// The adapter's lazy values (DAP `presentationHint.lazy`) are renderings such as `toString()`,
+    /// safe to compute for every value shown: they are resolved before the UI sees them, as IDEA
+    /// shows `toString()` at once. Off (getters with side effects), a value resolves when opened.
+    #[serde(default)]
+    pub resolve_lazy_variables: bool,
     /// Set on plugin languages: start exactly this approved program.
     #[serde(skip)]
     pub pinned: Option<ProgramPin>,
@@ -251,6 +404,10 @@ pub struct LanguageInfo {
     #[serde(default)]
     #[specta(optional)]
     pub debuggable: bool,
+    /// The configured debug adapter (`[debugger] adapter`), offered for run configurations.
+    #[serde(default)]
+    #[specta(optional)]
+    pub debug_adapter: Option<String>,
     /// Names of the configured language servers (Settings › Inspections).
     #[serde(default)]
     #[specta(optional)]
@@ -267,6 +424,14 @@ pub struct LanguageInfo {
     #[serde(default)]
     #[specta(optional)]
     pub scratch_template: Option<String>,
+    /// Syntax nodes whose `<` `>` rainbow brackets colour (Color Scheme › Rainbow brackets).
+    #[serde(default)]
+    #[specta(optional)]
+    pub rainbow_brackets: RainbowBracketNodes,
+    /// Typing rules (`[editing]`): indentation where the language has no editor mode, pairing.
+    #[serde(default)]
+    #[specta(optional)]
+    pub editing: EditingRules,
 }
 
 impl From<&LanguageConfig> for LanguageInfo {
@@ -280,10 +445,13 @@ impl From<&LanguageConfig> for LanguageInfo {
             block_comment: c.block_comment.clone(),
             indent: c.indent,
             debuggable: c.debugger.is_some(),
+            debug_adapter: c.debugger.as_ref().map(|d| d.adapter.clone()),
             language_servers: c.language_servers.iter().map(|s| s.name.clone()).collect(),
             filenames: c.filenames.clone(),
             first_line: c.first_line.clone(),
             scratch_template: c.scratch_template.clone(),
+            rainbow_brackets: c.rainbow_brackets.clone(),
+            editing: c.editing.clone(),
         }
     }
 }
@@ -294,6 +462,7 @@ pub enum FoldKind {
     Region,
     Comment,
     Imports,
+    Compact,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -312,4 +481,24 @@ pub struct SymbolTag {
     /// Enclosing symbol, e.g. class name for a method.
     pub container: Option<String>,
     pub range: Range,
+    /// Whether the declaration carries its implementation (a function body, a class
+    /// body) rather than only announcing the name (`int f(void);` in C/C++).
+    #[serde(default)]
+    pub definition: bool,
+    /// Bare base names written in a class definition (`class X(A, B)`); empty for
+    /// every other symbol, and for languages whose classes carry none.
+    #[serde(default)]
+    pub bases: Vec<String>,
+}
+
+/// One inline TS/JS `<script>` block of a Vue SFC / HTML document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRegion {
+    /// Document-absolute UTF-8 byte offset of `text`, for tree-sitter parsing.
+    /// Convert to UTF-16 positions before exposing ranges through IPC.
+    pub base: usize,
+    /// The language the block's `lang` attribute picks.
+    pub language: LanguageId,
+    /// The script text.
+    pub text: String,
 }

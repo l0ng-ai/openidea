@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { LineHunk } from "@/bindings";
 import { applyRollback, hunkAtLine, hunkKeys, hunksOverlapping, nextHunk, prevHunk, rollbackEdit } from "../hunks";
@@ -132,6 +132,38 @@ describe("change lane clicks", () => {
     setHunkPopupHooks(null);
     parent.remove();
   });
+
+  it("opens a deletion from the hit area above its line", async () => {
+    const { EditorView } = await import("@codemirror/view");
+    const { changeLane } = await import("@/editor/core/cm/lanes");
+    const { changeMarkers, setHunkPopupHooks } = await import("../gutter");
+    const opened: string[] = [];
+    setHunkPopupHooks({ open: (_v, hunk) => opened.push(hunk.kind), docChanged: () => {} });
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: "a\nc\n",
+        extensions: [changeLane, changeMarkers({ path: "/p/f.txt" } as Parameters<typeof changeMarkers>[0])],
+      }),
+    });
+    view.dispatch({ effects: setHunksEffect.of([h("deleted", 1, 0, 1, 1, "b\n")]) });
+    const lane = view.dom.querySelector<HTMLElement>(".cm-openidea-lane")!;
+    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, right: 104, top: 0, bottom: 100 } as DOMRect);
+    const marker = view.dom.querySelector<HTMLElement>(".cm-openidea-laneDeleted")!;
+    vi.spyOn(marker, "getBoundingClientRect").mockReturnValue({ left: 96, top: 14, width: 12, height: 12 } as DOMRect);
+    const previous = view.lineBlockAt(view.state.doc.line(1).from);
+    const deleted = view.lineBlockAt(view.state.doc.line(2).from);
+    vi.spyOn(view, "lineBlockAtHeight").mockImplementation((height) => (height < 20 ? previous : deleted));
+    marker.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 96, clientY: 17 }),
+    );
+    expect(opened).toEqual(["deleted"]);
+    view.destroy();
+    setHunkPopupHooks(null);
+    parent.remove();
+  });
 });
 
 describe("change markers in folds", () => {
@@ -158,6 +190,29 @@ describe("change markers in folds", () => {
   });
 });
 
+describe("change marker settings", () => {
+  it("hides the gutter bars and the scrollbar marks as Editor › General › Gutter says", async () => {
+    const { changeMarkerDisplay, gutterLaneMarkers, scrollbarMarks } = await import("@/editor/api");
+    const { changeMarkers } = await import("../gutter");
+    const shown = (display?: { gutter: boolean; scrollbar: boolean }) => {
+      const state = EditorState.create({
+        doc: "a\nB\nc\n",
+        extensions: [
+          changeMarkers({ path: "/p/f.txt" } as Parameters<typeof changeMarkers>[0]),
+          display ? changeMarkerDisplay.of(display) : [],
+        ],
+      }).update({ effects: setHunksEffect.of([h("modified", 1, 1, 1, 1, "b\n")]) }).state;
+      return {
+        gutter: state.facet(gutterLaneMarkers).reduce((n, set) => n + set.size, 0),
+        scrollbar: state.facet(scrollbarMarks).length,
+      };
+    };
+    expect(shown()).toEqual({ gutter: 1, scrollbar: 1 });
+    expect(shown({ gutter: true, scrollbar: false })).toEqual({ gutter: 1, scrollbar: 0 });
+    expect(shown({ gutter: false, scrollbar: false })).toEqual({ gutter: 0, scrollbar: 0 });
+  });
+});
+
 describe("hunkKeys", () => {
   it("identifies blocks by content, not position", () => {
     const a = hunkKeys("x\nB\nc\n", [h("modified", 1, 1, 1, 1, "b\n")]);
@@ -168,6 +223,21 @@ describe("hunkKeys", () => {
     // Identical blocks get distinct keys.
     const twice = hunkKeys("B\nB\n", [h("modified", 0, 1, 0, 1, "b\n"), h("modified", 1, 1, 1, 1, "b\n")]);
     expect(twice[0]).not.toBe(twice[1]);
+  });
+
+  it("scans the text once, not once per hunk (#6892)", () => {
+    // A generated file with a change on every other line: thousands of hunks over one text.
+    const text = Array.from({ length: 2_000 }, (_, i) => `line ${i}\n`).join("");
+    const hunks = Array.from({ length: 1_000 }, (_, i) => h("modified", i * 2, 1, i * 2, 1, `old ${i}\n`));
+    const indexOf = vi.spyOn(String.prototype, "indexOf");
+    try {
+      const keys = hunkKeys(text, hunks);
+      expect(new Set(keys).size).toBe(hunks.length);
+      // One `indexOf` per line break; rescanning per hunk would make it about 2,000,000.
+      expect(indexOf.mock.calls.length).toBeLessThan(10_000);
+    } finally {
+      indexOf.mockRestore();
+    }
   });
 });
 

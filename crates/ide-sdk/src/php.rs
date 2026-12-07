@@ -64,16 +64,25 @@ pub enum ComposerInstall {
     Outdated,
 }
 
-/// The Composer project `file` belongs to (the nearest `composer.json` at or below `root`), and
-/// whether its dependencies need `composer install`.
+/// Whether the nearest enclosing Composer project needs `composer install`. A manifest inside
+/// that project's vendor directory belongs to an installed package.
 pub fn composer_install(file: &Path, root: &Path) -> Option<(PathBuf, ComposerInstall)> {
-    let dir = file.ancestors().filter(|d| d.starts_with(root)).find(|d| d.join("composer.json").is_file())?;
-    let composer: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).ok()?).ok()?;
-    let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let ancestors: Vec<_> = file.ancestors().take_while(|dir| dir.starts_with(root)).collect();
+    let mut project = None;
+    for dir in ancestors.into_iter().rev() {
+        let Some(composer) = read(dir.join("composer.json")) else { continue };
+        let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+        let in_vendor = file.starts_with(&vendor);
+        project = Some((dir, vendor));
+        if in_vendor {
+            break;
+        }
+    }
+    let (dir, vendor) = project?;
     if !vendor.join("autoload.php").is_file() {
         return Some((dir.to_path_buf(), ComposerInstall::Missing));
     }
-    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let lock = read(dir.join("composer.lock"))?;
     let installed = read(vendor.join("composer/installed.json")).unwrap_or(Value::Null);
     // Composer 2 writes `{"packages": [...], "dev": bool}`, Composer 1 the list itself.
@@ -180,6 +189,72 @@ pub fn include_paths(root: &Path, s: &Settings) -> Vec<String> {
         .collect()
 }
 
+/// What Settings › PHP says, as Phoxite's own settings: the PHP version when one is chosen
+/// (Phoxite reads `composer.json` itself for Auto, and the stubs of its `ext-*`), the include
+/// paths, the additional stubs and the interpreter that runs the project's analysers. The
+/// `settings` of Settings › Language Servers › Phoxite go on top, written as Phoxite's own
+/// object or wrapped in `phoxite`. Nothing is set when all of that is empty.
+///
+/// Phoxite takes its settings from `initializationOptions.settings` at startup and replaces
+/// them all with each `workspace/didChangeConfiguration`, where it reads the `phoxite`
+/// section: both carry the same object, so the notification that follows startup changes
+/// nothing.
+pub fn configure_phoxite(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings) {
+    let php = &s.languages.php;
+    let mut own = json!({});
+    let level = php.language_level.trim();
+    if version(level).is_some() {
+        own["phpVersion"] = json!(level);
+    }
+    let include = include_paths(root, s);
+    if !include.is_empty() {
+        own["includePaths"] = json!(include);
+    }
+    let stubs: Vec<&str> = php.stubs.iter().map(|stub| stub.trim()).filter(|stub| !stub.is_empty()).collect();
+    if !stubs.is_empty() {
+        own["stubs"] = json!(stubs);
+    }
+    if let Some(interpreter) = setting_path(root, &php.interpreter) {
+        own["analyzers"] = json!({ "phpPath": interpreter.to_string_lossy() });
+    }
+    if let Some(user) = s.language_servers.get(&cfg.name).and_then(|ls| ls.settings.as_ref()) {
+        merge(&mut own, user.get("phoxite").unwrap_or(user).clone());
+    }
+    if own.as_object().is_none_or(|own| own.is_empty()) {
+        return;
+    }
+    merge_init_options(cfg, json!({ "settings": own.clone() }));
+    let mut settings = cfg.settings.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    merge(&mut settings, json!({ "phoxite": own }));
+    cfg.settings = Some(settings);
+}
+
+/// What PHPantom reads from the editor. It only starts in a trusted project, so it is told
+/// that, and runs the project's PHPStan, PHP_CodeSniffer and formatters without asking again.
+/// The excluded folders and the extensions added to PHP in Settings › File Types become its
+/// `indexing` filters, which it adds to those of the project's `.phpantom.toml`. It reads the
+/// PHP version from `composer.json` or `.phpantom.toml` itself.
+///
+/// The filters are sent at startup and, under `phpantom`, with every
+/// `workspace/didChangeConfiguration`, so a change applies without a restart.
+pub fn configure_phpantom(cfg: &mut LanguageServerConfig, s: &Settings) {
+    let extensions: Vec<String> = s
+        .files
+        .file_types
+        .get("php")
+        .into_iter()
+        .flat_map(|php| &php.patterns)
+        .filter_map(|pattern| pattern.trim().strip_prefix("*."))
+        .filter(|ext| !ext.is_empty() && !ext.contains(['.', '*', '?', '/', '\\']))
+        .map(str::to_owned)
+        .collect();
+    let indexing = json!({ "exclude": s.exclude_globs(), "extensions": extensions });
+    merge_init_options(cfg, json!({ "workspaceTrusted": true, "indexing": indexing.clone() }));
+    let mut settings = cfg.settings.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    merge(&mut settings, json!({ "phpantom": { "indexing": indexing } }));
+    cfg.settings = Some(settings);
+}
+
 /// `vendor/bin/phpstan analyse` of `files` with a JSON report and the configuration file of
 /// Settings › PHP, run from `root` with Xdebug off: in debug mode it would try to reach a
 /// debugger on every run. The selected PHP runs the script itself (and is first on `PATH`, as for
@@ -187,7 +262,7 @@ pub fn include_paths(root: &Path, s: &Settings) -> Vec<String> {
 /// Windows needs no `phpstan.bat`, whose `cmd` limits the command line. `None` when the project
 /// has no PHPStan.
 pub fn phpstan_command(root: &Path, s: &Settings, files: &[PathBuf]) -> Option<Command> {
-    let bin = root.join("vendor/bin/phpstan");
+    let bin = root.join(PHPSTAN);
     if !bin.is_file() {
         return None;
     }
@@ -195,7 +270,7 @@ pub fn phpstan_command(root: &Path, s: &Settings, files: &[PathBuf]) -> Option<C
         .or_else(|| crate::exec::which("php"))
         .unwrap_or_else(|| PathBuf::from("php"));
     let mut cmd = Command::new(php);
-    cmd.current_dir(root).arg(bin).args(["analyse", "--error-format=json", "--no-progress"]);
+    cmd.current_dir(root).arg(bin).args(PHPSTAN_ARGS);
     if let Some(config) = setting_path(root, &s.languages.php.phpstan_config) {
         cmd.arg("--configuration").arg(config);
     }
@@ -205,6 +280,33 @@ pub fn phpstan_command(root: &Path, s: &Settings, files: &[PathBuf]) -> Option<C
         cmd.env("PATH", crate::exec::path_with(&[&dir]));
     }
     Some(cmd)
+}
+
+const PHPSTAN: &str = "vendor/bin/phpstan";
+const PHPSTAN_ARGS: [&str; 3] = ["analyse", "--error-format=json", "--no-progress"];
+
+/// Whether the project has PHPStan (`vendor/bin/phpstan`).
+pub fn has_phpstan(root: &Path) -> bool {
+    root.join(PHPSTAN).is_file()
+}
+
+/// What PHP gets for the check of [`phpstan_command`] when it runs in a container, where
+/// `path` names a file here; an error for a file the container does not mount.
+pub fn phpstan_container_args(
+    root: &Path,
+    s: &Settings,
+    files: &[PathBuf],
+    path: &dyn Fn(&Path) -> IdeResult<String>,
+) -> IdeResult<Vec<String>> {
+    let mut args = vec![path(&root.join(PHPSTAN))?];
+    args.extend(PHPSTAN_ARGS.map(String::from));
+    if let Some(config) = setting_path(root, &s.languages.php.phpstan_config) {
+        args.extend(["--configuration".to_owned(), path(&config)?]);
+    }
+    for file in files {
+        args.push(path(file)?);
+    }
+    Ok(args)
 }
 
 /// A PHP interpreter's version and the Xdebug it loads.
@@ -220,13 +322,16 @@ pub struct PhpXdebug {
 
 const XDEBUG_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// PHP code for `php -r` that prints the PHP version, then the loaded Xdebug's on its own line.
+pub const XDEBUG_PROBE: &str = r#"echo PHP_VERSION, "\n", phpversion("xdebug") ?: "";"#;
+
 /// `php` printing its version and the loaded Xdebug's (nothing without one), with Xdebug off: a
 /// php.ini with `xdebug.start_with_request=yes` would connect to a listening debugger. Xdebug stays
 /// loaded in mode `off`, so it still reports its version. Run in `cwd`, where a version manager's
 /// `php` shim (asdf, mise, phpenv) picks the PHP it starts.
 fn xdebug_command(php: &Path, cwd: Option<&Path>) -> Command {
     let mut cmd = Command::new(php);
-    cmd.args(["-r", r#"echo PHP_VERSION, "\n", phpversion("xdebug") ?: "";"#]).env("XDEBUG_MODE", "off");
+    cmd.args(["-r", XDEBUG_PROBE]).env("XDEBUG_MODE", "off");
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
@@ -245,7 +350,7 @@ pub fn xdebug(php: &Path, cwd: Option<&Path>) -> IdeResult<PhpXdebug> {
 
 /// The PHP version, then the Xdebug version when one is loaded: the last lines of the output, after
 /// the startup warnings PHP prints first with `display_startup_errors` (as a broken Xdebug build does).
-fn parse_xdebug(out: &str) -> Option<(String, Option<String>)> {
+pub fn parse_xdebug(out: &str) -> Option<(String, Option<String>)> {
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     match lines[..] {
         [.., php, xdebug] if is_version(php) && is_version(xdebug) => Some((php.into(), Some(xdebug.into()))),
@@ -350,6 +455,32 @@ mod tests {
         std::fs::write(app.join("lib/composer/installed.json"), format!("[{a},{t}]")).unwrap();
         assert_eq!(composer_install(&file, root), None);
         assert_eq!(composer_install(&root.join("other.php"), root), None, "outside the Composer project");
+    }
+
+    #[test]
+    fn composer_install_checks_the_owning_project_for_vendor_files() {
+        for (vendor, manifest) in [("vendor", "{}"), ("deps", r#"{"config":{"vendor-dir":"deps"}}"#)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let vendor = root.join(vendor);
+            let package = vendor.join("symfony/console");
+            let nested = root.join("apps/console");
+            for dir in [&package, &nested, &vendor.join("composer")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(root.join("composer.json"), manifest).unwrap();
+            std::fs::write(package.join("composer.json"), "{}").unwrap();
+            std::fs::write(nested.join("composer.json"), "{}").unwrap();
+            let file = package.join("Application.php");
+            assert_eq!(composer_install(&file, root), Some((root.to_path_buf(), ComposerInstall::Missing)));
+
+            std::fs::write(vendor.join("autoload.php"), "<?php").unwrap();
+            let packages = r#"{"packages":[{"name":"symfony/console","version":"v7.4.0"}]}"#;
+            std::fs::write(root.join("composer.lock"), packages).unwrap();
+            std::fs::write(vendor.join("composer/installed.json"), packages).unwrap();
+            assert_eq!(composer_install(&file, root), None);
+            assert_eq!(composer_install(&nested.join("Command.php"), root), Some((nested, ComposerInstall::Missing)));
+        }
     }
 
     fn level(composer: Option<&str>, explicit: &str) -> Option<String> {
@@ -555,6 +686,32 @@ mod tests {
         let path = env.iter().find(|(k, _)| k == "PATH").and_then(|(_, v)| v.clone()).expect("PATH");
         assert_eq!(std::env::split_paths(&path).next(), Some(root.join("php85/bin")));
         assert!(env.contains(&("XDEBUG_MODE".to_string(), Some("off".to_string()))));
+    }
+
+    #[test]
+    fn phpstan_in_a_container_names_every_file_as_the_container_does() {
+        let root = Path::new(if cfg!(windows) { "C:/proj" } else { "/proj" });
+        let mut s = Settings::default();
+        s.languages.php.phpstan_config = "build/phpstan.neon".into();
+        let inside = |p: &Path| match p.strip_prefix(root) {
+            Ok(rel) => Ok(format!("/app/{}", rel.to_string_lossy().replace('\\', "/"))),
+            Err(_) => Err(IdeError::invalid("not mounted")),
+        };
+        let args = phpstan_container_args(root, &s, &[root.join("src").join("A.php")], &inside).unwrap();
+        assert_eq!(
+            args,
+            [
+                "/app/vendor/bin/phpstan",
+                "analyse",
+                "--error-format=json",
+                "--no-progress",
+                "--configuration",
+                "/app/build/phpstan.neon",
+                "/app/src/A.php"
+            ]
+        );
+        s.languages.php.phpstan_config = if cfg!(windows) { "D:/etc/phpstan.neon" } else { "/etc/phpstan.neon" }.into();
+        assert!(phpstan_container_args(root, &s, &[], &inside).is_err(), "a configuration the container can't read");
     }
 
     #[test]

@@ -4,10 +4,10 @@
  * icon, from the language server's answers (implementation requests and the
  * type hierarchy). Pure; the gutter itself is `implementationGutter`.
  */
-import type { Location, OutlineItem, SymbolKind } from "@/platform/ipc";
+import type { Location, OutlineItem, Range, SymbolKind } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { targetLabel } from "@/editor/lsp/files";
-import { baseName, type SuperMethod } from "./structureNav";
+import { baseName, outlineSignature, type SuperMethod } from "./structureNav";
 
 export type MarkerKind = "implemented" | "overridden" | "implementing" | "overriding";
 
@@ -22,7 +22,10 @@ export const MARKER_ICONS: Record<MarkerKind, string> = {
 };
 
 export interface MarkerCandidate {
-  /** Outline name (`eat(String)` with jdtls), matched against supertypes' members. */
+  /**
+   * Outline signature, matched against supertypes' members: `eat(String)` (jdtls names it so),
+   * or `eat(String)` from `eat` + `(String s): void` (java-analyzer puts the parameters in `detail`).
+   */
   symbol: string;
   /** Bare name for titles. */
   name: string;
@@ -38,11 +41,25 @@ export interface MarkerCandidate {
   overriding: boolean;
   /** Identifier position of the enclosing type (methods). */
   owner: { line: number; col: number } | null;
+  /**
+   * Satisfies interfaces implicitly (Go): an implementation request on it answers the interfaces
+   * a type satisfies, or the interface methods a method implements.
+   */
+  implicit?: boolean;
+  /**
+   * Rust (rust-analyzer has no type hierarchy): the ↑ marker comes from a go-to request at this
+   * position: the trait of an `impl Trait for Type` (definition), a method of one (declaration).
+   */
+  superGoto?: { kind: "declaration" | "definition"; line: number; col: number };
 }
 
 export interface LineMarker {
   kind: MarkerKind;
   line: number;
+  /** UTF-16 column of the declaration's identifier, the position implementation requests use. */
+  col: number;
+  /** A method (not a type): its implementations are methods, not classes. */
+  method: boolean;
   /** Name of the declaration the marker is on. */
   name: string;
   targets: Location[];
@@ -54,6 +71,8 @@ export interface LineMarker {
 /** Types whose subtypes / implementations are worth a marker (not structs, enums: they cannot be extended). */
 const INHERITABLE_TYPES = new Set<SymbolKind>(["class", "interface", "trait"]);
 const ABSTRACT_TYPES = new Set<SymbolKind>(["interface", "trait"]);
+/** Go declarations that can satisfy an interface: named types other than interfaces, and methods. */
+const IMPLICIT_KINDS = new Set<SymbolKind>(["struct", "class", "method"]);
 /** Types whose methods may implement or override a supertype's. */
 const MEMBER_OWNERS = new Set<SymbolKind>(["class", "interface", "trait", "enum", "struct"]);
 
@@ -88,12 +107,69 @@ function declarationPrefix(item: OutlineItem, lineText: (line: number) => string
 export function markerCandidates(
   outline: readonly OutlineItem[],
   lineText: (line: number) => string,
+  options: { implicitInterfaces?: boolean; rustTraits?: boolean } = {},
 ): MarkerCandidate[] {
   const out: MarkerCandidate[] = [];
   const walk = (items: readonly OutlineItem[], parent: OutlineItem | null) => {
     for (const it of items) {
       const prefix = () => declarationPrefix(it, lineText);
       const at = it.selection_range.start;
+      // Rust: an `impl Trait for Type` block (the syntax tree names the trait: `implements`) and its
+      // methods implement the trait; an inherent `impl Type` gets nothing.
+      if (options.rustTraits && it.implements) {
+        const head = it.implements.start;
+        const goto = (kind: "declaration" | "definition", line: number, col: number) => ({ kind, line, col });
+        out.push({
+          symbol: it.name,
+          name:
+            (it.self_type && rangeText(it.self_type, lineText)) ||
+            /[\p{L}_][\p{L}\p{N}_]*/u.exec(lineText(at.line).slice(at.col))?.[0] ||
+            it.name,
+          line: head.line,
+          col: head.col,
+          method: false,
+          abstract: false,
+          inheritable: false,
+          overriding: false,
+          owner: null,
+          superGoto: goto("definition", head.line, head.col),
+        });
+        for (const m of it.children) {
+          if (m.kind !== "method" && m.kind !== "function") continue;
+          const mat = m.selection_range.start;
+          out.push({
+            symbol: m.name,
+            name: m.name,
+            line: mat.line,
+            col: mat.col,
+            method: true,
+            abstract: false,
+            inheritable: false,
+            overriding: false,
+            owner: head,
+            superGoto: goto("declaration", mat.line, mat.col),
+          });
+        }
+        continue;
+      }
+      if (options.rustTraits && RUST_IMPL.test(it.name)) continue;
+      // Go: named types and their methods (`(*Square).Area`, outside the type) only satisfy
+      // interfaces; nothing extends them.
+      if (options.implicitInterfaces && !parent && IMPLICIT_KINDS.has(it.kind)) {
+        out.push({
+          symbol: it.name,
+          name: it.name.replace(/^\([^)]*\)\./, ""),
+          line: at.line,
+          col: at.col,
+          method: it.kind === "method",
+          abstract: false,
+          inheritable: false,
+          overriding: false,
+          owner: null,
+          implicit: true,
+        });
+        continue;
+      }
       if (INHERITABLE_TYPES.has(it.kind)) {
         const p = prefix();
         out.push({
@@ -107,18 +183,24 @@ export function markerCandidates(
           overriding: false,
           owner: null,
         });
-      } else if (it.kind === "method" && parent && MEMBER_OWNERS.has(parent.kind)) {
+      } else if (
+        (it.kind === "method" || (options.rustTraits && it.kind === "function")) &&
+        parent &&
+        MEMBER_OWNERS.has(parent.kind)
+      ) {
         const p = prefix();
         const inParent = ABSTRACT_TYPES.has(parent.kind);
+        // Rust: a trait method is required unless it has a body (`fn f(&self);`).
+        const rust = options.rustTraits === true;
         out.push({
-          symbol: it.name,
+          symbol: outlineSignature(it),
           name: baseName(it.name),
           line: at.line,
           col: at.col,
           method: true,
-          abstract: (inParent && !DEFAULT.test(p)) || ABSTRACT.test(p),
+          abstract: rust ? inParent && rustBodyless(it, lineText) : (inParent && !DEFAULT.test(p)) || ABSTRACT.test(p),
           inheritable: INHERITABLE_TYPES.has(parent.kind) && !NOT_INHERITABLE.test(p),
-          overriding: !NOT_OVERRIDING.test(p),
+          overriding: !rust && !NOT_OVERRIDING.test(p),
           owner: parent.selection_range.start,
         });
       }
@@ -131,19 +213,164 @@ export function markerCandidates(
 
 export const candidateKey = (c: MarkerCandidate) => `${c.line}:${c.col}:${c.symbol}`;
 
+/** rust-analyzer names an impl block `impl Trait for Type` (an object symbol). */
+const RUST_IMPL = /^impl\b/;
+
+/** A Rust item whose declaration ends with `;`: a trait method without a default body. */
+function rustBodyless(item: OutlineItem, lineText: (line: number) => string): boolean {
+  const { end } = item.range;
+  return lineText(end.line)[end.col - 1] === ";";
+}
+
+/** Text of a one-line `range`. */
+function rangeText(range: Range, lineText: (line: number) => string): string {
+  return lineText(range.start.line).slice(range.start.col, range.end.col);
+}
+
+/**
+ * Name of the Rust type a method `target` is implemented in: the `self_type` of the innermost
+ * item of the target file's `outline` around it; undefined without one.
+ */
+export function rustSelfType(
+  outline: readonly OutlineItem[] | null,
+  target: Location,
+  lines: readonly string[] | null | undefined,
+): string | undefined {
+  if (!outline || !lines) return undefined;
+  const { line, col } = target.range.start;
+  const around = (items: readonly OutlineItem[]): string | undefined => {
+    for (const it of items) {
+      const { start, end } = it.range;
+      if (start.line > line || end.line < line) continue;
+      if ((start.line === line && start.col > col) || (end.line === line && end.col < col)) continue;
+      const inner = around(it.children);
+      if (inner) return inner;
+      if (it.self_type) return rangeText(it.self_type, (l) => lines[l] ?? "") || undefined;
+    }
+    return undefined;
+  };
+  return around(outline);
+}
+
+/**
+ * Whether the Rust trait method `target` has no default body: its item in the trait file's
+ * `outline` ends with `;`. Unknown (no outline, item or file) counts as required.
+ */
+export function rustRequired(
+  outline: readonly OutlineItem[] | null,
+  target: Location,
+  lines: readonly string[] | null | undefined,
+): boolean {
+  const find = (items: readonly OutlineItem[]): OutlineItem | null => {
+    for (const it of items) {
+      const { start } = it.selection_range;
+      if (start.line === target.range.start.line && start.col === target.range.start.col) return it;
+      const inner = find(it.children);
+      if (inner) return inner;
+    }
+    return null;
+  };
+  const found = outline && lines ? find(outline) : null;
+  return found && lines ? rustBodyless(found, (l) => lines[l] ?? "") : true;
+}
+
 /** Servers answer an implementation request on a declaration with the declaration itself too. */
 export function withoutSelf(path: string, c: MarkerCandidate, targets: readonly Location[]): Location[] {
   return targets.filter((t) => !(t.path === path && t.range.start.line === c.line));
 }
 
-const TYPE_DECLARATION = /\b(?:class|interface|trait|object|struct|enum|record|impl)\s+([\p{L}_$][\p{L}\p{N}_$]*)/u;
+const TYPE_DECLARATION =
+  /\b(?:class|interface|trait|object|struct|enum|record|impl)\s+([\p{L}_$][\p{L}\p{N}_$]*)|^\s*type\s+([\p{L}_][\p{L}\p{N}_]*)(?:\[[^\]]*\])?\s+(?:interface|struct)\b/u;
+/** A Go method's receiver type: `func (s *Square) Area()`. */
+const GO_RECEIVER = /^\s*func\s*\(\s*(?:[\p{L}_][\p{L}\p{N}_]*\s+)?\*?\s*([\p{L}_][\p{L}\p{N}_]*)/u;
 
-/** Name of the type a target sits in: the nearest type declaration above it, else the file name. */
-export function enclosingTypeName(lines: readonly string[] | null | undefined, target: Location): string {
-  for (let l = target.range.start.line - 1; lines && l >= 0 && l >= target.range.start.line - 2000; l--) {
-    const m = TYPE_DECLARATION.exec(lines[l] ?? "");
-    if (m && !/^\s*(\/\/|\*|\/\*)/.test(lines[l] ?? "")) return m[1]!;
+const FENCES = [`"""`, `'''`];
+
+/** Code of a line without comments, strings and docstring text; null for a line with no code. */
+type CodeLine = string | null;
+
+/**
+ * Name of the type a target sits in (the nearest type declaration above it whose body is still
+ * open at the target); null without one.
+ * Text heuristic: docstrings (`"""` / `'''` fences) and line comments (`#`, `//`, `*`…) cannot
+ * declare a type, so "the base class does all that is needed" in a comment is not one.
+ */
+export function enclosingType(lines: readonly string[] | null | undefined, target: Location): string | null {
+  if (!lines) return null;
+  const targetLine = lines[target.range.start.line] ?? "";
+  const receiver = GO_RECEIVER.exec(targetLine)?.[1];
+  if (receiver) return receiver;
+  const from = Math.max(0, target.range.start.line - 2000);
+  const code: CodeLine[] = [];
+  const declarations: { line: number; end: number; name: string }[] = [];
+  let fence: string | null = null;
+  for (let l = from; l < target.range.start.line; l++) {
+    const line = lines[l] ?? "";
+    code.push(null);
+    if (fence) {
+      if ((line.split(fence).length - 1) % 2 === 1) fence = null;
+      continue;
+    }
+    // Comments first: a `#`/`//` line cannot open a docstring fence either.
+    const text = line.replace(/(^|\s)(#|\/\/).*$/, "$1");
+    if (!text.trim()) continue;
+    const opened = FENCES.find((f) => (text.split(f).length - 1) % 2 === 1);
+    if (opened) {
+      fence = opened;
+      continue;
+    }
+    // A single-line docstring (fences open and close on the line) is text too.
+    if (FENCES.some((f) => text.includes(f)) || /^\s*(\*|\/\*)/.test(line)) continue;
+    code[l - from] = text;
+    const m = TYPE_DECLARATION.exec(text);
+    if (m) declarations.push({ line: l - from, end: m.index + m[0].length, name: (m[1] ?? m[2])! });
   }
+  code.push(targetLine);
+  const col = target.range.start.col;
+  for (const d of declarations.reverse()) if (d.name && bodyHolds(code, d.line, d.end, col)) return d.name;
+  return null;
+}
+
+const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+
+/**
+ * Whether the body of the declaration on `code[line]` (ending at `end`) is still open at `col`
+ * of the last entry of `code` (the target's line): braces when the body opens with one on the
+ * declaration's line or the next (Allman style), else indentation (Python, Ruby, a declaration
+ * without a body).
+ */
+function bodyHolds(code: readonly CodeLine[], line: number, end: number, col: number): boolean {
+  const last = code.length - 1;
+  const next = code.findIndex((c, i) => i > line && i < last && c !== null);
+  const braced = code[line]!.slice(end).includes("{") || (next > 0 && /^\s*\{/.test(code[next]!));
+  if (braced) {
+    let depth = 0;
+    let opened = false;
+    for (let i = line; i <= last; i++) {
+      const text = (i === line ? code[i]!.slice(end) : i === last ? code[i]!.slice(0, col) : code[i]) ?? "";
+      for (const c of text.replace(STRING_LITERAL, "")) {
+        if (c === "{") {
+          depth++;
+          opened = true;
+        } else if (c === "}" && --depth === 0 && opened) return false;
+      }
+    }
+    return depth > 0;
+  }
+  const indent = (s: string) => s.length - s.trimStart().length;
+  const own = indent(code[line]!);
+  for (let i = line + 1; i < code.length; i++) {
+    const text = code[i];
+    // A wrapped header (`) : Base {`) continues the declaration.
+    if (text?.trim() && indent(text) <= own && !/^\s*[)\]]/.test(text)) return false;
+  }
+  return true;
+}
+
+/** Name of the type a target sits in: the type declaration around it, else the file name. */
+export function enclosingTypeName(lines: readonly string[] | null | undefined, target: Location): string {
+  const found = enclosingType(lines, target);
+  if (found) return found;
   const file = target.path.split(/[\\/]/).pop() ?? target.path;
   return file.replace(/\.[^.]+$/, "");
 }
@@ -170,10 +397,11 @@ export function inheritorsMarker(
   c: MarkerCandidate,
   targets: readonly Location[],
   files: ReadonlyMap<string, string[] | null>,
+  typeOf?: (target: Location) => string | undefined,
 ): LineMarker | null {
   if (!targets.length) return null;
   const kind: MarkerKind = c.abstract ? "implemented" : "overridden";
-  const names = nameList(targets.map((t) => targetName(files.get(t.path), t, c.method)));
+  const names = nameList(targets.map((t) => typeOf?.(t) ?? targetName(files.get(t.path), t, c.method)));
   const n = targets.length;
   let tooltip: string;
   let chooserTitle: string;
@@ -188,7 +416,64 @@ export function inheritorsMarker(
       ? tx`Choose Implementation of ${c.name} (${n} found)`
       : tx`Choose Overriding Method of ${c.name} (${n} found)`;
   }
-  return { kind, line: c.line, name: c.name, targets: [...targets], tooltip, chooserTitle };
+  return {
+    kind,
+    line: c.line,
+    col: c.col,
+    method: c.method,
+    name: c.name,
+    targets: [...targets],
+    tooltip,
+    chooserTitle,
+  };
+}
+
+/** ↑ marker of a Go type or method (Rust impl block) from the interfaces (traits) it satisfies; null without any. */
+export function implementsMarker(
+  c: MarkerCandidate,
+  targets: readonly Location[],
+  files: ReadonlyMap<string, string[] | null>,
+): LineMarker | null {
+  if (!targets.length) return null;
+  const names = nameList(targets.map((t) => targetName(files.get(t.path), t, c.method)));
+  const n = targets.length;
+  return {
+    kind: "implementing",
+    line: c.line,
+    col: c.col,
+    method: c.method,
+    name: c.name,
+    targets: [...targets],
+    tooltip: c.method ? tx`Implements method in ${names}` : tx`Implements ${names}`,
+    chooserTitle: c.method
+      ? tx`Choose Super Method of ${c.name} (${n} found)`
+      : tx`Choose Implemented Interface of ${c.name} (${n} found)`,
+  };
+}
+
+/**
+ * ↑ marker of a Rust `impl Trait for Type` block, or of one of its methods: "Implements" the trait
+ * (method), or "Overrides" a trait method that has a default body (`implementing` tells which).
+ */
+export function rustSupersMarker(
+  c: MarkerCandidate,
+  targets: readonly Location[],
+  files: ReadonlyMap<string, string[] | null>,
+  implementing: boolean,
+): LineMarker | null {
+  if (!c.method) return implementsMarker(c, targets, files);
+  if (!targets.length) return null;
+  const owners = nameList(targets.map((t) => targetName(files.get(t.path), t, true)));
+  return {
+    kind: implementing ? "implementing" : "overriding",
+    line: c.line,
+    col: c.col,
+    method: true,
+    name: c.name,
+    targets: [...targets],
+    tooltip: implementing ? tx`Implements method in ${owners}` : tx`Overrides method in ${owners}`,
+    chooserTitle: tx`Choose Super Method of ${c.name} (${targets.length} found)`,
+  };
 }
 
 /** Whether a super method is abstract: declared in an interface / trait, or marked `abstract`. */
@@ -211,6 +496,8 @@ export function supersMarker(
   return {
     kind: implementing ? "implementing" : "overriding",
     line: c.line,
+    col: c.col,
+    method: true,
     name: c.name,
     targets: supers.map((s) => s.location),
     tooltip: implementing ? tx`Implements method in ${owners}` : tx`Overrides method in ${owners}`,

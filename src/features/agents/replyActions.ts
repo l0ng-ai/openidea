@@ -1,7 +1,10 @@
+import { writeClipboardText } from "@/platform/clipboard";
 import type { Action } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
+import { confirm } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
 import { replyOperations, replyTurns, turnNumbers } from "./model";
-import { forkTask, quoteInComposer, rerunFrom, useAgents } from "./store";
+import { forkTask, quoteInComposer, rerunFrom, rollBackTo, useAgents } from "./store";
 
 export interface CopyReply {
   text: string;
@@ -18,7 +21,7 @@ export const copyReplyAction: Action = {
     const reply = arg as CopyReply | undefined;
     if (!reply || typeof reply.text !== "string" || !reply.text.trim()) return;
     try {
-      await navigator.clipboard.writeText(reply.text);
+      await writeClipboardText(reply.text);
       reply.onCopied?.();
     } catch (e) {
       notifications().notify({ level: "error", title: "Couldn't copy the reply", body: String(e) });
@@ -43,7 +46,7 @@ function resolveReply(arg: unknown) {
 }
 
 const pending = new Set<string>();
-async function runReplyOperation(task: string, title: string, run: () => Promise<void>) {
+async function runReplyOperation(task: string, title: string, run: () => Promise<unknown>) {
   if (pending.has(task)) return;
   pending.add(task);
   try {
@@ -57,6 +60,49 @@ async function runReplyOperation(task: string, title: string, run: () => Promise
 
 export const replyActions: Action[] = [
   copyReplyAction,
+  {
+    id: "agents.jumpToLatest",
+    title: "Jump to Latest",
+    category: "Agents",
+    icon: "arrow-down",
+    hidden: true,
+    run: ({ arg }) => {
+      const target = arg as { onJump?: () => void } | undefined;
+      target?.onJump?.();
+    },
+  },
+  {
+    id: "agents.rollBackToMessage",
+    title: "Roll Back to Here",
+    category: "Agents",
+    icon: "diff-revert",
+    hidden: true,
+    run: ({ arg }) => {
+      const target = arg as ReplyTarget | undefined;
+      if (!target || typeof target.task !== "string" || !Number.isInteger(target.turn)) return;
+      const task = useAgents.getState().tasks.get(target.task);
+      const entries = useAgents.getState().entries.get(target.task);
+      if (!task || !entries || task.status === "archived" || !task.capabilities?.rollback) return;
+      const turns = turnNumbers(entries);
+      const index = [...turns].find(([, turn]) => turn === target.turn)?.[0];
+      const prompt = index === undefined ? undefined : entries[index];
+      if (prompt?.type !== "user") return;
+      return runReplyOperation(task.id, "Couldn't roll back", async () => {
+        if (
+          !(await confirm({
+            title: "Roll Back to Here",
+            message: tx(
+              "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.",
+            ),
+            ok: "Roll Back",
+            icon: "warning",
+          }))
+        )
+          return;
+        await rollBackTo(task.id, target.turn, prompt.text, prompt.images ?? []);
+      });
+    },
+  },
   {
     id: "agents.quoteReply",
     title: "Quote Reply",
@@ -81,13 +127,15 @@ export const replyActions: Action[] = [
       if (!resolved?.operations.regenerate) return;
       const { task, reply } = resolved;
       return runReplyOperation(task.id, "Couldn't regenerate the response", () =>
-        rerunFrom(task.id, reply.turn, reply.prompt.text, reply.prompt.images ?? []),
+        rerunFrom(task.id, reply.turn, reply.prompt.text, reply.prompt.images ?? [], {
+          title: "Regenerate Response",
+        }),
       );
     },
   },
   {
     id: "agents.forkReply",
-    title: "Branch Conversation from Here",
+    title: "Fork Conversation from Here",
     category: "Agents",
     icon: "branch",
     hidden: true,
@@ -95,7 +143,7 @@ export const replyActions: Action[] = [
       const resolved = resolveReply(arg);
       if (!resolved?.operations.fork) return;
       const { task, reply } = resolved;
-      return runReplyOperation(task.id, "Couldn't copy the task", () => forkTask(task.id, reply.turn + 1));
+      return runReplyOperation(task.id, "Couldn't fork the task", () => forkTask(task.id, reply.turn + 1));
     },
   },
 ];

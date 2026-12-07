@@ -37,16 +37,11 @@ fn valid_name(name: &str) -> bool {
 /// `node_modules/.bin/<name>` (`<name>.cmd` on Windows) in `near` or an ancestor.
 fn local_bin(near: &Path, name: &str) -> Option<PathBuf> {
     let pathext = std::env::var("PATHEXT").ok();
-    let names = ide_run::which::executable_names(name, cfg!(windows), pathext.as_deref());
+    let names = ide_core::process::executable_names(name, cfg!(windows), pathext.as_deref());
     near.ancestors().take(MAX_ANCESTORS).find_map(|dir| {
         let bin = dir.join("node_modules").join(".bin");
         names.iter().map(|n| bin.join(n)).find(|p| p.is_file())
     })
-}
-
-/// On the search path; on Windows through `PATHEXT` (`kotlinc.bat`, `npx.cmd`).
-fn on_path(name: &str, search: &std::ffi::OsStr) -> Option<PathBuf> {
-    ide_run::which::find_executable(name, search)
 }
 
 /// `v22.6.0` → `22.6.0`; `rustc 1.85.0-nightly (…)` → `1.85.0-nightly`.
@@ -87,7 +82,7 @@ pub fn locate_tools_in(names: &[String], near: Option<&Path>, search: &std::ffi:
             let path = valid_name(name)
                 .then(|| {
                     near.and_then(|n| local_bin(n, name))
-                        .or_else(|| on_path(name, search))
+                        .or_else(|| ide_core::process::find_executable(name, search))
                         .or_else(|| jdk_tool(name, &crate::java::installed_jdks()))
                         .or_else(|| (name == crate::godot::COMMAND).then(|| crate::godot::find(None)).flatten())
                 })
@@ -121,9 +116,29 @@ fn jdk_tool(name: &str, jdks: &[crate::java::Jdk]) -> Option<PathBuf> {
     Some(jdk.home.join("bin").join(crate::exe(name))).filter(|p| p.is_file())
 }
 
-/// Directory for binaries compiled from single source files (`rustc`, `clang`).
-pub fn compile_dir() -> PathBuf {
-    std::env::temp_dir().join("openidea-run")
+/// Directory for binaries compiled from single source files (`rustc`, `clang`): a folder of this
+/// user, as the binaries in it are run.
+pub fn compile_dir() -> std::io::Result<PathBuf> {
+    ide_core::private_temp::dir("run")
+}
+
+/// The macOS SDK to pass to `clang -isysroot`. A newer compiler (e.g. Homebrew LLVM)
+/// derives its default sysroot from the macOS version it targets, which can name an
+/// SDK that is not installed (`MacOSX27.sdk`), so single-file C/C++ runs need the
+/// SDK `xcrun` actually points at. `None` off macOS or when `xcrun` has no SDK.
+pub fn macos_sysroot() -> Option<PathBuf> {
+    // Without the Command Line Tools, `/usr/bin/xcrun` is a stub that opens an installer dialog.
+    let developer_tools = Path::new("/Library/Developer/CommandLineTools/usr/bin").is_dir()
+        || Path::new("/Applications/Xcode.app").is_dir();
+    if cfg!(not(target_os = "macos")) || !developer_tools {
+        return None;
+    }
+    static SYSROOT: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = SYSROOT.get() {
+        return Some(path.clone());
+    }
+    let path = PathBuf::from(query(Path::new("/usr/bin/xcrun"), &["--show-sdk-path"], VERSION_TIMEOUT)?);
+    path.is_dir().then(|| SYSROOT.get_or_init(|| path).clone())
 }
 
 #[cfg(test)]

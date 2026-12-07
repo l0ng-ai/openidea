@@ -34,7 +34,7 @@ export const useFindWindow = create<FindWindowState>(() => ({ tabs: [], active: 
 
 export function ipcFindDeps(): FindDeps {
   return {
-    validate: (q) => call(commands.searchValidate(q)).then(() => undefined),
+    validate: (q) => call(commands.searchValidate(q, null)).then(() => undefined),
     start: streamSearch,
     cancel: cancelRequest,
     nextRequestId,
@@ -74,10 +74,16 @@ export function openInFindWindow(
     }
     let tabs = reused ? s.tabs.map((t) => (t === reused ? tab : t)) : [...s.tabs, tab];
     while (tabs.length > MAX_TABS) {
-      const old = tabs[0]!;
+      // A pinned first tab stays while an unpinned one can go: the earliest search (ids grow; a
+      // reused tab keeps its place), the selected one only when it is the last unpinned.
+      const earliest = (list: FindTab[]) =>
+        list.reduce<FindTab | undefined>((a, t) => (a && a.id < t.id ? a : t), undefined);
+      const unpinned = tabs[0]!.pinned ? tabs.filter((t) => !t.pinned && t.id !== id) : [];
+      const spare = earliest(unpinned.filter((t) => t.id !== s.active)) ?? earliest(unpinned);
+      const old = spare ?? tabs[0]!;
       sessions.get(old.id)?.dispose();
       sessions.delete(old.id);
-      tabs = tabs.slice(1);
+      tabs = tabs.filter((t) => t !== old);
     }
     return { tabs, active: id };
   });
@@ -134,6 +140,8 @@ export function closeFindTab(id: number) {
     const active = s.active === id ? (tabs[Math.min(i, tabs.length - 1)]?.id ?? null) : s.active;
     return { tabs, active };
   });
+  // As in IDEA, the tool window and its stripe button go away with its last tab.
+  if (!useFindWindow.getState().tabs.length) maybeToolWindowService()?.hide("find", { removeFromStripe: true });
 }
 
 export function disposeFindWindow() {

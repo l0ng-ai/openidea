@@ -5,16 +5,19 @@
  * of the tables in scope with their owner and type, join conditions after ON,
  * dialect functions and the keywords that may follow.
  */
-import type { DbCompletion, DbCompletionColumn, DbCompletionTable, DbDriver } from "@/platform/ipc";
+import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
 import type { Analysis, Clause, TableRef } from "./analyze";
 import {
   DATA_TYPES,
   functions,
+  identifierKey,
   isReserved,
   joinKeywords,
   nameMatcher,
   predicateKeywords,
   statementStarters,
+  type SqlDriver,
+  type SqlFunction,
 } from "./dialect";
 
 export type CandidateKind =
@@ -63,20 +66,26 @@ export function shouldAutoCompleteSql(analysis: Analysis): boolean {
 
 const MAX_ALL_COLUMNS = 3000;
 
-/** `name`, quoted when the dialect needs it (case, characters, reserved words). */
-export function quoteIdent(name: string, driver: DbDriver): string {
+/**
+ * `name`, quoted when the dialect needs it (case, characters, reserved words).
+ * A `jdbc` source quotes by the dialect its URL speaks (`dialect`); without one, only
+ * what is not a plain word is quoted, which is right for the dialects that fold case
+ * neither way.
+ */
+export function quoteIdent(name: string, driver: SqlDriver, dialect?: SqlDriver | null): string {
+  const d = driver === "jdbc" && dialect ? dialect : driver;
   const plain =
-    driver === "postgres"
+    d === "postgres"
       ? /^[a-z_][a-z0-9_$]*$/
-      : // Oracle folds unquoted names to upper case; a lower-case name must stay quoted.
-        driver === "oracle"
+      : // Oracle and Snowflake fold unquoted names to upper case; a lower-case name must stay quoted.
+        d === "oracle" || d === "snowflake"
         ? /^[A-Z_][A-Z0-9_$]*$/
-        : driver === "clickhouse"
+        : d === "clickhouse"
           ? /^[A-Za-z_][A-Za-z0-9_]*$/
           : /^[A-Za-z_][A-Za-z0-9_$]*$/;
-  if (plain.test(name) && !isReserved(name)) return name;
-  if (driver === "clickhouse") return `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-  const q = driver === "mysql" ? "`" : '"';
+  if (plain.test(name) && !isReserved(name, d)) return name;
+  if (d === "clickhouse") return `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const q = d === "mysql" ? "`" : '"';
   return q + name.split(q).join(q + q) + q;
 }
 
@@ -99,16 +108,44 @@ export function aliasFor(table: string, taken: ReadonlySet<string>): string {
   return a;
 }
 
+/**
+ * What lies outside the schema model, for `database.schema.table` names: the data
+ * source's databases, and the schemas and tables of one, as far as they are loaded. Names are
+ * matched the way the dialect matches them.
+ */
+export interface SqlCatalog {
+  databases: readonly string[];
+  /** Schemas of a database (`null`: not a database, or not loaded). */
+  schemas(database: string): readonly string[] | null;
+  tables(database: string, schema: string): ReadonlyArray<{ name: string; view: boolean }> | null;
+  /** Tables of the other databases whose name starts with `prefix` (at most `limit`). */
+  search?(
+    prefix: string,
+    limit: number,
+  ): ReadonlyArray<{ database: string; schema: string; name: string; view: boolean }>;
+}
+
 export interface CompletionInput {
+  catalog?: SqlCatalog;
   model: DbCompletion | null;
   analysis: Analysis;
-  driver: DbDriver;
+  driver: SqlDriver;
+  /** The dialect a `jdbc` source speaks, from its URL (`jdbcDialect`); quoting follows it. */
+  dialect?: SqlDriver | null;
   /** Data source name, shown next to tables like IDEA does. */
   sourceName?: string;
 }
 
-export function sqlCandidates({ model, analysis: a, driver, sourceName }: CompletionInput): SqlCandidate[] {
+export function sqlCandidates({
+  model,
+  analysis: a,
+  driver,
+  dialect,
+  sourceName,
+  catalog,
+}: CompletionInput): SqlCandidate[] {
   const eq = nameMatcher(driver);
+  const columnKey = (name: string) => (driver === "duckdb" ? identifierKey(name, driver) : name.toLowerCase());
   const ctx = a.context;
   if (ctx.kind === "none") return [];
   const typedLower = /[a-z]/.test(a.prefix.text) && !/[A-Z]/.test(a.prefix.text);
@@ -117,7 +154,29 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
   const kw = (k: string) => (lower ? k.toLowerCase() : k);
   const tables = model?.tables ?? [];
   const defaultSchema = model?.defaultSchema ?? "";
-  const q = (n: string) => quoteIdent(n, driver);
+  const exact = (n: string) => quoteIdent(n, driver, dialect);
+  // Snowflake folds unquoted names to upper case, so a name typed in lower case may stay lower case.
+  const lowerQualifier = !!a.qualifier?.length && a.qualifier.every((p) => /[a-z]/.test(p) && p === p.toLowerCase());
+  // What is typed decides: the name's own prefix, else the qualifier before it, else the statement's keywords.
+  const upperQualifier = !!a.qualifier?.length && a.qualifier.every((p) => /[A-Z]/.test(p) && p === p.toUpperCase());
+  const lowerNames =
+    driver === "snowflake" && (typedLower || (!typedUpper && (lowerQualifier || (!upperQualifier && a.lowerKeywords))));
+  /** A database, schema or table name as it is written here. */
+  const qn = (n: string) => {
+    const text = exact(n);
+    return lowerNames && text === n ? n.toLowerCase() : text;
+  };
+  const q = qn;
+  const database = (name: string) => catalog?.databases.find((d) => eq(d, name));
+  const schemaCandidate = (s: string, boost: number, tail?: string): SqlCandidate => ({
+    label: s,
+    kind: "schema",
+    tail,
+    type: sourceName,
+    insert: `${qn(s)}.`,
+    retrigger: true,
+    boost,
+  });
   const out: SqlCandidate[] = [];
   const keywords = (list: readonly string[], boost: number) => {
     for (const k of list) out.push({ label: kw(k), kind: "keyword", boost });
@@ -127,13 +186,15 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
     schema
       ? tables.find((t) => eq(t.schema, schema) && eq(t.name, name))
       : (tables.find((t) => eq(t.schema, defaultSchema) && eq(t.name, name)) ?? tables.find((t) => eq(t.name, name)));
+  const refTable = (r: TableRef): DbCompletionTable | undefined =>
+    r.kind === "table" && !(driver === "duckdb" && r.database !== undefined) ? findTable(r.schema, r.name) : undefined;
   const columnsOf = (r: TableRef): Array<Pick<DbCompletionColumn, "name"> & Partial<DbCompletionColumn>> =>
-    r.columns ? r.columns.map((name) => ({ name })) : (findTable(r.schema, r.name)?.columns ?? []);
+    r.columns ? r.columns.map((name) => ({ name })) : (refTable(r)?.columns ?? []);
   const refName = (r: TableRef) => r.alias ?? r.name;
   /** Owner shown after a column: the alias, else the table qualified by its schema (IDEA's `(main.users)`). */
   const ownerOf = (r: TableRef) => {
     if (r.alias || r.kind !== "table") return refName(r);
-    const t = findTable(r.schema, r.name);
+    const t = refTable(r);
     return t?.schema ? `${t.schema}.${t.name}` : r.name;
   };
   /** One candidate inserting several columns: `id, email, name`. */
@@ -141,7 +202,7 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
     label: names.join(", "),
     kind: "columns",
     tail: `(${ownerOf(r)})`,
-    insert: names.map((n) => (qualify ? `${q(refName(r))}.${q(n)}` : q(n))).join(", "),
+    insert: names.map((n) => (qualify ? `${qn(refName(r))}.${qn(n)}` : qn(n))).join(", "),
     boost,
   });
   const fkColumns = new Set(
@@ -151,13 +212,13 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
     !!t && fkColumns.has(`${t.schema}\u0000${t.name}\u0000${c}`);
   /** How a table is written from here: unqualified in the default schema. */
   const tableText = (t: DbCompletionTable) =>
-    eq(t.schema, defaultSchema) || driver === "sqlite" ? q(t.name) : `${q(t.schema)}.${q(t.name)}`;
+    eq(t.schema, defaultSchema) || driver === "sqlite" ? qn(t.name) : `${qn(t.schema)}.${qn(t.name)}`;
   const tableCandidate = (t: DbCompletionTable, boost: number, qualified = false): SqlCandidate => ({
     label: t.name,
     kind: t.kind !== "table" ? "view" : "table",
     tail: t.schema ? `(${t.schema})` : undefined,
     type: sourceName,
-    insert: qualified ? `${q(t.schema)}.${q(t.name)}` : tableText(t),
+    insert: qualified ? `${qn(t.schema)}.${qn(t.name)}` : tableText(t),
     boost,
     doc: tableDoc(t),
   });
@@ -172,7 +233,7 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
     kind: "column",
     tail: `(${owner})`,
     type: c.dataType ? c.dataType.toUpperCase() : undefined,
-    insert: insert ?? q(c.name),
+    insert: insert ?? qn(c.name),
     boost,
     primaryKey: !!c.primaryKey,
     foreignKey: isFk(table, c.name),
@@ -181,24 +242,67 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
       : undefined,
   });
 
+  if (ctx.kind === "exclude") {
+    const seen = new Set<string>();
+    const qualifier = a.qualifier?.at(-1);
+    for (const r of a.refs) {
+      if (r.depth !== 0 || (ctx.owner && !eq(refName(r), ctx.owner)) || (qualifier && !eq(refName(r), qualifier)))
+        continue;
+      const t = refTable(r);
+      for (const c of columnsOf(r)) {
+        const key = columnKey(c.name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(columnCandidate(c, ownerOf(r), t, 40));
+      }
+    }
+    return out;
+  }
+
   // ---- `qualifier.` ----------------------------------------------------------
   if (a.qualifier) {
     const [first, second] = a.qualifier;
     if (a.qualifier.length === 1 && ctx.kind !== "table") {
       const ref = a.refs.find((r) => eq(r.alias, first) || (!r.alias && eq(r.name, first)));
       if (ref) {
-        const t = ref.kind === "table" ? findTable(ref.schema, ref.name) : undefined;
+        const t = refTable(ref);
         return columnsOf(ref).map((c) => columnCandidate(c, refName(ref), t, 50));
       }
     }
     if (a.qualifier.length === 1) {
-      const inSchema = tables.filter((t) => eq(t.schema, first));
-      if (inSchema.length) return inSchema.map((t) => ({ ...tableCandidate(t, 30), insert: q(t.name) }));
+      // DuckDB rejects two-part names when a catalog and a schema share the qualifier.
+      const db = database(first!);
+      const inSchema: SqlCandidate[] =
+        driver === "duckdb" && db
+          ? []
+          : tables.filter((t) => eq(t.schema, first)).map((t) => ({ ...tableCandidate(t, 30), insert: qn(t.name) }));
+      if (db) inSchema.push(...(catalog?.schemas(db) ?? []).map((s) => schemaCandidate(s, 20, `(${db})`)));
+      if (inSchema.length) return inSchema;
       const t = findTable(null, first!);
       if (t && ctx.kind !== "table") return t.columns.map((c) => columnCandidate(c, t.name, t, 50));
       return [];
     }
-    const t = findTable(first!, second!);
+    if ((driver === "snowflake" || driver === "duckdb") && ctx.kind === "table") {
+      // `database.schema.`: the tables of that schema, wherever the database is.
+      const db = a.qualifier.length === 2 ? database(first!) : undefined;
+      if (!db) return [];
+      return (catalog?.tables(db, second!) ?? []).map((t) => ({
+        label: t.name,
+        kind: t.view ? "view" : "table",
+        tail: `(${db})`,
+        type: sourceName,
+        insert: qn(t.name),
+        boost: t.view ? 28 : 30,
+      }));
+    }
+    const [schema, name] = driver === "snowflake" ? a.qualifier.slice(-2) : [first, second];
+    if (
+      driver === "duckdb" &&
+      (a.qualifier.length > 2 ||
+        a.refs.some((r) => r.database !== undefined && eq(r.schema, schema) && eq(r.name, name)))
+    )
+      return [];
+    const t = findTable(schema!, name!);
     return t ? t.columns.map((c) => columnCandidate(c, t.name, t, 50)) : [];
   }
 
@@ -210,7 +314,7 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
 
     case "table": {
       const taken = new Set(a.refs.flatMap((r) => [refName(r).toLowerCase(), r.name.toLowerCase()]));
-      if (ctx.join) out.push(...joinCandidates(a, model, driver, taken, kw));
+      if (ctx.join) out.push(...joinCandidates(a, model, driver, dialect, taken, kw));
       for (const c of a.ctes) out.push({ label: c.name, kind: "table", tail: "(CTE)", boost: 40 });
       const schemas = new Set<string>();
       for (const t of tables) {
@@ -218,10 +322,21 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
         const local = eq(t.schema, defaultSchema) || driver === "sqlite";
         out.push(tableCandidate(t, local ? (t.kind !== "table" ? 28 : 30) : 0, !local));
       }
-      for (const s of schemas)
-        if (!eq(s, defaultSchema) || schemas.size > 1)
-          out.push({ label: s, kind: "schema", type: sourceName, insert: `${q(s)}.`, retrigger: true, boost: 5 });
+      for (const s of schemas) if (!eq(s, defaultSchema) || schemas.size > 1) out.push(schemaCandidate(s, 5));
+      for (const d of catalog?.databases ?? []) out.push(schemaCandidate(d, 3, "(database)"));
+      // Tables of the other databases, once enough is typed to tell which: written fully qualified.
+      if (a.prefix.text.length >= 2)
+        for (const t of catalog?.search?.(a.prefix.text, 200) ?? [])
+          out.push({
+            label: t.name,
+            kind: t.view ? "view" : "table",
+            tail: `(${t.database}.${t.schema})`,
+            type: sourceName,
+            insert: `${qn(t.database)}.${qn(t.schema)}.${qn(t.name)}`,
+            boost: -5,
+          });
       if (ctx.join) keywords(["LATERAL"], -10);
+      if (driver === "duckdb") for (const f of functions(driver)) if (f.table) addFunction(f, 10);
       return out;
     }
 
@@ -248,6 +363,11 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
           keywords(["ON", "USING"], 25);
         }
         keywords(["AS", "WHERE", ...joinKeywords(driver), "GROUP BY", "ORDER BY", "LIMIT", "UNION", "UNION ALL"], 10);
+        if (driver === "snowflake") keywords(["QUALIFY", "SAMPLE", "PIVOT", "UNPIVOT", "MATCH_RECOGNIZE"], 10);
+        if (driver === "duckdb") {
+          keywords(["QUALIFY", "GROUP BY ALL", "ORDER BY ALL"], 10);
+          if (a.fromFirst) keywords(["SELECT"], 15);
+        }
       }
       return out;
     }
@@ -258,7 +378,7 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
       return out;
 
     case "insertColumns": {
-      const t = ctx.target.kind === "table" ? findTable(ctx.target.schema, ctx.target.name) : undefined;
+      const t = refTable(ctx.target);
       const all = columnsOf(ctx.target);
       // The columns an INSERT needs (no default), then all of them.
       const required = all.filter((c) => !c.hasDefault).map((c) => c.name);
@@ -294,16 +414,16 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
     // Column names in several tables of the block are inserted qualified.
     const count = new Map<string, number>();
     for (const r of inner)
-      for (const c of columnsOf(r)) count.set(c.name.toLowerCase(), (count.get(c.name.toLowerCase()) ?? 0) + 1);
+      for (const c of columnsOf(r)) count.set(columnKey(c.name), (count.get(columnKey(c.name)) ?? 0) + 1);
     const seen = new Set<string>();
     for (const r of visible) {
-      const t = r.kind === "table" ? findTable(r.schema, r.name) : undefined;
+      const t = refTable(r);
       const owner = ownerOf(r);
       for (const c of columnsOf(r)) {
         const key = `${owner}\u0000${c.name}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const ambiguous = r.depth > 0 || (count.get(c.name.toLowerCase()) ?? 0) > 1;
+        const ambiguous = r.depth > 0 || (count.get(columnKey(c.name)) ?? 0) > 1;
         out.push(
           columnCandidate(
             c,
@@ -335,28 +455,38 @@ export function sqlCandidates({ model, analysis: a, driver, sourceName }: Comple
     }
     for (const c of a.ctes)
       if (!visible.some((r) => eq(r.name, c.name))) out.push({ label: c.name, kind: "table", tail: "(CTE)", boost: 0 });
-    const fnBoost = clause === "select" || clause === "having" ? 15 : 8;
+    for (const name of a.selectColumns ?? []) {
+      if (!out.some((c) => c.kind === "column" && eq(c.label, name)))
+        out.push({ label: name, kind: "column", insert: qn(name), boost: 45 });
+    }
+    const selectLike = clause === "select" || clause === "having" || clause === "qualify";
     for (const f of functions(driver)) {
-      const name = lower || driver === "clickhouse" ? f.name : f.name.toUpperCase();
-      out.push({
-        label: name,
-        kind: "function",
-        tail: `(${f.params})`,
-        type: f.returns?.toUpperCase(),
-        snippet: f.params ? `${name}(\${})` : `${name}()`,
-        boost: f.aggregate && clause !== "select" && clause !== "having" ? fnBoost - 4 : fnBoost,
-      });
+      if (f.table && f.name !== "range" && f.name !== "generate_series") continue;
+      addFunction(f, selectLike ? 15 : f.aggregate ? 4 : 8);
     }
     keywords(clauseKeywords(clause, driver, a), 5);
   }
+
+  function addFunction(f: SqlFunction, boost: number) {
+    const name = lower || driver === "clickhouse" ? f.name : f.name.toUpperCase();
+    out.push({
+      label: name,
+      kind: "function",
+      tail: `(${f.params})`,
+      type: f.returns?.toUpperCase(),
+      snippet: f.params ? `${name}(\${})` : `${name}()\${0}`,
+      boost,
+    });
+  }
 }
 
-function clauseKeywords(clause: Clause, driver: DbDriver, a: Analysis): string[] {
+function clauseKeywords(clause: Clause, driver: SqlDriver, a: Analysis): string[] {
   const pred = predicateKeywords(driver);
   switch (clause) {
     case "select":
       return [
-        "FROM",
+        ...(a.fromFirst ? [] : ["FROM"]),
+        ...(a.projectionStar ? ["EXCLUDE", "REPLACE", "RENAME"] : []),
         "DISTINCT",
         "AS",
         "CASE",
@@ -373,9 +503,17 @@ function clauseKeywords(clause: Clause, driver: DbDriver, a: Analysis): string[]
     case "where":
     case "on":
     case "having":
-      return [...pred, "GROUP BY", "ORDER BY", "LIMIT"];
+      return [
+        ...pred,
+        "GROUP BY",
+        "ORDER BY",
+        "LIMIT",
+        ...(driver === "snowflake" || driver === "duckdb" ? ["QUALIFY"] : []),
+      ];
+    case "qualify":
+      return [...pred, "ORDER BY", "LIMIT"];
     case "group":
-      return ["HAVING", "ORDER BY", "LIMIT"];
+      return ["HAVING", "ORDER BY", "LIMIT", ...(driver === "snowflake" || driver === "duckdb" ? ["QUALIFY"] : [])];
     case "order":
       return ["ASC", "DESC", "LIMIT", "OFFSET", ...(driver === "mysql" ? [] : ["NULLS FIRST", "NULLS LAST"])];
     case "set":
@@ -383,7 +521,7 @@ function clauseKeywords(clause: Clause, driver: DbDriver, a: Analysis): string[]
     case "values":
       return ["DEFAULT", "NULL", "TRUE", "FALSE"];
     case "limit":
-      return ["OFFSET"];
+      return ["OFFSET", ...(driver === "snowflake" ? ["FETCH"] : [])];
     case "returning":
       return ["AS"];
     default:
@@ -400,18 +538,20 @@ type Kw = (k: string) => string;
 function joinCandidates(
   a: Analysis,
   model: DbCompletion | null,
-  driver: DbDriver,
+  driver: SqlDriver,
+  dialect: SqlDriver | null | undefined,
   taken: Set<string>,
   kw: Kw,
 ): SqlCandidate[] {
   if (!model) return [];
   const eq = nameMatcher(driver);
   const out: SqlCandidate[] = [];
-  const q = (n: string) => quoteIdent(n, driver);
+  const q = (n: string) => quoteIdent(n, driver, dialect);
   const seen = new Set<string>();
   const local = (s: string) => eq(s, model.defaultSchema) || driver === "sqlite";
   const tableText = (schema: string, name: string) => (local(schema) ? q(name) : `${q(schema)}.${q(name)}`);
   for (const r of a.refs.filter((x) => x.depth === 0 && x.kind === "table")) {
+    if (driver === "duckdb" && r.database !== undefined) continue;
     const rt = model.tables.find((t) => eq(t.name, r.name) && (r.schema ? eq(t.schema, r.schema) : true));
     if (!rt) continue;
     const ra = r.alias ?? r.name;
@@ -467,13 +607,15 @@ function conditionCandidates(
   model: DbCompletion | null,
   ref: TableRef,
   kw: Kw,
-  driver: DbDriver,
+  driver: SqlDriver,
 ): SqlCandidate[] {
   if (!model || ref.kind !== "table") return [];
   const eq = nameMatcher(driver);
   const out: SqlCandidate[] = [];
   const find = (r: TableRef) =>
-    model.tables.find((t) => eq(t.name, r.name) && (r.schema ? eq(t.schema, r.schema) : true));
+    driver === "duckdb" && r.database !== undefined
+      ? undefined
+      : model.tables.find((t) => eq(t.name, r.name) && (r.schema ? eq(t.schema, r.schema) : true));
   const mine = find(ref);
   if (!mine) return out;
   const ma = ref.alias ?? ref.name;

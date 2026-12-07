@@ -5,6 +5,7 @@
 //! Every function blocks; callers run them off the UI / command threads.
 
 mod connection;
+mod engine;
 mod model;
 mod process;
 
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Listing and lifecycle commands normally answer in well under a second; a
@@ -26,18 +27,24 @@ const QUICK: Duration = Duration::from_secs(20);
 /// Stop / restart wait for the container's grace period (10 s by default).
 const LIFECYCLE: Duration = Duration::from_secs(90);
 
-/// Locates the docker executable once per process. GUI apps on macOS start with a
-/// minimal `PATH`, so the usual install locations are probed after the lookup.
+/// Locates the docker executable. GUI apps on macOS start with a minimal `PATH`, so
+/// the login/reloaded `PATH` and usual install locations are probed after the lookup.
+/// Only a found path is cached, so installing Docker while the backend runs is picked up.
 pub fn docker_executable() -> Option<PathBuf> {
-    static DOCKER: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DOCKER
-        .get_or_init(|| {
-            if let Some(explicit) = std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file()) {
-                return Some(explicit);
-            }
-            if let Ok(found) = which::which("docker") {
-                return Some(found);
-            }
+    if let Some(explicit) = std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(explicit);
+    }
+    static DOCKER: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(cached) = DOCKER.get().filter(|p| p.is_file()) {
+        return Some(cached.clone());
+    }
+    let found = which::which("docker")
+        .ok()
+        .or_else(|| {
+            let path = ide_core::process::host_var_os("PATH")?;
+            which::which_in("docker", Some(path), ".").ok()
+        })
+        .or_else(|| {
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
             let mut candidates: Vec<PathBuf> = if cfg!(windows) {
                 vec![PathBuf::from(r"C:\Program Files\Docker\Docker\resources\bin\docker.exe")]
@@ -59,8 +66,11 @@ pub fn docker_executable() -> Option<PathBuf> {
                 candidates.push(home.join(".docker/bin/docker"));
             }
             candidates.into_iter().find(|p| p.is_file())
-        })
-        .clone()
+        });
+    if let Some(ref path) = found {
+        let _ = DOCKER.set(path.clone());
+    }
+    found
 }
 
 /// Environment for docker command lines a run configuration launches: the endpoint's
@@ -114,6 +124,11 @@ fn failure(args: &[&str], stderr: &str, stdout: &str) -> IdeError {
 
 /// Whether docker can be used right now.
 pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
+    if docker_executable().is_none()
+        && let Some(available) = engine::availability(ep, Duration::from_secs(15))
+    {
+        return available;
+    }
     let Ok(cmd) = command(ep, &["version", "--format", "{{json .}}"]) else {
         return DockerAvailability::NotInstalled;
     };
@@ -125,6 +140,11 @@ pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
 
 /// Availability plus containers, images, volumes and networks (listed in parallel).
 pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
+    if docker_executable().is_none()
+        && let Some(listed) = engine::snapshot(ep, QUICK)
+    {
+        return listed;
+    }
     let availability = availability(ep);
     let executable = docker_executable().map(|p| ide_core::ipc_path::to_ipc(&p));
     let mut snap = DockerSnapshot {
@@ -142,7 +162,7 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     }
     const FMT: &str = "{{json .}}";
     let (containers, images, volumes, networks) = std::thread::scope(|s| {
-        let c = s.spawn(|| run(ep, &["ps", "--all", "--no-trunc", "--format", FMT], QUICK));
+        let c = s.spawn(|| run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK));
         let i = s.spawn(|| run(ep, &["image", "ls", "--no-trunc", "--format", FMT], QUICK));
         let v = s.spawn(|| run(ep, &["volume", "ls", "--format", FMT], QUICK));
         let n = s.spawn(|| run(ep, &["network", "ls", "--no-trunc", "--format", FMT], QUICK));
@@ -171,6 +191,25 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
         snap.networks = parse_networks(&t);
     }
     snap
+}
+
+/// The containers (running or not) that carry every label in `labels`, each `key=value` (or
+/// just `key`): `docker ps --all --filter label=…`.
+pub fn containers(ep: &DockerEndpoint, labels: &[String]) -> IdeResult<Vec<DockerContainer>> {
+    if docker_executable().is_none()
+        && let Some(listed) = engine::containers(ep, QUICK)
+    {
+        let has = |c: &DockerContainer, label: &String| match label.split_once('=') {
+            Some((key, value)) => c.labels.get(key).is_some_and(|v| v == value),
+            None => c.labels.contains_key(label),
+        };
+        return listed.map(|all| all.into_iter().filter(|c| labels.iter().all(|l| has(c, l))).collect());
+    }
+    let filters: Vec<String> = labels.iter().flat_map(|l| ["--filter".to_owned(), format!("label={l}")]).collect();
+    let mut args: Vec<&str> = vec!["ps", "--all", "--no-trunc"];
+    args.extend(filters.iter().map(String::as_str));
+    args.extend(["--format", PS_FORMAT]);
+    run(ep, &args, QUICK).map(|text| parse_containers(&text))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -202,6 +241,11 @@ pub fn container_op(ep: &DockerEndpoint, ids: &[String], op: ContainerOp) -> Ide
     if ids.is_empty() {
         return Ok(());
     }
+    if docker_executable().is_none()
+        && let Some(ran) = engine::container_op(ep, ids, op, LIFECYCLE)
+    {
+        return ran;
+    }
     let mut args = vec!["container", op.verb()];
     args.extend(ids.iter().map(String::as_str));
     run(ep, &args, LIFECYCLE).map(drop)
@@ -232,6 +276,11 @@ pub fn remove(ep: &DockerEndpoint, object: DockerObject, ids: &[String], force: 
     if ids.is_empty() {
         return Ok(());
     }
+    if docker_executable().is_none()
+        && let Some(ran) = engine::remove(ep, object, ids, force, LIFECYCLE)
+    {
+        return ran;
+    }
     let mut args = vec![object.noun(), "rm"];
     if force && matches!(object, DockerObject::Container | DockerObject::Image | DockerObject::Volume) {
         args.push("--force");
@@ -242,6 +291,11 @@ pub fn remove(ep: &DockerEndpoint, object: DockerObject, ids: &[String], force: 
 
 /// `docker inspect` of one object, pretty-printed.
 pub fn inspect(ep: &DockerEndpoint, object: DockerObject, id: &str) -> IdeResult<String> {
+    if docker_executable().is_none()
+        && let Some(inspected) = engine::inspect(ep, object, id, QUICK)
+    {
+        return inspected;
+    }
     let out = run(ep, &["inspect", "--type", object.noun(), id], QUICK)?;
     match serde_json::from_str::<serde_json::Value>(&out) {
         // A one-element array for a single id: show the object itself.
@@ -253,9 +307,250 @@ pub fn inspect(ep: &DockerEndpoint, object: DockerObject, id: &str) -> IdeResult
     }
 }
 
+fn check_id(id: &str) -> IdeResult<&str> {
+    let id = id.trim();
+    if id.is_empty() || id.starts_with('-') { Err(IdeError::invalid("invalid Docker identifier")) } else { Ok(id) }
+}
+
+/// `docker image history --no-trunc --format '{{json .}}'` of one image.
+pub fn image_history(ep: &DockerEndpoint, id: &str) -> IdeResult<Vec<DockerImageLayer>> {
+    let id = check_id(id)?;
+    if docker_executable().is_none()
+        && let Some(layers) = engine::image_history(ep, id, QUICK)
+    {
+        return layers;
+    }
+    let out = run(ep, &["image", "history", "--no-trunc", "--format", "{{json .}}", id], QUICK)?;
+    Ok(parse_image_history(&out))
+}
+
+/// `docker top <id>` of a running container.
+pub fn container_top(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerProcessList> {
+    let id = check_id(id)?;
+    if docker_executable().is_none()
+        && let Some(processes) = engine::container_top(ep, id, QUICK)
+    {
+        return processes;
+    }
+    let out = run(ep, &["top", id], QUICK)?;
+    Ok(parse_container_top(&out))
+}
+
+/// `docker stats --no-stream --no-trunc --format '{{json .}}' <id>` of a running container.
+pub fn container_stats(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContainerStats> {
+    let id = check_id(id)?;
+    let out = run(ep, &["stats", "--no-stream", "--no-trunc", "--format", "{{json .}}", id], QUICK)?;
+    parse_container_stats(&out).ok_or_else(|| IdeError::not_found("no container stats returned"))
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Resolves `ep` to a direct Docker Engine API socket/TCP address when reachable
+/// without TLS or named pipes, including `Default`/`Context` daemons such as
+/// Docker Desktop (`desktop-linux`), OrbStack, or Colima.
+fn resolve_engine_address(ep: &DockerEndpoint) -> Option<engine::Address> {
+    if std::env::var_os("OPENIDEA_DOCKER").is_some() {
+        return None;
+    }
+    match ep {
+        DockerEndpoint::Socket { .. } | DockerEndpoint::Tcp { .. } => engine::address(ep),
+        DockerEndpoint::Default => {
+            if docker_executable().is_none() {
+                return engine::address(ep);
+            }
+            let url = default_daemon_url(
+                ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
+                ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
+                |name| context_host(&DockerEndpoint::Default, name),
+            )
+            .ok()?;
+            engine::address_from_url(&url).or_else(|| engine::address(ep))
+        }
+        DockerEndpoint::Context { name } => {
+            let url = context_host(&DockerEndpoint::Default, Some(name.trim())).ok()?;
+            engine::address_from_url(&url)
+        }
+        DockerEndpoint::Ssh { .. } => None,
+    }
+}
+
+/// Streams live resource samples for running container `id` until it stops or `cancel` fires.
+/// Prefers the direct Engine HTTP API (`GET /containers/{id}/stats?stream=true`) for exact
+/// byte counters with zero CLI process overhead; falls back to streaming `docker stats`.
+pub fn stream_container_stats(
+    ep: &DockerEndpoint,
+    id: &str,
+    cancel: &CancellationToken,
+    on_sample: &dyn Fn(DockerContainerStatsSample),
+) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if let Some(addr) = resolve_engine_address(ep) {
+        let emitted = std::cell::Cell::new(false);
+        let res = engine::container_stats_stream(&addr, id, QUICK, cancel, &|sample| {
+            emitted.set(true);
+            on_sample(sample);
+        });
+        match res {
+            Ok(()) => return Ok(()),
+            // If cancelled, or samples already streamed, or CLI is absent, propagate directly.
+            Err(e) if cancel.is_cancelled() || emitted.get() || docker_executable().is_none() => return Err(e),
+            Err(e) => {
+                tracing::debug!("direct Docker stats stream unavailable, falling back to CLI: {}", e.message);
+            }
+        }
+    }
+    let args = ["stats", "--no-trunc", "--format", "{{json .}}", id];
+    let (ok, stderr) = process::stream(command(ep, &args)?, cancel, &mut |stream, line| {
+        if stream == Stream::Stdout
+            && let Some(sample) = parse_cli_stats_sample(&line, unix_now_ms())
+        {
+            on_sample(sample);
+        }
+    })?;
+    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+}
+
+/// CPU and memory capacity of the Docker daemon / VM (`docker info`).
+pub fn host_resources(ep: &DockerEndpoint) -> IdeResult<DockerHostResources> {
+    if docker_executable().is_none()
+        && let Some(res) = engine::info(ep, QUICK)
+    {
+        return res;
+    }
+    let out = run(ep, &["info", "--format", INFO_FORMAT], QUICK)?;
+    parse_info(&out).ok_or_else(|| IdeError::internal("docker info did not return JSON"))
+}
+
+/// Resource limits (`HostConfig`), OOM state (`State`) and labels of container `id`.
+pub fn container_resource_inspect(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContainerResourceInspect> {
+    let id = check_id(id)?;
+    let out = inspect(ep, DockerObject::Container, id)?;
+    parse_container_resource_inspect(&out).ok_or_else(|| IdeError::internal("docker inspect did not return JSON"))
+}
+
+/// Finds the dev container matching local `folder` (and optional `config_path`).
+pub fn find_devcontainer(
+    ep: &DockerEndpoint,
+    folder: &Path,
+    config_path: Option<&Path>,
+) -> IdeResult<Option<DockerContainer>> {
+    let containers = if docker_executable().is_none()
+        && let Some(list) = engine::containers(ep, QUICK)
+    {
+        list?
+    } else {
+        let out = run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK)?;
+        parse_containers(&out)
+    };
+    Ok(find_devcontainer_in(&containers, folder, config_path))
+}
+
+fn format_update_cpus(cpus: f64) -> String {
+    let s = format!("{cpus:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Builds the CLI arguments for `docker update` for container `id`.
+///
+/// Only positive CPU and memory limits are emitted because Docker cannot clear an existing
+/// limit on a running container (passing `0` succeeds without removing the limit).
+pub fn update_args(id: &str, update: &DockerContainerUpdate) -> Vec<String> {
+    let mut args = vec!["update".to_owned()];
+    if let Some(cpus) = update.cpus.filter(|c| c.is_finite() && *c > 0.0) {
+        args.push("--cpus".to_owned());
+        args.push(format_update_cpus(cpus));
+    }
+    if let Some(mem) = update.memory_bytes.filter(|&m| m > 0) {
+        args.push("--memory".to_owned());
+        args.push(mem.to_string());
+        if let Some(swap) = update.memory_swap_bytes.filter(|&s| s == -1 || s > 0) {
+            args.push("--memory-swap".to_owned());
+            args.push(swap.to_string());
+        }
+    }
+    args.push(id.to_owned());
+    args
+}
+
+/// Applies live positive CPU / memory limits to a container via `docker update` (or Engine API).
+pub fn update_container_resources(ep: &DockerEndpoint, id: &str, update: &DockerContainerUpdate) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if update.is_empty() {
+        return Ok(());
+    }
+    if docker_executable().is_none()
+        && let Some(ran) = engine::update_container_resources(ep, id, update, QUICK)
+    {
+        return ran;
+    }
+    let owned = update_args(id, update);
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    run(ep, &refs, QUICK).map(drop)
+}
+
+/// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).
+pub fn volume_sizes(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
+    if docker_executable().is_none()
+        && let Some(sizes) = engine::volume_sizes(ep, QUICK)
+    {
+        return sizes;
+    }
+    let out = run(ep, &["system", "df", "-v", "--format", "{{json .Volumes}}"], QUICK)?;
+    Ok(parse_volume_sizes(&out))
+}
+
+/// How long log lines collect before they are handed on together.
+const LOG_BATCH: Duration = Duration::from_millis(30);
+
 /// Streams a container's logs (`tail` last lines, then follows while `follow`)
-/// until it ends or `cancel` fires.
+/// until it ends or `cancel` fires. Lines arrive in batches, at most one per
+/// [`LOG_BATCH`]: a webview delivers each IPC message on its own, so a message
+/// per line made a 1000-line tail take tens of seconds on Windows.
 pub fn logs(
+    ep: &DockerEndpoint,
+    id: &str,
+    tail: u32,
+    follow: bool,
+    timestamps: bool,
+    cancel: &CancellationToken,
+    on_lines: &(dyn Fn(Vec<DockerLogLine>) + Sync),
+) -> IdeResult<()> {
+    batched(LOG_BATCH, on_lines, |on_line| stream_logs(ep, id, tail, follow, timestamps, cancel, on_line))
+}
+
+/// Runs `produce` with a per-item callback and hands the items to `emit` in order,
+/// collected over `every`, from a second thread so a quiet stream still flushes.
+fn batched<T: Send, R>(every: Duration, emit: &(dyn Fn(Vec<T>) + Sync), produce: impl FnOnce(&dyn Fn(T)) -> R) -> R {
+    let pending = Mutex::new(Vec::new());
+    let finished = (Mutex::new(false), Condvar::new());
+    let flush = || {
+        let items = std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
+        if !items.is_empty() {
+            emit(items);
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (done, wake) = &finished;
+            let mut stop = done.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                stop = wake.wait_timeout(stop, every).unwrap_or_else(|e| e.into_inner()).0;
+                flush();
+                if *stop {
+                    break;
+                }
+            }
+        });
+        let result = produce(&|item| pending.lock().unwrap_or_else(|e| e.into_inner()).push(item));
+        *finished.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        finished.1.notify_one();
+        result
+    })
+}
+
+fn stream_logs(
     ep: &DockerEndpoint,
     id: &str,
     tail: u32,
@@ -264,6 +559,11 @@ pub fn logs(
     cancel: &CancellationToken,
     on_line: &dyn Fn(DockerLogLine),
 ) -> IdeResult<()> {
+    if docker_executable().is_none()
+        && let Some(streamed) = engine::logs(ep, id, tail, follow, timestamps, QUICK, cancel, on_line)
+    {
+        return streamed;
+    }
     let tail = tail.to_string();
     let mut args = vec!["logs", "--tail", &tail];
     if follow {
@@ -443,7 +743,7 @@ pub fn compose_op(
 
 /// Whether `ep` is a daemon on this machine, where a bind mount of the project
 /// is this machine's folder. The CLI's default daemon and a context are looked
-/// up (`DOCKER_HOST`, else the context's endpoint).
+/// up (`DOCKER_CONTEXT`, then `DOCKER_HOST`, else the current context).
 pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
     let url = match ep {
         DockerEndpoint::Socket { path } => path.trim().to_owned(),
@@ -451,15 +751,30 @@ pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
             let host = host.trim();
             if host.contains("://") { host.to_owned() } else { format!("tcp://{host}") }
         }
-        DockerEndpoint::Default => {
-            match ide_core::process::host_var_os("DOCKER_HOST").map(|v| v.to_string_lossy().trim().to_owned()) {
-                Some(url) if !url.is_empty() => url,
-                _ => context_host(ep, None)?,
-            }
-        }
+        DockerEndpoint::Default => default_daemon_url(
+            ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
+            ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
+            |name| context_host(&DockerEndpoint::Default, name),
+        )?,
         DockerEndpoint::Context { name } => context_host(&DockerEndpoint::Default, Some(name.trim()))?,
+        DockerEndpoint::Ssh { .. } => return Ok(false),
     };
     Ok(daemon_url_is_local(&url))
+}
+
+fn default_daemon_url(
+    context: Option<&str>,
+    host: Option<&str>,
+    lookup: impl FnOnce(Option<&str>) -> IdeResult<String>,
+) -> IdeResult<String> {
+    let context = context.filter(|v| !v.is_empty());
+    if context.is_some() {
+        return lookup(context);
+    }
+    match host.filter(|v| !v.is_empty()) {
+        Some(host) => Ok(host.to_owned()),
+        None => lookup(None),
+    }
 }
 
 /// The daemon URL of context `name` (the current one with `None`).
@@ -502,9 +817,76 @@ pub fn compose_config(ep: &DockerEndpoint, dir: &Path, files: &[String]) -> IdeR
     if out.success { Ok(out.stdout) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
 }
 
+/// Runs the docker CLI with `args` in `dir` and returns its standard output; a non-zero
+/// exit is an error with docker's message.
+pub fn cli(
+    ep: &DockerEndpoint,
+    dir: Option<&Path>,
+    args: &[String],
+    timeout: Duration,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut cmd = command(ep, &args)?;
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let out = process::run(cmd, timeout, cancel)?;
+    if out.success { Ok(out.stdout) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
+}
+
 #[cfg(test)]
 mod local_tests {
     use super::*;
+
+    #[test]
+    fn log_lines_arrive_in_order_as_few_batches() {
+        let batches = Mutex::new(Vec::<Vec<u32>>::new());
+        let result = batched(Duration::from_millis(30), &|b| batches.lock().unwrap().push(b), |line| {
+            (0..1000).for_each(line);
+            // Wait for the flusher to emit the whole burst rather than assuming a fixed
+            // sleep outlasts its scheduling: a loaded runner can starve the thread
+            // past the quiet spell and fold the trailing line into the burst.
+            while batches.lock().unwrap().iter().map(Vec::len).sum::<usize>() < 1000 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            line(1000);
+            "done"
+        });
+        assert_eq!(result, "done");
+        let batches = batches.into_inner().unwrap();
+        assert_eq!(batches.concat(), (0..=1000).collect::<Vec<_>>(), "every line once, in order");
+        assert!(batches.len() <= 3, "a burst is one message, not one per line: {} batches", batches.len());
+        assert_eq!(batches.last().unwrap(), &[1000], "a line after a quiet spell is flushed on its own");
+    }
+
+    #[test]
+    fn the_selected_context_overrides_docker_host() {
+        let local = "unix:///var/run/docker.sock";
+        let remote = "ssh://me@build";
+        for host in [None, Some(""), Some(local)] {
+            let url = default_daemon_url(Some("build"), host, |name| {
+                assert_eq!(name, Some("build"));
+                Ok(remote.into())
+            })
+            .unwrap();
+            assert!(!daemon_url_is_local(&url));
+        }
+        for context in [None, Some("")] {
+            assert_eq!(
+                default_daemon_url(context, Some(local), |_| panic!("host overrides current context")).unwrap(),
+                local
+            );
+            assert_eq!(
+                default_daemon_url(context, None, |name| {
+                    assert_eq!(name, None);
+                    Ok(remote.into())
+                })
+                .unwrap(),
+                remote
+            );
+        }
+    }
 
     #[test]
     fn local_daemon_urls() {
@@ -524,5 +906,50 @@ mod local_tests {
         }
         assert!(endpoint_is_local(&DockerEndpoint::Socket { path: "/run/user/1000/docker.sock".into() }).unwrap());
         assert!(!endpoint_is_local(&DockerEndpoint::Tcp { host: "build:2376".into(), tls_cert_dir: None }).unwrap());
+    }
+
+    #[test]
+    fn builds_docker_update_args_and_engine_payload_without_sending_zero() {
+        let with_swap = DockerContainerUpdate {
+            cpus: Some(2.5),
+            memory_bytes: Some(4 * 1024 * 1024 * 1024),
+            memory_swap_bytes: Some(6 * 1024 * 1024 * 1024),
+        };
+        assert_eq!(
+            update_args("abc123", &with_swap),
+            ["update", "--cpus", "2.5", "--memory", "4294967296", "--memory-swap", "6442450944", "abc123"]
+        );
+        let payload: serde_json::Value = serde_json::from_str(&engine::update_payload(&with_swap).unwrap()).unwrap();
+        assert_eq!(payload["NanoCpus"], 2_500_000_000i64);
+        assert_eq!(payload["Memory"], 4_294_967_296u64);
+        assert_eq!(payload["MemorySwap"], 6_442_450_944i64);
+
+        let unlimited_swap = DockerContainerUpdate {
+            cpus: None,
+            memory_bytes: Some(2 * 1024 * 1024 * 1024),
+            memory_swap_bytes: Some(-1),
+        };
+        assert_eq!(
+            update_args("abc123", &unlimited_swap),
+            ["update", "--memory", "2147483648", "--memory-swap", "-1", "abc123"]
+        );
+        let payload: serde_json::Value =
+            serde_json::from_str(&engine::update_payload(&unlimited_swap).unwrap()).unwrap();
+        assert_eq!(payload.get("NanoCpus"), None);
+        assert_eq!(payload["Memory"], 2_147_483_648u64);
+        assert_eq!(payload["MemorySwap"], -1);
+
+        let unset_swap =
+            DockerContainerUpdate { cpus: None, memory_bytes: Some(2 * 1024 * 1024 * 1024), memory_swap_bytes: None };
+        assert_eq!(update_args("abc123", &unset_swap), ["update", "--memory", "2147483648", "abc123"]);
+        let payload: serde_json::Value = serde_json::from_str(&engine::update_payload(&unset_swap).unwrap()).unwrap();
+        assert_eq!(payload["Memory"], 2_147_483_648u64);
+        assert_eq!(payload.get("MemorySwap"), None);
+
+        // Zero values are ignored (Docker cannot clear limits via update).
+        let zero = DockerContainerUpdate { cpus: Some(0.0), memory_bytes: Some(0), memory_swap_bytes: Some(0) };
+        assert!(zero.is_empty());
+        assert_eq!(update_args("abc123", &zero), ["update", "abc123"]);
+        assert_eq!(engine::update_payload(&zero), None);
     }
 }

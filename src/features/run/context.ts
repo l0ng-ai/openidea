@@ -4,19 +4,35 @@
  * direct interpreter invocation for main files. Best effort, IDEA-style.
  */
 import type { RunConfig } from "@/platform/ipc";
+import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
+import { inGradleModule } from "./gradleModuleTests";
+import { systemPython } from "./pythonTypes";
+import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
+import { frameworkFor } from "./testing";
 import { goTestParts } from "./goArguments";
 import { goBuildType } from "./goTypes";
 import { isWindows } from "./jvmTypes";
+import { withMavenTests } from "./mavenTests";
 import { typeFor } from "./types";
 import { runTemplate } from "./runTemplates";
+import { appendScriptArgs } from "./scriptArgs";
+import { csharpTargets } from "./csharpTargets";
 
 export type FileRole = "test" | "main" | "script" | null;
 
 /** `django`: a Django project, whose default test module is `tests.py` (elsewhere a script). */
 export function fileRole(relPath: string, content?: string, windows = isWindows(), django = false): FileRole {
+  if (/\.cs$/i.test(relPath) && content && csharpTargets(content).some((target) => target.kind === "test"))
+    return "test";
   const name = relPath.split("/").pop() ?? relPath;
+  // A JVM class with a `main` is a runnable program even when its name looks like
+  // a test's (`Test.java`): content decides before the test-name pattern does.
+  if (/\.(kt|java)$/.test(name) && content !== undefined && /\bfun\s+main\s*\(|static\s+void\s+main\s*\(/.test(content))
+    return "main";
   if (
     /\.(test|spec)\.[cm]?[jt]sx?$/.test(name) ||
     /(^|\/)__tests__\//.test(relPath) ||
@@ -31,8 +47,6 @@ export function fileRole(relPath: string, content?: string, windows = isWindows(
     return "test";
   if (/(^|\/)src\/main\.rs$|(^|\/)src\/bin\/[^/]+\.rs$/.test(relPath)) return "main";
   if (/\.go$/.test(name) && content !== undefined && /^\s*package\s+main\b/m.test(content)) return "main";
-  if (/\.(kt|java)$/.test(name) && content !== undefined && /\bfun\s+main\s*\(|static\s+void\s+main\s*\(/.test(content))
-    return "main";
   if (/\.(py|rb|sh|bash|zsh|[cm]?js|ts)$/.test(name)) return "script";
   if (windows && /\.(bat|cmd)$/i.test(name)) return "script";
   return null;
@@ -43,8 +57,9 @@ const stem = (p: string) => (p.split("/").pop() ?? p).replace(/\.[^.]+$/, "");
 
 /** Kinds whose test configs can run a file of this extension. */
 function testKinds(relPath: string): string[] {
-  if (/\.[cm]?[jt]sx?$/.test(relPath)) return ["npm", "deno", "bun"];
-  if (/\.py$/.test(relPath)) return ["pytest", "python", "django-test"];
+  if (/\.cs$/i.test(relPath)) return ["dotnet-test"];
+  if (/\.[cm]?[jt]sx?$/.test(relPath)) return ["npm", "deno", "bun", "node", "cypress"];
+  if (/\.py$/.test(relPath)) return ["pytest", "unittest", "python", "django-test"];
   if (/\.php$/.test(relPath)) return ["phpunit"];
   if (/_spec\.rb$/.test(relPath)) return ["rspec", "rake", "ruby"];
   if (/(^|\/)test_[^/]*\.rb$|_test\.rb$/.test(relPath)) return ["rake", "rspec", "ruby"];
@@ -56,6 +71,8 @@ function testKinds(relPath: string): string[] {
 
 /** The module owning a configuration's targets, relative to the project root. */
 export function configScope(config: RunConfig): string {
+  if (config.kind === "dotnet" || config.kind === "dotnet-test")
+    return dirOf((config.params?.project || "").replace(/\\/g, "/"));
   return (
     config.kind === "go"
       ? (config.params?.module ?? config.module ?? config.cwd ?? "")
@@ -112,10 +129,14 @@ function derived(base: RunConfig, relPath: string, patch: Partial<RunConfig>): R
 export function projectPython(configs: RunConfig[], relPath?: string): { command: string; prefix: string[] } | null {
   if (relPath !== undefined)
     configs = allClosest(
-      configs.filter((c) => ["python", "pytest", "django-test"].includes(c.kind)),
+      configs.filter((c) => PYTHON_KINDS.includes(c.kind)),
       relPath,
     );
-  const py = configs.find((c) => c.kind === "python");
+  // A detected configuration says what the project uses; one made by hand only what it runs itself.
+  const py =
+    configs.find((c) => c.kind === "python" && c.detected) ??
+    configs.find((c) => c.kind === "python") ??
+    configs.find((c) => c.kind === "unittest");
   if (py) {
     // The interpreter part ends where the program starts: `-m`, or the script (`manage.py`). What follows
     // (`runserver`, `test`…) belongs to that program, never to the interpreter.
@@ -137,30 +158,50 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
   return null;
 }
 
-/** `python` on Windows (where `python3` is not a command), `python3` elsewhere. */
-function systemPython(): string {
-  return isWindows() ? "python" : "python3";
+/** Kinds of a Python project's configurations. */
+export const PYTHON_KINDS = ["python", "pytest", "unittest", "doctest", "django-test", "flask", "fastapi", "celery"];
+
+/** Settings › Python › Testing › Default test runner. */
+export function pythonTestRunner(): PythonTestRunner {
+  return validateLanguages(useProject.getState().settings?.languages).python.testRunner;
+}
+
+/** A module of unittest tests (and not pytest's): Autodetect runs it with unittest. */
+const isUnittestModule = (content: string) =>
+  /^[ \t]*(?:import|from)[ \t]+unittest\b/m.test(content) && !/^[ \t]*(?:import|from)[ \t]+pytest\b/m.test(content);
+
+/**
+ * The test runner of a Python file with no test configuration for it, like PyCharm's "Default
+ * test runner": the setting, or with Autodetect, unittest for a module of unittest tests, else pytest.
+ */
+function implicitPythonRunner(content: string): "pytest" | "unittest" {
+  const runner = pythonTestRunner();
+  if (runner !== "auto") return runner;
+  return isUnittestModule(content) ? "unittest" : "pytest";
 }
 
 /**
- * PyCharm runs pytest for a `test_*.py` file even when the project declares no
- * test setup: `python -m pytest`, with the project's interpreter when detected.
- * The "Edit configuration templates…" › pytest values win over both the
- * interpreter and the runner arguments, like a template a new config inherits.
+ * PyCharm runs a `test_*.py` file even when the project declares no test setup: `python -m pytest`
+ * (or `python -m unittest`, by `implicitPythonRunner`), with the project's interpreter when
+ * detected. The "Edit configuration templates…" › pytest values win over both the interpreter and
+ * the runner arguments, like a template a new config inherits.
  */
-function implicitPytest(relPath: string, configs: RunConfig[]): RunConfig | null {
-  if (!relPath.endsWith(".py")) return null;
+export function implicitPythonTests(
+  relPath: string,
+  configs: RunConfig[],
+  runner: "pytest" | "unittest" | "doctest",
+): RunConfig {
   const owners = allClosest(
-    configs.filter((c) => ["python", "pytest", "django-test"].includes(c.kind)),
+    configs.filter((c) => PYTHON_KINDS.includes(c.kind)),
     relPath,
   );
   const py = projectPython(owners);
   const base: RunConfig = {
-    id: "pytest:implicit",
-    name: "pytest",
-    kind: "pytest",
+    id: `${runner}:implicit`,
+    name: runner === "pytest" ? "pytest" : `python -m ${runner}`,
+    kind: runner,
     command: py?.command ?? systemPython(),
-    args: [...(py?.prefix ?? []), "-m", "pytest"],
+    args: [...(py?.prefix ?? []), "-m", runner],
     cwd: owners[0]?.cwd ?? null,
     module: owners[0]?.module,
     env: { ...owners[0]?.env },
@@ -168,7 +209,7 @@ function implicitPytest(relPath: string, configs: RunConfig[]): RunConfig | null
     isTest: true,
     debugAdapter: "debugpy",
   };
-  return applyPytestTemplate(base);
+  return runner === "pytest" ? applyPytestTemplate(base) : base;
 }
 
 /**
@@ -190,42 +231,110 @@ function applyPytestTemplate(config: RunConfig): RunConfig {
 }
 
 /**
+ * The docstring examples of `relPath`, or of the class or function `qualname` in it (PyCharm's
+ * "Doctests in …"), on the project's interpreter.
+ */
+export function doctestConfig(relPath: string, configs: RunConfig[], qualname = ""): RunConfig {
+  const base = implicitPythonTests(relPath, configs, "doctest");
+  const file = relToCwd(relPath, base);
+  const name = `Doctests in ${qualname.split(".").pop() || stem(relPath)}`;
+  return {
+    ...base,
+    id: `context:doctest:${relPath}:${qualname}`,
+    name,
+    args: [...base.args, qualname ? `${file}::${qualname}` : file],
+  };
+}
+
+/** A Playwright spec: it imports Playwright Test, or uses its `test.describe` / `test.step` / `test.use`. */
+export function isPlaywrightSpec(content: string): boolean {
+  return /['"]@playwright\/test['"]|\btest\.(?:describe|step|use)\s*[.(]/.test(content);
+}
+
+/** A project with Playwright and another JS runner: specs run on Playwright's configurations, other tests on the rest. */
+function byRunner(bases: RunConfig[], content: string): RunConfig[] {
+  const playwright = bases.filter((c) => frameworkFor(c) === "playwright");
+  if (!playwright.length || playwright.length === bases.length) return bases;
+  return isPlaywrightSpec(content) ? playwright : bases.filter((c) => !playwright.includes(c));
+}
+
+/**
+ * Cypress specs (`*.cy.*`, files in `cypress/`) run on the project's Cypress configurations, however far, when it
+ * has any; other files never do, so they keep their runner (Vitest at the workspace root…) as before.
+ */
+function byCypress(candidates: RunConfig[], relPath: string): RunConfig[] {
+  const cypress = candidates.filter((c) => frameworkFor(c) === "cypress");
+  const spec = /\.cy\.[cm]?[jt]sx?$|(^|\/)cypress\//.test(relPath);
+  return spec && cypress.length ? cypress : candidates.filter((c) => !cypress.includes(c));
+}
+
+/**
  * Test configurations that can run `relPath` equally well (same, closest working
  * directory: `npm run test` and `npm run test:unit`…); the default one first.
+ * `content` (the file's text) tells a Playwright spec from other JS tests.
  */
-export function testBasesFor(relPath: string, configs: RunConfig[]): RunConfig[] {
+export function testBasesFor(relPath: string, configs: RunConfig[], content?: string): RunConfig[] {
   const kinds = testKinds(relPath);
+  // The chosen default test runner sets the other one's configurations aside (Autodetect keeps both).
+  const runner = pythonTestRunner();
+  const other = runner === "pytest" ? "unittest" : runner === "unittest" ? "pytest" : null;
   // Configurations produced from a test or file are results of narrowing, never bases for it.
   const candidates = configs
-    .filter((c) => c.isTest && kinds.includes(c.kind) && !c.id.startsWith("context:"))
+    .filter((c) => c.isTest && kinds.includes(c.kind) && c.kind !== other && !c.id.startsWith("context:"))
+    // `node` configurations run a file of their own; only Playwright's (`npx playwright test`) take a test file.
+    .filter((c) => c.kind !== "node" || frameworkFor(c) === "playwright")
     .sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
-  const best = allClosest(candidates, relPath);
-  if (best.length) return best;
-  const fallback = implicitPytest(relPath, configs);
-  return fallback ? [fallback] : [];
+  const best = allClosest(byCypress(candidates, relPath), relPath);
+  if (best.length) return content === undefined ? best : byRunner(best, content);
+  return /\.py$/.test(relPath) ? [implicitPythonTests(relPath, configs, implicitPythonRunner(content ?? ""))] : [];
 }
 
 /**
  * File-level test configuration for `relPath` (the closest matching test config,
  * or `base`, narrowed to the file).
  */
-export function testConfigFor(relPath: string, configs: RunConfig[], base?: RunConfig): RunConfig | null {
-  base ??= testBasesFor(relPath, configs)[0];
+export function testConfigFor(
+  relPath: string,
+  configs: RunConfig[],
+  base?: RunConfig,
+  content?: string,
+): RunConfig | null {
+  base ??= testBasesFor(relPath, configs, content)[0];
   if (!base) return null;
   const file = relToCwd(relPath, base);
+  if (frameworkFor(base) === "cypress") {
+    return derived(
+      base,
+      relPath,
+      cypressSelection(base, [file], { component: isCypressComponentSpec(relPath, content) }),
+    );
+  }
   switch (base.kind) {
+    case "dotnet-test": {
+      const methods = csharpTargets(content ?? "")
+        .filter((t) => t.kind === "test")
+        .map((t) => t.path.join("."));
+      return methods.length
+        ? derived(base, relPath, {
+            params: { ...base.params, testMethods: JSON.stringify(methods) },
+          })
+        : null;
+    }
     case "npm":
     case "bun": {
-      // `npm run test -- file` works for npm, pnpm, yarn and bun.
-      const args = base.args.includes("--") ? [...base.args, file] : [...base.args, "--", file];
+      const args = appendScriptArgs(base.command, base.args, [file]);
       return derived(base, relPath, { args });
     }
     case "deno":
+    case "node":
       return derived(base, relPath, { args: [...base.args, file] });
     case "pytest":
     case "python":
     case "rspec":
       return derived(base, relPath, { args: [...base.args, file] });
+    case "unittest":
+      // unittest's dotted name of the module, which also runs a module of a namespace package.
+      return derived(base, relPath, { args: [...base.args, djangoLabel(file)] });
     case "phpunit":
       return derived(base, relPath, { args: phpunitArgs(base.args, { target: file }) });
     case "rake": {
@@ -256,10 +365,13 @@ export function testConfigFor(relPath: string, configs: RunConfig[], base?: RunC
       const m = /(?:^|\/)tests\/([^/]+)\.rs$/.exec(relPath);
       return m ? derived(base, relPath, { args: [...base.args, "--test", m[1]!] }) : base;
     }
-    case "gradle":
-      return derived(base, relPath, { args: [...base.args, "--tests", `*${stem(relPath)}`] });
+    case "gradle": {
+      // Class and method runs narrow this file configuration, so they inherit its subproject task.
+      const module = inGradleModule(base, jvmModuleDir(relPath, configs), relPath);
+      return derived(module, relPath, { args: [...module.args, "--tests", `*${stem(relPath)}`] });
+    }
     case "maven":
-      return derived(base, relPath, { args: [...base.args, `-Dtest=${stem(relPath)}`] });
+      return derived(base, relPath, { args: withMavenTests(base.args, stem(relPath)) });
   }
   return base;
 }
@@ -392,7 +504,9 @@ function scriptConfigFor(
   if (/\.ts$/.test(relPath)) return { ...base, command: "npx", args: ["tsx", relPath], debugAdapter: "js-debug" };
   if (/\.(sh|bash|zsh)$/.test(relPath)) {
     const shell = relPath.endsWith(".zsh") ? "zsh" : relPath.endsWith(".bash") ? "bash" : "sh";
-    return { ...base, command: shell, args: [relPath] };
+    // IDEA's Shell Script "Execute in the terminal" (on by default): scripts read keys and use the
+    // terminal (menus, `tput`, prompts), locally and on an SSH target alike.
+    return { ...base, command: shell, args: [relPath], emulateTerminal: true };
   }
   if (windows && /\.(bat|cmd)$/i.test(relPath)) {
     const file = relPath.split("/").pop() ?? relPath;
@@ -409,7 +523,7 @@ export function contextConfig(
   windows = isWindows(),
 ): RunConfig | null {
   const role = fileRole(relPath, content, windows, hasDjangoTests(configs));
-  if (role === "test") return testConfigFor(relPath, configs);
+  if (role === "test") return testConfigFor(relPath, configs, undefined, content);
   if (role === "main") return mainConfigFor(relPath, configs) ?? scriptConfigFor(relPath, configs, windows, content);
   if (role === "script") return scriptConfigFor(relPath, configs, windows, content);
   return null;

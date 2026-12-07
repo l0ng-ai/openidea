@@ -3,20 +3,58 @@
  * Stepping), Python Debugger and Run/Debug. Consumed by the run and debugger
  * features (and `ide-run` for encoding / termination timeout).
  */
-import { CMakeProfiles } from "./cmake";
+import { useEffect } from "react";
 import { WORKFLOW_LIMITS } from "@/platform/workflowSettings";
+import { useSettingsPageFocus } from "@/workbench/contributions";
+import { isTauri } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import type { SelectOption } from "@/ui";
-import { GlobListEditor, NumberInput, Row } from "../components/Form";
-import { GradlePage, MavenPage } from "../languages/LanguagePages";
-import { useSetting } from "../components/context";
+import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
+import { usePageContext, useSetting } from "../components/context";
+import { PathInput } from "../languages/PathInput";
+import { useSettingsDialog } from "../model/staging";
+import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
-import { Indented, ToggleNumber } from "./workflowControls";
-import styles from "./Workflow.module.css";
-import { T } from "@/ui";
+import { ToggleNumber } from "./workflowControls";
+import dataViewStyles from "./DebuggerDataViews.module.css";
+
+const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
+const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
+const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
+const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePages").then((m) => m.MavenPage));
 
 export const BUILD_GROUP = "Build, Execution, Deployment";
 
 const L = WORKFLOW_LIMITS;
+
+const gdbLabel = "GDB executable";
+const lldbDapLabel = "LLDB DAP executable";
+
+function GdbExecutable() {
+  return (
+    <PathInput
+      k="debugger.cpp.gdbExecutable"
+      label={gdbLabel}
+      title={gdbLabel}
+      placeholder="Auto"
+      hint="Requires GDB 14 or newer. Leave blank for automatic discovery."
+      file
+    />
+  );
+}
+
+function LldbDapExecutable() {
+  return (
+    <PathInput
+      k="debugger.cpp.lldbDapExecutable"
+      label={lldbDapLabel}
+      title={lldbDapLabel}
+      placeholder="Auto"
+      hint="Leave blank for automatic discovery."
+      file
+    />
+  );
+}
 
 export const CONSOLE_ENCODINGS: SelectOption[] = [
   "UTF-8",
@@ -42,6 +80,7 @@ function BufferRow() {
       numberKey="console.bufferKb"
       label="Override console cycle buffer size"
       unit="KB"
+      disableWhenOff
       hint="Older output is discarded"
       {...L.bufferKb}
     />
@@ -50,6 +89,18 @@ function BufferRow() {
 
 function FoldPatterns() {
   const [patterns, set] = useSetting<string[]>("console.foldPatterns");
+  // Opened as `build.console#<text>` by the console's Fold Lines Like This: add it as a pattern.
+  const { focus, consume } = useSettingsPageFocus();
+  // With a project open, the Global list arrives after the dialog opens (until then it is the project's).
+  const { scope } = usePageContext();
+  const globalPending = useSettingsDialog((s) => s.globalBase === s.base);
+  const hasProject = useProject((s) => !!s.project);
+  const waiting = scope === "global" && globalPending && hasProject && isTauri();
+  useEffect(() => {
+    if (!focus || waiting) return;
+    consume();
+    if (!patterns.includes(focus)) set([...patterns, focus]);
+  }, [focus, consume, waiting, patterns, set]);
   return (
     <Row
       label="Fold console lines that contain"
@@ -61,36 +112,128 @@ function FoldPatterns() {
         onChange={set}
         placeholder="at org.example."
         aria-label="Fold console lines that contain"
+        fullWidth
       />
     </Row>
   );
 }
 
-function TooltipDelayRow() {
-  const [enabled] = useSetting<boolean>("debugger.valueTooltip");
-  const [delay, setDelay] = useSetting<number>("debugger.valueTooltipDelay");
+/** The five console log levels, in severity order. */
+const LOG_LEVELS = [
+  { level: "error", label: "Error" },
+  { level: "warn", label: "Warning" },
+  { level: "info", label: "Info" },
+  { level: "debug", label: "Debug" },
+  { level: "trace", label: "Trace" },
+] as const;
+
+/** The level colours as presets: any level can take another level's colour. */
+const LOG_COLOR_PRESETS = [
+  { value: "var(--ansi-red)", label: "Red" },
+  { value: "var(--ansi-yellow)", label: "Yellow" },
+  { value: "var(--ansi-green)", label: "Green" },
+  { value: "var(--ansi-cyan)", label: "Cyan" },
+  { value: "var(--ansi-magenta)", label: "Magenta" },
+];
+
+function LogLevelColors() {
+  const [enabled, setEnabled] = useSetting<boolean>("console.logColors.enabled");
   return (
-    <Indented>
-      <Row label="Value tooltip delay (ms)">
-        <NumberInput
-          value={delay}
-          onChange={setDelay}
-          {...L.tooltipDelay}
-          integer
-          step={100}
-          aria-label="Value tooltip delay (ms)"
-        />
-        {!enabled && (
-          <span className={styles.note}>
-            <T>Value tooltips are off</T>
-          </span>
-        )}
-      </Row>
-    </Indented>
+    <>
+      <Toggle
+        label="Colour log lines by level"
+        checked={enabled}
+        onChange={setEnabled}
+        hint="ERROR, WARN, INFO, DEBUG and TRACE lines take the colour of their level; colours the program prints itself are kept."
+      />
+      {enabled && (
+        <FormGroup indented>
+          {LOG_LEVELS.map(({ level, label }) => (
+            <LogLevelRow key={level} level={level} label={label} />
+          ))}
+        </FormGroup>
+      )}
+    </>
   );
 }
 
+function LogLevelRow({ level, label }: { level: (typeof LOG_LEVELS)[number]["level"]; label: string }) {
+  const [value, setValue] = useSetting<string>(`console.logColors.${level}`);
+  return (
+    <Row label={label}>
+      <ColorSwatches value={value} presets={LOG_COLOR_PRESETS} onChange={setValue} aria-label={label} />
+    </Row>
+  );
+}
+
+const tooltipHint = "Hovering a variable while suspended evaluates it in the selected frame.";
+
+function ValueTooltipRow() {
+  const [enabled, setEnabled] = useSetting<boolean>("debugger.valueTooltip");
+  return (
+    <div className={dataViewStyles.hover}>
+      <Toggle label="Show value tooltip on mouse hover" checked={enabled} onChange={setEnabled} hint={tooltipHint} />
+      <SettingNumber
+        k="debugger.valueTooltipDelay"
+        label="Value tooltip delay (ms)"
+        {...L.tooltipDelay}
+        integer
+        step={100}
+        disabled={!enabled}
+      />
+    </div>
+  );
+}
+
+const BUILD_WINDOW_WHEN = [
+  { value: "always", label: "Always" },
+  { value: "onError", label: "Only on errors" },
+  { value: "never", label: "Never" },
+];
+
 export const EXECUTION_PAGES: PageSpec[] = [
+  {
+    id: "build.compiler",
+    title: "Compiler",
+    group: BUILD_GROUP,
+    order: 355,
+    projectScope: true,
+    keywords: [
+      "Build tool window",
+      "Open Build tool window",
+      "Focus Build tool window",
+      "automatic build",
+      "before launch",
+      "Xcode",
+      "code insight",
+    ],
+    sections: [
+      {
+        options: [
+          {
+            kind: "select",
+            key: "build.openToolWindow",
+            label: "Open Build tool window",
+            options: BUILD_WINDOW_WHEN,
+            hint: "Automatic and explicit builds. Run/Debug before-launch builds stay hidden until they fail.",
+          },
+          {
+            kind: "select",
+            key: "build.focusToolWindow",
+            label: "Focus Build tool window",
+            options: BUILD_WINDOW_WHEN,
+            hint: "When Build opens, whether it takes keyboard focus from the editor.",
+          },
+          {
+            kind: "toggle",
+            key: "build.xcodeIndexBuild",
+            label: "Build Xcode projects in the background for code insight",
+            hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
+          },
+        ],
+      },
+    ],
+  },
   {
     id: "build.cmake",
     title: "CMake",
@@ -105,10 +248,22 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Build type",
       "CMake arguments",
       "Build directory",
-      "Build arguments",
-      "Environment variables",
+      "CMake options",
+      "Build options",
+      "Enable profile",
+      "Toolchain",
+      "Presets",
+      "Environment",
     ],
     component: CMakeProfiles,
+  },
+  {
+    id: "build.toolchains",
+    title: "Toolchains",
+    group: BUILD_GROUP,
+    order: 356.5,
+    keywords: ["MinGW", "MSYS2", "compiler", "gcc", "clang", "make", "ninja", "gdb", "debugger", "CMake", "C++"],
+    component: Toolchains,
   },
   {
     id: "build.gradle",
@@ -145,6 +300,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
     // IntelliJ IDEA: Build Tools › Maven, before Console / Debugger.
     order: 359,
     keywords: [
+      "Delegate IDE build/run actions to Maven",
+      "Run tests using",
+      "JUnit",
+      "Surefire",
+      "javac",
+      "ECJ",
+      "JRE",
+      "runner",
+      "JDK",
+      "JAVA_HOME",
       "maven home",
       "mvn",
       "mvnw",
@@ -157,6 +322,11 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "threads",
       "-T",
       "parallel",
+      "Always update snapshots",
+      "SNAPSHOT",
+      "-U",
+      "Importing",
+      "Automatically download sources",
     ],
     component: MavenPage,
   },
@@ -166,12 +336,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 360,
     projectScope: true,
-    keywords: ["run output", "encoding", "fold", "buffer"],
+    keywords: ["run output", "encoding", "fold", "buffer", "colour"],
     sections: [
       {
         options: [
-          { kind: "custom", label: "Override console cycle buffer size", keywords: ["KB"], component: BufferRow },
           { kind: "toggle", key: "console.softWrap", label: "Use soft wraps in console" },
+          { kind: "custom", label: "Override console cycle buffer size", keywords: ["KB"], component: BufferRow },
           {
             kind: "select",
             key: "console.encoding",
@@ -182,6 +352,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
         ],
       },
       { options: [{ kind: "custom", label: "Fold console lines that contain", component: FoldPatterns }] },
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Colour log lines by level",
+            keywords: ["rainbow", "severity", "log level", "ANSI"],
+            component: LogLevelColors,
+          },
+        ],
+      },
     ],
   },
   {
@@ -190,13 +370,61 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 361,
     projectScope: true,
-    keywords: ["debug", "breakpoint"],
+    keywords: [
+      "debug",
+      "breakpoint",
+      "hotswap",
+      "hot swap",
+      "reload classes",
+      "recompile",
+      "built-in server",
+      "port",
+      "http",
+    ],
     sections: [
       {
         options: [
           { kind: "toggle", key: "debugger.showOnBreakpoint", label: "Show debug window on breakpoint hit" },
           { kind: "toggle", key: "debugger.focusAppOnBreakpoint", label: "Focus application on breakpoint" },
           { kind: "toggle", key: "debugger.hideOnTermination", label: "Hide debug window on process termination" },
+        ],
+      },
+      {
+        title: "HotSwap",
+        options: [
+          {
+            kind: "select",
+            key: "debugger.hotSwapAfterCompile",
+            label: "Reload classes after compilation",
+            options: [
+              { value: "always", label: "Always" },
+              { value: "ask", label: "Ask" },
+              { value: "never", label: "Never" },
+            ],
+            hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.",
+          },
+        ],
+      },
+      {
+        title: "JavaScript",
+        options: [
+          {
+            kind: "toggle",
+            key: "debugger.debugServerPage",
+            label: "Debug a dev server's page in the browser",
+            hint: "Debugging a script that starts Vite, Next.js or another dev server also opens its page in Chrome or Edge with the debugger attached.",
+          },
+        ],
+      },
+      {
+        title: "Flutter",
+        options: [
+          {
+            kind: "toggle",
+            key: "debugger.flutterHotReloadOnSave",
+            label: "Hot reload on save",
+            hint: "Saving a Dart file of a running Flutter debug session reloads the app, unless the file has errors.",
+          },
         ],
       },
       {
@@ -215,6 +443,26 @@ export const EXECUTION_PAGES: PageSpec[] = [
           },
         ],
       },
+      {
+        title: "Built-in Server",
+        options: [
+          {
+            kind: "number",
+            key: "debugger.builtInServerPort",
+            label: "Port",
+            min: 1024,
+            max: 65535,
+            hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
+          },
+        ],
+      },
+      {
+        title: "C/C++",
+        options: [
+          { kind: "custom", label: gdbLabel, component: GdbExecutable },
+          { kind: "custom", label: lldbDapLabel, component: LldbDapExecutable },
+        ],
+      },
     ],
   },
   {
@@ -226,21 +474,31 @@ export const EXECUTION_PAGES: PageSpec[] = [
     sections: [
       {
         options: [
+          { kind: "toggle", key: "debugger.sortValues", label: "Sort values alphabetically" },
+          {
+            kind: "toggle",
+            key: "debugger.liveWatches",
+            label: "Evaluate watches while the program runs",
+            hint: "Where the debugger can do it without suspending (JavaScript). A watch with side effects runs again on each refresh.",
+          },
+        ],
+      },
+      {
+        title: "Editor",
+        options: [
           {
             kind: "toggle",
             key: "debugger.inlineValues",
             label: "Show values inline",
             hint: "Values of local variables are shown after the lines that use them while suspended.",
           },
-          { kind: "toggle", key: "debugger.sortValues", label: "Sort values alphabetically" },
           {
-            kind: "toggle",
-            key: "debugger.valueTooltip",
+            kind: "custom",
             label: "Show value tooltip on mouse hover",
-            hint: "Hovering a variable while suspended evaluates it in the selected frame.",
+            keywords: ["Value tooltip delay (ms)", tooltipHint],
+            component: ValueTooltipRow,
           },
           { kind: "toggle", key: "debugger.valueTooltipOnSelection", label: "Show value tooltip on code selection" },
-          { kind: "custom", label: "Value tooltip delay (ms)", component: TooltipDelayRow },
         ],
       },
     ],
@@ -258,7 +516,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "debugger.skipLibraryCode",
             label: "Do not step into library scripts",
-            hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.",
+            hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals. .NET: Just My Code; turned off, symbols for NuGet packages and the framework are downloaded from the Microsoft and NuGet symbol servers.",
           },
         ],
       },
@@ -305,6 +563,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "run.showOnStart",
             label: "Show Run/Debug window when a process is started",
+          },
+          {
+            kind: "toggle",
+            key: "run.pinTabs",
+            label: "Make configurations pinned by default",
+            hint: "A finished pinned tab stays open: a later run opens a new tab instead of taking its place.",
           },
           {
             kind: "number",

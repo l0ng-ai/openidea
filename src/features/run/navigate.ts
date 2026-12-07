@@ -1,11 +1,16 @@
 /** Opens file locations printed in run output (resolving relative and bare names). */
+import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
+import { useBuildModel } from "@/platform/buildModel";
 import { joinPath, type FileTarget } from "./links";
+import { scopeToRunModule } from "./moduleScope";
 import { findRubyTest } from "./rubyTests";
 import { tx } from "@/platform/i18n";
+import { openCodeLocation } from "@/editor/api";
 
 async function exists(path: string): Promise<boolean> {
   const slash = path.lastIndexOf("/");
@@ -33,21 +38,60 @@ async function declaresPackage(path: string, pkg: string): Promise<boolean> {
   }
 }
 
-async function findByName(target: FileTarget): Promise<string | null> {
+async function indexedNamedPaths(name: string, module?: string | null): Promise<string[]> {
+  const remote = useRemote.getState().session;
+  // Older remote servers only have fuzzy search: request the whole inventory before filtering.
+  const found =
+    remote && !remote.commands.includes("find_files_named")
+      ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
+          .filter((h) => h.relPath.split("/").pop() === name)
+          .map((h) => h.path)
+      : await call(commands.findFilesNamed(name));
+  // A multi-module build compiles the same class in several modules; the run only has the
+  // one on its classpath, so its module's folder decides before the name does.
+  const build = useBuildModel.getState();
+  return scopeToRunModule(found, build.root, module, build.model);
+}
+
+async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
   const name = target.path.split("/").pop() ?? target.path;
   try {
-    const hits = await call(commands.findFiles(name, 50));
+    const hits = await indexedNamedPaths(name, module);
     const tail = target.path.replace(/^\.?\//, "");
-    const exact = hits.find((h) => h.relPath === tail || h.relPath.endsWith(`/${tail}`));
-    if (exact) return exact.path;
-    const named = hits.filter((h) => h.relPath.split("/").pop() === name);
+    const exact = hits.find((path) => path === tail || path.endsWith(`/${tail}`));
+    if (exact) return exact;
     // A stack frame names its class: a same-named file of another package is not it.
     if (target.className) {
       const pkg = packageOf(target.className);
-      for (const h of named) if (await declaresPackage(h.path, pkg)) return h.path;
+      for (const path of hits) if (await declaresPackage(path, pkg)) return path;
       return null;
     }
-    return named[0]?.path ?? null;
+    return hits[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the full module in the run's import roots, never an arbitrary tests.py of another package. */
+async function findPythonModule(dotted: string, cwd: string, module?: string | null): Promise<string | null> {
+  const stem = dotted.replace(/\./g, "/");
+  const relative = [`${stem}/__init__.py`, `${stem}.py`];
+  const root = useProject.getState().project?.root;
+  const roots = root && root !== cwd ? [cwd, root] : [cwd];
+  const direct = roots.flatMap((base) => relative.map((file) => joinPath(base, file)));
+  const present = await Promise.all(direct.map(exists));
+  const first = present.indexOf(true);
+  if (first >= 0) return direct[first]!;
+  // src-layout packages may be below another source root; the indexed suffix must be unique.
+  try {
+    const matches = await Promise.all(
+      relative.map(async (file) => {
+        const paths = await indexedNamedPaths(file.split("/").pop()!, module);
+        return paths.filter((path) => path.endsWith(`/${file}`));
+      }),
+    );
+    const unique = [...new Set(matches.flat())];
+    return unique.length === 1 ? unique[0]! : null;
   } catch {
     return null;
   }
@@ -78,7 +122,22 @@ export function runDirectory(cwd: string | null | undefined): string {
   return cwd ? joinPath(root, cwd) : root;
 }
 
-export async function resolveTarget(target: FileTarget, cwd: string): Promise<string | null> {
+/**
+ * `cwd` resolves relative paths; `module` is the run configuration's owning module (RunConfig
+ * `module`), which picks between same-named files of a multi-module build.
+ */
+export async function resolveTarget(
+  target: FileTarget,
+  cwd: string,
+  module?: string | null,
+  container?: string | null,
+): Promise<string | null> {
+  if (target.resolve === "pythonModule") return findPythonModule(target.path, cwd, module);
+  // An absolute path a container printed: the project folder it mounts or the copy of its
+  // libraries. A file of this machine or of the same name elsewhere would be another file.
+  if (container && target.resolve === "path" && target.path.startsWith("/")) {
+    return call(commands.runContainerPath(target.path, container)).catch(() => null);
+  }
   if (target.resolve === "path") {
     const candidate = joinPath(cwd, target.path);
     if (await exists(candidate)) return candidate;
@@ -89,7 +148,7 @@ export async function resolveTarget(target: FileTarget, cwd: string): Promise<st
       if (fromRoot !== candidate && (await exists(fromRoot))) return fromRoot;
     }
   }
-  return (await findByName(target)) ?? (target.className ? findLibraryClass(target.className) : null);
+  return (await findByName(target, module)) ?? (target.className ? findLibraryClass(target.className) : null);
 }
 
 /** Regular-expression search over the project's Ruby files (or the given ones). */
@@ -112,7 +171,26 @@ async function searchRuby(pattern: string, files?: string[]) {
   return out.sort((a, b) => a.relPath.localeCompare(b.relPath));
 }
 
-export async function openTarget(target: FileTarget, cwd: string, focus = true): Promise<void> {
+/** 1-based declaration line of a test (or suite) identified by its name chain. */
+export async function declarationLine(path: string, test: string[], django = false): Promise<number | undefined> {
+  try {
+    const { detectRunTargets } = await import("./targets");
+    const text = await call(commands.fsReadText(path));
+    const found = detectRunTargets(text, path, django).find((t) => t.path.join("\u0000") === test.join("\u0000"));
+    return found ? found.line + 1 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `container`: the Docker / Compose run target the output came from (`containerTarget`). */
+export async function openTarget(
+  target: FileTarget,
+  cwd: string,
+  focus = true,
+  module?: string | null,
+  container?: string | null,
+): Promise<void> {
   if (!isTauri()) return;
   if (target.resolve === "rubyTest") {
     const site = target.className
@@ -131,7 +209,7 @@ export async function openTarget(target: FileTarget, cwd: string, focus = true):
     await editorService().openFile(site.path, { selection: { line: site.line - 1, col: 0 }, focus });
     return;
   }
-  const path = await resolveTarget(target, cwd);
+  const path = await resolveTarget(target, cwd, module, container);
   if (!path && target.className) {
     // A library or JDK frame without sources: nothing to open, which is no error.
     notifications().notify({
@@ -153,8 +231,24 @@ export async function openTarget(target: FileTarget, cwd: string, focus = true):
     });
     return;
   }
-  const selection = target.line ? { line: target.line - 1, col: Math.max(0, (target.col ?? 1) - 1) } : undefined;
-  await editorService().openFile(path, { selection, focus });
+  const line =
+    target.line ??
+    (target.test ? await declarationLine(path, target.test, target.resolve === "pythonModule") : undefined);
+  const selection = line ? { line: line - 1, col: Math.max(0, (target.col ?? 1) - 1) } : undefined;
+  // The copy of a container's library opens read-only, like External Libraries.
+  if (container) await openCodeLocation(path, selection, { focus });
+  else await editorService().openFile(path, { selection, focus });
+}
+
+/**
+ * ⌘⇧-click (Ctrl+Shift elsewhere) on a URL in console output debugs its page in a browser
+ * session instead of opening it, like IDEA's Ctrl+Shift+click on a URL in the Run tool window.
+ * Returns whether the click was taken.
+ */
+export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }, url: string): boolean {
+  if (!e.shiftKey || !(e.metaKey || e.ctrlKey) || !getAction("debug.debugInBrowser")) return false;
+  void executeAction("debug.debugInBrowser", url);
+  return true;
 }
 
 export async function openUrl(url: string): Promise<void> {

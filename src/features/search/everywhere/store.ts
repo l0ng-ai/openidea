@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { getContext, type ContextKeys } from "@/platform/context";
+import { projectKey } from "@/platform/search";
 import { loadJson, saveJson } from "../common/open";
 import type { ProjectFileSet } from "@/platform/ipc";
 import type { SeTab } from "./model";
@@ -30,6 +31,20 @@ interface SeState {
 
 const PREVIEW_KEY = "openidea.search.everywherePreview.v1";
 const FILTERS_KEY = "openidea.search.everywhereFilters.v1";
+const SIZE_KEY = "openidea.search.everywhereSize.v1";
+export const SE_MIN_WIDTH = 480;
+export const SE_MIN_HEIGHT = 240;
+
+export function loadSearchEverywhereSize(): { w: number; h: number } | null {
+  const v = loadJson<{ w?: unknown; h?: unknown } | null>(SIZE_KEY, null);
+  return typeof v?.w === "number" && typeof v.h === "number" && Number.isFinite(v.w + v.h) && v.w > 0 && v.h > 0
+    ? { w: Math.max(SE_MIN_WIDTH, v.w), h: Math.max(SE_MIN_HEIGHT, v.h) }
+    : null;
+}
+
+export function saveSearchEverywhereSize(size: { w: number; h: number }) {
+  saveJson(SIZE_KEY, size);
+}
 
 export const useSearchEverywhere = create<SeState>(() => ({
   open: false,
@@ -135,8 +150,9 @@ interface HistoryEntry {
   query: string;
 }
 
+/** The open project's history: it names the project's own symbols and files. */
 function loadHistory(): HistoryEntry[] {
-  const v = loadJson<unknown>(HISTORY_KEY, []);
+  const v = loadJson<unknown>(projectKey(HISTORY_KEY), []);
   return Array.isArray(v)
     ? v.filter((x): x is HistoryEntry => typeof x?.tab === "string" && typeof x?.query === "string")
     : [];
@@ -153,5 +169,5 @@ export function pushSearchHistory(tab: SeTab, query: string) {
   const q = query.trim();
   if (!q) return;
   const rest = loadHistory().filter((e) => e.tab !== tab || e.query !== q);
-  saveJson(HISTORY_KEY, [{ tab, query: q }, ...rest].slice(0, MAX_HISTORY));
+  saveJson(projectKey(HISTORY_KEY), [{ tab, query: q }, ...rest].slice(0, MAX_HISTORY));
 }

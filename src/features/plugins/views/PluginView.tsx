@@ -16,8 +16,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import clsx from "clsx";
 import type { View, ViewEvent, ViewField, ViewTable, ViewTreeItem, Viewport } from "@/bindings";
-import { tx } from "@/platform/i18n";
+import { isTauri } from "@/platform/ipc";
+import { tx, VerbatimTextContext } from "@/platform/i18n";
 import {
   Checkbox,
   EmptyState,
@@ -26,15 +28,20 @@ import {
   Input,
   Select,
   Spinner,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
   Tree,
   showContextMenu,
   type MenuItem,
 } from "@/ui";
-import { pluginsBackend } from "../backend";
+import { pluginsBackend, webSchemeUrl } from "../backend";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { FRAME_TAG, frameDocument, frameTheme, frameThemeMessage } from "./frame";
+import { FRAME_HOST_PATH, FRAME_TAG, frameDocument, frameTheme, frameThemeMessage } from "./frame";
 import { localizeView, usePluginT } from "../pluginText";
-import { onViewMessage, useViewRevision } from "./viewStore";
+import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
+import { ServicePane } from "./ServicePane";
+import { useTableColumnWidths } from "./useTableColumnWidths";
 import styles from "./PluginView.module.css";
 
 export interface PluginViewProps {
@@ -46,15 +53,63 @@ export interface PluginViewProps {
   revision?: number;
   /** Called after an event was handled (custom editors re-render on the document instead). */
   label?: string;
-  /** Context menu entries of a tree or list item, by item key. */
+  /** Context menu entries by item key (tables use the absolute row index). */
   itemMenu?: (key: string) => MenuItem[];
+  /** Show detail-provider tabs beside a tree or list. */
+  detail?: boolean;
 }
 
 /** Table rows asked for beyond the visible ones (each side). */
 const OVERSCAN = 50;
 const ROW_HEIGHT = 24;
 
-export function PluginView({ pluginId, view, doc = null, revision = 0, label, itemMenu }: PluginViewProps) {
+/** Each rendered view root → its item menu, read when a command runs from a shortcut. */
+const viewMenus = new WeakMap<Element, (key: string) => MenuItem[]>();
+
+const offers = (items: MenuItem[], action: string): boolean =>
+  items.some((i) =>
+    i.kind === "action"
+      ? i.action === action
+      : (i.kind ?? "item") === "item" && offers(("submenu" in i && i.submenu) || [], action),
+  );
+
+/**
+ * The argument a plugin command run without one (a shortcut, Find Action) gets from the plugin's
+ * view that has the keyboard focus: the selected item's key, when that item's context menu offers
+ * the command — the same argument as from the menu. Null when the focus is elsewhere, in another
+ * plugin's view, nothing is selected, or the menu doesn't offer the command there.
+ */
+export function focusedViewItem(
+  pluginId: string,
+  action: string,
+  focused: Element | null = document.activeElement,
+): string | null {
+  const view = focused?.closest<HTMLElement>("[data-plugin-view]");
+  const key = view?.dataset.selectedKey;
+  if (!view || view.dataset.pluginView !== pluginId || key === undefined) return null;
+  const menu = viewMenus.get(view);
+  return menu && offers(menu(key), action) ? key : null;
+}
+
+/** Plugin text is shown as written: the plugin translates it through its own catalog. */
+export function PluginView(props: PluginViewProps) {
+  const location = useViewLocation();
+  return (
+    <VerbatimTextContext.Provider value={true}>
+      <PluginViewContent key={JSON.stringify([props.pluginId, props.view, props.doc, location])} {...props} />
+    </VerbatimTextContext.Provider>
+  );
+}
+
+function PluginViewContent({
+  pluginId,
+  view,
+  doc = null,
+  revision = 0,
+  label,
+  itemMenu,
+  detail = false,
+}: PluginViewProps) {
   const [rendered, setContent] = useState<View | null>(null);
   const t = usePluginT(pluginId);
   const content = useMemo(() => rendered && localizeView(rendered, t), [rendered, t]);
@@ -62,6 +117,24 @@ export function PluginView({ pluginId, view, doc = null, revision = 0, label, it
   const [viewport, setViewport] = useState<Viewport | null>(null);
   const pluginRevision = useViewRevision(pluginId, view);
   const seq = useRef(0);
+  const mounted = useRef(true);
+  const queue = useRef(Promise.resolve());
+  const [selection, setSelection] = useState<{ key: string; after: Promise<unknown> } | null>(null);
+  const items = content?.body.kind === "tree" || content?.body.kind === "list" ? content.body.value : null;
+  const hasDetail = detail && items !== null;
+  const selected = hasDetail && items.some((i) => i.key === selection?.key) ? selection : null;
+  const splitId = `plugin-detail-${encodeURIComponent(JSON.stringify([pluginId, view]))}`;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selected) setSelection(null);
+  }, [selected]);
 
   useEffect(() => {
     const mine = ++seq.current;
@@ -78,13 +151,23 @@ export function PluginView({ pluginId, view, doc = null, revision = 0, label, it
           setError(e instanceof Error ? e.message : String(e));
         },
       );
+    return () => {
+      ++seq.current;
+    };
   }, [pluginId, view, doc, viewport, revision, pluginRevision]);
 
   const send = useCallback(
     (event: ViewEvent) => {
-      pluginsBackend()
-        .viewEvent(pluginId, view, event, doc)
-        .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      const location = currentViewLocation();
+      const pending = queue.current.then(() =>
+        mounted.current && location === currentViewLocation()
+          ? pluginsBackend().viewEvent(pluginId, view, event, doc)
+          : undefined,
+      );
+      queue.current = pending.catch((e: unknown) => {
+        if (mounted.current) setError(e instanceof Error ? e.message : String(e));
+      });
+      if (event.kind === "select") setSelection({ key: event.key, after: pending });
     },
     [pluginId, view, doc],
   );
@@ -100,8 +183,19 @@ export function PluginView({ pluginId, view, doc = null, revision = 0, label, it
       </div>
     );
 
+  // The item a keyboard-invoked command of this plugin gets, as from the item's context menu
+  // (`focusedViewItem`); only a key the view still shows.
+  const currentKey = selection && items?.some((i) => i.key === selection.key) ? selection.key : undefined;
   return (
-    <div className={styles.view} aria-label={label}>
+    <div
+      ref={(el) => {
+        if (el && itemMenu) viewMenus.set(el, itemMenu);
+      }}
+      className={styles.view}
+      aria-label={label}
+      data-plugin-view={pluginId}
+      data-selected-key={currentKey}
+    >
       {content.toolbar.length > 0 && (
         <div className={styles.toolbar} role="toolbar">
           {content.toolbar.map((b) =>
@@ -133,14 +227,43 @@ export function PluginView({ pluginId, view, doc = null, revision = 0, label, it
         </div>
       )}
       <div className={styles.body}>
-        <Body
-          content={content}
-          send={send}
-          pluginId={pluginId}
-          view={view}
-          onViewport={setViewport}
-          itemMenu={itemMenu}
-        />
+        {hasDetail ? (
+          <SplitGroup
+            orientation="horizontal"
+            storageKey={`openidea.plugins.detailSplit.${JSON.stringify([pluginId, view])}`}
+          >
+            <SplitPanel id={`${splitId}-items`} defaultSize="40%" minSize="100px">
+              <div className={styles.master}>
+                <Body
+                  content={content}
+                  send={send}
+                  pluginId={pluginId}
+                  view={view}
+                  onViewport={setViewport}
+                  itemMenu={itemMenu}
+                  selectedKey={selected?.key ?? null}
+                />
+              </div>
+            </SplitPanel>
+            <SplitHandle />
+            <SplitPanel id={`${splitId}-detail`} minSize="100px">
+              {selected ? (
+                <ServicePane pluginId={pluginId} view={view} itemKey={selected.key} after={selected.after} />
+              ) : (
+                <EmptyState title={tx("Select an item to view details")} />
+              )}
+            </SplitPanel>
+          </SplitGroup>
+        ) : (
+          <Body
+            content={content}
+            send={send}
+            pluginId={pluginId}
+            view={view}
+            onViewport={setViewport}
+            itemMenu={itemMenu}
+          />
+        )}
       </div>
       {content.status && <div className={styles.status}>{content.status}</div>}
     </div>
@@ -154,15 +277,16 @@ interface BodyProps {
   view: string;
   onViewport: (v: Viewport) => void;
   itemMenu?: (key: string) => MenuItem[];
+  selectedKey?: string | null;
 }
 
-function Body({ content, send, pluginId, view, onViewport, itemMenu }: BodyProps) {
+function Body({ content, send, pluginId, view, onViewport, itemMenu, selectedKey }: BodyProps) {
   const body = content.body;
   switch (body.kind) {
     case "message":
       return <EmptyState className={styles.empty} title={body.value} />;
     case "tree":
-      return <TreeBody items={body.value} send={send} itemMenu={itemMenu} />;
+      return <TreeBody items={body.value} send={send} itemMenu={itemMenu} selectedKey={selectedKey} />;
     case "list":
       return (
         <ul className={styles.list} role="listbox">
@@ -170,12 +294,32 @@ function Body({ content, send, pluginId, view, onViewport, itemMenu }: BodyProps
             <li
               key={i.key}
               role="option"
-              aria-selected={false}
+              aria-selected={i.key === selectedKey}
               tabIndex={0}
               className={styles.listItem}
               onClick={() => send({ kind: "select", key: i.key })}
               onDoubleClick={() => send({ kind: "activate", key: i.key })}
-              onKeyDown={(e) => e.key === "Enter" && send({ kind: "activate", key: i.key })}
+              onKeyDown={(e) => {
+                if (selectedKey === undefined) {
+                  if (e.key === "Enter") send({ kind: "activate", key: i.key });
+                  return;
+                }
+                if (e.key === " ") {
+                  e.preventDefault();
+                  send({ kind: "select", key: i.key });
+                } else if (e.key === "Enter") {
+                  send({ kind: "select", key: i.key });
+                  send({ kind: "activate", key: i.key });
+                } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const index = body.value.indexOf(i) + (e.key === "ArrowDown" ? 1 : -1);
+                  const next = body.value[index];
+                  if (next) {
+                    (e.currentTarget.parentElement?.children[index] as HTMLElement | undefined)?.focus();
+                    send({ kind: "select", key: next.key });
+                  }
+                }
+              }}
               onContextMenu={(e) => openItemMenu(e, itemMenu, i.key)}
             >
               {i.icon && <Icon name={i.icon} size={14} />}
@@ -194,7 +338,16 @@ function Body({ content, send, pluginId, view, onViewport, itemMenu }: BodyProps
         </div>
       );
     case "table":
-      return <TableBody table={body.value} send={send} onViewport={onViewport} />;
+      return (
+        <TableBody
+          table={body.value}
+          send={send}
+          onViewport={onViewport}
+          itemMenu={itemMenu}
+          pluginId={pluginId}
+          view={view}
+        />
+      );
     case "html":
       return <HtmlBody html={body.value} send={send} pluginId={pluginId} view={view} />;
   }
@@ -235,9 +388,10 @@ interface TreeBodyProps {
   items: ViewTreeItem[];
   send: (e: ViewEvent) => void;
   itemMenu?: (key: string) => MenuItem[];
+  selectedKey?: string | null;
 }
 
-function TreeBody({ items, send, itemMenu }: TreeBodyProps) {
+function TreeBody({ items, send, itemMenu, selectedKey }: TreeBodyProps) {
   const roots = useMemo(() => treeNodes(items), [items]);
   const expanded = useMemo(() => new Set(items.filter((i) => i.expanded).map((i) => i.key)), [items]);
   return (
@@ -250,6 +404,7 @@ function TreeBody({ items, send, itemMenu }: TreeBodyProps) {
       getIcon={(n) => n.item.icon ?? undefined}
       getDetail={(n) => n.item.detail ?? undefined}
       expanded={expanded}
+      selected={selectedKey === undefined ? undefined : new Set(selectedKey === null ? [] : [selectedKey])}
       onExpandedChange={(_, node, isExpanded) =>
         send(isExpanded ? { kind: "expand", key: node.item.key } : { kind: "collapse", key: node.item.key })
       }
@@ -274,6 +429,17 @@ function FormField({ field, send }: { field: ViewField; send: (e: ViewEvent) => 
           {field.label}
         </label>
       )}
+      {v.kind === "label" && (
+        <output id={id} className={styles.readonlyValue}>
+          {v.value}
+        </output>
+      )}
+      {v.kind === "readonlyText" &&
+        (v.value.multiline ? (
+          <textarea id={id} className={clsx(styles.textarea, styles.readonlyField)} value={v.value.text} readOnly />
+        ) : (
+          <Input id={id} className={styles.readonlyField} value={v.value.text} readOnly />
+        ))}
       {v.kind === "text" && <TextField id={id} initial={v.value} onCommit={commit} />}
       {v.kind === "multiline" && <TextField id={id} initial={v.value} onCommit={commit} multiline />}
       {v.kind === "checkbox" && (
@@ -338,11 +504,18 @@ function TableBody({
   table,
   send,
   onViewport,
+  itemMenu,
+  pluginId,
+  view,
 }: {
   table: ViewTable;
   send: (e: ViewEvent) => void;
   onViewport: (v: Viewport) => void;
+  itemMenu?: (key: string) => MenuItem[];
+  pluginId: string;
+  view: string;
 }) {
+  const { widthOf, divider } = useTableColumnWidths(pluginId, view, table.columns.length);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(400);
@@ -366,10 +539,13 @@ function TableBody({
     if (first < table.firstRow || shownEnd > loadedEnd) onViewport(wantedViewport(first, visible, table.totalRows));
   }, [first, visible, shownEnd, loadedEnd, table.firstRow, table.totalRows, onViewport]);
 
-  const rowMenu = (row: number, e: React.MouseEvent) => {
+  const rowMenu = (row: number, e: ReactMouseEvent | ReactKeyboardEvent) => {
     e.preventDefault();
     const rows = selected.has(row) ? [...selected].sort((a, b) => a - b) : [row];
-    if (!selected.has(row)) setSelected(new Set([row]));
+    if (!selected.has(row)) {
+      setSelected(new Set([row]));
+      send({ kind: "tableSelect", row });
+    }
     const items: MenuItem[] = [
       { label: tx("Insert Row Above"), icon: "plus", run: () => send({ kind: "insertRow", before: row }) },
       { label: tx("Insert Row Below"), run: () => send({ kind: "insertRow", before: row + 1 }) },
@@ -381,7 +557,14 @@ function TableBody({
         run: () => send({ kind: "deleteRows", rows }),
       },
     ];
-    if (table.editable) showContextMenu(e, items);
+    const contributed = itemMenu?.(String(row)) ?? [];
+    const menu = table.editable
+      ? [...contributed, ...(contributed.length ? [{ kind: "separator" } as const] : []), ...items]
+      : contributed;
+    if (menu.length) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      showContextMenu("clientX" in e ? e : { x: rect.left, y: rect.bottom }, menu);
+    }
   };
 
   // A sortable table (`table` through the plugin API's `other` body case):
@@ -402,15 +585,35 @@ function TableBody({
         aria-selected={selected.has(r)}
         className={styles.tableRow}
         style={{ top: (r + 1) * ROW_HEIGHT }}
-        onClick={(e) =>
+        tabIndex={0}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("input, textarea")) return;
           setSelected((s) => {
             if (!(e.metaKey || e.ctrlKey)) return new Set([r]);
             const next = new Set(s);
             if (next.has(r)) next.delete(r);
             else next.add(r);
             return next;
-          })
-        }
+          });
+          send({ kind: "tableSelect", row: r });
+        }}
+        onDoubleClick={(e) => {
+          if (!table.editable || (e.target as HTMLElement).closest('[role="rowheader"]'))
+            send({ kind: "tableActivate", row: r });
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            send({ kind: "tableActivate", row: r });
+          } else if (e.key === " ") {
+            e.preventDefault();
+            setSelected(new Set([r]));
+            send({ kind: "tableSelect", row: r });
+          } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            rowMenu(r, e);
+          }
+        }}
         onContextMenu={(e) => rowMenu(r, e)}
       >
         <div className={styles.rowNumber} role="rowheader">
@@ -421,6 +624,7 @@ function TableBody({
             key={c}
             role="gridcell"
             className={styles.cell}
+            style={{ flexBasis: widthOf(c) }}
             title={cells[c]}
             onDoubleClick={() => table.editable && setEditing({ row: r, column: c })}
           >
@@ -460,6 +664,8 @@ function TableBody({
                 key={i}
                 role="columnheader"
                 className={table.sortable ? `${styles.cell} ${styles.headerCell}` : styles.cell}
+                style={{ flexBasis: widthOf(i) }}
+                aria-label={c}
                 title={c}
                 aria-sort={sorted ? (sort.descending ? "descending" : "ascending") : undefined}
                 tabIndex={table.sortable ? 0 : undefined}
@@ -474,6 +680,7 @@ function TableBody({
                 {sorted && (
                   <Icon name={sort.descending ? "chevron-down" : "chevron-up"} size={12} className={styles.sortIcon} />
                 )}
+                <span className={styles.columnDivider} {...divider(i, c)} />
               </div>
             );
           })}
@@ -526,7 +733,10 @@ function HtmlBody({
   const frame = useRef<HTMLIFrameElement>(null);
   // The theme at load time is in the document; later changes are posted, so a
   // theme switch doesn't reload the frame and lose its state.
-  const srcDoc = useMemo(() => frameDocument(html, frameTheme()), [html]);
+  const doc = useMemo(() => frameDocument(html, frameTheme()), [html]);
+  // In the app the document is written into a page of the plugin scheme: a `srcdoc` frame
+  // would inherit the workbench's CSP, which blocks the document's inline scripts.
+  const host = isTauri() ? webSchemeUrl(FRAME_HOST_PATH) : null;
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const postTheme = useCallback(
     () => frame.current?.contentWindow?.postMessage(frameThemeMessage(frameTheme()), "*"),
@@ -537,8 +747,10 @@ function HtmlBody({
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow) return;
-      const data = e.data as { tag?: unknown; text?: unknown } | null;
-      if (data?.tag === FRAME_TAG && typeof data.text === "string") send({ kind: "message", text: data.text });
+      const data = e.data as { tag?: unknown; text?: unknown; ready?: unknown } | null;
+      if (data?.tag !== FRAME_TAG) return;
+      if (data.ready === true) frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, document: doc }, "*");
+      else if (typeof data.text === "string") send({ kind: "message", text: data.text });
     };
     window.addEventListener("message", onMessage);
     const off = onViewMessage(pluginId, view, (text) =>
@@ -548,18 +760,22 @@ function HtmlBody({
       window.removeEventListener("message", onMessage);
       off();
     };
-  }, [pluginId, view, send]);
+  }, [pluginId, view, send, doc]);
 
   // No `allow-same-origin`: an opaque origin without access to the IDE.
-  // `onLoad` re-sends the theme in case it changed between building `srcDoc` and the frame loading.
-  return (
+  // `onLoad` re-sends the theme in case it changed between building the document and the frame loading.
+  // A new document loads a new frame (`key`), as a changed `srcdoc` does.
+  return host ? (
     <iframe
+      key={doc}
       ref={frame}
       className={styles.frame}
       title={view}
       sandbox="allow-scripts"
-      srcDoc={srcDoc}
+      src={host}
       onLoad={postTheme}
     />
+  ) : (
+    <iframe ref={frame} className={styles.frame} title={view} sandbox="allow-scripts" srcDoc={doc} onLoad={postTheme} />
   );
 }

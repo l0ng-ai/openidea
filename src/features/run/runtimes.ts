@@ -4,9 +4,12 @@
  * minute per directory. Without that command (an older backend) Node.js and
  * Rust come from SDK discovery and everything else resolves at launch.
  */
+import { validateLanguages } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import { withRunTarget } from "@/platform/runTargetSelection";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isWindows } from "./jvmTypes";
-import type { LocatedTool, ToolEnv } from "./producers";
+import { projectJavaLauncher, type LocatedTool, type ToolEnv } from "./producers";
 
 const TTL = 60_000;
 
@@ -17,6 +20,7 @@ interface Entry {
 
 const cache = new Map<string, Entry>();
 let compileDir: string | null = null;
+let macosSysroot: string | null = null;
 let locateUnavailable = false;
 
 export function clearRuntimeCache() {
@@ -61,6 +65,7 @@ export async function locateTools(
     try {
       const res = await call(commands.sdkLocateTools(todo, near || null));
       compileDir = res.compileDir;
+      macosSysroot = res.macosSysroot ?? null;
       found = new Map(res.tools.map((t) => [t.name, t.path ? { path: t.path, version: t.version } : null]));
     } catch {
       // The backend predates `sdk_locate_tools` (needs a restart).
@@ -94,11 +99,21 @@ async function projectPhp(): Promise<string | null> {
   }
 }
 
-export async function rootMarkers(root: string | null, file: string | null): Promise<{ deno: boolean; bun: boolean }> {
+/**
+ * Which runtime runs a JavaScript / TypeScript file: the preferred runtime when one is set, else
+ * the nearest `deno.json` / `bun.lock` up to the project root (Node.js otherwise).
+ */
+export async function rootMarkers(
+  root: string | null,
+  file: string | null,
+): Promise<{ deno: boolean; bun: boolean; preferred?: boolean }> {
+  const runtime = validateLanguages(useProject.getState().settings?.languages).node.runtime;
+  if (runtime) return { deno: runtime === "deno", bun: runtime === "bun", preferred: true };
   if (!root) return { deno: false, bun: false };
   let dir = file && file.startsWith(root + "/") ? dirOf(file) : root;
   while (dir === root || dir.startsWith(root + "/")) {
     try {
+      // oxlint-disable-next-line no-await-in-loop -- markers are found in nearest-ancestor order; stop at the first directory that has them
       const entries = await call(commands.fsReadDir(dir));
       const names = new Set(entries.map((e) => e.name));
       const deno = names.has("deno.json") || names.has("deno.jsonc");
@@ -121,10 +136,23 @@ export async function toolEnv(
   python: boolean,
   php = false,
 ): Promise<ToolEnv> {
+  const targetFor = (command: string) =>
+    withRunTarget({ command, kind: command } as import("@/bindings").RunConfig).target;
+  const targetTools = new Set(
+    names.filter(
+      (n) =>
+        ["php", "node", "npm", "npx", "pnpm", "yarn", "bun", "tsx", "ts-node"].includes(n) &&
+        targetFor(n === "tsx" || n === "ts-node" ? "node" : n),
+    ),
+  );
+  const phpTarget = php && targetFor("php");
   const [tools, py, phpInterpreter, markers] = await Promise.all([
-    locateTools(names, file),
+    locateTools(
+      names.filter((n) => !targetTools.has(n)),
+      file,
+    ),
     python ? projectPython(file) : Promise.resolve(null),
-    php ? projectPhp() : Promise.resolve(null),
+    phpTarget ? Promise.resolve("php") : php ? projectPhp() : Promise.resolve(null),
     names.includes("deno") || names.includes("bun")
       ? rootMarkers(root, file)
       : Promise.resolve({ deno: false, bun: false }),
@@ -132,7 +160,13 @@ export async function toolEnv(
   return {
     tool: (n) => tools.get(n),
     compileDir: compileDir ?? "/tmp/openidea-run",
+    macosSysroot,
     windows: isWindows(),
+    // A single Java file runs on the Project JDK, like the project's own launch
+    // configurations; the `java` on the PATH only stands in when none is set.
+    java: names.includes("java")
+      ? projectJavaLauncher(useProject.getState().settings?.languages?.java?.jdk, root, isWindows())
+      : null,
     python: py,
     php: phpInterpreter,
     ...markers,

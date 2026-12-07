@@ -68,7 +68,10 @@ for (const { theme, scheme } of themes) {
         return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722;
       };
       return marks.flatMap((mark) => {
-        const background = luminance(getComputedStyle(mark).backgroundColor);
+        // The match is filled by a gradient of one colour, capped at the row (inlineBg).
+        const style = getComputedStyle(mark);
+        const fill = /rgba?\([^)]*\)/.exec(style.backgroundImage)?.[0] ?? style.backgroundColor;
+        const background = luminance(fill);
         return [mark, ...mark.querySelectorAll("*")].map((node) => {
           const foreground = luminance(getComputedStyle(node).color);
           return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
