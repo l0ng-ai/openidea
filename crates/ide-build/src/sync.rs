@@ -377,6 +377,17 @@ pub(crate) fn error_summary(output: &Output) -> String {
                 in Settings › Build, Execution, Deployment › Gradle."
             .to_owned();
     }
+    // sbt's compiler errors of a build definition (`/p/build.sbt:106: error: not found: value x`),
+    // printed without an `[error]` prefix; the `[error]` lines after them only say `EvalException`.
+    let definition: Vec<&str> =
+        text.lines().map(str::trim).filter(|l| l.contains(".sbt:") && l.contains(": error: ")).take(4).collect();
+    if !definition.is_empty() {
+        let mut summary = definition.join("\n");
+        if output.truncated {
+            summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
+        }
+        return summary;
+    }
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| {
@@ -1198,6 +1209,19 @@ mod tests {
                    [error] /p/build.sbt:1:8: not found: value garbage\n\
                    [error] one error found\n";
         assert_eq!(error_summary(&out(sbt, false)), "/p/build.sbt:1:8: not found: value garbage\none error found");
+        // sbt 1.13 prints the definition's compiler errors unprefixed, then only `EvalException`.
+        let sbt = "/p/build.sbt:106: error: value setngs is not a member of sbt.Project\n\
+                   \x20 .setngs(cnSettings)\n\
+                   /p/build.sbt:143: error: not found: value commttings\n\
+                   sbt.compiler.EvalException: Type error in expression\n\
+                   [error] sbt.compiler.EvalException: Type error in expression\n\
+                   [error] Use 'last' for the full log.\n\
+                   [warn] Project loading failed: (r)etry, (q)uit, (l)ast, or (i)gnore? (default: r)\n";
+        assert_eq!(
+            error_summary(&out(sbt, false)),
+            "/p/build.sbt:106: error: value setngs is not a member of sbt.Project\n\
+             /p/build.sbt:143: error: not found: value commttings"
+        );
     }
 
     #[test]
