@@ -818,10 +818,9 @@ impl Host {
                             trusted.load(Ordering::Acquire),
                         );
                     }
-                    let vcs_moved = batch.vcs.iter().any(|p| vcs_path_changed(p));
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
                     forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
-                    if git_dirs || vcs_moved {
+                    if git_dirs || !vcs.is_empty() {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     }
                     // A working copy appeared below the project (a checkout made inside it, a
@@ -2810,13 +2809,13 @@ fn content_root_watcher(
             }
             documents.on_disk_changed(&[&changed[..], &ignored].concat());
             record_external_changes(&history, &changed, &batch.removed);
+            let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
             if let Some(repos) = repos.upgrade() {
-                let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
                 forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
             }
             // A member outside the project folder: its repository changes (commit, checkout,
             // fetch, pull) reach the UI only through this watcher.
-            if batch.vcs.iter().any(|p| vcs_path_changed(p)) {
+            if !vcs.is_empty() {
                 events.emit(IdeEvent::VcsChanged { root: root.clone().into() });
             }
         }),

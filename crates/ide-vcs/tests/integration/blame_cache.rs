@@ -328,35 +328,32 @@ fn a_clean_filter_that_changes_the_blob_still_blames_the_revision() {
     std::fs::write(fx.dir.join(".gitattributes"), "a.txt filter=mark\n").unwrap();
     let first = fx.commit("a.txt", "one\ntwo\n", "first");
     let repo = fx.repo();
-    let blob = git(&fx.dir, &["cat-file", "blob", "HEAD:a.txt"]);
-    assert_eq!(blob, ">one\n>two");
+    assert_eq!(git(&fx.dir, &["cat-file", "blob", "HEAD:a.txt"]), ">one\n>two");
     let lines = commits(&repo, &fx.dir.join("a.txt"), Some(">one\n>two\nnew\n"));
     assert_eq!(lines, [first.as_str(), first.as_str(), uncommitted().as_str()]);
-    // `--contents` with the blob ran the filter again, so the revision itself was blamed.
-    assert_eq!(fx.blames(), 2);
+    assert_eq!(fx.blames(), 1);
 }
 
 #[test]
-fn a_clean_filter_that_drops_a_line_still_blames_the_revision() {
+fn a_file_whose_clean_filter_rewrites_every_line_shows_as_not_committed() {
     let fx = Fixture::new();
+    git(&fx.dir, &["config", "filter.mark.clean", "sed 's/^/>/'"]);
+    std::fs::write(fx.dir.join(".gitattributes"), "a.txt filter=mark\n").unwrap();
+    fx.commit("a.txt", "one\ntwo\n", "first");
+    let repo = fx.repo();
+    // The working file differs from its blob on every line, as the gutter's change markers show.
+    let lines = commits(&repo, &fx.dir.join("a.txt"), None);
+    assert_eq!(lines, [uncommitted(), uncommitted()]);
+}
+
+#[test]
+fn a_textconv_driver_does_not_shift_the_blamed_lines() {
+    let fx = Fixture::new();
+    git(&fx.dir, &["config", "diff.dup.textconv", "sed p"]);
+    std::fs::write(fx.dir.join(".gitattributes"), "a.txt diff=dup\n").unwrap();
     let first = fx.commit("a.txt", "one\n", "first");
-    // Set up after the commits, so the blob keeps both lines and only `--contents` loses one.
     let second = fx.commit("a.txt", "one\ntwo\n", "second");
-    git(&fx.dir, &["config", "filter.drop.clean", "sed 1d"]);
-    std::fs::write(fx.dir.join(".git/info/attributes"), "a.txt filter=drop\n").unwrap();
     let repo = fx.repo();
-    let lines = commits(&repo, &fx.dir.join("a.txt"), Some("one\ntwo\n"));
-    assert_eq!(lines, [first.as_str(), second.as_str()]);
-}
-
-#[test]
-fn a_clean_filter_that_rejects_the_blob_still_blames_the_revision() {
-    let fx = Fixture::new();
-    let first = fx.commit("a.txt", "one\ntwo\n", "first");
-    git(&fx.dir, &["config", "filter.strict.clean", "grep -q '^HEADER' && sed 1d"]);
-    git(&fx.dir, &["config", "filter.strict.required", "true"]);
-    std::fs::write(fx.dir.join(".git/info/attributes"), "a.txt filter=strict\n").unwrap();
-    let repo = fx.repo();
-    let lines = commits(&repo, &fx.dir.join("a.txt"), Some("one\ntwo\nthree\n"));
-    assert_eq!(lines, [first.as_str(), first.as_str(), uncommitted().as_str()]);
+    let lines = commits(&repo, &fx.dir.join("a.txt"), Some("one\ntwo\nnew\n"));
+    assert_eq!(lines, [first.as_str(), second.as_str(), uncommitted().as_str()]);
 }

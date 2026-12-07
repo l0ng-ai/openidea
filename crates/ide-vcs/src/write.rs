@@ -229,29 +229,14 @@ fn revision_blame(
     r.blames.get(key, |key, cancel| {
         let (given, args) = key.split_last().expect("the key ends with the given name");
         let commit = args[args.len() - 3].clone();
-        let plain = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let parse = |out: &cli::Output| crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given);
-        let uncommitted = |lines: &[BlameLine]| lines.iter().any(|l| l.commit.bytes().all(|b| b == b'0'));
-        // Git blames the revision's own blob given as `--contents` faster than the revision
-        // itself, with the same result. Restricted Mode doesn't run the filters `--contents`
-        // applies, so it blames the revision; so does anything else: Git before 2.41 refuses a
-        // revision with `--contents`, and a clean filter may reject or change the blob (lines
-        // missing or uncommitted).
-        if crate::execution_allowed()
-            && let Some(blob) = crate::repo::blob_at(&r.gix()?, history, &commit)?
-        {
-            let (options, path) = plain.split_at(plain.len() - 3);
-            let contents = [options, &["--contents", "-"], path].concat();
-            let out = cli::run_cancellable_raw_stdin(r.root(), &contents, Some(&blob), cancel)?;
-            if out.code == Some(0) {
-                let lines = parse(&out);
-                if lines.len() == blob.split_inclusive(|b| *b == b'\n').count() && !uncommitted(&lines) {
-                    return Ok(crate::blame::Blamed { commit, lines });
-                }
-            }
-        }
-        let out = cli::run_cancellable(r.root(), &plain, cancel)?;
-        Ok(crate::blame::Blamed { commit, lines: parse(&out) })
+        let (options, path) = args.split_at(args.len() - 3);
+        // The lines are mapped onto the blob, so they are the blob's, not a textconv driver's.
+        let textconv: &[String] =
+            if options.iter().any(|a| a == "--no-textconv") { &[] } else { &["--no-textconv".into()] };
+        let args = [options, textconv, path].concat();
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let out = cli::run_cancellable(r.root(), &args, cancel)?;
+        Ok(crate::blame::Blamed { commit, lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given) })
     })
 }
 
