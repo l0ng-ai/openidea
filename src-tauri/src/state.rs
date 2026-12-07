@@ -116,7 +116,8 @@ impl AppState {
             })
             .with_local_desktop()
             .with_local_database_tunnels()
-            .with_subversion(true),
+            .with_subversion(true)
+            .with_global_sink(global_sink.clone()),
         );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));

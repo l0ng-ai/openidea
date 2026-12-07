@@ -5986,5 +5986,11 @@
   "Session resources": "Session resources",
   "1 other action": "1 other action",
   "{count} other actions": "{count} other actions",
-  "Worked {duration}": "Worked {duration}"
+  "Worked {duration}": "Worked {duration}",
+  "Run in Background": "Run in Background",
+  "Checking out": "Checking out",
+  "Cloning": "Cloning",
+  "Checkout failed": "Checkout failed",
+  "Clone failed": "Clone failed",
+  "Cloned {name}": "Cloned {name}"
 }
