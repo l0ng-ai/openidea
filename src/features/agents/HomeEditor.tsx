@@ -8,7 +8,7 @@ import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
-import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { AgentBranchPicker } from "./AgentBranchPicker";
 import { Composer } from "./Composer";
 import { SubmitButton } from "./SubmitButton";
@@ -150,7 +150,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
-  const shown = useEditorShown();
+  const shown = usePaneShown();
 
   // Agents installed in Settings (its own window) show up when this one is back in front.
   useEffect(() => {

@@ -554,10 +554,10 @@
   white-space: nowrap;
 }
 
-::highlight(agent-find) {
+.stream ::highlight(agent-find) {
   background-color: var(--bg-text-search-result);
 }
-::highlight(agent-find-current) {
+.stream ::highlight(agent-find-current) {
   background-color: var(--bg-text-search-result-current);
 }
 
