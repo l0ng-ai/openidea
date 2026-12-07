@@ -201,6 +201,8 @@ pub(crate) struct FileRow {
     pub ascii: bool,
     /// The slot holds a file; free slots keep a row so scans line up with `IndexData::files`.
     pub live: bool,
+    /// Mirrors [`FileEntry::ignored`] so file scans can skip VCS-ignored entries in [`HotFiles`].
+    pub ignored: bool,
 }
 
 impl FileRow {
@@ -283,6 +285,7 @@ impl HotFiles {
         row.sym_len = e.sym_len;
         row.sym_mask = sym_mask;
         row.live = true;
+        row.ignored = e.ignored;
     }
 
     fn remove(&mut self, slot: u32) {
@@ -293,6 +296,7 @@ impl HotFiles {
         row.sym_len = 0;
         row.sym_mask = 0;
         row.live = false;
+        row.ignored = false;
     }
 
     fn compact(&mut self) {
@@ -668,6 +672,7 @@ impl IndexData {
                     dir_mask: char_mask(entry.dir()),
                     ascii: entry.rel.is_ascii(),
                     live: true,
+                    ignored: entry.ignored,
                 },
             );
             self.by_path.insert(entry.path.clone(), slot as u32);
@@ -710,6 +715,7 @@ impl IndexData {
         e.mtime = mtime;
         e.size = size;
         e.ignored = ignored;
+        self.hot.rows[slot as usize].ignored = ignored;
         let e = self.files[slot as usize].as_ref()?;
         Some(self.record(e))
     }
@@ -774,6 +780,7 @@ impl IndexData {
                 dir_mask: char_mask(&entry.rel[..name_start as usize]),
                 ascii: entry.rel.is_ascii(),
                 live: true,
+                ignored: entry.ignored,
             },
         );
         self.files[slot as usize] = Some(entry);
