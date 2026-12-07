@@ -13477,5 +13477,13 @@
   "Listener": "监听",
   "Enter a port between 1 and 65535.": "请输入 1 到 65535 之间的端口。",
   "Used when --port and OPENIDEA_PORT are absent.": "在未指定 --port 和 OPENIDEA_PORT 时使用。",
-  "Used when --host and OPENIDEA_HOST are absent.": "在未指定 --host 和 OPENIDEA_HOST 时使用。"
+  "Used when --host and OPENIDEA_HOST are absent.": "在未指定 --host 和 OPENIDEA_HOST 时使用。",
+  "Running on {url}": "运行于 {url}",
+  "Start Web Server": "启动 Web 服务器",
+  "Stop Web Server": "停止 Web 服务器",
+  "Settings changes take effect the next time the server starts.": "设置更改将在服务器下次启动时生效。",
+  "Currently set to {port}; default 8787": "当前设置为 {port}；默认 8787",
+  "Currently set to {host}; default 127.0.0.1": "当前设置为 {host}；默认 127.0.0.1",
+  "Web UI server": "Web UI 服务器",
+  "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed": "服务器运行期间，应用会保留在后台并显示托盘图标，即使所有窗口都已关闭。"
 }

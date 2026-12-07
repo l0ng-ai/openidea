@@ -6594,5 +6594,13 @@
   "Listener": "Listener",
   "Enter a port between 1 and 65535.": "Enter a port between 1 and 65535.",
   "Used when --port and OPENIDEA_PORT are absent.": "Used when --port and OPENIDEA_PORT are absent.",
-  "Used when --host and OPENIDEA_HOST are absent.": "Used when --host and OPENIDEA_HOST are absent."
+  "Used when --host and OPENIDEA_HOST are absent.": "Used when --host and OPENIDEA_HOST are absent.",
+  "Running on {url}": "Running on {url}",
+  "Start Web Server": "Start Web Server",
+  "Stop Web Server": "Stop Web Server",
+  "Settings changes take effect the next time the server starts.": "Settings changes take effect the next time the server starts.",
+  "Currently set to {port}; default 8787": "Currently set to {port}; default 8787",
+  "Currently set to {host}; default 127.0.0.1": "Currently set to {host}; default 127.0.0.1",
+  "Web UI server": "Web UI server",
+  "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed": "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed"
 }
