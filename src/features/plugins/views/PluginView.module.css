@@ -175,9 +175,9 @@
   position: relative;
 }
 
-/* Invisible hit strip on the right edge of a header cell: dragging changes the
-   cursor, but we draw no grip or divider line — the cell's own border already
-   marks the boundary. Kept focusable for keyboard resizing. */
+/* Hit strip on the right edge of a header cell: hovering changes the
+   cursor and the cell's own border marks the boundary; keyboard focus and a drag
+   draw an accent line. */
 .columnDivider {
   position: absolute;
   inset-block: 0;
@@ -190,6 +190,16 @@
 
 .columnDivider:focus-visible {
   outline: none;
+}
+/* Keyboard focus and a drag show where the boundary is, as the Coverage view's dividers do. */
+.columnDivider:focus-visible::after,
+.columnDivider:active::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 2px;
+  background: var(--accent);
 }
 
 /* A sortable table's header: clickable, the sorted one marked by an arrow. */
