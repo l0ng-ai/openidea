@@ -2114,6 +2114,7 @@ export const commands = {
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteRename: (connection: FsConnection, from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_rename", { connection, from, to })),
+	remoteResolveRoot: (connection: FsConnection, path: string) => typedError<string, IdeError>(__TAURI_INVOKE("remote_resolve_root", { connection, path })),
 	/**
 	 *  Stops the persistent `openidea-server` daemon for this window's remote project,
 	 *  terminating its terminals, runs, language servers and agent sessions, then disconnects.
@@ -3101,6 +3102,12 @@ export const commands = {
 	 *  with whether a target took the files.
 	 */
 	windowDragFiles: (paths: string[]) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_drag_files", { paths })),
+	/**
+	 *  Drags remote files and folders out of `window` as OS file promises (`NSFilePromiseProvider` on
+	 *  macOS). Resolves as soon as the drag gesture ends; when accepted by Finder or another app,
+	 *  promised items download asynchronously over SFTP with cancellable status-bar progress.
+	 */
+	windowDragRemoteFiles: (source: RemoteDragSource, items: RemoteDragItem[]) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_drag_remote_files", { source, items })),
 	/**  Releases the interactive prompt turn held by this window. */
 	windowEndPrompt: () => __TAURI_INVOKE<void>("window_end_prompt"),
 	/**
@@ -16239,6 +16246,20 @@ export type RemoteDevelopmentSettings = {
 	/**  Zero disables idle shutdown. Positive values from older configurations keep their meaning. */
 	idleTimeoutMinutes?: number,
 };
+
+/**  One remote file or folder offered to another app as a file promise. */
+export type RemoteDragItem = {
+	path: string,
+	name: string,
+	isDir: boolean,
+};
+
+/**  Where promised remote drag-out files are downloaded from. */
+export type RemoteDragSource = 
+/**  Active SSH remote development project of this window. */
+{ kind: "remoteProject" } | 
+/**  Desktop-managed filesystem connection (Remote Host: Deployment server or SSH configuration). */
+{ kind: "connection"; connection: FsConnection };
 
 /**  Manage Remotes edits. */
 export type RemoteEdit = { op: "add"; name: string; url: string } | { op: "remove"; name: string } | 

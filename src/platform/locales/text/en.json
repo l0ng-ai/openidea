@@ -5998,5 +5998,13 @@
   "Checkout failed": "Checkout failed",
   "Clone failed": "Clone failed",
   "Cloned {name}": "Cloned {name}",
-  "{done}/{total} steps": "{done}/{total} steps"
+  "{done}/{total} steps": "{done}/{total} steps",
+  "No deployment servers or SSH configurations": "No deployment servers or SSH configurations",
+  "Parent Folder": "Parent Folder",
+  "Home Folder": "Home Folder",
+  "Remote path": "Remote path",
+  "Browse SSH Host": "Browse SSH Host",
+  "Browse SSH Host…": "Browse SSH Host…",
+  "Show the files of a deployment server or SSH host in the Remote Host tool window": "Show the files of a deployment server or SSH host in the Remote Host tool window",
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser)."
 }
