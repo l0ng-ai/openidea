@@ -91,6 +91,7 @@
     "--border-indent-guide": "#2a313b",
     "--border-indent-guide-active": "#424e5e",
     "--border-right-margin": "#2a313b",
+    "--border-doc-comment-guide": "#2a313b",
     "--bg-editor-selection": "#2d7772",
     "--bg-editor-selection-inactive": "#255854",
     "--fg-editor-selection": "inherit",

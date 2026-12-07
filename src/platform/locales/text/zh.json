@@ -2815,6 +2815,8 @@
   "No stashes": "没有储藏",
   "No structure to show": "没有可显示的结构",
   "No usages found": "未找到用法",
+  "No implementations found": "未找到实现",
+  "Cannot find type declaration": "找不到类型声明",
   "No usages found in Project Files": "在项目文件中未找到用法",
   "No usages found in Project Files. Press {again} again to search in 'Project and Libraries'": "在项目文件中未找到用法。再按一次 {again} 在“项目和库”中搜索",
   "Search in Project and Libraries": "在项目和库中搜索",
@@ -3971,6 +3973,7 @@
   "Current branch:": "当前分支：",
   "Detached HEAD": "分离的 HEAD",
   "Tag value": "标签值",
+  "Guide": "参考线",
   "Tags to push": "要推送的标签",
   "Target changelist": "目标更改列表",
   "Choose changelist": "选择更改列表",
@@ -12871,5 +12874,11 @@
   "Session resources": "会话资源",
   "1 other action": "另有 1 项操作",
   "{count} other actions": "另有 {count} 项操作",
-  "Worked {duration}": "工作了 {duration}"
+  "Worked {duration}": "工作了 {duration}",
+  "Run in Background": "后台运行",
+  "Checking out": "正在签出",
+  "Cloning": "正在克隆",
+  "Checkout failed": "签出失败",
+  "Clone failed": "克隆失败",
+  "Cloned {name}": "已克隆 {name}"
 }
