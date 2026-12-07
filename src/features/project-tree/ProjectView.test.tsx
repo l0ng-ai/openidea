@@ -12,6 +12,7 @@ import {
   setFileDecorations,
   type EditorService,
 } from "@/workbench/contributions";
+import { projectViewPaneId, registerProjectViewPane, selectInProjectView } from "@/workbench/projectViewPanes";
 import { activate } from "./index";
 import { setOsClipboardForTests } from "./clipboard";
 import { MemoryFs, setProjectFsForTests } from "./fs";
@@ -21,16 +22,18 @@ import { setRefactorBackendForTests } from "./fileRefactor";
 import { ProjectView, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste } from "./operations";
-import { initProjectTree, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
+import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
 import type { OutlineItem } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
 import { LspPopups } from "@/editor/lsp/Popups";
 import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
 import { clearLineTokens } from "@/editor/lineTokens";
-import { ProjectHeaderActions, useProjectHeaderMenu } from "./HeaderActions";
+import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { FILES_DRAG, registerDropTarget, type MenuItem } from "@/ui";
+import { useBuildPresentation } from "@/platform/projectPresentation";
+import { iconResolver } from "@/features/plugins/iconThemeResolver";
+import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
 import { loadOutline } from "./store";
 
 const ipc = vi.hoisted(() => ({
@@ -147,6 +150,57 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("uses the native pane menu, icons and file opening for a plugin's Go groups", async () => {
+    const path = `${ROOT}/src/mod_A_1.go`;
+    fs = new MemoryFs({ [path]: "package demo", [`${ROOT}/src/mod_A_2.go`]: "package demo" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme");
+    const id = projectViewPaneId("test.better-go-folder", "groups");
+    const unregister = registerProjectViewPane({
+      id,
+      title: "Better Go Folder",
+      weight: 10,
+      modifyChildren: async (parent, children) =>
+        parent.path === `${ROOT}/src`
+          ? [
+              { kind: "virtualFolder", id: "mod", label: "mod" },
+              { kind: "virtualFolder", id: "A", label: "A", parent: "mod", icon: "unregistered-project-folder-icon" },
+              ...children.map((child) => ({ kind: "existingNode" as const, id: child.id, parent: "A" })),
+            ]
+          : null,
+    });
+    try {
+      const { row, rows } = setup();
+      const title = renderHook(useProjectTitleMenu);
+      const pane = title.result.current.items.find((item) => "id" in item && item.id === id);
+      expect(pane).toMatchObject({ label: "Better Go Folder", checked: false });
+      act(() => {
+        if (pane && "run" in pane) pane.run?.();
+      });
+      expect(title.result.current.label).toBe("Better Go Folder");
+      expect(title.result.current.verbatim).toBe(true);
+      await waitFor(() => expect(row("src")).toBeDefined());
+      fireEvent.doubleClick(row("src"));
+      await waitFor(() => expect(rows()).toContain("mod"));
+      expect(row("mod").querySelector("[data-project-icon]")).toHaveAttribute("data-project-icon", "folder");
+      expect(row("mod").querySelector("[data-project-path]")).toBeNull();
+      fireEvent.doubleClick(row("mod"));
+      expect(row("A").querySelector("[data-project-icon]")).toHaveAttribute("data-project-icon", "folder");
+      fireEvent.doubleClick(row("A"));
+      expect(row("mod_A_1.go").querySelector("[data-project-icon]")).toHaveAttribute("data-project-icon", "file-go");
+      fireEvent.doubleClick(row("mod_A_1.go"));
+      expect(openFile).toHaveBeenLastCalledWith(path, { focus: true, preview: undefined });
+
+      act(() => {
+        expect(selectInProjectView("project", path, false)).toBe(true);
+      });
+      await waitFor(() => expect(row("mod_A_1.go")).toHaveAttribute("aria-selected", "true"));
+      expect(rows()).not.toContain("mod");
+    } finally {
+      act(unregister);
+    }
+  });
+
   describe("Java class names", () => {
     const source = `${ROOT}/src/main/java`;
     const testSource = `${ROOT}/src/test/java`;
@@ -280,6 +334,39 @@ describe("ProjectView", () => {
     tree.focus();
     fireEvent.keyDown(tree, { key: "ArrowRight" });
     await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "build", "src", "App.kt", "Util.kt", "README.md"]));
+  });
+
+  it.each([false, true])("shows a loader only while a folder read is slow (%s)", async (slow) => {
+    const folder = `${ROOT}/src`;
+    const listing = deferred<void>();
+    const readDir = fs.readDir.bind(fs);
+    const read = vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === folder) await listing.promise;
+      return readDir(path);
+    });
+    const { tree, row } = setup();
+    await waitFor(() => expect(row("src")).toBeDefined());
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseDown(row("src"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(row("src")).toHaveAttribute("aria-expanded", "true");
+      expect(read).toHaveBeenCalledWith(folder);
+      expect(within(tree).queryByText("Loading…")).toBeNull();
+      if (slow) {
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(within(tree).getByText("Loading…")).toBeVisible();
+      }
+      await act(async () => listing.resolve());
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(within(tree).getByText("App.kt")).toBeVisible();
+      expect(within(tree).queryByText("Loading…")).toBeNull();
+    } finally {
+      listing.resolve();
+      vi.useRealTimers();
+      read.mockRestore();
+    }
   });
 
   it("restores visible expansion across workspace roots while a compacted folder is slow", async () => {
@@ -951,6 +1038,28 @@ describe("ProjectView", () => {
     }
   });
 
+  it("moves a row dragged below the last row into the first root, as before (#7619)", async () => {
+    fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/lib/Program.cs": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme", [ROOT, "/w/lib"]);
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Program.cs"));
+    // Below the last row the point is on the view itself, not on a row.
+    document.elementFromPoint = () => document.querySelector("[data-project-view]");
+    fireEvent(
+      row("Program.cs").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 400 })));
+    expect(row("acme").querySelector("[data-project-path]")!.className).toContain(styles.dropTarget);
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 40, clientY: 400 })));
+    // IDEA's Move dialog, aimed at the first root.
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Move file 'Program.cs'");
+    expect(dialog.textContent).toContain("Project root");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  });
+
   it("does not offer to move an attached project root inside the tree", async () => {
     fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/lib/Program.cs": "x" }, ROOT);
     setProjectFsForTests(fs, ROOT);
@@ -1549,6 +1658,140 @@ it("sorts workspace member roots by the folder names shown in the tree", async (
   );
 });
 
+it("expands a .NET solution project node to show Dependencies and files (without bin/obj) and opens files from it", async () => {
+  act(() => setViewOption("showMembers", false));
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+      "/w/acme/App/Models/Order.cs": "class Order {}",
+      "/w/acme/App/bin/Debug/App.dll": "",
+      "/w/acme/App/obj/project.assets.json": "",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    fireEvent.doubleClick(row("Solution 'App'"));
+    await waitFor(() => expect(rows()).toContain("App"));
+    // Clicking/double-clicking the project node expands it rather than opening App.csproj.
+    fireEvent.doubleClick(row("App"));
+    await waitFor(() => expect(rows()).toContain("Program.cs"));
+    expect(openFile).not.toHaveBeenCalled();
+    const visible = rows();
+    const depsIdx = visible.indexOf("Dependencies");
+    const modelsIdx = visible.indexOf("Models");
+    const programIdx = visible.indexOf("Program.cs");
+    expect(depsIdx).toBeGreaterThan(-1);
+    expect(modelsIdx).toBeGreaterThan(depsIdx);
+    expect(programIdx).toBeGreaterThan(modelsIdx);
+    expect(visible).not.toContain("bin");
+    expect(visible).not.toContain("obj");
+
+    fireEvent.doubleClick(row("Program.cs"));
+    expect(openFile).toHaveBeenCalledWith("/w/acme/App/Program.cs", expect.objectContaining({ focus: true }));
+  } finally {
+    disposeRoot();
+  }
+});
+
+it("reveals a .NET Dependencies leaf in ProjectView for a csharp: decompiled URI", async () => {
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "x",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    act(() => {
+      expect(revealPath("csharp:/w/acme/App/App.csproj/decompiled/Serilog.Log.cs", true)).toBe(true);
+    });
+    await waitFor(() => {
+      expect(useProjectTree.getState().revealRequest).toBeNull();
+      const lead = useProjectTree.getState().lead;
+      expect(lead).not.toBeNull();
+      expect(selectModel(useProjectTree.getState()).byKey.get(lead!)?.label).toBe("Serilog");
+    });
+    expect(openFile).not.toHaveBeenCalled();
+  } finally {
+    disposeRoot();
+  }
+});
+
 it("hides the path beside workspace roots when Show Root Paths is off, keeping it on hover", async () => {
   fs = new MemoryFs({
     "/a/service/one.txt": "",
@@ -1714,4 +1957,107 @@ it("marks file and folder symlinks with the link arrow, leaving real folders and
   expect(within(row("dir1")).queryByLabelText("Symbolic link")).toBeNull();
   expect(within(row("dir2")).queryByLabelText("Symbolic link")).toBeNull();
   expect(within(row("note.txt")).queryByLabelText("Symbolic link")).toBeNull();
+});
+
+describe("icon theme names for folders with a role", () => {
+  const source = `${ROOT}/src/main/java`;
+  const themed = (icon: string) => `ext:t/${icon}`;
+  const useTheme = (roleFolderNames?: string[], overrides: Record<string, string> = {}) =>
+    setFileIconTheme(
+      iconResolver(
+        {
+          file: "file",
+          folder: "folder",
+          fileExtensions: {},
+          fileNames: {},
+          folderNames: { java: "folder-java", example: "folder-example", build: "folder-build", app: "folder-app" },
+          roleFolderNames,
+          overrides,
+        },
+        themed,
+        () => true,
+      ),
+    );
+  const iconAt = (path: string) =>
+    document.querySelector(`[data-project-path="${path}"]`)?.getAttribute("data-project-icon");
+
+  beforeEach(() => {
+    fs = new MemoryFs(
+      {
+        [`${source}/com/example/A.java`]: "x",
+        [`${ROOT}/app/notes.txt`]: "x",
+        [`${ROOT}/build/out.class`]: "x",
+        [`${ROOT}/docs/index.md`]: "x",
+      },
+      ROOT,
+    );
+    fs.ignored.add(`${ROOT}/build`);
+    setProjectFsForTests(fs, ROOT);
+    useProject.setState({ settings: { projectStructure: { sourceRoots: ["src/main/java"] } } });
+    initProjectTree(ROOT, "acme");
+  });
+
+  afterEach(() => {
+    setFileIconTheme(null);
+    useBuildPresentation.setState({ modules: new Map(), spring: false });
+  });
+
+  const rows = async (compact: boolean) => {
+    setViewOption("compact", compact);
+    const view = setup();
+    const expanded = [ROOT, `${ROOT}/src`, `${ROOT}/src/main`, source, `${source}/com`, `${source}/com/example`];
+    act(() => useProjectTree.setState({ expanded: new Set(expanded) }));
+    // The mounted tree resets the build presentation, so the Gradle module is set after rendering.
+    act(() => useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]), spring: false }));
+    await waitFor(() => expect(iconAt(`${ROOT}/docs`)).toBeTruthy());
+    return view;
+  };
+
+  it("shows the themed name for every listed role and the role icon for unlisted roles", async () => {
+    useTheme(["package", "folder-source", "folder-excluded"]);
+    await rows(false);
+    // The Gradle module is a role folder: it shows its role icon until the theme lists `gradle-module`.
+    await waitFor(() => expect(iconAt(`${ROOT}/app`)).toBe("gradle-module"));
+    useTheme(["package", "folder-source", "folder-excluded", "gradle-module"]);
+    await waitFor(() => expect(iconAt(`${source}/com/example`)).toBe(themed("folder-example")));
+    expect(iconAt(source)).toBe(themed("folder-java"));
+    expect(iconAt(`${ROOT}/build`)).toBe(themed("folder-build"));
+    expect(iconAt(`${ROOT}/app`)).toBe(themed("folder-app"));
+    // A listed role whose folder name the theme does not know shows the theme's folder, like a plain one.
+    expect(iconAt(`${source}/com`)).toBe(themed("folder"));
+    expect(iconAt(`${ROOT}/docs`)).toBe(themed("folder"));
+  });
+
+  it("keeps the role icon of an unnamed folder when the theme overrides that role", async () => {
+    useTheme(["package", "folder-source"], { package: "custom-package" });
+    await rows(false);
+    await waitFor(() => expect(iconAt(`${source}/com/example`)).toBe(themed("folder-example")));
+    // `com` is unnamed: `package` is overridden by the theme, `folder-source` is not.
+    expect(iconAt(`${source}/com`)).toBe("package");
+    expect(iconAt(`${ROOT}/docs`)).toBe(themed("folder"));
+    useTheme(["package", "folder-source"], { "folder-source": "custom-source" });
+    await waitFor(() => expect(iconAt(`${source}/com`)).toBe(themed("folder")));
+  });
+
+  it.each([
+    ["roles the theme does not list", ["folder-library"]],
+    ["an empty roleFolderNames", []],
+    ["no roleFolderNames", undefined],
+  ])("keeps the role icons for %s", async (_label, roles) => {
+    useTheme(roles);
+    await rows(false);
+    await waitFor(() => expect(iconAt(`${ROOT}/app`)).toBe("gradle-module"));
+    expect(iconAt(`${source}/com/example`)).toBe("package");
+    expect(iconAt(source)).toBe("folder-source");
+    expect(iconAt(`${ROOT}/build`)).toBe("folder-excluded");
+    expect(iconAt(`${ROOT}/docs`)).toBe(themed("folder"));
+  });
+
+  it("matches a compacted row by its last folder name", async () => {
+    useTheme(["package"]);
+    const { row } = await rows(true);
+    await waitFor(() => expect(row("com.example")).toBeTruthy());
+    await waitFor(() => expect(iconAt(`${source}/com/example`)).toBe(themed("folder-example")));
+    expect(iconAt(source)).toBe("folder-source");
+  });
 });

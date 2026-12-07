@@ -5,6 +5,8 @@ import { EditorView } from "@codemirror/view";
 import {
   cursorCharLeft,
   cursorCharRight,
+  cursorDocEnd,
+  cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineBoundaryForward,
   cursorLineStart,
@@ -13,15 +15,17 @@ import {
   moveLineUp,
   selectCharLeft,
   selectCharRight,
+  selectDocEnd,
+  selectDocStart,
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
-import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
+import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { focusedCellEditor } from "@/editor/api";
+import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
@@ -153,12 +157,18 @@ import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
-import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
+import {
+  canSelectAdjacentContent,
+  selectAdjacentContent,
+  togglePinSelectedContent,
+} from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
 import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
+import { showContextMenu } from "@/ui";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -179,31 +189,30 @@ import { shortcutLabel } from "@/platform/keymap";
  * Text-editing actions: the editor has focus, or a popup (Find Action) runs them on it. Not a
  * tool window's speed search: it opens a layer too, but the keys belong to its tree (⌘⌫).
  * `suspendEditorKeys` is set only while dispatching a key that belongs to something else
- * (a commit message, the Push dialog), so Find Action can still run these actions.
+ * (a commit message, the Push dialog), so Find Action can still run these actions. Nor a
+ * popup's preview with focus (`embeddedEditorFocus`): its keys are for the preview.
  */
-export const TEXT_WHEN = "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys";
+export const TEXT_WHEN =
+  "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
+/** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
+const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
+const canCycleTabs = () => {
+  const tw = useToolWindowLayout.getState().focused;
+  return tw ? canSelectAdjacentContent(tw) : true;
+};
 
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
   return slot && !slot.disposed ? slot : null;
 }
 
-/**
- * The text pane that has focus in a diff or merge editor (`editable`: only a side that can be
- * edited). Text actions that need nothing but the view run there, as in a file editor.
- */
-function focusedDiffPane(editable: boolean): EditorView | null {
-  const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
-  return view && !(editable && view.state.readOnly) ? view : null;
-}
-
-/** `run` on the focused diff pane while a diff has focus, otherwise on the active editor. */
+/** `run` on the focused pane while a diff or a preview has focus, otherwise on the active editor. */
 function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
   return () => {
-    if (!getContext().diffEditorFocus) return withView(run)();
+    const ctx = getContext();
+    if (!ctx.diffEditorFocus && !ctx.embeddedEditorFocus) return withView(run)();
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
@@ -308,7 +317,28 @@ export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRa
     const text =
       state.sliceDoc(node.from, Math.min(node.to, node.from + 1)) +
       state.sliceDoc(Math.max(node.from, node.to - 1), node.to);
-    if (/^[([{"'`][)\]}"'`]$/.test(text) && node.to - node.from > 2) out.push({ from: node.from + 1, to: node.to - 1 });
+    if (!/^[([{"'`][)\]}"'`]$/.test(text) || node.to - node.from <= 2) continue;
+    const inner = { from: node.from + 1, to: node.to - 1 };
+    // Real bracket tokens only (not text that happens to start with "["), like IDEA's
+    // CodeBlockOrInitializerSelectioner: the trimmed content, and its whole lines when it owns them.
+    if (["()", "[]", "{}"].includes(text) && node.firstChild?.to === inner.from && node.lastChild?.from === inner.to) {
+      // Scan only the padding: slicing the whole content of every enclosing block is slow on big files.
+      const trimmed = { ...inner };
+      while (trimmed.from < trimmed.to && !state.sliceDoc(trimmed.from, trimmed.from + 1).trim()) trimmed.from++;
+      while (trimmed.to > trimmed.from && !state.sliceDoc(trimmed.to - 1, trimmed.to).trim()) trimmed.to--;
+      const first = state.doc.lineAt(trimmed.from);
+      const last = state.doc.lineAt(trimmed.to);
+      const lines = { from: first.from, to: last.to };
+      const blank = (from: number, to: number) => {
+        for (let i = from; i < to; i++) if (state.sliceDoc(i, i + 1).trim()) return false;
+        return true;
+      };
+      const ownsLines = blank(first.from, trimmed.from) && blank(trimmed.to, last.to);
+      if (trimmed.from < trimmed.to) out.push(trimmed);
+      if (trimmed.from < trimmed.to && ownsLines) out.push(lines);
+      // A selection inside the padding still gets the raw content, so carets there don't merge.
+      if (trimmed.from >= trimmed.to || sel.to <= trimmed.from || sel.from >= trimmed.to) out.push(inner);
+    } else out.push(inner);
   }
   const line = state.doc.lineAt(sel.from);
   const endLine = state.doc.lineAt(sel.to);
@@ -695,50 +725,45 @@ function pathWithLines(state: EditorState, path: string, kind: "relative" | "abs
 }
 
 function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
-  // The popup's items resolve against the open document; a notebook cell has none.
-  if (!slot) return;
-  const path = slot.model.path;
-  const flavours = [
-    { id: "project.copyAbsolutePath", label: "Absolute Path", value: pathToCopy("absolute", path) },
-    {
-      id: "editor.copyAbsolutePathWithLineNumber",
-      label: "Absolute Path with line number",
-      value: pathWithLines(view.state, path, "absolute"),
+  const path = slot?.model.path ?? editorController().activeInput()?.path;
+  if (!path) return;
+  const row = (id: string, label: string, preview: string | null, arg: string | null = path) => ({
+    id,
+    label,
+    preview,
+    run: () => {
+      void executeAction(id, arg);
     },
-    { id: "project.copyFileName", label: "File Name", value: pathToCopy("name", path) },
-    { id: "project.copyRelativePath", label: "Path From Content Root", value: pathToCopy("relative", path) },
-    { id: "project.copySourceRootPath", label: "Path From Source Root", value: pathToCopy("source", path) },
-    {
-      id: "editor.copyPathWithLineNumber",
-      label: "Path with line number",
-      value: pathWithLines(view.state, path),
-    },
-  ];
+  });
+  // A cell's lines and symbols do not describe locations in the notebook file.
+  const absoluteLine = slot ? pathWithLines(view.state, path, "absolute") : null;
+  const relativeLine = slot ? pathWithLines(view.state, path) : null;
   const popup = copyPathPopup(
     caretAnchor(view, view.state.selection.main.head),
-    flavours.map((f) => ({
-      id: f.id,
-      label: f.label,
-      preview: f.value,
-      run: () => {
-        const lineNumbered =
-          f.id === "editor.copyPathWithLineNumber" || f.id === "editor.copyAbsolutePathWithLineNumber";
-        void executeAction(f.id, lineNumbered ? f.value : path);
-      },
-    })),
-    { paths: [path], ...selectedLineContext(view.state) },
     [
-      {
-        id: "editor.copyReference",
-        label: tx("Reference"),
-        preview: tx("Resolving reference…"),
-        disabled: tx("Resolving reference…"),
-        shortcut: shortcutLabel("editor.copyReference"),
-        run: () => {},
-      },
+      row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
+      row("editor.copyAbsolutePathWithLineNumber", "Absolute Path with line number", absoluteLine, absoluteLine),
+      row("project.copyFileName", "File Name", pathToCopy("name", path)),
+      row("project.copyRelativePath", "Path From Content Root", pathToCopy("relative", path)),
+      row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
+      row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
     ],
+    { paths: [path], ...(slot ? selectedLineContext(view.state) : {}) },
+    slot
+      ? [
+          {
+            id: "editor.copyReference",
+            label: tx("Reference"),
+            preview: tx("Resolving reference…"),
+            disabled: tx("Resolving reference…"),
+            shortcut: shortcutLabel("editor.copyReference"),
+            run: () => {},
+          },
+        ]
+      : [],
   );
   openPopup(popup);
+  if (!slot) return;
   void resolveReference(view, slot)
     .then((reference) => {
       if (useLspPopup.getState().popup !== popup) return;
@@ -880,6 +905,11 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
 
 export function registerEditorActions(): () => void {
   const ctrl = editorController();
+  const cycleTabs = (delta: 1 | -1) => {
+    const tw = useToolWindowLayout.getState().focused;
+    if (tw) selectAdjacentContent(tw, delta);
+    else ctrl.cycle(delta);
+  };
   const text = (
     id: string,
     title: string,
@@ -893,16 +923,20 @@ export function registerEditorActions(): () => void {
     run: withView(run),
     ...extra,
   });
-  /** A text action that also runs in a diff: on its editable side (`edit`) or on either side (`caret`). */
+  /**
+   * A text action that also runs in a diff or a preview: on an editable one (`edit`) or on any
+   * (`caret`).
+   */
   const diffText =
     (editable: boolean) =>
     (id: string, title: string, run: (view: EditorView) => unknown, extra: Partial<Action> = {}): Action => ({
       ...text(id, title, run, extra),
-      when: `${TEXT_WHEN} || diffEditorFocus`,
+      when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus`,
       run: withTextView(run, editable),
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
     return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
@@ -957,7 +991,7 @@ export function registerEditorActions(): () => void {
     id,
     title,
     category: "Edit",
-    when: `${TEXT_WHEN} || diffEditorFocus || findBarFocus || findBarOpen && popupOpen && !toolWindowFocus`,
+    when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus || findBarFocus || findBarOpen && popupOpen && !toolWindowFocus`,
     run: ({ arg, ctx }) => {
       const view = typeof arg === "string" || ctx.findBarFocus ? findPanelTarget(arg)?.view() : null;
       if (view) {
@@ -1000,6 +1034,31 @@ export function registerEditorActions(): () => void {
     localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
     localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
     {
+      // IDEA's PopupHector: the highlighting level of the current file's editor.
+      id: "editor.highlightingLevel",
+      title: "Configure Current File Analysis…",
+      description:
+        "Choose what the active editor highlights: None, Syntax (colouring without problems) or All Problems.",
+      category: "View",
+      keywords: ["highlighting level", "inspections", "syntax", "none", "problems", "hector"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      run: () => {
+        const slot = activeSlot();
+        if (!slot) return;
+        const current = slot.highlightingLevel();
+        showContextMenu(
+          "center",
+          HIGHLIGHTING_LEVEL_ITEMS.map((item) => ({
+            label: item.label,
+            checked: item.id === current,
+            run: () => slot.setHighlightingLevel(item.id),
+          })),
+          { title: "Highlighting Level" },
+        );
+      },
+    },
+    {
       id: "editor.toggleBreadcrumbs",
       title: "Show Breadcrumbs",
       description: "Toggle display of the Breadcrumbs bar in the current editor.",
@@ -1029,43 +1088,43 @@ export function registerEditorActions(): () => void {
     // Their keys (⌃K, ⇧⌘⌦) also edit a popup's text field, so they run only in a focused editor.
     edit("code.deleteToLineStart", "Delete to Line Start", (v) => deleteToLogicalLineStart(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.deleteToLineEnd", "Delete to Line End", (v) => deleteToLogicalLineEnd(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.cutLineEnd", "Cut up to Line End", (v) => cutToLineEnd(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.cutLineBackward", "Cut Line Backward", (v) => cutLineBackward(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.killToWordStart", "Kill to Word Start", (v) => killToWordStart(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.killToWordEnd", "Kill to Word End", (v) => killToWordEnd(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.hungryBackspace", "Hungry Backspace", (v) => hungryBackspace(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit(
       "code.deleteToWordStartInDifferentHumpsMode",
       'Delete to Word Start in Different "CamelHumps" Mode',
       (v) => inDifferentHumpsMode("deleteToStart", editorPrefs().smartKeys.camelHumps)(v),
-      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus" },
+      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit(
       "code.deleteToWordEndInDifferentHumpsMode",
       'Delete to Word End in Different "CamelHumps" Mode',
       (v) => inDifferentHumpsMode("deleteToEnd", editorPrefs().smartKeys.camelHumps)(v),
-      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus" },
+      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit("code.moveLineUp", "Move Line Up", (v) => moveLineUp(v)),
     edit("code.moveLineDown", "Move Line Down", (v) => moveLineDown(v)),
@@ -1225,14 +1284,33 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
-    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
-      category: "Editor Actions",
-      keywords: ["up", "cursorUp"],
-    }),
-    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
-      category: "Editor Actions",
-      keywords: ["down", "cursorDown"],
-    }),
+    // With the completion popup open, Up / Down move its selection, as the arrow keys do there.
+    caret(
+      "editor.up",
+      "Move Caret Up",
+      (v) =>
+        (completionOpen(v) ? moveCompletionSelection(false) : isStickySelection(v.state) ? selectLineUp : cursorLineUp)(
+          v,
+        ),
+      {
+        category: "Editor Actions",
+        keywords: ["up", "cursorUp"],
+      },
+    ),
+    caret(
+      "editor.down",
+      "Move Caret Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true)
+          : isStickySelection(v.state)
+            ? selectLineDown
+            : cursorLineDown)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["down", "cursorDown"],
+      },
+    ),
     caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
       category: "Editor Actions",
       keywords: ["left", "cursorLeft"],
@@ -1282,6 +1360,22 @@ export function registerEditorActions(): () => void {
     caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
       category: "Editor Actions",
       keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
+    caret("editor.textStart", "Move Caret to Text Start", (v) => cursorDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start", "home", "cursorHome"],
+    }),
+    caret("editor.textEnd", "Move Caret to Text End", (v) => cursorDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end", "end", "cursorEnd"],
+    }),
+    caret("editor.textStartWithSelection", "Move Caret to Text Start with Selection", (v) => selectDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.textEndWithSelection", "Move Caret to Text End with Selection", (v) => selectDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end with selection", "end", "cursorEndSelect"],
     }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),
@@ -1812,13 +1906,21 @@ export function registerEditorActions(): () => void {
       category: "Window",
       run: () => ctrl.reopenClosed(),
     },
-    { id: "editor.nextTab", title: "Select Next Tab", category: "Window", when: TABS_WHEN, run: () => ctrl.cycle(1) },
+    {
+      id: "editor.nextTab",
+      title: "Select Next Tab",
+      category: "Window",
+      when: TAB_CYCLE_WHEN,
+      enabled: canCycleTabs,
+      run: () => cycleTabs(1),
+    },
     {
       id: "editor.prevTab",
       title: "Select Previous Tab",
       category: "Window",
-      when: TABS_WHEN,
-      run: () => ctrl.cycle(-1),
+      when: TAB_CYCLE_WHEN,
+      enabled: canCycleTabs,
+      run: () => cycleTabs(-1),
     },
     {
       id: "editor.splitRight",

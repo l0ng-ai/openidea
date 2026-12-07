@@ -42,7 +42,7 @@ export async function debugXcodeApp(config: RunConfig, show?: boolean): Promise<
       process: runId,
       runConfig: config,
       show,
-      extra: { sourceMap: XCODE_SOURCE_MAP },
+      extra: { sourceMap: XCODE_SOURCE_MAP, __openideaXcodeAttach: true },
     });
   };
   const session = await startRun(config, undefined, undefined, {

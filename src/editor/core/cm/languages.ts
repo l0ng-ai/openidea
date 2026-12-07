@@ -12,6 +12,8 @@ import {
   LanguageSupport,
   StreamLanguage,
   delimitedIndent,
+  foldInside,
+  foldNodeProp,
   type Language,
   indentNodeProp,
   indentService,
@@ -137,6 +139,20 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
   return [...found];
 }
 
+/**
+ * Folds the SELECT part of a multi-line SQL statement: from the end of the line with the
+ * statement's own `SELECT` keyword (not one inside a subquery) to the statement's end, so the
+ * `SELECT …` line and an `INSERT … SELECT`'s INSERT line stay visible.
+ */
+function foldSelectPart(node: SyntaxNode, state: EditorState) {
+  let select: SyntaxNode | null = null;
+  for (let child = node.firstChild; child && !select; child = child.nextSibling)
+    if (child.name === "Keyword" && state.sliceDoc(child.from, child.to).toLowerCase() === "select") select = child;
+  if (!select) return null;
+  const line = state.doc.lineAt(select.from);
+  return line.to < node.to && line.number !== state.doc.lineAt(node.to).number ? { from: line.to, to: node.to } : null;
+}
+
 const supports = new Map<string, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
@@ -148,7 +164,14 @@ const OWN_MODES = [
       const { sql, StandardSQL } = await import("@codemirror/lang-sql");
       const support = sql({ dialect: StandardSQL });
       // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
-      const language = (support.language as LRLanguage).configure({ props: [styleTags({ QuotedIdentifier: t.name })] });
+      // Its `Parens` node wraps every parenthesised expression (subqueries, `IN (...)`, `VALUES (...)`),
+      // which has no backend tree-sitter grammar, so fold it like IDEA folds a bracket block.
+      const language = (support.language as LRLanguage).configure({
+        props: [
+          styleTags({ QuotedIdentifier: t.name }),
+          foldNodeProp.add({ Parens: foldInside, Statement: foldSelectPart }),
+        ],
+      });
       return new LanguageSupport(language, support.support);
     },
   }),
@@ -776,18 +799,35 @@ const NO_INDENT_LANGS = new Set([
  */
 const BRACE_INDENT_OVER_MODE = new Set(["slint"]);
 
+/** The definition's `[editing]` rules (plugin languages, data-only languages). */
+function editingRules(language: string | undefined) {
+  return language ? languageInfo(language)?.editing : undefined;
+}
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const dedentPatterns = new Map<string, RegExp>();
+function dedentPattern(words: readonly string[]): RegExp {
+  const key = words.join("\n");
+  let re = dedentPatterns.get(key);
+  if (!re) dedentPatterns.set(key, (re = new RegExp(`^\\s*(?:${words.map(escapeRegExp).join("|")})\\b`)));
+  return re;
+}
+
 function opensBlock(code: string, language: string | undefined): boolean {
   if (!code) return false;
   if (/[{([]$/.test(code)) return true;
   if (COLON_INDENT_LANGS.has(language ?? "") && code.endsWith(":")) return true;
+  if (editingRules(language)?.indentAfter?.some((end) => code.endsWith(end))) return true;
   if (language === "elixir") return /\bdo$|->$/.test(code);
   if (KEYWORD_OPEN_LANGS.has(language ?? "") && !/\bend$/.test(code) && KEYWORD_OPEN.test(code)) return true;
   return false;
 }
 
 function dedentsAfter(code: string, language: string | undefined): boolean {
-  if (!COLON_INDENT_LANGS.has(language ?? "")) return false;
-  return DEDENT_STATEMENT.test(code) && !/[,\\]$/.test(code);
+  if (/[,\\]$/.test(code)) return false;
+  if (COLON_INDENT_LANGS.has(language ?? "")) return DEDENT_STATEMENT.test(code);
+  const words = editingRules(language)?.dedentAfter;
+  return !!words?.length && dedentPattern(words).test(code);
 }
 
 /** Hide literal contents before interpreting punctuation as block syntax. */

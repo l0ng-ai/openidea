@@ -62,10 +62,14 @@ interface CommitState extends CommitAuthorDetails {
   diffPreview: boolean;
   /** Whether the Commit tool window previews the selection's diff beside the changes (#1599). */
   commitDiffPreview: boolean;
+  /** Whether the Commit dialog shows the selection's diff below the changes and message. */
+  dialogDiffPreview: boolean;
   /** User overrides of the inclusion checkboxes (absolute path → state). */
   checks: Map<string, CheckState>;
   /** Staged repositories the user unchecked for this commit. */
   excludedStagedRepos: ReadonlySet<string>;
+  /** The changelist the Commit Changes dialog shows and commits (its Changelist chooser); null outside it. */
+  dialogList: string | null;
   /** Changed blocks left out of the commit (absolute path → `hunkKeys`) of `hunks` files. */
   excludedHunks: Map<string, Set<string>>;
   /** Excluded offsets in partially included blocks (path, hunk key, side). */
@@ -78,6 +82,8 @@ interface CommitState extends CommitAuthorDetails {
   unstagedSelection: string[];
   /** Bumped to focus the message field. */
   focusTick: number;
+  /** Commit… asked for the message: the Commit window gives it the focus on activation instead of the changes tree. */
+  messageFocus: boolean;
   /** Bumped to open the commit message history popup. */
   historyTick: number;
   checkResult: (CommitCheckRun & { stale?: boolean }) | null;
@@ -115,14 +121,17 @@ export const useCommit = create<CommitState>(() => ({
   ignoredVisibility: new Map(),
   diffPreview: readBool("openidea.vcs.diffPreview", true),
   commitDiffPreview: readBool("openidea.vcs.commitDiffPreview", false),
+  dialogDiffPreview: readBool("openidea.vcs.commitDialogDiffPreview", true),
   checks: new Map(),
   excludedStagedRepos: new Set(),
+  dialogList: null,
   excludedHunks: new Map(),
   excludedHunkLines: new Map(),
   selection: [],
   selectionKeys: [],
   unstagedSelection: [],
   focusTick: 0,
+  messageFocus: false,
   historyTick: 0,
   checkResult: null,
   operation: null,
@@ -234,6 +243,15 @@ export function setDiffPreview(v: boolean) {
   useCommit.setState({ diffPreview: v });
   try {
     localStorage.setItem("openidea.vcs.diffPreview", String(v));
+  } catch {
+    // ignore
+  }
+}
+
+export function setDialogDiffPreview(v: boolean) {
+  useCommit.setState({ dialogDiffPreview: v });
+  try {
+    localStorage.setItem("openidea.vcs.commitDialogDiffPreview", String(v));
   } catch {
     // ignore
   }

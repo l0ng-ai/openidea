@@ -23,13 +23,16 @@ pub mod commit;
 mod console_rules;
 mod database;
 mod dependencies;
+pub mod devices;
 pub(crate) mod diagnostics;
 pub mod docs;
 mod endpoints;
 mod event_paths;
+mod event_wake;
 mod execution;
 mod external_watch;
 mod files_changed;
+mod git_actions;
 mod hover;
 mod http_stream;
 mod icon_extensions;
@@ -44,11 +47,13 @@ pub mod intellij;
 mod ipc;
 mod java_agents;
 pub mod language_features;
+mod linked_watch;
 mod market;
 mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_view;
 mod providers;
 pub mod remote;
 pub mod remote_host;
@@ -68,6 +73,7 @@ mod websocket;
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
+pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;
 pub(crate) use hover::merge as merge_hover;
 pub use icons::{
@@ -80,7 +86,7 @@ pub use market::{
 };
 pub use points::{COMMANDS, CommandDecl, register_builtin_points};
 pub use providers::{ProviderKind, set_editor_providers};
-pub(crate) use providers::{editor_plugin_host, editor_providers as editor_providers_for};
+pub(crate) use providers::{RenameEdits, editor_plugin_host, editor_providers as editor_providers_for};
 pub(crate) use semantic_tokens::merge as merge_semantic_tokens;
 pub use theme::{ThemeDef, ThemeKind};
 pub use types::*;
@@ -405,6 +411,8 @@ pub struct PluginHost {
     java_agents: Arc<java_agents::JavaAgents>,
     /// `[[contributes.skills]]` of enabled plugins.
     skills: Arc<skills::PluginSkills>,
+    /// `[[contributes.devices]]` of enabled plugins.
+    devices: Arc<devices::Devices>,
     /// `[[contributes.providers]]` of enabled plugins.
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
@@ -423,6 +431,8 @@ pub struct PluginHost {
     queues: Mutex<BTreeMap<QueueKey, EventQueue>>,
     /// Serializes loading / unloading so concurrent windows can't race.
     lifecycle: Mutex<()>,
+    /// Watches of the linked plugins' folders: their changes reload them.
+    linked_watches: linked_watch::LinkedWatches,
     /// Set once the first [`load_all`](Self::load_all) has finished.
     initial_load: (Mutex<bool>, Condvar),
     /// `on-startup-finished` has fired.
@@ -473,6 +483,11 @@ impl PluginHost {
         self.shared.console_rules()
     }
 
+    /// Every plugin's clickable console link rules, for windows opening after they were set (API 1.21).
+    pub fn console_links(&self) -> std::collections::BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+        self.shared.console_links()
+    }
+
     /// Creates the host; call [`load_all`](Self::load_all) to load installed plugins.
     pub fn new(plugins_dir: PathBuf, sink: Arc<dyn PluginEventSink>, limits: Limits) -> IdeResult<Self> {
         std::fs::create_dir_all(&plugins_dir)?;
@@ -499,8 +514,18 @@ impl PluginHost {
         let providers: Arc<providers::Providers> = Arc::default();
         let java_agents: Arc<java_agents::JavaAgents> = Arc::default();
         let skills: Arc<skills::PluginSkills> = Arc::default();
-        register_builtin_points(&registry, &ui, &languages, &run_detectors, &java_agents, &providers, &skills)
-            .map_err(IdeError::internal)?;
+        let devices: Arc<devices::Devices> = Arc::default();
+        register_builtin_points(
+            &registry,
+            &ui,
+            &languages,
+            &run_detectors,
+            &java_agents,
+            &providers,
+            &skills,
+            &devices,
+        )
+        .map_err(IdeError::internal)?;
         let pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>> = Arc::default();
         let policy_pins = pins.clone();
         languages.set_process_policy(Arc::new(move |plugin, cap| {
@@ -537,6 +562,7 @@ impl PluginHost {
             run_detectors,
             java_agents,
             skills,
+            devices,
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
@@ -548,6 +574,7 @@ impl PluginHost {
             shared,
             queues: Mutex::default(),
             lifecycle: Mutex::new(()),
+            linked_watches: Default::default(),
             initial_load: (Mutex::new(false), Condvar::new()),
             startup_finished: AtomicBool::new(false),
             fired_activations: Mutex::new(Vec::new()),
@@ -640,6 +667,7 @@ impl PluginHost {
         for plugin in self.in_start_order(to_start) {
             self.start(&plugin);
         }
+        self.watch_linked();
         let (done, cv) = &self.initial_load;
         *done.lock() = true;
         cv.notify_all();
@@ -833,6 +861,41 @@ impl PluginHost {
         if changed {
             self.reconcile();
             self.changed();
+        }
+        self.watch_linked();
+    }
+
+    /// Watches the folders of the loaded linked plugins and no others.
+    fn watch_linked(&self) {
+        let dirs = self
+            .plugins
+            .read()
+            .values()
+            .filter(|p| p.source == PluginSource::Linked)
+            .map(|p| p.dir().to_path_buf())
+            .collect();
+        self.linked_watches.sync(&dirs);
+    }
+
+    /// What the event pump waits on instead of sleeping: signalled when a linked
+    /// plugin's files change, so [`flush_events`](Self::flush_events) can reload it at once.
+    /// Hold it rather than the host, which the pump must be able to let go of.
+    pub fn event_wake(&self) -> Arc<EventWake> {
+        self.linked_watches.wake()
+    }
+
+    /// Reloads the linked plugins whose files changed. A plugin that no longer loads
+    /// shows its error like after Reload; the next valid write loads it again.
+    fn reload_changed_links(&self) {
+        for dir in self.linked_watches.take_changed() {
+            let id = {
+                let plugins = self.plugins.read();
+                plugins.values().find(|p| p.source == PluginSource::Linked && p.dir() == dir).map(|p| p.id().to_owned())
+            };
+            let Some(id) = id else { continue };
+            if let Err(e) = self.reload(&id) {
+                tracing::info!(plugin = %id, "reload after a file change: {}", e.message);
+            }
         }
     }
 
@@ -2041,6 +2104,22 @@ impl PluginHost {
         Arc::new(java_agents::PluginJavaAgents { store: self.java_agents.clone(), pins: self.pins.clone() })
     }
 
+    /// Device providers (`[[contributes.devices]]`) whose programs are granted.
+    pub fn device_providers(&self) -> Vec<devices::DeviceProvider> {
+        devices::DeviceRunner { store: &self.devices, pins: &self.pins }.providers()
+    }
+
+    /// Runs a device provider's list command in `cwd` (blocking, up to [`devices::LIST_TIMEOUT`]).
+    pub fn list_devices(&self, plugin: &str, provider: &str, cwd: Option<&Path>) -> IdeResult<Vec<devices::Device>> {
+        devices::DeviceRunner { store: &self.devices, pins: &self.pins }.list(plugin, provider, cwd)
+    }
+
+    /// Gets a device ready (boots an emulator) and returns the id to run with
+    /// (blocking, up to [`devices::PREPARE_TIMEOUT`]).
+    pub fn prepare_device(&self, plugin: &str, provider: &str, device: &str, cwd: Option<&Path>) -> IdeResult<String> {
+        devices::DeviceRunner { store: &self.devices, pins: &self.pins }.prepare(plugin, provider, device, cwd)
+    }
+
     /// The syntax of plugin languages, for [`ide_language::set_external_syntax`].
     pub fn syntax_provider(self: &Arc<Self>) -> Arc<dyn ide_language::ExternalSyntax> {
         Arc::new(PluginSyntax(Arc::downgrade(self)))
@@ -2105,6 +2184,11 @@ impl PluginHost {
         self.shared.status_snapshot(client)
     }
 
+    /// Active plugin view stripe badges for window `client` (API 1.21).
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<PluginViewBadge> {
+        self.shared.view_badges_snapshot(client)
+    }
+
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
         self.shared.context_keys(client)
     }
@@ -2130,6 +2214,10 @@ impl PluginHost {
     pub fn project_closed(&self, root: &Path, window: &str) {
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
+        // Timers set for the window's project don't outlive it.
+        for timers in self.shared.timers.lock().values_mut() {
+            timers.retain(|t| t.client.as_deref() != Some(window));
+        }
         self.withdraw_project_run_targets(root);
         self.shared.run_configurations.write().retain(|(_, r), _| r != root);
 
@@ -2296,7 +2384,9 @@ impl PluginHost {
                 .filter(|e| {
                     !matches!(
                         e,
-                        WorkbenchEvent::RunExited(_)
+                        WorkbenchEvent::RunStarted(_)
+                            | WorkbenchEvent::RunOutput(_)
+                            | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
                     )
@@ -2340,6 +2430,28 @@ impl PluginHost {
             });
             queue.last_event = now;
             files_changed::append(&mut queue.events, vec![event]);
+        }
+    }
+
+    /// Queues the `events.schedule` timers due at `now` for their plugin and window.
+    fn queue_due_timers(&self, now: Instant) {
+        let due = self.shared.take_due_timers(now);
+        if due.is_empty() {
+            return;
+        }
+        let mut queues = self.queues.lock();
+        for (plugin, client, id) in due {
+            if client.as_deref().is_some_and(|c| self.shared.client_closed(c)) {
+                continue;
+            }
+            let queue = queues.entry((plugin, client)).or_insert_with(|| EventQueue {
+                since: now,
+                last_event: now,
+                events: Vec::new(),
+                files_source: None,
+            });
+            queue.last_event = now;
+            queue.events.push(WorkbenchEvent::Timer(id));
         }
     }
 
@@ -2426,9 +2538,11 @@ impl PluginHost {
                         event,
                         WorkbenchEvent::FilesChanged(_)
                             | WorkbenchEvent::WatchedFilesChanged(_)
+                            | WorkbenchEvent::RunStarted(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::Timer(_)
                     )
                 {
                     remaining -= 1;
@@ -2443,14 +2557,17 @@ impl PluginHost {
     /// Delivers queued events: to running plugins right away, to idle ones
     /// (which must be activated) after [`IDLE_BATCH`], so frequent events
     /// don't keep waking them. Filesystem events are already debounced by
-    /// the watcher and bypass that delay. Call it a few times a second.
+    /// the watcher and bypass that delay. Call it a few times a second, and
+    /// whenever [`event_wake`](Self::event_wake) is signalled.
     pub fn flush_events(&self) {
         self.flush_events_at(Instant::now());
     }
 
     #[doc(hidden)]
     pub fn flush_events_at(&self, now: Instant) {
+        self.reload_changed_links();
         self.queue_watched_changes(now);
+        self.queue_due_timers(now);
         let running: BTreeSet<String> = self
             .plugins
             .read()
@@ -2475,7 +2592,9 @@ impl PluginHost {
                 let (id, _client) = key;
                 let running = running.contains(id);
                 let has_files = q.events.iter().any(|e| matches!(e, WorkbenchEvent::FilesChanged(_)));
-                let has_scheduled = q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled));
+                // Due now: a timer was set for this moment, an `on-schedule` period elapsed.
+                let has_scheduled =
+                    q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled | WorkbenchEvent::Timer(_)));
                 // Already debounced by the watcher, like project file changes.
                 let has_watched = q.events.iter().any(|e| matches!(e, WorkbenchEvent::WatchedFilesChanged(_)));
                 let debounce = debounces.get(id).copied();
@@ -2641,6 +2760,7 @@ impl PluginHost {
             selected_paths: Vec::new(),
             global_settings: false,
             command_chain: Vec::new(),
+            git_action: None,
         };
         let kinds: BTreeSet<EventKind> = queue.events.iter().map(WorkbenchEvent::kind).collect();
         let filesystem = kinds.contains(&EventKind::FilesChanged);
@@ -2653,7 +2773,15 @@ impl PluginHost {
                 && !kinds.contains(&EventKind::Scheduled)
                 && !kinds.contains(&EventKind::FilesChanged)
                 && !kinds.iter().any(|k| {
-                    matches!(k, EventKind::RunExited | EventKind::TerminalExited | EventKind::ContentTabAction)
+                    matches!(
+                        k,
+                        EventKind::RunStarted
+                            | EventKind::RunOutput
+                            | EventKind::RunExited
+                            | EventKind::TerminalExited
+                            | EventKind::ContentTabAction
+                            | EventKind::Timer
+                    )
                 })
             {
                 actor.cancel_soft();
@@ -2890,6 +3018,7 @@ impl PluginHost {
 
     /// Deactivates every plugin (also done on drop).
     pub fn shutdown(&self) {
+        self.linked_watches.clear();
         let (ids, actors): (Vec<String>, Vec<_>) = {
             let plugins = self.plugins.read();
             let ids = plugins.keys().cloned().collect();
@@ -3673,12 +3802,24 @@ impl PluginHost {
         let m = p.manifest();
         // The ledger before a plugin's `meta`, as everywhere (`refresh_pins` holds the
         // ledger and locks each plugin's): the other order deadlocks.
+        // `meta` is copied out and released at once: the net settings and the Java
+        // agent below lock the ledger again.
         let grant = self.ledger.lock().get(&p.subject()).cloned();
-        let meta = p.meta.lock();
+        let (declared_extra, status, error, warnings, stats, publisher) = {
+            let meta = p.meta.lock();
+            (
+                meta.declared_extra.clone(),
+                meta.status,
+                meta.error.clone(),
+                meta.warnings.clone(),
+                PluginStats { p95_call_ms: meta.p95(), ..meta.stats },
+                meta.publisher.clone(),
+            )
+        };
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
         let mut capabilities: Vec<CapabilityInfo> =
             m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &meta.declared_extra {
+        for extra in &declared_extra {
             if !m.declares(extra) {
                 capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
             }
@@ -3744,17 +3885,17 @@ impl PluginHost {
             source: p.source,
             path: p.dir().to_path_buf().into(),
             enabled: !self.state.lock().disabled.contains(&m.id),
-            status: meta.status,
-            error: meta.error.clone(),
+            status,
+            error,
             has_code: m.wasm.is_some(),
             capabilities,
             net_hosts,
             net_settings,
             contributions: self.registry.contributions(&m.id),
             activation: m.activation.iter().map(ToString::to_string).collect(),
-            warnings: meta.warnings.clone(),
-            stats: PluginStats { p95_call_ms: meta.p95(), ..meta.stats },
-            publisher: meta.publisher.clone(),
+            warnings,
+            stats,
+            publisher,
             previous_version: (p.source == PluginSource::Installed)
                 .then(|| install::previous_version(&self.plugins_dir.join(&m.id)))
                 .flatten(),

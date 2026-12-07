@@ -51,6 +51,13 @@ const UNKNOWN_PROMPT: Duration = Duration::from_secs(5);
 /// How long a cancelled or timed-out svn gets to release its working-copy lock on `SIGTERM`.
 const KILL_GRACE: Duration = Duration::from_millis(500);
 
+/// Branch/tag layout configured per Subversion working copy root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchConfig {
+    pub trunk_url: String,
+    pub branch_locations: Vec<String>,
+}
+
 /// How svn runs, from Settings › Version Control › Subversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -62,11 +69,19 @@ pub struct Settings {
     pub config_dir: Option<PathBuf>,
     /// Extra environment, such as the app's `SSH_ASKPASS` for `svn+ssh://` URLs.
     pub env: Vec<(String, String)>,
+    /// Per-root configured trunk and branch/tag locations (`vcs.svn.branchConfigurations`).
+    pub branch_configurations: std::collections::BTreeMap<String, BranchConfig>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { executable: None, interactive: true, config_dir: None, env: Vec::new() }
+        Self {
+            executable: None,
+            interactive: true,
+            config_dir: None,
+            env: Vec::new(),
+            branch_configurations: std::collections::BTreeMap::new(),
+        }
     }
 }
 
@@ -175,6 +190,22 @@ thread_local! {
     /// The last svn this thread stopped had to be killed: it could not release a working-copy
     /// lock it held. Read (and cleared) by [`take_killed`].
     static KILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`quietly`]: svn asks nothing, and a missing login fails the command.
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with this thread's svn commands non-interactive and without the login dialog: a
+/// read the IDE starts by itself (Incoming on opening) reports a missing login as an error
+/// instead of asking for it.
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUIET.with(|q| q.set(self.0));
+        }
+    }
+    let _restore = Restore(QUIET.with(|q| q.replace(true)));
+    f()
 }
 
 /// Whether the last svn command this thread stopped (cancelled, timed out) was killed before
@@ -383,7 +414,7 @@ impl Svn {
             result => return result,
         };
         let handler = self.ctx.prompts.read().clone();
-        let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
+        let signing_in = CREDENTIALS.with(|c| c.borrow().is_some()) || QUIET.with(|q| q.get());
         let (Some(handler), false, false) = (handler, interactive(&self.ctx.settings()), signing_in) else {
             return Err(error);
         };
@@ -429,7 +460,8 @@ impl Svn {
             // svn reads the line up to APR's line end, CRLF on Windows (an LF would stay in it).
             stdin = Some(format!("{password}{}", if cfg!(windows) { "\r\n" } else { "\n" }));
         }
-        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none());
+        let quiet = QUIET.with(|q| q.get());
+        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none() && !quiet);
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
         let split = args.len().min(1);
         let argv: Vec<OsString> =

@@ -59,6 +59,10 @@ id = "fork-session"
 title = "fork-session"
 
 [[contributes.commands]]
+id = "start-task"
+title = "start-task"
+
+[[contributes.commands]]
 id = "cancel"
 title = "cancel"
 

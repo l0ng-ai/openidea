@@ -2,11 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import clsx from "clsx";
 import { EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, keymap, drawSelection, type DecorationSet } from "@codemirror/view";
-import { defaultKeymap } from "@codemirror/commands";
 import { attachDocument, codePreviewExtensions, type DocumentAttachment } from "@/editor/api";
+import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
 import { tokenSpans, useLineTokens, type LineSource } from "@/editor/lineTokens";
-import { executeAction, getAction } from "@/platform/actions";
-import { effectiveBindings, registerKeyClaim } from "@/platform/keymap";
+import { executeAction } from "@/platform/actions";
 import type { SearchQuery } from "@/platform/ipc";
 import { previewReplacement } from "./session";
 import { releasePreview, takePreview } from "./preview";
@@ -137,7 +136,6 @@ export function CodePreview({
     let alive = true;
     let view: EditorView | null = null;
     let attachment: DocumentAttachment | null = null;
-    let unclaim = () => {};
     const timer = setTimeout(async () => {
       try {
         const held = takePreview(path);
@@ -184,21 +182,13 @@ export function CodePreview({
                       return true;
                     },
                   },
-                  ...defaultKeymap.filter((binding) => binding.key !== "Escape"),
+                  ...editorBaseKeymap.filter((binding) => binding.key !== "Escape"),
                 ]),
                 att.readOnly ? readOnly : [],
               ],
             }),
           dispatchTransactions: (transactions, editor) => att.dispatchTransactions(transactions, editor),
         });
-        // Text-editor actions otherwise target the tab behind the popup. Let this view's keymap own editing.
-        unclaim = registerKeyClaim(
-          (event, stroke) =>
-            !!view?.dom.contains(event.target as Node) &&
-            effectiveBindings().some(
-              ([binding, id]) => binding === stroke && !!getAction(id)?.when?.includes("editorTextFocus"),
-            ),
-        );
         viewRef.current = view;
         setLoaded({ path, version });
         setError(null);
@@ -211,7 +201,6 @@ export function CodePreview({
     return () => {
       alive = false;
       clearTimeout(timer);
-      unclaim();
       viewRef.current = null;
       if (view) {
         view.destroy();

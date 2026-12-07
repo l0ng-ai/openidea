@@ -2,6 +2,7 @@
 //! status entries, repository paths, file content at a revision.
 
 use crate::cli::{LOCAL, REMOTE, Svn, SvnContext, args, is_absent, pegged, target};
+use crate::ops::escape_path;
 use crate::xml::{self, StatusEntry};
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -158,6 +159,9 @@ pub struct WorkingCopy {
     /// The last `svn status` of the whole working copy and the time `.svn/wc.db` had then:
     /// the Changes view asks for the status and then for the changelists ([`recent_entries`](Self::recent_entries)).
     last_status: parking_lot::Mutex<Option<LastStatus>>,
+    /// The switched folders and files, with `.svn/wc.db`'s time then: only an svn that writes the
+    /// database switches one ([`switched_paths`](Self::switched_paths)).
+    switched: parking_lot::Mutex<Option<(Option<std::time::SystemTime>, Vec<PathBuf>)>>,
 }
 
 impl WorkingCopy {
@@ -193,6 +197,7 @@ impl WorkingCopy {
                 repository_db: Default::default(),
                 lines_cache: Default::default(),
                 last_status: Default::default(),
+                switched: Default::default(),
             }));
         }
         Ok(None)
@@ -381,6 +386,11 @@ impl WorkingCopy {
         entries.dedup_by(|a, b| a.path == b.path);
         if paths.is_empty() && flags.is_empty() {
             *self.last_status.lock() = Some((std::time::Instant::now(), db, entries.clone()));
+            // The Changes view's status lists the switched ones too: Working Copies needs no scan.
+            // Keyed by the database's time after the status, which may have written it (svn
+            // records the timestamps of files it found unchanged); only a switch changes these.
+            *self.switched.lock() =
+                Some((self.db_time(), entries.iter().filter(|e| e.switched).map(|e| PathBuf::from(&e.path)).collect()));
         }
         Ok(entries)
     }
@@ -397,6 +407,25 @@ impl WorkingCopy {
             return Ok(entries);
         }
         self.entries(&[])
+    }
+
+    /// The switched folders and files of the working copy (Working Copies Information): from the
+    /// last whole status (the Changes view's) while `.svn/wc.db` is unchanged since, else from
+    /// `svn status -q` (no unversioned files, no externals), which `cancel` stops.
+    pub(crate) fn switched_paths(&self, cancel: &CancellationToken) -> IdeResult<Vec<PathBuf>> {
+        let now = self.db_time();
+        if let Some((at, paths)) = self.switched.lock().as_ref()
+            && now.is_some()
+            && *at == now
+        {
+            return Ok(paths.clone());
+        }
+        let argv = [args(["status", "--xml", "-q", "--ignore-externals", "--"]), vec![target(&self.root)]].concat();
+        let out = self.svn.run(&argv, LOCAL, Some(cancel))?;
+        let paths: Vec<PathBuf> =
+            xml::status(&out)?.into_iter().filter(|e| e.switched).map(|e| normalize(&self.abs(&e.path))).collect();
+        *self.switched.lock() = Some((self.db_time(), paths.clone()));
+        Ok(paths)
     }
 
     fn db_time(&self) -> Option<std::time::SystemTime> {
@@ -517,17 +546,40 @@ impl WorkingCopy {
             Rev::Base => self.run(&[args(head), args(["-r", "BASE"]), vec![target(path)]].concat()),
             Rev::Other(rev) => self.pegged_at(&head, path, rev, None),
         };
-        let mut properties = match result {
-            Ok(out) => xml::properties(&out)?,
-            Err(e) if is_absent(&e) => return Ok(None),
+        match result {
+            Ok(out) => Ok(Some(property_text(&out)?)),
+            Err(e) if is_absent(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Reads a historical path from this repository even when it belongs to another checkout.
+    pub fn repository_text_at(
+        &self,
+        path: &str,
+        revision: &str,
+        encoding: impl FnOnce(&[u8]) -> TextEncoding,
+    ) -> IdeResult<Option<String>> {
+        let path = path
+            .strip_prefix('/')
+            .filter(|p| p.is_empty() || p.split('/').all(|part| !matches!(part, "" | "." | "..")))
+            .ok_or_else(|| IdeError::invalid("invalid Subversion repository path"))?;
+        let revision = revision.parse::<u64>().map_err(|_| IdeError::invalid("invalid Subversion revision"))?;
+        let target = self.current_repository().revision_target(&format!("/{path}"), revision);
+        let info = self.remote(&[args(["info", "--xml"]), vec![target.clone()]].concat(), None);
+        let Some(info) = (match info {
+            Ok(out) => xml::info(&out)?.into_iter().next(),
+            Err(e) if is_absent(&e) => None,
             Err(e) => return Err(e),
+        }) else {
+            return Ok(None);
         };
-        properties.sort();
-        let text: String = properties
-            .into_iter()
-            .map(|(name, value)| format!("{name} = {}\n", value.strip_suffix('\n').unwrap_or(&value)))
-            .collect();
-        Ok(Some(text.into_bytes()))
+        if info.kind == "dir" {
+            let out = self.remote(&[args(["proplist", "-v", "--xml"]), vec![target]].concat(), None)?;
+            return Ok(Some(String::from_utf8_lossy(&property_text(&out)?).into_owned()));
+        }
+        let bytes = self.remote(&[args(["cat"]), vec![target]].concat(), None)?;
+        Ok(Some(decode(&bytes, encoding(&bytes))))
     }
 
     /// `command -r rev path`, which follows the file back through renames from
@@ -612,7 +664,33 @@ impl WorkingCopy {
     }
 }
 
-fn repository(info: &xml::Info) -> Repository {
+impl Repository {
+    pub(crate) fn revision_target(&self, path: &str, revision: u64) -> OsString {
+        format!("{}{}@{revision}", self.root_url.trim_end_matches('/'), escape_path(path)).into()
+    }
+
+    pub(crate) fn path_of_relative(&self, path: &str) -> String {
+        if path.starts_with('/') {
+            path.to_owned()
+        } else if path.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}/{path}", self.path.trim_end_matches('/'))
+        }
+    }
+}
+
+fn property_text(out: &[u8]) -> IdeResult<Vec<u8>> {
+    let mut properties = xml::properties(out)?;
+    properties.sort();
+    let text: String = properties
+        .into_iter()
+        .map(|(name, value)| format!("{name} = {}\n", value.strip_suffix('\n').unwrap_or(&value)))
+        .collect();
+    Ok(text.into_bytes())
+}
+
+pub(crate) fn repository(info: &xml::Info) -> Repository {
     let path = info.relative_url.strip_prefix('^').unwrap_or(&info.relative_url);
     Repository {
         url: info.url.clone(),
@@ -626,7 +704,7 @@ fn repository(info: &xml::Info) -> Repository {
 }
 
 /// `%20` and other escapes of a URL path, as log paths spell it unescaped.
-fn unescape_url(path: &str) -> String {
+pub(crate) fn unescape_url(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

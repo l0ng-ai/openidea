@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FileMove, WorkspaceEdit } from "@/bindings";
-import { movedPath } from "@/editor/fileMoves";
-import { onFilesMoved } from "@/platform/fileOps";
+import { movedPath, onFilesMoved } from "@/platform/fileOps";
 import { provideNotificationService } from "@/workbench/contributions";
 import {
   lastFileRefactoring,

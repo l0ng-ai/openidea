@@ -208,6 +208,36 @@ describe(".icls schemes", () => {
     expect(scheme.attributes["kotlin.enumEntry"]).toEqual({ foreground: "#c77dbb", bold: false, italic: true });
   });
 
+  it("imports IntelliJ's Java Class Fields and the default static field into their own entries (#7643)", () => {
+    const opt = (name: string, value: string, font = "0") =>
+      `<option name="${name}"><value><option name="FOREGROUND" value="${value}"/><option name="FONT_TYPE" value="${font}"/></value></option>`;
+    const { scheme } = parseIcls(
+      `<scheme name="J"><attributes>${opt("STATIC_FINAL_FIELD_ATTRIBUTES", "871094", "3")}${opt(
+        "STATIC_FIELD_ATTRIBUTES",
+        "871094",
+        "2",
+      )}${opt("INSTANCE_FINAL_FIELD_ATTRIBUTES", "871094", "1")}${opt("INSTANCE_FIELD_ATTRIBUTES", "871094")}${opt(
+        "DEFAULT_STATIC_FIELD",
+        "9876aa",
+        "2",
+      )}</attributes></scheme>`,
+    );
+    expect(scheme.attributes["java.staticFinalField"]).toEqual({ foreground: "#871094", bold: true, italic: true });
+    expect(scheme.attributes["java.staticField"]).toEqual({ foreground: "#871094", bold: false, italic: true });
+    expect(scheme.attributes["java.instanceFinalField"]).toEqual({ foreground: "#871094", bold: true, italic: false });
+    expect(scheme.attributes["java.instanceField"]).toEqual({ foreground: "#871094", bold: false, italic: false });
+    expect(scheme.attributes.staticField).toEqual({ foreground: "#9876aa", bold: false, italic: true });
+  });
+
+  it("imports IntelliJ's reassigned local variable and parameter attributes", () => {
+    const value = '<value><option name="EFFECT_COLOR" value="aa1122"/><option name="EFFECT_TYPE" value="2"/></value>';
+    const { scheme } = parseIcls(
+      `<scheme name="R"><attributes><option name="REASSIGNED_LOCAL_VARIABLE_ATTRIBUTES">${value}</option><option name="REASSIGNED_PARAMETER_ATTRIBUTES">${value}</option></attributes></scheme>`,
+    );
+    expect(scheme.attributes["java.reassignedLocal"]?.effectColor).toBe("#aa1122");
+    expect(scheme.attributes["java.reassignedParameter"]?.effectColor).toBe("#aa1122");
+  });
+
   it("reads colours written with a leading # or 0x, as IntelliJ does (#5619)", () => {
     // One Dark writes most of its values as `#rrggbb`.
     const { scheme } = parseIcls(`<scheme name="One" parent_scheme="Darcula"><colors>

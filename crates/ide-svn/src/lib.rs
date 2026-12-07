@@ -13,10 +13,15 @@ mod workspace;
 mod xml;
 
 pub use cli::{
-    MIN_VERSION, Prompt, PromptHandler, Settings, SvnContext, detect as detected_executable, is_login_required,
-    with_credentials,
+    BranchConfig, MIN_VERSION, Prompt, PromptHandler, Settings, SvnContext, detect as detected_executable,
+    is_login_required, quietly, with_credentials,
 };
-pub use ops::{Depth, EligibleRevision, EligibleRevisionsPage, MergeOptions, MergeResult, ResolveAccept};
+pub use ops::{
+    BranchCompareEntry, BranchEntry, BranchLayout, CleanupOptions, Depth, EligibleRevision, EligibleRevisionsPage,
+    IncomingChange, IncomingPath, IncomingRevision, MergeOptions, MergeResult, PropertyDiff, RemoteEntry,
+    ResolveAccept, UpdateOptions, UpdateResult, WorkingCopyInfo, cat_url, export_url, list_url, remote_copy,
+    remote_delete, remote_log, remote_mkdir,
+};
 pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};
 

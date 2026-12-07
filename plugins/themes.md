@@ -185,6 +185,7 @@ ship no `.icls` at all keep the built-in syntax colours.
 | `--bg-hover` | `List.hoverBackground`, `Tree.hoverBackground` |
 | `--bg-selected`, `--bg-tree-selected` | `List.selectionBackground`, `Tree.selectionBackground` |
 | `--bg-tree-selected-inactive` | `Tree.selectionInactiveBackground` |
+| `--bg-log-current-branch` | `VersionControl.Log.Commit.currentBranchBackground` |
 | `--bg-input`, `--bg-field` | `TextField.background` |
 | `--border` | `Borders.color` |
 | `--border-strong`, `--border-window` | `Component.borderColor`, `Borders.ContrastBorderColor` |
@@ -333,7 +334,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-278 themeable tokens: 128 in the UI theme file, 150 in the editor colour scheme file.
+281 themeable tokens: 130 in the UI theme file, 151 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -388,6 +389,7 @@ a token.
 | Token | Islands Dark | Islands Light |
 |---|---|---|
 | `--chart-series` | `#e07a7c` | `#d9686a` |
+| `--chart-series-secondary` | `#d59637` | `#b55e12` |
 
 ### Status (UI theme)
 
@@ -421,6 +423,7 @@ a token.
 | `--diff-deleted-stripe` | `#656e76` | `#c8c8c8` |
 | `--diff-conflict-stripe` | `#8f5247` | `#ffc8bd` |
 | `--diff-separator-wave` | `var(--fg-subtle)` | `var(--fg-subtle)` |
+| `--bg-log-current-branch` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` |
 
 ### Syntax (editor scheme)
 
@@ -516,6 +519,7 @@ a token.
 | `--border-indent-guide` | `#323438` | `#ebecf0` |
 | `--border-indent-guide-active` | `#4e5157` | `#aeb3c2` |
 | `--border-right-margin` | `#323438` | `#ebecf0` |
+| `--border-doc-comment-guide` | `#394d3f` | `#e8e8e8` |
 | `--bg-editor-selection` | `#214283` | `#a6d2ff` |
 | `--bg-editor-selection-inactive` | `#1d3460` | `#c9e3ff` |
 | `--fg-editor-selection` | `inherit` | `inherit` |

@@ -2,7 +2,7 @@
 
 use crate::{
     RunConfig,
-    dotnet::{parse_project, profiles, solution_projects},
+    dotnet::{is_project_file, parse_project_file, profiles, solution_projects},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,43 +10,57 @@ use std::{
     path::Path,
 };
 
+fn is_skipped_dir(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.')
+        || matches!(
+            lower.as_str(),
+            "bin"
+                | "obj"
+                | "node_modules"
+                | "target"
+                | "build"
+                | "dist"
+                | "vendor"
+                | "packages"
+                | "out"
+                | "venv"
+                | "__pycache__"
+                | "sourcepackages"
+                | "pods"
+                | "carthage"
+                | "deriveddata"
+        )
+        || ide_workspace::unreal::GENERATED_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(&lower))
+}
+
 pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
     let mut dirs = vec![root.to_path_buf()];
     let mut projects = BTreeSet::new();
     while let Some(dir) = dirs.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let Ok(file_type) = entry.file_type() else { continue };
+            let file_name = entry.file_name();
+            if file_type.is_dir() {
                 // Case-insensitive: Unreal's generated trees (`Binaries`, `Intermediate`, …) hold
                 // tens of thousands of files and copies of the engine's own tool projects.
-                let lower = name.to_ascii_lowercase();
-                if !lower.starts_with('.')
-                    && !matches!(
-                        lower.as_str(),
-                        "bin" | "obj" | "node_modules" | "target" | "build" | "dist" | "vendor" | "packages"
-                    )
-                    && !ide_workspace::unreal::GENERATED_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(&lower))
-                {
-                    dirs.push(path);
+                if !is_skipped_dir(&file_name.to_string_lossy()) {
+                    dirs.push(entry.path());
                 }
-            } else if entry.file_type().is_ok_and(|t| t.is_file()) {
-                match path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
-                    "csproj" => {
-                        projects.insert(path);
+            } else if file_type.is_file() {
+                let name_path = Path::new(&file_name);
+                if is_project_file(name_path) {
+                    projects.insert(entry.path());
+                    continue;
+                }
+                let Some(ext) = name_path.extension().and_then(|e| e.to_str()) else { continue };
+                if (ext.eq_ignore_ascii_case("sln") || ext.eq_ignore_ascii_case("slnx"))
+                    && let Ok(src) = fs::read_to_string(entry.path())
+                {
+                    for project in solution_projects(&src, ext.eq_ignore_ascii_case("slnx")) {
+                        projects.insert(dir.join(project));
                     }
-                    "sln" | "slnx" => {
-                        if let Ok(src) = fs::read_to_string(&path) {
-                            for project in solution_projects(
-                                &src,
-                                path.extension().is_some_and(|e| e.eq_ignore_ascii_case("slnx")),
-                            ) {
-                                projects.insert(dir.join(project));
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
         }
@@ -54,7 +68,7 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.into());
     let projects: BTreeSet<_> = projects.into_iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
     for path in projects {
-        let Some(project) = fs::read_to_string(&path).ok().and_then(|s| parse_project(&s)) else { continue };
+        let Some(project) = parse_project_file(&path, &root) else { continue };
         let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let profiles = profiles(&path);
@@ -97,7 +111,7 @@ fn detected(project: &str, name: &str, profile: &str, params: BTreeMap<String, S
     );
     config.args = command_args(&params, test);
     config.is_test = test;
-    config.debug_adapter = (!test).then(|| "netcoredbg".into());
+    config.debug_adapter = Some("netcoredbg".into());
     config.extras.params = params;
     if !test {
         config.extras.before_launch.push(crate::BeforeLaunchTask { kind: "dotnetBuild".into(), ..Default::default() });

@@ -146,7 +146,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 | 运行上下文配置 | `⌃⇧R` | `Ctrl+Shift+F10` |
 | 调试上下文配置 | `⌃⇧D` | 无               |
 
-**使用覆盖率运行** 使用项目解释器中的 coverage.py，**性能分析** 使用 py-spy。缺少时 IDE 会提示，并给出安装命令（例如 uv 项目中的 `uv add --dev coverage`）。详见[覆盖率](/zh/guide/coverage)和[性能分析](/zh/guide/profiler)。
+**使用覆盖率运行** 使用项目解释器中的 coverage.py，**性能分析** 使用 yappi、py-spy 或标准库的 cProfile。缺少时 IDE 会提示，并给出安装命令（例如 uv 项目中的 `uv add --dev coverage`）。详见[覆盖率](/zh/guide/coverage)和[性能分析](/zh/guide/profiler)。
 
 Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh/guide/notebook)。
 
@@ -200,6 +200,10 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 `.jinja`、`.jinja2` 和 `.j2` 文件以 Jinja2 模板打开，标签之间是什么由前面的扩展名决定：`page.html.j2`、`base.html.jinja` 以及其他 `.html.*` / `.htm.*` 文件是 **Jinja2 HTML**，其他文件（`nginx.conf.j2`、`values.yaml.jinja2`、`base.jinja`）是纯文本的 **Jinja2 Template**。标签、表达式、过滤器和注释会高亮，块语句（`{% block %}`、`{% if %}`、`{% for %}`、`{% macro %}` 等）可以折叠并缩进内容，Jinja 的标签、过滤器和测试可以补全。在花括号之间输入 `%` 会变成 `{% %}`。**使用行注释** 和 **使用块注释** 都用 `{# … #}`。在 Jinja2 HTML 中，标记也会高亮，标签成对闭合、成对重命名，HTML 语言服务器和 Emmet 在模板标签之间照常工作。两种模板中的断点都会让 Python 调试配置暂停。要把其他文件当作 Jinja2 模板打开（例如内容是 HTML 的 `base.jinja`），使用该文件的 **覆盖文件类型**。
 
+如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
+
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string` 和 `template_name` 里的模板名同样支持。模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；不读取自定义的 `template_folder`。
+
 ### Celery
 
 **Celery** 配置类型（**运行 › 编辑配置…**）用来运行 worker：`python -m celery -A <应用> worker`，勾选 **运行 Beat 调度器** 时同时运行 Celery Beat（`-B`）。切到 **发送任务到队列** 模式时，它用 `celery call` 向 broker 发送一个任务：填写任务所在的模块和任务名，位置参数写成 JSON 列表，关键字参数写成 JSON 对象。**参数** 加在命令末尾（`--loglevel INFO`、`-P solo`）。两种模式都用项目解释器运行，也都可以调试；开启 **调试时自动附加到子进程** 后，任务里的断点会在 worker 的子进程中命中。
@@ -212,5 +216,5 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 - 同一时间只运行一个类型检查器。Ruff 只在有 Ruff 配置的项目中运行。
 - 代码智能和诊断都来自语言服务器，IDE 自身不做 Python 分析。
-- 覆盖率和性能分析需要你的环境中装有 coverage.py 和 py-spy，IDE 不自带这两个工具。
+- 覆盖率和性能分析需要你的环境中装有 coverage.py（性能分析可再装 yappi 或 py-spy），IDE 不自带这两个工具。
 - 左侧栏的运行图标基于逐行扫描，不常见的测试写法可能没有图标，但仍可以通过 pytest 配置运行。

@@ -24,6 +24,7 @@ import { showHint } from "./hint";
 import { renderMarkup, isEmptyMarkup } from "./markdown";
 import { editorPrefs } from "@/platform/editorSettings";
 import { inplaceRenameActive } from "./inplaceRename";
+import { tx } from "@/platform/i18n";
 
 interface SigState {
   pos: number;
@@ -50,12 +51,73 @@ export function splitSignature(label: string, params: ReadonlyArray<[number, num
   return { before: label.slice(0, s), param: label.slice(s, e), after: label.slice(e) };
 }
 
-/** Whether an overload can take an argument at `index` (varargs take any number). */
-export function acceptsParameter(sig: { label: string; parameters: ReadonlyArray<[number, number]> }, index: number) {
-  if (index < sig.parameters.length) return true;
-  const last = sig.parameters[sig.parameters.length - 1];
-  return !!last && /\.\.\.|^\s*\*/.test(sig.label.slice(last[0], last[1]));
+type Sig = { label: string; parameters: ReadonlyArray<[number, number]> };
+
+const OPEN = "([{";
+const CLOSE = ")]}";
+
+/** The `(` before `at` that opens the list it is in, skipping nested brackets; -1 when there is none. */
+function listOpen(label: string, at: number): number {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const c = label[i]!;
+    if (CLOSE.includes(c)) depth++;
+    else if (OPEN.includes(c) && depth-- === 0) return c === "(" ? i : -1;
+  }
+  return -1;
 }
+
+/** The `)` at or after `at` that closes the list it is in, skipping nested brackets; -1 when there is none. */
+function listClose(label: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < label.length; i++) {
+    const c = label[i]!;
+    if (OPEN.includes(c)) depth++;
+    else if (CLOSE.includes(c) && depth-- === 0) return c === ")" ? i : -1;
+  }
+  return -1;
+}
+
+/**
+ * What a row shows: the parameter list alone, without the name and return type, its ranges
+ * moved along; `<no parameters>` for none. Shown whole when the parameters aren't in it.
+ */
+export function parameterList(sig: Sig): Sig {
+  const ranges = sig.parameters;
+  if (!ranges.length) return { label: tx("<no parameters>"), parameters: [] };
+  const first = ranges[0]![0];
+  const last = ranges[ranges.length - 1]![1];
+  if (ranges.some(([s, e]) => e <= s || s < first || e > last)) return sig;
+  const open = listOpen(sig.label, first);
+  const close = open < 0 ? -1 : listClose(sig.label, last);
+  const from = close < 0 ? first : open + 1;
+  const to = close < 0 ? last : close;
+  return { label: sig.label.slice(from, to), parameters: ranges.map(([s, e]) => [s - from, e - from]) };
+}
+
+/**
+ * Where to ask for the signature: right after a `(` followed by blanks, past them. There jdtls
+ * answers for the enclosing call (`outer(inner(⏎ args))` gave `outer`).
+ */
+export function signatureOffset(doc: Text, head: number): number {
+  if (head === 0 || doc.sliceString(head - 1, head) !== "(") return head;
+  return head + /^\s*/.exec(doc.sliceString(head, head + 1000))![0].length;
+}
+
+/**
+ * The parameter that takes argument `index`: a variadic last one (`...`, `*args`, C# `params`)
+ * takes all the rest. Roslyn counts arguments past it.
+ */
+export function parameterAt(sig: Sig, index: number) {
+  const last = sig.parameters.length - 1;
+  const range = sig.parameters[last];
+  if (index <= last || !range) return index;
+  const variadic = /\.\.\.|^\s*\*/.test(sig.label.slice(...range)) || /[([,]\s*params\s/.test(sig.label);
+  return variadic ? last : index;
+}
+
+/** Whether an overload can take an argument at `index`. */
+export const acceptsParameter = (sig: Sig, index: number) => parameterAt(sig, index) < sig.parameters.length;
 
 function signatureTooltip(s: SigState): Tooltip {
   return {
@@ -77,7 +139,8 @@ function signatureTooltip(s: SigState): Tooltip {
           row.setAttribute("aria-current", "true");
           active = row;
         } else if (!acceptsParameter(sig, activeParameter)) row.classList.add("cm-lsp-signature-disabled");
-        const parts = splitSignature(sig.label, sig.parameters, activeParameter);
+        const shown = parameterList(sig);
+        const parts = splitSignature(shown.label, shown.parameters, parameterAt(sig, activeParameter));
         row.append(parts.before);
         if (parts.param) {
           const b = document.createElement("b");
@@ -125,10 +188,13 @@ function signatureTooltip(s: SigState): Tooltip {
   };
 }
 
-/** Per view: requests sent, and the tooltip value the newest shown reply set, with the document and caret it was asked at. */
+/**
+ * Per view: requests sent, the newest request sent before the user closed the tooltip,
+ * and the tooltip value the newest shown reply set, with the document and caret it was asked at.
+ */
 const requests = new WeakMap<
   EditorView,
-  { sent: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
+  { sent: number; dismissed?: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
 >();
 
 async function fetchSignature(view: EditorView, explicit: boolean) {
@@ -141,6 +207,8 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
   const head = state.selection.main.head;
   // A late reply asked at another caret never overrides what a newer request still shows for this one.
   const superseded = () => {
+    // The user closed the tooltip after this automatic request was sent: its reply must not reopen it.
+    if (!explicit && id <= (order.dismissed ?? 0)) return true;
     const shown = order.shown;
     return (
       !!shown &&
@@ -152,7 +220,9 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
     );
   };
   try {
-    const help = await lspRequest(() => commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, head)));
+    const help = await lspRequest(() =>
+      commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, signatureOffset(state.doc, head))),
+    );
     if (view.state.doc !== state.doc && !explicit) return;
     if (superseded()) return;
     const current = view.state.field(signatureField, false);
@@ -179,12 +249,17 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
 export async function parameterInfoOrLeave(view: EditorView, inside: number) {
   const doc = docOf(view);
   const state = view.state;
+  // An automatic request: Escape or leaving the editor before the reply drops it.
+  let order = requests.get(view);
+  if (!order) requests.set(view, (order = { sent: 0 }));
+  const id = ++order.sent;
   let help: SignatureHelp | null = null;
   try {
     if (doc) help = await lspRequest(() => commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, inside)));
   } catch {
     // No signature help: treated as nothing to fill in.
   }
+  if (id <= (order.dismissed ?? 0)) return;
   if (view.state.doc !== state.doc || view.state.selection.main.head !== inside) return;
   if (help?.signatures.some((sig) => sig.parameters.length))
     view.dispatch({ effects: setSignature.of({ pos: inside, help }) });
@@ -208,7 +283,16 @@ const signaturePlugin = ViewPlugin.fromClass(
       clearTimeout(this.popupTimer);
       this.popupTimer = setTimeout(() => void fetchSignature(this.view, false), Math.max(0, p.parameterInfoDelay));
     }
+    /** The user closed the tooltip: automatic requests already scheduled or sent don't reopen it. */
+    dismiss() {
+      clearTimeout(this.popupTimer);
+      this.refresh.cancel();
+      const order = requests.get(this.view);
+      if (order) order.dismissed = order.sent;
+    }
     update(u: ViewUpdate) {
+      // Leaving the editor closes the tooltip like Escape does (`focusChangeEffect` below), and nothing pending opens it.
+      if (u.focusChanged && !u.view.hasFocus) this.dismiss();
       const active = u.state.field(signatureField, false);
       let typedTrigger = false;
       if (
@@ -232,9 +316,6 @@ const signaturePlugin = ViewPlugin.fromClass(
 
 // ---------------------------------------------------------------------------
 // ⇥ / ⇧⇥: next / previous argument while parameter info is shown
-
-const OPEN = "([{";
-const CLOSE = ")]}";
 
 /** Skips a string literal starting at `i` (its quote); returns the index after it. */
 function skipString(text: string, i: number): number {
@@ -347,6 +428,8 @@ export function signatureExtension(): Extension {
         {
           key: "Escape",
           run: (view) => {
+            // Also before the popup shows: an automatic one on its way stays away, and Escape goes on.
+            view.plugin(signaturePlugin)?.dismiss();
             if (!view.state.field(signatureField, false)) return false;
             view.dispatch({ effects: setSignature.of(null) });
             return true;

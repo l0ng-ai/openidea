@@ -467,6 +467,27 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/bash-lsp/bash-language-server",
         needs: &[],
     },
+    // Rust linter/formatter for bash, zsh and POSIX sh; `shuck server` speaks LSP over stdio.
+    ToolSpec {
+        name: "shuck",
+        display: "shuck (Shell)",
+        kind: LanguageServer,
+        commands: &["shuck"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "ewhauser/shuck" },
+            assets: &[
+                rule(Mac, Arm64, "shuck-cli-aarch64-apple-darwin.tar.xz"),
+                rule(Linux, Arm64, "shuck-cli-aarch64-unknown-linux-gnu.tar.xz"),
+                rule(Linux, X64, "shuck-cli-x86_64-unknown-linux-gnu.tar.xz"),
+                rule(Windows, X64, "shuck-cli-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["shuck"],
+        },
+        fallback: None,
+        version: ver("shuck"),
+        homepage: "https://github.com/ewhauser/shuck",
+        needs: &[],
+    },
     ToolSpec {
         name: "yaml-language-server",
         display: "YAML Language Server",
@@ -904,6 +925,28 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: ver("zls"),
         homepage: "https://github.com/zigtools/zls",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "ols",
+        display: "OLS (Odin)",
+        kind: LanguageServer,
+        commands: &["ols"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "DanielGavin/ols" },
+            assets: &[
+                rule(Mac, Arm64, "ols-arm64-darwin.zip"),
+                rule(Mac, X64, "ols-x86_64-darwin.zip"),
+                rule(Linux, X64, "ols-x86_64-unknown-linux-gnu.zip"),
+                rule(Linux, Arm64, "ols-arm64-unknown-linux-gnu.zip"),
+                rule(Windows, X64, "ols-x86_64-pc-windows-msvc.zip"),
+            ],
+            // The release names the program after its platform: `ols-x86_64-pc-windows-msvc.exe`.
+            locate: &["ols", "ols-*"],
+        },
+        fallback: None,
+        version: Some(("ols", &["version"])),
+        homepage: "https://github.com/DanielGavin/ols",
         needs: &[],
     },
     ToolSpec {
@@ -1451,6 +1494,18 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/razzmatazz/csharp-language-server",
         needs: &[],
     },
+    // Reformat Code for C# in projects that use it; a local `dotnet` tool wins over this one.
+    ToolSpec {
+        name: "csharpier",
+        display: "CSharpier",
+        kind: Formatter,
+        commands: &["csharpier"],
+        method: Method::DotnetTool { package: "csharpier", prerelease: false, min_sdk: 8 },
+        fallback: None,
+        version: V,
+        homepage: "https://csharpier.com",
+        needs: &[],
+    },
     ToolSpec {
         name: "fsautocomplete",
         display: "FsAutoComplete (F#)",
@@ -1469,7 +1524,7 @@ pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
 /// Command-line tools the IDE runs on one language's files, listed with that language.
-pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift")];
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

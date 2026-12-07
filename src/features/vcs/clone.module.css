@@ -115,6 +115,11 @@
   border-radius: 0 var(--radius-control, 4px) var(--radius-control, 4px) 0;
   border-left: 1px solid var(--border);
 }
+.fieldButtonWide {
+  height: 26px;
+  border-radius: 0 var(--radius-control, 4px) var(--radius-control, 4px) 0;
+  border-left: 1px solid var(--border);
+}
 .shallowRow {
   min-width: 0;
   display: flex;
@@ -161,6 +166,13 @@
   color: var(--danger);
   font-size: var(--fs-small);
   overflow-wrap: anywhere;
+}
+.httpsRetry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 .layout[data-compact] {

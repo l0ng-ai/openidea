@@ -1,8 +1,7 @@
 /**
- * Settings › Agents › Agent Plugins: unified hub for composite agent plugin bundles
- * (`plugin.json`, `.claude-plugin`, `.plugin`, `.codex-plugin`,
- * `gemini-extension.json`), live projection into Skills / MCP Connections / Memory,
- * Keychain-backed `userConfig` options, marketplaces, and capability consent.
+ * Settings › Agents › Agent Plugins: JetBrains Master-Detail hub for composite
+ * agent plugin bundles (Installed | Marketplace), with capability approval,
+ * marketplace management, and direct links into Skills, MCP, and Rules & Memory.
  */
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -16,33 +15,55 @@ import type {
   AgentPluginState,
   McpScope,
 } from "@/bindings";
-import { closeSettings, pendingChanges, useSettingsDialog } from "@/features/settings/model/staging";
-import { settingsWindowParent } from "@/features/settings/window/bridge";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction } from "@/platform/actions";
 import { revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Button, Checkbox, Dialog, Icon, IconButton, Input, SearchField, Select, Tabs, Toggle, T } from "@/ui";
-import { editorService } from "@/workbench/contributions";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  EmptyState,
+  Icon,
+  IconButton,
+  Input,
+  Menu,
+  SearchField,
+  Select,
+  Spinner,
+  Tabs,
+  Toggle,
+  T,
+  type MenuItem,
+} from "@/ui";
+import {
+  AgentMasterDetailShell,
+  MasterGroup,
+  MasterRow,
+  masterStyles,
+  openAgentSettingsFile,
+  useSettingsMcpScope,
+} from "./AgentMasterDetail";
+import { AgentRemoteIcon } from "./AgentRemoteIcon";
 import { MCP_PAGE, MEMORY_PAGE, SKILLS_PAGE, providerIcon } from "./model";
 import {
   EMPTY_PLUGIN_CATALOG,
   PLUGIN_SOURCE_GROUPS,
   defaultPluginsBackend,
-  isCliDiscoveredPluginSource,
   pluginFormatLabel,
   pluginGroupPath,
   pluginGroupTitle,
+  unregisteredSuggestedMarketplaces,
   usePluginsCatalog,
   type PluginsBackend,
 } from "./pluginsModel";
-import page from "./SettingsPage.module.css";
 import styles from "./AgentPluginsPage.module.css";
 
 export { defaultPluginsBackend, type PluginsBackend };
 
-type SourceTab = "all" | "cli";
+type MainTab = "installed" | "marketplace";
+type StatusFilter = "all" | "enabled" | "disabled" | "approval";
 
 const PLUGIN_HARNESSES = [
   { id: "claude", label: "Claude Code" },
@@ -59,51 +80,58 @@ function supportsPluginHarness(preview: AgentPluginPreview, harness: string): bo
   return !!pluginTarget(preview, harness)?.supported;
 }
 
-function matchesTab(state: AgentPluginState, tab: SourceTab): boolean {
-  const { source } = state.plugin;
-  switch (tab) {
-    case "all":
-      return true;
-    case "cli":
-      return isCliDiscoveredPluginSource(source);
-  }
-}
-
 function componentSummary(state: AgentPluginState, tx: (text: string) => string): string {
   const cap = state.plugin.capabilities;
   const parts: string[] = [];
-  if (cap.skillCount > 0) {
-    parts.push(formatMessage(tx("{count} skills"), { count: cap.skillCount }));
-  }
-  if (cap.mcpCount > 0) {
-    parts.push(formatMessage(tx("{count} MCP"), { count: cap.mcpCount }));
-  }
-  if (cap.ruleCount > 0) {
-    parts.push(formatMessage(tx("{count} rules"), { count: cap.ruleCount }));
-  }
+  if (cap.skillCount > 0) parts.push(formatMessage(tx("{count} skills"), { count: cap.skillCount }));
+  if (cap.mcpCount > 0) parts.push(formatMessage(tx("{count} MCP"), { count: cap.mcpCount }));
+  if (cap.ruleCount > 0) parts.push(formatMessage(tx("{count} rules"), { count: cap.ruleCount }));
   const hookCount = cap.hookFiles?.length ?? 0;
-  if (hookCount > 0) {
-    parts.push(formatMessage(tx("{count} hooks"), { count: hookCount }));
-  }
-  if (cap.subagentCount > 0) {
-    parts.push(formatMessage(tx("{count} agents"), { count: cap.subagentCount }));
-  }
+  if (hookCount > 0) parts.push(formatMessage(tx("{count} hooks"), { count: hookCount }));
+  if (cap.subagentCount > 0) parts.push(formatMessage(tx("{count} agents"), { count: cap.subagentCount }));
   return parts.join(" · ");
+}
+
+function scopeOf(state: AgentPluginState): McpScope {
+  return state.plugin.scope === "workspace" ? "workspace" : "user";
 }
 
 export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?: PluginsBackend }) {
   const tx = useTx();
   const hasTrustedProject = useProject((s) => !!s.project?.root && !!s.project?.trusted);
-  const [tab, setTab] = useState<SourceTab>("all");
-  const [catalog, setCatalog] = useState<AgentPluginCatalog>(EMPTY_PLUGIN_CATALOG);
+  const settingsScope = useSettingsMcpScope();
+  const defaultInstallScope: McpScope = hasTrustedProject && settingsScope === "workspace" ? "workspace" : "user";
+
+  const [tab, setTab] = useState<MainTab>("installed");
+  const [catalog, setCatalog] = useState<AgentPluginCatalog>(() =>
+    backend === defaultPluginsBackend && usePluginsCatalog.getState().loaded
+      ? usePluginsCatalog.getState().catalog
+      : EMPTY_PLUGIN_CATALOG,
+  );
   const [query, setQuery] = useState("");
+  const [agentFilter, setAgentFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
   const [consentTarget, setConsentTarget] = useState<AgentPluginState | null>(null);
   const [marketplacesOpen, setMarketplacesOpen] = useState(false);
+  const [gearAnchor, setGearAnchor] = useState<HTMLElement | null>(null);
   const [installSourceInit, setInstallSourceInit] = useState<string | null>(null);
+  const [installCandidateInit, setInstallCandidateInit] = useState<AgentMarketplaceCandidate | null>(null);
+
+  // Marketplace tab state
+  const [marketSource, setMarketSource] = useState<string>("");
+  const [marketQuery, setMarketQuery] = useState("");
+  const [marketReloadTick, setMarketReloadTick] = useState(0);
+  const [marketFetch, setMarketFetch] = useState<{
+    key: string;
+    result: AgentMarketplaceBrowseResult | null;
+    error: string | null;
+  } | null>(null);
+  const [selectedCandidateKey, setSelectedCandidateKey] = useState<string | null>(null);
 
   const syncCatalog = useCallback(
     (next: AgentPluginCatalog) => {
@@ -129,249 +157,456 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
     load();
     if (backend !== defaultPluginsBackend || !isTauri() || typeof onIdeEvent !== "function") return;
     return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || e.key.startsWith("agents.plugins")) {
-        load();
-      }
+      if (!e.key || e.key.startsWith("agents.plugins")) load();
     });
   }, [load, backend]);
+
+  const runMutation = useCallback(
+    async (key: string, fn: () => Promise<AgentPluginCatalog>) => {
+      setBusyKey(key);
+      setError(null);
+      try {
+        syncCatalog(await fn());
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [syncCatalog],
+  );
+
+  const openPluginFile = useCallback((filePath: string) => {
+    void openAgentSettingsFile(filePath).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  }, []);
+
+  const availableAgents = useMemo(() => {
+    const seen = new Map<AgentPluginSource, string>();
+    for (const s of catalog.plugins) {
+      if (!seen.has(s.plugin.source)) seen.set(s.plugin.source, pluginGroupTitle(s.plugin.source, tx));
+    }
+    return [...seen.entries()];
+  }, [catalog.plugins, tx]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return catalog.plugins.filter((s) => {
-      if (!matchesTab(s, tab)) return false;
+      if (agentFilter !== "all" && s.plugin.source !== agentFilter) return false;
+      if (statusFilter === "enabled" && !s.enabled) return false;
+      if (statusFilter === "disabled" && (s.enabled || s.consentRequired)) return false;
+      if (statusFilter === "approval" && !(s.consentRequired && !s.enabled)) return false;
       if (!q) return true;
       return (
         s.plugin.displayName.toLowerCase().includes(q) ||
         s.plugin.name.toLowerCase().includes(q) ||
         s.plugin.description.toLowerCase().includes(q) ||
-        (s.plugin.marketplace ?? "").toLowerCase().includes(q) ||
-        s.plugin.rootPath.toLowerCase().includes(q)
+        s.plugin.rootPath.toLowerCase().includes(q) ||
+        (s.plugin.marketplace ?? "").toLowerCase().includes(q)
       );
     });
-  }, [catalog.plugins, query, tab]);
+  }, [catalog.plugins, agentFilter, statusFilter, query]);
 
   const grouped = useMemo(() => {
     const order = Object.keys(PLUGIN_SOURCE_GROUPS) as AgentPluginSource[];
-    const out: Array<{ source: AgentPluginSource; scope: McpScope; items: AgentPluginState[]; key: string }> = [];
+    const buckets: Array<{ source: AgentPluginSource; scope: McpScope; items: AgentPluginState[]; key: string }> = [];
     for (const source of order) {
+      const bySource = filtered.filter((s) => s.plugin.source === source);
+      if (bySource.length === 0) continue;
       for (const scope of ["workspace", "user"] as const) {
-        const items = filtered.filter((s) => s.plugin.source === source && s.plugin.scope === scope);
-        if (items.length > 0) out.push({ source, scope, items, key: `${source}:${scope}` });
+        const items = bySource.filter((s) => scopeOf(s) === scope);
+        if (items.length > 0) buckets.push({ source, scope, items, key: `${source}:${scope}` });
       }
     }
-    return out;
+    return buckets;
   }, [filtered]);
 
-  const tabCount = (target: SourceTab) => catalog.plugins.filter((s) => matchesTab(s, target)).length;
+  const flatFiltered = useMemo(() => grouped.flatMap((g) => g.items), [grouped]);
+  const selectedPlugin = useMemo(
+    () => flatFiltered.find((s) => s.plugin.id === selectedId) ?? flatFiltered[0] ?? null,
+    [flatFiltered, selectedId],
+  );
 
-  const scopeOf = (state: AgentPluginState): McpScope => state.plugin.scope;
-
-  const runMutation = async (key: string, fn: () => Promise<AgentPluginCatalog>) => {
-    setBusyKey(key);
-    setError(null);
-    try {
-      const next = await fn();
-      syncCatalog(next);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyKey(null);
+  // Marketplace list combining registered + suggested presets
+  const suggestedMarketplaces = useMemo(
+    () => unregisteredSuggestedMarketplaces(catalog.marketplaces),
+    [catalog.marketplaces],
+  );
+  const allMarketOptions = useMemo(() => {
+    const list: Array<{ value: string; label: string; registered: boolean }> = catalog.marketplaces.map((m) => ({
+      value: m.source,
+      label: m.name,
+      registered: true,
+    }));
+    for (const preset of suggestedMarketplaces) {
+      list.push({ value: preset.source, label: `${preset.name} (${tx("Suggested")})`, registered: false });
     }
+    return list;
+  }, [catalog.marketplaces, suggestedMarketplaces, tx]);
+
+  const activeMarketSource = marketSource || allMarketOptions[0]?.value || "";
+  const marketKey = tab === "marketplace" && activeMarketSource ? `${activeMarketSource}#${marketReloadTick}` : null;
+  const marketLoading = !!marketKey && !!backend.browseMarketplace && marketFetch?.key !== marketKey;
+  const marketResult = marketKey && marketFetch?.key === marketKey ? marketFetch.result : null;
+  const marketError = marketKey && marketFetch?.key === marketKey ? marketFetch.error : null;
+
+  useEffect(() => {
+    if (!marketKey || !activeMarketSource || !backend.browseMarketplace) return;
+    let cancelled = false;
+    void backend
+      .browseMarketplace(activeMarketSource)
+      .then((res) => {
+        if (!cancelled) setMarketFetch({ key: marketKey, result: res, error: null });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          setMarketFetch({ key: marketKey, result: null, error: e instanceof Error ? e.message : String(e) });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [marketKey, activeMarketSource, backend]);
+
+  const filteredCandidates = useMemo(() => {
+    const items = marketResult?.candidates ?? [];
+    const q = marketQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (c) =>
+        c.displayName.toLowerCase().includes(q) ||
+        c.name.toLowerCase().includes(q) ||
+        (c.description ?? "").toLowerCase().includes(q),
+    );
+  }, [marketResult, marketQuery]);
+
+  const candidateKey = (c: AgentMarketplaceCandidate) => `${c.sourceSpec}:${c.subpath}:${c.name}`;
+  const selectedCandidate = useMemo(
+    () => filteredCandidates.find((c) => candidateKey(c) === selectedCandidateKey) ?? filteredCandidates[0] ?? null,
+    [filteredCandidates, selectedCandidateKey],
+  );
+
+  const installedNames = useMemo(
+    () => new Set(catalog.plugins.map((p) => p.plugin.name.toLowerCase())),
+    [catalog.plugins],
+  );
+
+  const gearItems = useMemo<MenuItem[]>(() => {
+    const items: MenuItem[] = [];
+    if (backend.install) {
+      items.push({
+        label: tx("Install Plugin from Path or Repo…"),
+        run: () => setInstallSourceInit(""),
+      });
+    }
+    if (backend.addMarketplace && backend.removeMarketplace) {
+      items.push({
+        label: tx("Manage Marketplaces…"),
+        run: () => setMarketplacesOpen(true),
+      });
+    }
+    items.push({ label: tx("Rescan"), run: load });
+    return items;
+  }, [backend, tx, load]);
+
+  const handleToggleEnabled = (state: AgentPluginState, nextEnabled: boolean) => {
+    if (nextEnabled && (state.consentRequired || state.plugin.capabilities.requiresConsent)) {
+      setConsentTarget(state);
+      return;
+    }
+    void runMutation(state.plugin.id, () => backend.setEnabled(state.plugin.id, scopeOf(state), nextEnabled, false));
   };
 
-  const openPluginFile = useCallback((filePath: string) => {
-    const { project, lightEdit } = useProject.getState();
-    const inSeparateWindow = !!settingsWindowParent();
-    setError(null);
-    void (async () => {
-      if (!project && !lightEdit && !inSeparateWindow && getAction("file.openPaths")) {
-        await executeAction("file.openPaths", [filePath]);
-      } else {
-        await editorService().openFile(filePath, { focus: true });
-      }
-      const dialog = useSettingsDialog.getState();
-      if (
-        dialog.open &&
-        !inSeparateWindow &&
-        pendingChanges(dialog).length === 0 &&
-        Object.keys(dialog.stagedSecrets).length === 0 &&
-        Object.keys(dialog.stagedExternal).length === 0
-      ) {
-        closeSettings();
-      }
-    })().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, []);
+  const headerControls = (
+    <Tabs
+      variant="compact"
+      aria-label={tx("Agent plugin views")}
+      activeId={tab}
+      onSelect={(id) => setTab(id as MainTab)}
+      items={[
+        {
+          id: "installed",
+          label: tx("Installed"),
+          text: tx("Installed"),
+          trailing: <span className={masterStyles.tabBadge}>{catalog.plugins.length}</span>,
+        },
+        ...(backend.browseMarketplace || backend.install
+          ? [{ id: "marketplace", label: tx("Marketplace"), text: tx("Marketplace") }]
+          : []),
+      ]}
+    />
+  );
 
   return (
-    <div className={page.page}>
-      <p className={page.lead}>
-        <T>
-          Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own
-          configuration without staging or converting plugin files.
-        </T>
-      </p>
-
-      <div className={styles.summaryBox}>
-        <div className={styles.summaryHeader}>
-          <span className={styles.summaryTitle}>
-            <T>Active Bundle Projection</T>
-          </span>
-          {backend.addMarketplace && (
-            <Button size="small" onClick={() => setMarketplacesOpen(true)}>
-              {formatMessage(tx("Marketplaces ({count})…"), { count: catalog.marketplaces.length })}
-            </Button>
-          )}
-        </div>
-        <div className={styles.summaryPills}>
-          <button
-            type="button"
-            className={styles.projectionLink}
-            onClick={() => void executeAction("file.settings", SKILLS_PAGE)}
-          >
-            {formatMessage(tx("{count} skills → Skills"), { count: catalog.projectedSkills })}
-          </button>
-          <button
-            type="button"
-            className={styles.projectionLink}
-            onClick={() => void executeAction("file.settings", MCP_PAGE)}
-          >
-            {formatMessage(tx("{count} MCP servers → MCP Connections"), { count: catalog.projectedMcpServers })}
-          </button>
-          <button
-            type="button"
-            className={styles.projectionLink}
-            onClick={() => void executeAction("file.settings", MEMORY_PAGE)}
-          >
-            {formatMessage(tx("{count} rules → Memory"), { count: catalog.projectedRules })}
-          </button>
-        </div>
-
-        {catalog.marketplaces.length > 0 && (
-          <div className={styles.marketplaceRow}>
-            <div className={styles.marketplaceChips}>
-              {catalog.marketplaces.map((m) => (
-                <span key={`${m.scope}:${m.id}`} className={styles.marketplaceChip}>
-                  <span className={clsx(page.statusDot, page.statusOn)} />
-                  <span>{m.name}</span>
-                  {backend.browseMarketplace && (
-                    <button type="button" className={page.link} onClick={() => setInstallSourceInit(m.source)}>
-                      <T>Browse</T>
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className={page.topControls}>
-        <div className={page.tabBar}>
-          <Tabs
-            variant="compact"
-            aria-label={tx("Agent plugin sources")}
-            activeId={tab}
-            onSelect={(id) => setTab(id as SourceTab)}
-            items={[
-              {
-                id: "all",
-                label: tx("All"),
-                text: tx("All"),
-                trailing: <span className={page.badge}>{catalog.plugins.length}</span>,
-              },
-              {
-                id: "cli",
-                label: tx("Agent Folders"),
-                text: tx("Agent Folders"),
-                trailing: <span className={page.badge}>{tabCount("cli")}</span>,
-              },
-            ]}
-          />
-        </div>
-
-        <div className={clsx(page.searchRow, styles.searchRow)}>
-          <SearchField
-            className={page.search}
-            value={query}
-            onChange={setQuery}
-            placeholder={tx("Type to search...")}
-            aria-label={tx("Search agent plugins")}
-          />
-          {backend.install && (
-            <Button onClick={() => setInstallSourceInit("")}>
-              <T>Install Plugin…</T>
-            </Button>
-          )}
-          <IconButton icon="refresh" title={tx("Rescan")} onClick={load} />
-        </div>
-      </div>
-
-      {error && (
-        <div className={page.error} role="alert">
-          <Icon name="error" size={14} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <div className={page.sections}>
-        {grouped.map(({ source, scope, items, key }) => {
-          const isCollapsed = !!collapsed[key];
-          const title = `${pluginGroupTitle(source, tx)} · ${tx(scope === "workspace" ? "Workspace" : "User")}`;
-          return (
-            <section key={key} className={page.section} aria-label={title}>
-              <div className={page.sectionBar}>
-                <button
-                  type="button"
-                  className={clsx(page.sectionToggle, styles.groupToggle)}
-                  aria-expanded={!isCollapsed}
-                  onClick={() => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))}
-                >
-                  <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} size={14} className={page.chevron} />
-                  <span className={clsx(page.sectionTitle, styles.groupTitle)}>{title}</span>
-                  <span className={page.badge}>{items.length}</span>
-                  <span className={clsx(page.sectionHint, styles.groupPath)} title={pluginGroupPath(source, scope)}>
-                    {pluginGroupPath(source, scope)}
-                  </span>
-                </button>
+    <>
+      {tab === "installed" ? (
+        <AgentMasterDetailShell
+          id="agent-plugins-installed"
+          headerControls={headerControls}
+          error={error}
+          footerNote={tx("Plugin changes apply immediately.")}
+          listToolbar={
+            <>
+              <div className={masterStyles.toolbarRow}>
+                <SearchField
+                  className={masterStyles.searchField}
+                  value={query}
+                  onChange={setQuery}
+                  placeholder={tx("Search installed plugins...")}
+                  aria-label={tx("Search agent plugins")}
+                />
+                {backend.install && (
+                  <IconButton icon="plus" title={tx("Install Plugin…")} onClick={() => setInstallSourceInit("")} />
+                )}
+                <IconButton
+                  icon="settings"
+                  title={tx("Plugin options")}
+                  aria-label={tx("Plugin options")}
+                  aria-haspopup="menu"
+                  onClick={(e) => setGearAnchor(e.currentTarget)}
+                />
               </div>
-
-              {!isCollapsed && (
-                <div className={page.sectionBody} role="list">
-                  {items.map((state) => (
-                    <PluginCard
-                      key={state.plugin.id}
-                      state={state}
-                      scope={scopeOf(state)}
-                      hasTrustedProject={hasTrustedProject}
-                      busy={busyKey === state.plugin.id}
-                      isExpanded={!!expanded[state.plugin.id]}
-                      onToggleExpand={() =>
-                        setExpanded((prev) => ({ ...prev, [state.plugin.id]: !prev[state.plugin.id] }))
-                      }
-                      onToggleEnabled={(nextEnabled) => {
-                        if (nextEnabled && (state.consentRequired || state.plugin.capabilities.requiresConsent)) {
-                          setConsentTarget(state);
-                          return;
-                        }
-                        void runMutation(state.plugin.id, () =>
-                          backend.setEnabled(state.plugin.id, scopeOf(state), nextEnabled, false),
-                        );
-                      }}
-                      onOpenFile={openPluginFile}
+              {(availableAgents.length > 1 || catalog.plugins.length > 0) && (
+                <div className={masterStyles.filterRow}>
+                  {availableAgents.length > 1 && (
+                    <Select
+                      className={styles.filterSelect}
+                      aria-label={tx("Filter by agent")}
+                      value={agentFilter}
+                      options={[
+                        { value: "all", label: tx("All agents") },
+                        ...availableAgents.map(([value, label]) => ({ value, label })),
+                      ]}
+                      onChange={setAgentFilter}
                     />
-                  ))}
+                  )}
+                  <Select
+                    className={styles.filterSelect}
+                    aria-label={tx("Filter by status")}
+                    value={statusFilter}
+                    options={[
+                      { value: "all", label: tx("All statuses") },
+                      { value: "enabled", label: tx("Enabled") },
+                      { value: "disabled", label: tx("Disabled") },
+                      { value: "approval", label: tx("Needs approval") },
+                    ]}
+                    onChange={(v) => setStatusFilter(v as StatusFilter)}
+                  />
                 </div>
               )}
-            </section>
-          );
-        })}
+            </>
+          }
+          listContent={
+            grouped.length === 0 ? (
+              <div className={masterStyles.emptyList}>
+                <T>No agent plugins found.</T>
+              </div>
+            ) : (
+              grouped.map(({ source, scope, items, key }) => {
+                const isCollapsed = !!collapsed[key];
+                const title = `${pluginGroupTitle(source, tx)} · ${tx(scope === "workspace" ? "Workspace" : "User")}`;
+                const group = PLUGIN_SOURCE_GROUPS[source];
+                return (
+                  <MasterGroup
+                    key={key}
+                    title={title}
+                    count={items.length}
+                    collapsed={isCollapsed}
+                    titleTooltip={pluginGroupPath(source, scope)}
+                    onToggle={() => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))}
+                  >
+                    {items.map((state) => {
+                      const needsReview = state.consentRequired && !state.enabled;
+                      const summary = componentSummary(state, tx);
+                      return (
+                        <MasterRow
+                          key={state.plugin.id}
+                          selected={selectedPlugin?.plugin.id === state.plugin.id}
+                          disabled={!state.enabled && !needsReview}
+                          icon={<Icon name={group.agent ? providerIcon(group.agent) : "plugin"} size={14} />}
+                          title={state.plugin.displayName}
+                          version={state.plugin.version ? `v${state.plugin.version}` : null}
+                          subtitle={summary || state.plugin.description}
+                          trailing={
+                            <>
+                              {needsReview && (
+                                <span
+                                  className={clsx(masterStyles.pill, masterStyles.pillWarn)}
+                                  title={tx("Approval required")}
+                                >
+                                  <T>Review</T>
+                                </span>
+                              )}
+                              <span
+                                className={clsx(
+                                  masterStyles.statusDot,
+                                  state.enabled && masterStyles.statusDotOn,
+                                  needsReview && masterStyles.statusDotWarn,
+                                )}
+                                aria-hidden="true"
+                              />
+                            </>
+                          }
+                          onSelect={() => setSelectedId(state.plugin.id)}
+                        />
+                      );
+                    })}
+                  </MasterGroup>
+                );
+              })
+            )
+          }
+          detailContent={
+            selectedPlugin ? (
+              <PluginDetail
+                state={selectedPlugin}
+                hasTrustedProject={hasTrustedProject}
+                busy={busyKey === selectedPlugin.plugin.id}
+                onToggleEnabled={(next) => handleToggleEnabled(selectedPlugin, next)}
+                onOpenFile={openPluginFile}
+              />
+            ) : (
+              <EmptyState title={tx("No plugin selected")} icon="plugin" />
+            )
+          }
+        />
+      ) : (
+        <AgentMasterDetailShell
+          id="agent-plugins-marketplace"
+          headerControls={headerControls}
+          error={marketError ?? error}
+          footerNote={tx("Install target follows the selected Global / This project scope.")}
+          listToolbar={
+            <>
+              <div className={masterStyles.toolbarRow}>
+                <SearchField
+                  className={masterStyles.searchField}
+                  value={marketQuery}
+                  onChange={setMarketQuery}
+                  placeholder={tx("Filter marketplace plugins...")}
+                  aria-label={tx("Filter marketplace plugins")}
+                />
+                {backend.install && (
+                  <IconButton
+                    icon="plus"
+                    title={tx("Install Plugin from Path or Repo…")}
+                    aria-label={tx("Install Plugin from Path or Repo…")}
+                    onClick={() => setInstallSourceInit("")}
+                  />
+                )}
+                <IconButton
+                  icon="refresh"
+                  title={tx("Refresh marketplace")}
+                  disabled={!activeMarketSource || marketLoading}
+                  onClick={() => setMarketReloadTick((n) => n + 1)}
+                />
+              </div>
+              <div className={masterStyles.toolbarRow}>
+                <Select
+                  className={masterStyles.searchField}
+                  aria-label={tx("Marketplace")}
+                  value={activeMarketSource}
+                  options={
+                    allMarketOptions.length > 0
+                      ? allMarketOptions.map((o) => ({ value: o.value, label: o.label }))
+                      : [{ value: "", label: tx("No marketplaces configured") }]
+                  }
+                  onChange={setMarketSource}
+                />
+                {backend.addMarketplace && backend.removeMarketplace && (
+                  <IconButton
+                    icon="settings"
+                    title={tx("Manage Marketplaces…")}
+                    onClick={() => setMarketplacesOpen(true)}
+                  />
+                )}
+              </div>
+            </>
+          }
+          listContent={
+            marketLoading ? (
+              <div className={styles.loadingState}>
+                <Spinner size={14} />
+                <T>Loading marketplace…</T>
+              </div>
+            ) : filteredCandidates.length === 0 ? (
+              <div className={masterStyles.emptyList}>
+                <T>No plugins in this marketplace.</T>
+              </div>
+            ) : (
+              <div role="list">
+                {filteredCandidates.map((c) => {
+                  const key = candidateKey(c);
+                  const installed = installedNames.has(c.name.toLowerCase());
+                  return (
+                    <MasterRow
+                      key={key}
+                      selected={selectedCandidate ? candidateKey(selectedCandidate) === key : false}
+                      icon={
+                        <AgentRemoteIcon
+                          iconUrl={c.iconUrl}
+                          iconDarkUrl={c.iconDarkUrl}
+                          className={styles.marketplaceRowIcon}
+                        />
+                      }
+                      title={c.displayName}
+                      version={c.version ? `v${c.version}` : null}
+                      subtitle={c.description}
+                      trailing={
+                        installed ? (
+                          <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                            <T>Installed</T>
+                          </span>
+                        ) : undefined
+                      }
+                      onSelect={() => setSelectedCandidateKey(key)}
+                    />
+                  );
+                })}
+              </div>
+            )
+          }
+          detailContent={
+            selectedCandidate ? (
+              <MarketplaceCandidateDetail
+                candidate={selectedCandidate}
+                installed={installedNames.has(selectedCandidate.name.toLowerCase())}
+                source={activeMarketSource}
+                isRegistered={catalog.marketplaces.some((m) => m.source === activeMarketSource)}
+                busy={busyKey === `add-mkt:${activeMarketSource}`}
+                onAddMarketplace={
+                  backend.addMarketplace
+                    ? () =>
+                        void runMutation(`add-mkt:${activeMarketSource}`, () =>
+                          backend.addMarketplace!(defaultInstallScope, activeMarketSource),
+                        )
+                    : undefined
+                }
+                onInstall={
+                  backend.install && backend.preview
+                    ? () => {
+                        setInstallCandidateInit(selectedCandidate);
+                        setInstallSourceInit(activeMarketSource);
+                      }
+                    : undefined
+                }
+              />
+            ) : (
+              <EmptyState title={tx("Select a plugin to preview and install")} icon="plugin" />
+            )
+          }
+        />
+      )}
 
-        {grouped.length === 0 && !error && (
-          <div className={page.emptyBox}>
-            <T>No agent plugins found.</T>
-          </div>
-        )}
-      </div>
+      {gearAnchor && (
+        <Menu
+          open
+          anchor={gearAnchor}
+          placement="bottom-end"
+          aria-label={tx("Plugin options")}
+          items={gearItems}
+          onClose={() => setGearAnchor(null)}
+        />
+      )}
 
       {consentTarget && (
         <CapabilityConsentDialog
@@ -389,12 +624,14 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
       {marketplacesOpen && backend.addMarketplace && backend.removeMarketplace && (
         <MarketplacesDialog
           catalog={catalog}
+          defaultScope={defaultInstallScope}
           hasTrustedProject={hasTrustedProject}
           backend={backend}
           onUpdated={syncCatalog}
           onBrowse={(source) => {
             setMarketplacesOpen(false);
-            setInstallSourceInit(source);
+            setMarketSource(source);
+            setTab("marketplace");
           }}
           onClose={() => setMarketplacesOpen(false)}
         />
@@ -403,245 +640,335 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
       {installSourceInit !== null && backend.install && backend.preview && (
         <InstallPluginDialog
           initialSource={installSourceInit}
+          initialCandidate={installCandidateInit}
+          defaultScope={defaultInstallScope}
           marketplaces={catalog.marketplaces}
           hasTrustedProject={hasTrustedProject}
           backend={backend}
           onInstalled={(next) => {
             syncCatalog(next);
             setInstallSourceInit(null);
+            setInstallCandidateInit(null);
           }}
-          onClose={() => setInstallSourceInit(null)}
+          onClose={() => {
+            setInstallSourceInit(null);
+            setInstallCandidateInit(null);
+          }}
         />
       )}
-    </div>
+    </>
   );
 }
 
-function PluginCard({
+function PluginDetail({
   state,
-  scope,
   hasTrustedProject,
   busy,
-  isExpanded,
-  onToggleExpand,
   onToggleEnabled,
   onOpenFile,
 }: {
   state: AgentPluginState;
-  scope: McpScope;
   hasTrustedProject: boolean;
   busy: boolean;
-  isExpanded: boolean;
-  onToggleExpand: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onOpenFile: (path: string) => void;
 }) {
   const tx = useTx();
   const { plugin } = state;
-  const summary = componentSummary(state, tx);
+  const scope = scopeOf(state);
   const group = PLUGIN_SOURCE_GROUPS[plugin.source];
-  const details = [summary, plugin.approxTokens > 0 ? `~${plugin.approxTokens}t` : ""].filter(Boolean).join(" · ");
-  const subtitle = [details, plugin.description].filter(Boolean).join(" · ");
   const needsReview = state.consentRequired && !state.enabled;
+  const untrusted = state.origin === "trust" && !hasTrustedProject;
+  const cap = plugin.capabilities;
+  const hasIncludes =
+    cap.skillCount > 0 ||
+    cap.mcpCount > 0 ||
+    cap.ruleCount > 0 ||
+    (cap.hookFiles?.length ?? 0) > 0 ||
+    cap.subagentCount > 0;
 
   return (
-    <div role="listitem" className={page.card}>
-      <div className={clsx(page.cardHeader, styles.row, needsReview && styles.reviewRow)}>
-        <button
-          type="button"
-          className={clsx(page.cardExpandBtn, styles.expand)}
-          aria-expanded={isExpanded}
-          onClick={onToggleExpand}
-        >
-          <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-          <span className={page.cardMain}>
-            <span className={styles.titleRow}>
-              <span className={styles.entryTitle} title={plugin.displayName}>
-                {plugin.displayName}
-              </span>
-              {plugin.version && (
-                <span className={styles.version} title={plugin.version}>
-                  v{plugin.version}
-                </span>
-              )}
-            </span>
-            {subtitle && (
-              <span className={styles.subtitle} title={subtitle}>
-                {subtitle}
-              </span>
+    <>
+      <div className={masterStyles.detailHeader}>
+        <div className={masterStyles.detailHeading}>
+          <div className={masterStyles.detailTitleLine}>
+            <h3 className={masterStyles.detailTitle}>{plugin.displayName}</h3>
+            {plugin.version && <span className={masterStyles.rowVersion}>v{plugin.version}</span>}
+          </div>
+          <div className={masterStyles.detailMeta}>
+            {group.agent && <Icon name={providerIcon(group.agent)} size={13} />}
+            <span>{pluginGroupTitle(plugin.source, tx)}</span>
+            <span>·</span>
+            <span>{scope === "workspace" ? tx("Workspace") : tx("User")}</span>
+            {plugin.approxTokens > 0 && (
+              <>
+                <span>·</span>
+                <span>~{plugin.approxTokens}t</span>
+              </>
             )}
-            {(state.origin === "trust" || state.consentRequired) && (
-              <span className={styles.statusRow}>
-                {state.origin === "trust" && (
-                  <span>
-                    <T>Untrusted workspace</T>
-                  </span>
-                )}
-                {state.consentRequired && (
-                  <span>
-                    <T>Approval required</T>
-                  </span>
-                )}
-              </span>
-            )}
-          </span>
-        </button>
-
-        <div className={clsx(styles.controls, styles.rowControls)}>
+          </div>
+        </div>
+        <div className={masterStyles.detailActions}>
           {needsReview ? (
-            <Button
-              size="small"
-              disabled={busy || (state.origin === "trust" && !hasTrustedProject)}
-              onClick={() => onToggleEnabled(true)}
-            >
+            <Button size="small" variant="primary" disabled={busy || untrusted} onClick={() => onToggleEnabled(true)}>
               <T>Review &amp; Enable…</T>
             </Button>
           ) : (
             <Toggle
               aria-label={formatMessage(tx("Enable {name}"), { name: plugin.displayName })}
               checked={state.enabled}
-              disabled={busy || (state.origin === "trust" && !hasTrustedProject)}
+              disabled={busy || untrusted}
               onChange={onToggleEnabled}
             />
           )}
         </div>
       </div>
 
-      {isExpanded && (
-        <div className={page.cardDrawer}>
-          {plugin.description && <span className={styles.description}>{plugin.description}</span>}
-          {details && <span className={styles.hint}>{details}</span>}
-          <div className={page.metaGrid}>
-            {plugin.version && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Version</T>
-                </span>
-                <span className={page.metaValue}>{plugin.version}</span>
-              </>
-            )}
-            {plugin.marketplace && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Marketplace</T>
-                </span>
-                <span className={page.metaValue}>{plugin.marketplace}</span>
-              </>
-            )}
-            {plugin.formats.length > 0 && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Format</T>
-                </span>
-                <span className={page.metaValue}>{plugin.formats.map(pluginFormatLabel).join(" · ")}</span>
-              </>
-            )}
+      {needsReview && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>
+            <T>
+              Approval required: this plugin declares local MCP commands or lifecycle hooks. Review its capabilities
+              before enabling.
+            </T>
+          </span>
+        </div>
+      )}
 
-            <span className={page.metaLabel}>
-              <T>Scope</T>
-            </span>
-            <span className={page.metaValue}>{scope === "workspace" ? tx("Workspace") : tx("User")}</span>
+      {state.origin === "trust" && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>
+            <T>Untrusted workspace: trust this project before enabling workspace plugins.</T>
+          </span>
+        </div>
+      )}
 
-            <span className={page.metaLabel}>
-              <T>Path</T>
-            </span>
-            <span className={page.metaValue}>{plugin.rootPath}</span>
+      {(plugin.warnings?.length ?? 0) > 0 && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>{plugin.warnings?.join("; ")}</span>
+        </div>
+      )}
 
-            {(plugin.alsoIn?.length ?? 0) > 0 && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Also linked in</T>
+      {plugin.description && <p className={masterStyles.detailDescription}>{plugin.description}</p>}
+
+      {hasIncludes && (
+        <div className={masterStyles.detailSection}>
+          <h4 className={masterStyles.detailSectionTitle}>
+            <T>Includes</T>
+          </h4>
+          <div className={styles.includesList}>
+            {cap.skillCount > 0 && (
+              <div className={styles.includeRow}>
+                <span className={styles.includeLeft}>
+                  {formatMessage(tx("{count} skills"), { count: cap.skillCount })}
                 </span>
-                <span className={page.metaValue}>
-                  {plugin.alsoIn
-                    ?.map((s) => `${pluginGroupTitle(s, tx)} (${PLUGIN_SOURCE_GROUPS[s].paths})`)
-                    .join(" · ")}
-                </span>
-              </>
-            )}
-
-            {plugin.author && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Author</T>
-                </span>
-                <span className={page.metaValue}>{plugin.author}</span>
-              </>
-            )}
-
-            <span className={page.metaLabel}>
-              <T>Projected items</T>
-            </span>
-            <span className={styles.summaryPills}>
-              {plugin.capabilities.skillCount > 0 && (
                 <button
                   type="button"
-                  className={styles.projectionLink}
+                  className={masterStyles.linkButton}
                   onClick={() => void executeAction("file.settings", SKILLS_PAGE)}
                 >
-                  {formatMessage(tx("{count} skills → Skills"), { count: plugin.capabilities.skillCount })}
+                  <T>View in Skills →</T>
                 </button>
-              )}
-              {plugin.capabilities.mcpCount > 0 && (
+              </div>
+            )}
+            {cap.mcpCount > 0 && (
+              <div className={styles.includeRow}>
+                <span className={styles.includeLeft}>
+                  {formatMessage(tx("{count} MCP servers"), { count: cap.mcpCount })}
+                </span>
                 <button
                   type="button"
-                  className={styles.projectionLink}
+                  className={masterStyles.linkButton}
                   onClick={() => void executeAction("file.settings", MCP_PAGE)}
                 >
-                  {formatMessage(tx("{count} MCP servers → MCP Connections"), { count: plugin.capabilities.mcpCount })}
+                  <T>View in MCP →</T>
                 </button>
-              )}
-              {plugin.capabilities.ruleCount > 0 && (
+              </div>
+            )}
+            {cap.ruleCount > 0 && (
+              <div className={styles.includeRow}>
+                <span className={styles.includeLeft}>
+                  {formatMessage(tx("{count} rules"), { count: cap.ruleCount })}
+                </span>
                 <button
                   type="button"
-                  className={styles.projectionLink}
+                  className={masterStyles.linkButton}
                   onClick={() => void executeAction("file.settings", MEMORY_PAGE)}
                 >
-                  {formatMessage(tx("{count} rules → Memory"), { count: plugin.capabilities.ruleCount })}
+                  <T>View in Rules &amp; Memory →</T>
                 </button>
-              )}
-              {(plugin.capabilities.hookFiles?.length ?? 0) > 0 && (
-                <span className={page.metaValue}>{(plugin.capabilities.hookFiles ?? []).join(", ")}</span>
-              )}
-            </span>
-
-            {(plugin.warnings?.length ?? 0) > 0 && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Validation</T>
-                </span>
-                <span className={page.metaValue}>{plugin.warnings?.join("; ")}</span>
-              </>
+              </div>
             )}
-          </div>
-
-          {group.agent && (
-            <span className={clsx(styles.hint, styles.nativeHint)}>
-              <Icon name={providerIcon(group.agent)} size={12} />
-              <span>{tx(group.label)} reads this bundle natively.</span>
-            </span>
-          )}
-
-          <div className={page.drawerFooter}>
-            <div className={page.drawerButtons}>
-              {plugin.readmePath && (
-                <Button size="small" onClick={() => onOpenFile(plugin.readmePath!)}>
-                  <T>Open README</T>
-                </Button>
-              )}
-              {plugin.manifestPath && (
-                <Button size="small" onClick={() => onOpenFile(plugin.manifestPath!)}>
-                  <T>Open Manifest</T>
-                </Button>
-              )}
-              <Button size="small" onClick={() => void revealInFileManager(plugin.rootPath)}>
-                {tx(revealInFileManagerLabel())}
-              </Button>
-            </div>
+            {(cap.hookFiles?.length ?? 0) > 0 && (
+              <div className={styles.includeRow}>
+                <span className={styles.includeLeft}>
+                  {formatMessage(tx("{count} hooks"), { count: cap.hookFiles!.length })}
+                </span>
+                <span className={masterStyles.metaMono}>{cap.hookFiles!.join(", ")}</span>
+              </div>
+            )}
+            {cap.subagentCount > 0 && (
+              <div className={styles.includeRow}>
+                <span className={styles.includeLeft}>
+                  {formatMessage(tx("{count} subagents"), { count: cap.subagentCount })}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}
-    </div>
+
+      <div className={masterStyles.detailSection}>
+        <h4 className={masterStyles.detailSectionTitle}>
+          <T>Details</T>
+        </h4>
+        <div className={masterStyles.metaGrid}>
+          {plugin.marketplace && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Marketplace</T>
+              </span>
+              <span className={masterStyles.metaValue}>{plugin.marketplace}</span>
+            </>
+          )}
+          {plugin.formats.length > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Format</T>
+              </span>
+              <span className={masterStyles.metaValue}>{plugin.formats.map(pluginFormatLabel).join(" · ")}</span>
+            </>
+          )}
+          {plugin.author && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Author</T>
+              </span>
+              <span className={masterStyles.metaValue}>{plugin.author}</span>
+            </>
+          )}
+          <span className={masterStyles.metaLabel}>
+            <T>Location</T>
+          </span>
+          <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{plugin.rootPath}</span>
+          {(plugin.alsoIn?.length ?? 0) > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Also linked in</T>
+              </span>
+              <span className={masterStyles.metaValue}>
+                {plugin.alsoIn?.map((s) => `${pluginGroupTitle(s, tx)} (${PLUGIN_SOURCE_GROUPS[s].paths})`).join(" · ")}
+              </span>
+            </>
+          )}
+        </div>
+        {group.agent && (
+          <span className={styles.nativeHint}>
+            <Icon name={providerIcon(group.agent)} size={12} />
+            <span>{formatMessage(tx("Loaded directly by {agent}."), { agent: tx(group.label) })}</span>
+          </span>
+        )}
+      </div>
+
+      <div className={masterStyles.actionBar}>
+        {plugin.readmePath && (
+          <Button size="small" onClick={() => onOpenFile(plugin.readmePath!)}>
+            <T>Open README</T>
+          </Button>
+        )}
+        {plugin.manifestPath && (
+          <Button size="small" onClick={() => onOpenFile(plugin.manifestPath!)}>
+            <T>Open Manifest</T>
+          </Button>
+        )}
+        <Button size="small" onClick={() => void revealInFileManager(plugin.rootPath)}>
+          {tx(revealInFileManagerLabel())}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function MarketplaceCandidateDetail({
+  candidate,
+  installed,
+  source,
+  isRegistered,
+  busy,
+  onAddMarketplace,
+  onInstall,
+}: {
+  candidate: AgentMarketplaceCandidate;
+  installed: boolean;
+  source: string;
+  isRegistered: boolean;
+  busy: boolean;
+  onAddMarketplace?: () => void;
+  onInstall?: () => void;
+}) {
+  return (
+    <>
+      <div className={masterStyles.detailHeader}>
+        <div className={styles.candidateDetailTitle}>
+          <AgentRemoteIcon
+            iconUrl={candidate.iconUrl}
+            iconDarkUrl={candidate.iconDarkUrl}
+            className={styles.candidateIcon}
+          />
+          <div className={masterStyles.detailHeading}>
+            <div className={masterStyles.detailTitleLine}>
+              <h3 className={masterStyles.detailTitle}>{candidate.displayName}</h3>
+              {candidate.version && <span className={masterStyles.rowVersion}>v{candidate.version}</span>}
+              {installed && (
+                <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                  <T>Installed</T>
+                </span>
+              )}
+            </div>
+            <div className={masterStyles.detailMeta}>
+              <span>{candidate.marketplace ?? source}</span>
+            </div>
+          </div>
+        </div>
+        <div className={masterStyles.detailActions}>
+          {!isRegistered && onAddMarketplace && (
+            <Button size="small" disabled={busy} onClick={onAddMarketplace}>
+              <T>Add Marketplace</T>
+            </Button>
+          )}
+          {onInstall && (
+            <Button size="small" variant="primary" onClick={onInstall}>
+              <T>Preview &amp; Install…</T>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {candidate.description && <p className={masterStyles.detailDescription}>{candidate.description}</p>}
+
+      <div className={masterStyles.detailSection}>
+        <h4 className={masterStyles.detailSectionTitle}>
+          <T>Source</T>
+        </h4>
+        <div className={masterStyles.metaGrid}>
+          <span className={masterStyles.metaLabel}>
+            <T>Repository</T>
+          </span>
+          <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{candidate.sourceSpec}</span>
+          {candidate.subpath && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Path</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{candidate.subpath}</span>
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -695,8 +1022,8 @@ function CapabilityConsentDialog({
       <div className={styles.dialogBody}>
         <span className={styles.hint}>
           <T>
-            This agent plugin declares local MCP processes or lifecycle hooks that execute commands when active. Review
-            its capabilities before enabling:
+            This agent plugin declares local MCP processes, language servers or lifecycle hooks that execute commands
+            when active. Review its capabilities before enabling:
           </T>
         </span>
 
@@ -706,6 +1033,16 @@ function CapabilityConsentDialog({
               <div>
                 <strong>
                   <T>Stdio MCP Process</T>
+                </strong>
+              </div>
+              <div className={styles.codeLine}>{cmd}</div>
+            </div>
+          ))}
+          {(cap.lspCommands ?? []).map((cmd) => (
+            <div key={`lsp:${cmd}`}>
+              <div>
+                <strong>
+                  <T>Language Server Process</T>
                 </strong>
               </div>
               <div className={styles.codeLine}>{cmd}</div>
@@ -724,7 +1061,7 @@ function CapabilityConsentDialog({
         </div>
 
         {error && (
-          <div className={page.error} role="alert">
+          <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
             <span>{error}</span>
           </div>
@@ -736,6 +1073,7 @@ function CapabilityConsentDialog({
 
 function MarketplacesDialog({
   catalog,
+  defaultScope,
   hasTrustedProject,
   backend,
   onUpdated,
@@ -743,6 +1081,7 @@ function MarketplacesDialog({
   onClose,
 }: {
   catalog: AgentPluginCatalog;
+  defaultScope: McpScope;
   hasTrustedProject: boolean;
   backend: PluginsBackend;
   onUpdated: (next: AgentPluginCatalog) => void;
@@ -750,19 +1089,21 @@ function MarketplacesDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
-  const [scope, setScope] = useState<McpScope>("user");
+  const [scope, setScope] = useState<McpScope>(defaultScope);
   const [source, setSource] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const add = async () => {
-    if (!backend.addMarketplace || !source.trim()) return;
+  const suggested = useMemo(() => unregisteredSuggestedMarketplaces(catalog.marketplaces), [catalog.marketplaces]);
+
+  const addSource = async (targetSource: string) => {
+    if (!backend.addMarketplace || !targetSource.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await backend.addMarketplace(scope, source.trim());
+      const next = await backend.addMarketplace(scope, targetSource.trim());
       onUpdated(next);
-      setSource("");
+      if (targetSource === source) setSource("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -807,13 +1148,13 @@ function MarketplacesDialog({
             onChange={setScope}
           />
           <Input
-            className={page.search}
+            className={styles.fieldGrow}
             aria-label={tx("Marketplace source")}
             value={source}
             placeholder="github/awesome-copilot"
             onChange={(e) => setSource(e.target.value)}
           />
-          <Button variant="primary" disabled={busy || !source.trim()} onClick={() => void add()}>
+          <Button variant="primary" disabled={busy || !source.trim()} onClick={() => void addSource(source)}>
             <T>Add</T>
           </Button>
         </div>
@@ -844,8 +1185,39 @@ function MarketplacesDialog({
           )}
         </div>
 
+        {suggested.length > 0 && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>
+              <T>Suggested Marketplaces</T>
+            </span>
+            <div className={styles.candidateList}>
+              {suggested.map((preset) => (
+                <div key={preset.id} className={styles.candidateRow}>
+                  <div className={styles.candidateMain}>
+                    <span className={styles.entryTitle}>{preset.name}</span>
+                    <span className={styles.codeLine}>{preset.source}</span>
+                  </div>
+                  <div className={styles.controls}>
+                    <Button size="small" onClick={() => onBrowse(preset.source)}>
+                      <T>Browse</T>
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => void addSource(preset.source)}
+                    >
+                      <T>Add</T>
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {error && (
-          <div className={page.error} role="alert">
+          <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
             <span>{error}</span>
           </div>
@@ -857,6 +1229,8 @@ function MarketplacesDialog({
 
 function InstallPluginDialog({
   initialSource,
+  initialCandidate,
+  defaultScope,
   marketplaces,
   hasTrustedProject,
   backend,
@@ -864,6 +1238,8 @@ function InstallPluginDialog({
   onClose,
 }: {
   initialSource: string;
+  initialCandidate: AgentMarketplaceCandidate | null;
+  defaultScope: McpScope;
   marketplaces: AgentPluginCatalog["marketplaces"];
   hasTrustedProject: boolean;
   backend: PluginsBackend;
@@ -872,16 +1248,32 @@ function InstallPluginDialog({
 }) {
   const tx = useTx();
   const [source, setSource] = useState(initialSource);
-  const [browsing, setBrowsing] = useState(() => Boolean(initialSource.trim() && backend.browseMarketplace));
+  const [browsing, setBrowsing] = useState(() =>
+    Boolean(initialCandidate || (initialSource.trim() && backend.browseMarketplace)),
+  );
   const [browseResult, setBrowseResult] = useState<AgentMarketplaceBrowseResult | null>(null);
   const [preview, setPreview] = useState<AgentPluginPreview | null>(null);
-  const [scope, setScope] = useState<McpScope>(hasTrustedProject ? "workspace" : "user");
+  const [previewFallbackIcon, setPreviewFallbackIcon] = useState<{
+    iconUrl?: string | null;
+    iconDarkUrl?: string | null;
+  } | null>(() =>
+    initialCandidate ? { iconUrl: initialCandidate.iconUrl, iconDarkUrl: initialCandidate.iconDarkUrl } : null,
+  );
+  const [scope, setScope] = useState<McpScope>(defaultScope);
   const [harness, setHarness] = useState("claude");
   const [approveCaps, setApproveCaps] = useState(false);
   const [confirmWarnings, setConfirmWarnings] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const applyPreview = useCallback((p: AgentPluginPreview) => {
+    setPreview(p);
+    setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
+    setApproveCaps(!p.capabilities.requiresConsent);
+    setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
+    setOverwrite(false);
+  }, []);
 
   const runBrowse = useCallback(
     async (targetSource: string) => {
@@ -891,8 +1283,7 @@ function InstallPluginDialog({
       setError(null);
       setPreview(null);
       try {
-        const res = await backend.browseMarketplace(clean);
-        setBrowseResult(res);
+        setBrowseResult(await backend.browseMarketplace(clean));
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -903,10 +1294,26 @@ function InstallPluginDialog({
   );
 
   useEffect(() => {
+    let cancelled = false;
+    if (initialCandidate && backend.preview) {
+      void backend
+        .preview(initialCandidate.sourceSpec, initialCandidate.subpath || null, initialCandidate.marketplace ?? null)
+        .then((p) => {
+          if (!cancelled) applyPreview(p);
+        })
+        .catch((e: unknown) => {
+          if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setBrowsing(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     const clean = initialSource.trim();
     const browseMarketplace = backend.browseMarketplace;
     if (!clean || !browseMarketplace) return;
-    let cancelled = false;
     void browseMarketplace(clean)
       .then((res) => {
         if (!cancelled) setBrowseResult(res);
@@ -920,19 +1327,17 @@ function InstallPluginDialog({
     return () => {
       cancelled = true;
     };
-  }, [initialSource, backend.browseMarketplace]);
+  }, [initialCandidate, initialSource, backend, applyPreview]);
 
   const openPreview = async (candidate: AgentMarketplaceCandidate) => {
     if (!backend.preview) return;
     setBrowsing(true);
     setError(null);
     try {
-      const p = await backend.preview(candidate.sourceSpec, candidate.subpath || null, candidate.marketplace ?? null);
-      setPreview(p);
-      setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
-      setApproveCaps(!p.capabilities.requiresConsent);
-      setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
-      setOverwrite(false);
+      applyPreview(
+        await backend.preview(candidate.sourceSpec, candidate.subpath || null, candidate.marketplace ?? null),
+      );
+      setPreviewFallbackIcon({ iconUrl: candidate.iconUrl, iconDarkUrl: candidate.iconDarkUrl });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -948,8 +1353,7 @@ function InstallPluginDialog({
       try {
         setBrowsing(true);
         setError(null);
-        const res = await backend.browseMarketplace(clean);
-        setBrowseResult(res);
+        setBrowseResult(await backend.browseMarketplace(clean));
         setBrowsing(false);
         return;
       } catch (e: unknown) {
@@ -964,12 +1368,8 @@ function InstallPluginDialog({
       setBrowsing(true);
       setError(null);
       try {
-        const p = await backend.preview(clean, null, null);
-        setPreview(p);
-        setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
-        setApproveCaps(!p.capabilities.requiresConsent);
-        setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
-        setOverwrite(false);
+        applyPreview(await backend.preview(clean, null, null));
+        setPreviewFallbackIcon(null);
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -1030,7 +1430,7 @@ function InstallPluginDialog({
       onClose={onClose}
       footer={
         <>
-          {preview && (
+          {preview && !initialCandidate && (
             <Button onClick={() => setPreview(null)}>
               <T>Back</T>
             </Button>
@@ -1047,11 +1447,16 @@ function InstallPluginDialog({
       }
     >
       <div className={styles.dialogBody}>
-        {!preview ? (
+        {browsing && !preview ? (
+          <div className={styles.loadingState}>
+            <Spinner size={14} />
+            <T>Loading plugin details…</T>
+          </div>
+        ) : !preview ? (
           <>
             <div className={styles.fieldRow}>
               <Input
-                className={page.search}
+                className={styles.fieldGrow}
                 aria-label={tx("Plugin repository or local folder")}
                 value={source}
                 placeholder="owner/repo or /path/to/plugin"
@@ -1083,6 +1488,7 @@ function InstallPluginDialog({
               <div className={styles.candidateList}>
                 {browseResult.candidates.map((c) => (
                   <div key={`${c.name}:${c.subpath}`} className={styles.candidateRow}>
+                    <AgentRemoteIcon iconUrl={c.iconUrl} iconDarkUrl={c.iconDarkUrl} className={styles.candidateIcon} />
                     <div className={styles.candidateMain}>
                       <span className={styles.entryTitle}>
                         {c.displayName} {c.version ? `v${c.version}` : ""}
@@ -1100,6 +1506,11 @@ function InstallPluginDialog({
         ) : (
           <>
             <div className={styles.fieldRow}>
+              <AgentRemoteIcon
+                iconUrl={preview.iconUrl ?? previewFallbackIcon?.iconUrl}
+                iconDarkUrl={preview.iconUrl ? preview.iconDarkUrl : previewFallbackIcon?.iconDarkUrl}
+                className={styles.candidateIcon}
+              />
               <div className={styles.candidateMain}>
                 <span className={styles.entryTitle}>
                   {preview.displayName} {preview.version ? `v${preview.version}` : ""}
@@ -1121,10 +1532,10 @@ function InstallPluginDialog({
             </div>
             <div className={styles.field}>
               <span className={styles.fieldLabel}>
-                <T>Target harness</T>
+                <T>Target agent</T>
               </span>
               <Select
-                aria-label={tx("Target harness")}
+                aria-label={tx("Target agent")}
                 value={harness}
                 options={PLUGIN_HARNESSES.map((h) => {
                   const t = pluginTarget(preview, h.id);
@@ -1141,7 +1552,7 @@ function InstallPluginDialog({
               />
             </div>
             {workspaceBlocked && (
-              <div className={page.error} role="alert">
+              <div className={styles.errorBox} role="alert">
                 <Icon name="error" size={14} />
                 <span>
                   <T>Copilot enables plugins for one repository only when they come from a marketplace.</T>
@@ -1163,6 +1574,11 @@ function InstallPluginDialog({
                   MCP: {cmd}
                 </div>
               ))}
+              {(preview.capabilities.lspCommands ?? []).map((cmd) => (
+                <div key={`lsp:${cmd}`} className={styles.codeLine}>
+                  LSP: {cmd}
+                </div>
+              ))}
               {(preview.capabilities.hookFiles ?? []).map((hf) => (
                 <div key={hf} className={styles.codeLine}>
                   Hook: {hf}
@@ -1179,7 +1595,7 @@ function InstallPluginDialog({
               <Checkbox
                 checked={approveCaps}
                 onChange={setApproveCaps}
-                label={tx("Approve bundled MCP server and lifecycle hook execution")}
+                label={tx("Approve bundled MCP server, language server and lifecycle hook execution")}
               />
             )}
             {hasScanWarnings && (
@@ -1200,7 +1616,7 @@ function InstallPluginDialog({
         )}
 
         {error && (
-          <div className={page.error} role="alert">
+          <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
             <span>{error}</span>
           </div>

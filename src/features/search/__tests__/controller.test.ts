@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import { buildRows } from "../everywhere/model";
+import type { ResolvedFilter } from "../everywhere/filters";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -180,6 +181,68 @@ describe("SeController", () => {
     ).not.toContain("f:/data/scratches/scratch_3.md");
   });
 
+  it("reads * in a Files query as a wildcard when the query as typed finds nothing", async () => {
+    const index: Record<string, string[]> = {
+      "User*Service": ["src/User*Service.kt"],
+      UserService: ["src/User*Service.kt", "src/UserService.java"],
+      "foo*.txt": [],
+      "foo.txt": ["foo.txt"],
+      "*Account*": [],
+      Account: ["src/UserAccountService.java"],
+    };
+    const findFiles = vi.fn(async (q: string) => (index[q] ?? []).map(fm));
+    const { c, last } = setup({
+      findFiles,
+      outsideFiles: async () => [{ path: "/data/scratches/foo*.txt", relPath: "Scratches/foo*.txt" }],
+    });
+    const files = () =>
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key);
+    const run = async (query: string, filter?: ResolvedFilter) => {
+      c.run({ query, tab: "files", includeNonProject: false, filter, extra: {} });
+      await flush();
+      await flush();
+    };
+
+    await run("*Account*");
+    expect(files()).toEqual(["f:/p/src/UserAccountService.java"]);
+    await run("User*Service");
+    expect(files()).toEqual(["f:/p/src/User*Service.kt"]);
+    // The match as typed is filtered out: what is shown decides, not what the index found.
+    await run("User*Service", {
+      excludedLanguages: ["kotlin"],
+      languageOf: (p) => (p.endsWith(".kt") ? "kotlin" : "java"),
+    });
+    expect(files()).toEqual(["f:/p/src/UserService.java"]);
+    // A scratch file named with a `*` keeps the project's `foo.txt` out.
+    await run("foo*.txt");
+    expect(files()).toEqual(["f:/data/scratches/foo*.txt"]);
+    // Nothing but wildcards stays a query that finds nothing.
+    findFiles.mockClear();
+    await run("./*");
+    expect(findFiles.mock.calls.map(([q]) => q)).toEqual(["./*"]);
+  });
+
+  it("still searches without the * when another section shows more meanwhile", async () => {
+    const typed = deferred<ReturnType<typeof fm>[]>();
+    const findFiles = vi.fn(async (q: string) =>
+      q === "Account" ? [fm("src/UserAccountService.java")] : typed.promise,
+    );
+    const { c, last } = setup({ findFiles });
+    c.run({ query: "*Account*", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    c.run({ query: "*Account*", tab: "all", includeNonProject: false, extra: { text: 50 } });
+    typed.resolve([]);
+    await flush();
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.map((i) => i.key),
+    ).toEqual(["f:/p/src/UserAccountService.java"]);
+  });
+
   // #4079 follow-up: a plain Windows absolute path names an indexed file.
   it("searches a pasted Windows absolute path as its project-relative path", async () => {
     const findFiles = vi.fn(async () => [fm("pkg/service/Config.go")]);
@@ -247,7 +310,7 @@ describe("SeController", () => {
     c.run({ query: "a", tab: "all", includeNonProject: false, extra: { files: 15 } });
     await flush();
     expect(findFiles).toHaveBeenCalledTimes(2);
-    expect(findFiles).toHaveBeenLastCalledWith("a", 22);
+    expect(findFiles).toHaveBeenLastCalledWith("a", 31);
     expect(findSymbols).toHaveBeenCalledTimes(2); // classes + symbols once each
   });
 
@@ -262,6 +325,7 @@ describe("SeController", () => {
           path: "/p/A.kt",
           relPath: "A.kt",
           range: { start: { line: 1, col: 0 }, end: { line: 1, col: 5 } },
+          definition: true,
           score: 1,
           indices: [0],
         },
@@ -298,10 +362,123 @@ describe("SeController", () => {
     ).toEqual(["s:/p/Category.php:4:2:getTypeList"]);
   });
 
+  it("reads * in a Classes or Symbols query as a wildcard when the query as typed finds nothing", async () => {
+    const sm = (name: string, kind: "class") => ({
+      name,
+      kind,
+      container: null,
+      path: `/p/src/${name}.java`,
+      relPath: `src/${name}.java`,
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+      definition: true,
+      score: 1,
+      indices: [],
+    });
+    const index: Record<string, ReturnType<typeof sm>[]> = {
+      UserService: [sm("UserAccountService", "class")],
+    };
+    const findSymbols = vi.fn(async (q: string) => index[q] ?? []);
+    const ws = (name: string, kind: "class" | "method", container: string) => ({
+      name,
+      kind,
+      container,
+      location: { path: `/p/src/${name}.java`, range: { start: { line: 2, col: 0 }, end: { line: 2, col: 1 } } },
+    });
+    const servers: Record<string, ReturnType<typeof ws>[]> = {
+      Service: [ws("OrderService", "class", "com.x")],
+      find: [ws("findUser", "method", "com.x.UserAccountService")],
+      "operator*": [ws("operator*", "method", "V"), ws("operatorPlus", "method", "V")],
+      // A server that reads `*` as a pattern itself: its answer is kept when the retry finds nothing.
+      "*Repo": [ws("UserRepo", "class", "com.x")],
+    };
+    const workspaceSymbols = vi.fn(async (_id: number, q: string) => servers[q] ?? []);
+    const { c, last } = setup({ findSymbols, workspaceSymbols });
+    const keys = (id: "classes" | "symbols") =>
+      last()
+        .sections.get(id)!
+        .items.map((i) => i.key);
+    const run = async (query: string, tab: "classes" | "symbols") => {
+      c.run({ query, tab, includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      await flush();
+    };
+
+    await run("User*Service", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/UserAccountService.java:0:0:UserAccountService"]);
+    await run("*Service", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/OrderService.java:2:0:OrderService"]);
+    await run("*Repo", "classes");
+    expect(keys("classes")).toEqual(["s:/p/src/UserRepo.java:2:0:UserRepo"]);
+    // The container of a qualified query loses its `*` too.
+    await run("*Account*.find", "symbols");
+    expect(keys("symbols")).toEqual(["s:/p/src/findUser.java:2:0:findUser"]);
+    // A match as typed is shown alone: nothing is matched without the `*` then.
+    await run("operator*", "symbols");
+    expect(keys("symbols")).toEqual(["s:/p/src/operator*.java:2:0:operator*"]);
+    // Nothing but wildcards stays a query that finds nothing.
+    findSymbols.mockClear();
+    await run("*", "classes");
+    expect(findSymbols.mock.calls.map(([q]) => q)).toEqual(["*"]);
+  });
+
+  it("keeps language-server classes next to index classes found without the *", async () => {
+    const sm = (name: string, rel: string) => ({
+      name,
+      kind: "class" as const,
+      container: null,
+      path: `/p/${rel}`,
+      relPath: rel,
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+      definition: true,
+      score: 1,
+      indices: [],
+    });
+    const index: Record<string, ReturnType<typeof sm>[]> = {
+      // A literal match the filter hides: what is shown decides, not what the index found.
+      "User*Service": [sm("User*Service", "src/User*Service.kt")],
+      UserService: [sm("UserAccountService", "src/UserAccountService.java")],
+    };
+    const workspaceSymbols = vi.fn(async (_id: number, q: string) =>
+      q === "UserService"
+        ? [
+            {
+              name: "UserBillingService",
+              kind: "class" as const,
+              container: "com.x",
+              location: {
+                path: "/p/src/UserBillingService.java",
+                range: { start: { line: 1, col: 0 }, end: { line: 1, col: 1 } },
+              },
+            },
+          ]
+        : [],
+    );
+    const { c, last } = setup({ findSymbols: vi.fn(async (q: string) => index[q] ?? []), workspaceSymbols });
+    c.run({
+      query: "User*Service",
+      tab: "classes",
+      includeNonProject: false,
+      filter: { excludedLanguages: ["kotlin"], languageOf: (p) => (p.endsWith(".kt") ? "kotlin" : "java") },
+      extra: {},
+    });
+    await flush();
+    await flush();
+    await flush();
+    expect(
+      last()
+        .sections.get("classes")!
+        .items.map((i) => i.key),
+    ).toEqual([
+      "s:/p/src/UserAccountService.java:0:0:UserAccountService",
+      "s:/p/src/UserBillingService.java:1:0:UserBillingService",
+    ]);
+  });
+
   it("streams text matches up to the limit", async () => {
     const searchText = vi.fn(async (_id: number, q: SearchQuery, onFile: (f: FileMatches) => void) => {
-      expect(q.maxMatches).toBe(7);
-      for (let i = 0; i < 3; i++)
+      expect(q.maxMatches).toBe(16);
+      for (let i = 0; i < 6; i++)
         onFile({
           path: `/p/${i}.kt`,
           relPath: `${i}.kt`,
@@ -312,7 +489,7 @@ describe("SeController", () => {
     c.run({ query: "order", tab: "all", includeNonProject: false, extra: {} });
     await flush();
     const text = last().sections.get("text")!;
-    expect(text.items).toHaveLength(6);
+    expect(text.items).toHaveLength(15);
     expect(text.hasMore).toBe(true);
     expect(text.loading).toBe(false);
   });

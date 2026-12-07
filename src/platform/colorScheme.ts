@@ -355,6 +355,10 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("packageReference", "Identifiers › Package reference", [LD], "namespace"),
   syn("constant", "Identifiers › Constant", [LD], "constant", { defaultItalic: true }),
   syn("field", "Identifiers › Instance field", [LD], "property"),
+  syn("staticField", "Identifiers › Static field", [LD], "static-property", {
+    inherit: "property",
+    defaultItalic: true,
+  }),
   {
     id: "staticSymbol",
     name: "Identifiers › Static symbol",
@@ -378,6 +382,8 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("docCommentTag", "Comments › Doc comment › Tag", [LD], "doc-comment-tag"),
   syn("docCommentTagValue", "Comments › Doc comment › Tag value", [LD], "doc-comment-tag-value"),
   { ...syn("docCommentMarkup", "Comments › Doc comment › Markup", [LD], "doc-markup"), bg: "--syn-doc-markup-bg" },
+  // The line beside a rendered doc comment (IDEA's DOC_COMMENT_GUIDE).
+  { id: "docCommentGuide", name: "Comments › Doc comment › Guide", path: [LD], fg: "--border-doc-comment-guide" },
   syn("metadata", "Metadata", [LD], "decorator"),
   syn("operator", "Braces and Operators", [LD], "punct"),
   syn("markupTag", "Markup › Tag", [LD], "tag"),
@@ -524,6 +530,54 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`java.${id}`, name, ["Java"], token, { inherit: "type" }),
     language: "Java",
   })),
+  // Rider's C# kinds of type: unset, they keep the class name's colour.
+  ...(
+    [
+      ["interface", "Classes › Interface name", "csharp-interface"],
+      ["enum", "Classes › Enum name", "csharp-enum"],
+      ["struct", "Classes › Struct name", "csharp-struct"],
+      ["typeParameter", "Classes › Type parameter", "csharp-type-parameter"],
+    ] as const
+  ).map(([id, name, token]) => ({
+    ...syn(`csharp.${id}`, name, ["C#"], token, { inherit: "type" }),
+    language: "C#",
+  })),
+  // Rider colours the predefined types (`int`, `string`, `bool`, …) as keywords.
+  {
+    ...syn("csharp.predefinedKeyword", "Classes › Predefined type", ["C#"], "csharp-predefined-type", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
+  // Rider colours the control-flow keywords (`if`, `return`, `throw`, …) apart from other keywords.
+  {
+    ...syn("csharp.controlFlowKeyword", "Keyword › Control flow keyword", ["C#"], "csharp-control-flow", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
+  // IntelliJ's Java › Reassigned local variable / parameter: underlined, otherwise the variable's own style.
+  ...(
+    [
+      ["reassignedLocal", "Variables › Reassigned local variable", "java-reassigned-local", "variable"],
+      ["reassignedParameter", "Parameters › Reassigned parameter", "java-reassigned-parameter", "param"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultEffect: "underline" }),
+    language: "Java",
+  })),
+  // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
+  ...(
+    [
+      ["instanceField", "Class Fields › Instance field", "java-instance-field", "property", false],
+      ["instanceFinalField", "Class Fields › Instance final field", "java-instance-final-field", "property", false],
+      ["staticField", "Class Fields › Static field", "java-static-field", "static-property", true],
+      ["staticFinalField", "Class Fields › Constant (static final field)", "java-constant", "static-property", true],
+    ] as const
+  ).map(([id, name, token, inherit, italic]) => ({
+    ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultItalic: italic }),
+    language: "Java",
+  })),
   // IntelliJ's Kotlin page: calls of top-level functions, and enum entries (IntelliJ falls back to
   // static method and static field, which are a function call and a constant here).
   ...(
@@ -568,6 +622,8 @@ const SCHEME_VARS = new Set<string>([
   "--bg-editor-inline",
   "--fg-completion-match",
   "--fg-search-match",
+  // The Find in Files preview's match colour (IntelliJ's SEARCH_RESULT_ATTRIBUTES), on the scheme's text.
+  "--bg-search-result",
   "--matched-brace-weight",
   "--bg-matched-tag",
 ]);
@@ -937,6 +993,19 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
 };
 
 /**
+ * An attribute's token, then the tokens it falls back to: its `inherit`, then that Language Defaults
+ * attribute's own `inherit` (Java's Constant → Static field → Instance field).
+ */
+export function inheritChain(attr: AttributeDef): string[] {
+  const chain = attr.token ? [attr.token] : [];
+  for (let parent = attr.inherit; parent && !chain.includes(parent);) {
+    chain.push(parent);
+    parent = ATTRIBUTES.find((a) => a.token === parent && !a.language)?.inherit;
+  }
+  return chain;
+}
+
+/**
  * The attributes an editor shows for a scheme before user overrides: imported
  * values where the scheme sets them, otherwise the theme token and the editor's
  * built-in defaults.
@@ -969,9 +1038,10 @@ export function resolvedAttribute(
   }
 
   const token = attr.token;
-  // An inheriting token's own value, else its parent's.
+  // An inheriting token's own value, else its parent's, and so on up the chain.
+  const chain = inheritChain(attr);
   const syn = (suffix: string) =>
-    vars.get(`--syn-${token}${suffix}`) ?? (attr.inherit ? vars.get(`--syn-${attr.inherit}${suffix}`) : undefined);
+    chain.map((t) => vars.get(`--syn-${t}${suffix}`)).find((value) => value !== undefined);
   const foreground = attr.fg ? (attr.inherit ? syn("") : vars.get(attr.fg)) : undefined;
   const background = attr.bg ? vars.get(attr.bg) : token ? syn("-bg") : undefined;
   const stripe = attr.stripe ? vars.get(attr.stripe) : undefined;

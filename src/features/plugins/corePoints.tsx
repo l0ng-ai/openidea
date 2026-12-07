@@ -3,15 +3,21 @@
  * secrets, endpoints), shared by the workbench and the Settings window without
  * pulling in CodeMirror-backed plugin editors.
  */
-import { registerEndpointProvider, registerSearchCategory, type EndpointEntry } from "@/workbench/contributions";
+import {
+  registerEndpointProvider,
+  registerSearchCategory,
+  useSettingsPages,
+  type EndpointEntry,
+} from "@/workbench/contributions";
 import type { PluginInfo, ThemeDef } from "@/bindings";
 import { pluginIconName } from "./pluginIcon";
-import { registerAction } from "@/platform/actions";
+import { executeAction, registerAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { addContributedTheme, pluginThemeRef } from "@/platform/themes";
 import { currentThemeChoice, setTheme, useThemeOverride } from "@/workbench/theme";
+import { isGitActionArgument } from "@/workbench/gitActions";
 import { useProject } from "@/platform/project";
-import { Button, Kbd, T } from "@/ui";
+import { Badge, Button, Kbd, T } from "@/ui";
 import { addIconTheme, iconThemeKey, selectIconTheme, useSelectedIconTheme } from "./iconThemes";
 import { defineUiPoint, type UiItem } from "./projection";
 import { SecretsDetails, type SecretDecl } from "./secrets";
@@ -24,16 +30,19 @@ import styles from "./PluginsPage.module.css";
 /** Unpacks an action argument: a bare path, or a menu's `{ path, paths }`. */
 export function commandArgs(arg: unknown): [string | null, string[]] {
   if (typeof arg === "string") return [arg, []];
-  const { path, paths, line, column } = (arg ?? {}) as {
+  const { path, paths, line, column, projectView } = (arg ?? {}) as {
     path?: unknown;
     paths?: unknown;
     line?: unknown;
     column?: unknown;
+    projectView?: unknown;
   };
-  if (typeof path !== "string" || !Array.isArray(paths)) return [null, []];
-  if (typeof line === "number" && typeof column === "number")
-    return [JSON.stringify({ path, line, column }), paths.filter((p): p is string => typeof p === "string")];
-  return [path, paths.filter((p): p is string => typeof p === "string")];
+  if (!Array.isArray(paths)) return [null, []];
+  const selected = paths.filter((p): p is string => typeof p === "string");
+  if (projectView && typeof projectView === "object") return [JSON.stringify(projectView), selected];
+  if (typeof path !== "string") return [null, []];
+  if (typeof line === "number" && typeof column === "number") return [JSON.stringify({ path, line, column }), selected];
+  return [path, selected];
 }
 
 export const pluginActionId = (pluginId: string, commandId: string) => `plugin.${pluginId}.${commandId}`;
@@ -44,6 +53,7 @@ interface CommandDecl {
   icon?: string | null;
   category?: string | null;
   when?: string | null;
+  hidden?: boolean;
 }
 
 function CommandsDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<CommandDecl>[] }) {
@@ -55,6 +65,13 @@ function CommandsDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<
         return (
           <li key={c.id} className={styles.item}>
             <span className={styles.itemMain}>{c.title}</span>
+            {c.hidden && (
+              <span title={tx("Not listed in Search Everywhere or the Keymap")}>
+                <Badge>
+                  <T>Hidden</T>
+                </Badge>
+              </span>
+            )}
             <Kbd action={actionId} />
             <span className={styles.mono} title={tx("Action id (bind it in Keymap)")}>
               {actionId}
@@ -122,16 +139,32 @@ interface IconThemeDecl {
   icons: number;
 }
 
-function IconThemesDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<IconThemeDecl>[] }) {
+const iconThemeSettingsPage = (pluginId: string, themeId: string) =>
+  `${pluginSettingsPageId(pluginId)}.${themeId.replace(/\./g, "-")}`;
+
+export function IconThemesDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<IconThemeDecl>[] }) {
   const selected = useSelectedIconTheme();
+  // Theme pages register once the theme's details load, so the link follows the registry.
+  const pages = useSettingsPages((s) => s.pages);
   return (
     <ul className={styles.items}>
       {items.map(({ decl: t }) => {
         const key = iconThemeKey(plugin.id, t.id);
+        const settingsPage = iconThemeSettingsPage(plugin.id, t.id);
         return (
           <li key={t.id} className={styles.item}>
             <span className={styles.itemMain}>{t.label}</span>
             <span className={styles.muted}>{tx`${t.icons} icons`}</span>
+            {pages.has(settingsPage) && (
+              <Button
+                size="small"
+                variant="ghost"
+                onClick={() => void executeAction("file.settings", settingsPage)}
+                aria-label={tx`Settings for icon theme ${t.label}`}
+              >
+                <T>Settings…</T>
+              </Button>
+            )}
             {selected === key ? (
               <Button size="small" variant="secondary" onClick={() => void selectIconTheme(null)}>
                 <T>Use Default Icons</T>
@@ -242,12 +275,18 @@ export function defineCoreUiPoints(): () => void {
                 ? pluginIconName(pluginId, plugin.icon)
                 : "package",
           when: decl.when ?? undefined,
+          // Plumbing a gutter action, link or menu runs: kept out of Search Everywhere and the keymap.
+          hidden: decl.hidden ?? false,
           verbatim: true,
           // A command can call a model or a server; its toolbar button must show the click was taken.
           indicatesRunning: true,
           keywords: ["plugin", plugin.name, pluginId],
           description: tx`From plugin ${plugin.name}`,
           run: async ({ arg }: { arg?: unknown }) => {
+            if (isGitActionArgument(arg)) {
+              await runPluginCommand(pluginId, decl.id, null, [], arg.gitAction);
+              return;
+            }
             // A shortcut passes nothing: the plugin's focused view supplies its selected item.
             const [path, paths] = commandArgs(arg ?? focusedViewItem(pluginId, action.id));
             await runPluginCommand(pluginId, decl.id, path, paths);
@@ -291,7 +330,7 @@ export function defineCoreUiPoints(): () => void {
           id: decl.id,
           label: decl.label,
           origin: plugin.name,
-          settingsPage: `${pluginSettingsPageId(pluginId)}.${decl.id.replace(/\./g, "-")}`,
+          settingsPage: iconThemeSettingsPage(pluginId, decl.id),
         }),
       Details: IconThemesDetails,
     }),

@@ -32,5 +32,5 @@ tokio-rustls = { version = "0.26", default-features = false }
 testing = ["keyring-core/sample"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
 keyring-core = { workspace = true, features = ["sample"] }

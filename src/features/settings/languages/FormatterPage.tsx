@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from "react";
 import type { ExternalFormatter } from "@/bindings";
-import { IconButton, Input } from "@/ui";
+import { IconButton, Input, T } from "@/ui";
 import { Row, Section, Select, Toggle } from "../components/Form";
 import { useSetting } from "../components/context";
 import { DEFAULT_LANGUAGES } from "@/platform/languageSettings";
@@ -55,6 +55,13 @@ function FormatterPage({
   const [languages, setLanguages] = useSetting<string[]>(`languages.${tool}.languages`);
   const [prefer, setPrefer] = useSetting<boolean>(`languages.${tool}.prefer`);
   const [save, setSave] = useSetting<boolean>(`languages.${tool}.runOnSave`);
+  // Ruff and Black format the same language: when both are selected, Black wins
+  // (external_tool's explicit-selection order). Only these two pages have a peer
+  // that can shadow them, and only the losing page needs to say so.
+  const blackPrefer = useSetting<boolean>("languages.black.prefer")[0];
+  const ruffPrefer = useSetting<boolean>("languages.ruff.prefer")[0];
+  const otherSelected = tool === "ruff" ? blackPrefer : tool === "black" ? ruffPrefer : false;
+  const bothSelected = prefer && otherSelected;
   return (
     <>
       <Section title={name}>
@@ -73,6 +80,21 @@ function FormatterPage({
             ]}
           />
         </Row>
+        {bothSelected && (
+          <div className={styles.note} role="note">
+            {tool === "black" ? (
+              <T>
+                Black is selected here and Ruff is selected on its page too. When both are selected, Black formats
+                Python.
+              </T>
+            ) : (
+              <T>
+                Ruff is selected here and Black is selected on its page too. When both are selected, Black formats
+                Python; switch Black's formatting provider back to Automatic to format with Ruff.
+              </T>
+            )}
+          </div>
+        )}
         <Toggle label={saveLabel} checked={save} onChange={setSave} hint={saveHint} />
         {children}
       </Section>

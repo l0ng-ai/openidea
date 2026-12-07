@@ -53,6 +53,8 @@ pub struct SymbolMatch {
     pub path: ide_core::IpcPath,
     pub rel_path: String,
     pub range: Range,
+    /// Whether the declaration carries its implementation (not a C/C++ prototype).
+    pub definition: bool,
     pub score: u32,
     /// Matched char indices within `name`.
     pub indices: MatchIndices,
@@ -229,6 +231,7 @@ impl ProjectIndex {
                     kind: s.kind,
                     container: s.container.map(ToString::to_string),
                     range: s.range,
+                    definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 })
                 .collect(),
@@ -240,17 +243,23 @@ impl ProjectIndex {
     /// graph from it, so it needs no language server's type hierarchy.
     pub fn inheritance(&self) -> Vec<ClassDecl> {
         let data = self.shared.data.read();
-        let mut out = Vec::new();
+        let classes: usize = data
+            .files
+            .iter()
+            .flatten()
+            .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+            .sum();
+        let mut out = Vec::with_capacity(classes);
         for entry in data.files.iter().flatten() {
-            for s in data.symbols_of(entry) {
-                if s.kind != SymbolKind::Class {
+            for i in entry.sym_start..entry.sym_start + entry.sym_len {
+                if data.syms.kind(i) != SymbolKind::Class {
                     continue;
                 }
                 out.push(ClassDecl {
                     path: entry.path.clone(),
-                    name: s.name.to_owned(),
-                    range: s.range,
-                    bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    name: data.syms.name(i).to_owned(),
+                    range: data.syms.range(i),
+                    bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 });
             }
         }
@@ -595,6 +604,7 @@ pub mod bench_support {
                         kind: if k % 3 == 0 { SymbolKind::Class } else { SymbolKind::Method },
                         container: (k % 3 != 0).then(|| format!("{w}{s}")),
                         range: Range::default(),
+                        definition: true,
                         bases: Vec::new(),
                     })
                     .collect();

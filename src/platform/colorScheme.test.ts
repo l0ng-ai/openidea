@@ -4,6 +4,7 @@ import {
   ATTRIBUTES,
   CLEAR_COLOR,
   SCHEMES,
+  inheritChain,
   _setSchemeSource,
   overrideDeclarations,
   resolvedAttribute,
@@ -62,6 +63,21 @@ describe("color schemes", () => {
     for (const scheme of ["dark", "light"]) {
       expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);
       expect(resolvedAttribute(scheme, "php.staticField").italic).toBe(true);
+    }
+  });
+
+  it("resolves Java's Class Fields through the static and instance field defaults (#7643)", () => {
+    const attr = (id: string) => ATTRIBUTES.find((a) => a.id === id)!;
+    expect(inheritChain(attr("java.staticFinalField"))).toEqual(["java-constant", "static-property", "property"]);
+    expect(inheritChain(attr("java.instanceFinalField"))).toEqual(["java-instance-final-field", "property"]);
+    for (const scheme of ["dark", "light"]) {
+      const field = resolvedAttribute(scheme, "field").foreground;
+      expect(field).toBeTruthy();
+      for (const id of ["java.staticFinalField", "java.staticField", "staticField"]) {
+        expect(resolvedAttribute(scheme, id)).toMatchObject({ foreground: field, italic: true });
+      }
+      expect(resolvedAttribute(scheme, "java.instanceFinalField")).toMatchObject({ foreground: field });
+      expect(resolvedAttribute(scheme, "java.instanceFinalField").italic).not.toBe(true);
     }
   });
 
@@ -676,6 +692,18 @@ describe("color schemes", () => {
     const none = new Map(overrideDeclarations({ warning: { effect: "none" }, deprecated: { effect: "underline" } }));
     expect(none.get("--editor-warning-decoration")).toBe("none");
     expect(none.get("--fg-deprecated-effect")).toBe("underline var(--fg-deprecated)");
+  });
+
+  it("turns off or restyles Java's reassigned local / parameter underline in Java editors only", () => {
+    const overrides = {
+      "java.reassignedLocal": { effect: "none" as const },
+      "java.reassignedParameter": { effect: "wave" as const, effectColor: "#aa1122", bold: true },
+    };
+    const java = new Map(overrideDeclarations(overrides, "Java"));
+    expect(java.get("--syn-java-reassigned-local-effect")).toBe("none");
+    expect(java.get("--syn-java-reassigned-parameter-effect")).toBe("underline wavy #aa1122");
+    expect(java.get("--syn-java-reassigned-parameter-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(overrideDeclarations(overrides)).toEqual([]);
   });
 
   it("keeps the font style of Errors and Warnings in custom schemes", () => {

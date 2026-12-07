@@ -343,6 +343,75 @@ pub fn container_stats(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContain
     parse_container_stats(&out).ok_or_else(|| IdeError::not_found("no container stats returned"))
 }
 
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Resolves `ep` to a direct Docker Engine API socket/TCP address when reachable
+/// without TLS or named pipes, including `Default`/`Context` daemons such as
+/// Docker Desktop (`desktop-linux`), OrbStack, or Colima.
+fn resolve_engine_address(ep: &DockerEndpoint) -> Option<engine::Address> {
+    if std::env::var_os("OPENIDEA_DOCKER").is_some() {
+        return None;
+    }
+    match ep {
+        DockerEndpoint::Socket { .. } | DockerEndpoint::Tcp { .. } => engine::address(ep),
+        DockerEndpoint::Default => {
+            if docker_executable().is_none() {
+                return engine::address(ep);
+            }
+            let url = default_daemon_url(
+                ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
+                ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
+                |name| context_host(&DockerEndpoint::Default, name),
+            )
+            .ok()?;
+            engine::address_from_url(&url).or_else(|| engine::address(ep))
+        }
+        DockerEndpoint::Context { name } => {
+            let url = context_host(&DockerEndpoint::Default, Some(name.trim())).ok()?;
+            engine::address_from_url(&url)
+        }
+        DockerEndpoint::Ssh { .. } => None,
+    }
+}
+
+/// Streams live resource samples for running container `id` until it stops or `cancel` fires.
+/// Prefers the direct Engine HTTP API (`GET /containers/{id}/stats?stream=true`) for exact
+/// byte counters with zero CLI process overhead; falls back to streaming `docker stats`.
+pub fn stream_container_stats(
+    ep: &DockerEndpoint,
+    id: &str,
+    cancel: &CancellationToken,
+    on_sample: &dyn Fn(DockerContainerStatsSample),
+) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if let Some(addr) = resolve_engine_address(ep) {
+        let emitted = std::cell::Cell::new(false);
+        let res = engine::container_stats_stream(&addr, id, QUICK, cancel, &|sample| {
+            emitted.set(true);
+            on_sample(sample);
+        });
+        match res {
+            Ok(()) => return Ok(()),
+            // If cancelled, or samples already streamed, or CLI is absent, propagate directly.
+            Err(e) if cancel.is_cancelled() || emitted.get() || docker_executable().is_none() => return Err(e),
+            Err(e) => {
+                tracing::debug!("direct Docker stats stream unavailable, falling back to CLI: {}", e.message);
+            }
+        }
+    }
+    let args = ["stats", "--no-trunc", "--format", "{{json .}}", id];
+    let (ok, stderr) = process::stream(command(ep, &args)?, cancel, &mut |stream, line| {
+        if stream == Stream::Stdout
+            && let Some(sample) = parse_cli_stats_sample(&line, unix_now_ms())
+        {
+            on_sample(sample);
+        }
+    })?;
+    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+}
+
 /// CPU and memory capacity of the Docker daemon / VM (`docker info`).
 pub fn host_resources(ep: &DockerEndpoint) -> IdeResult<DockerHostResources> {
     if docker_executable().is_none()
@@ -376,6 +445,49 @@ pub fn find_devcontainer(
         parse_containers(&out)
     };
     Ok(find_devcontainer_in(&containers, folder, config_path))
+}
+
+fn format_update_cpus(cpus: f64) -> String {
+    let s = format!("{cpus:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Builds the CLI arguments for `docker update` for container `id`.
+///
+/// Only positive CPU and memory limits are emitted because Docker cannot clear an existing
+/// limit on a running container (passing `0` succeeds without removing the limit).
+pub fn update_args(id: &str, update: &DockerContainerUpdate) -> Vec<String> {
+    let mut args = vec!["update".to_owned()];
+    if let Some(cpus) = update.cpus.filter(|c| c.is_finite() && *c > 0.0) {
+        args.push("--cpus".to_owned());
+        args.push(format_update_cpus(cpus));
+    }
+    if let Some(mem) = update.memory_bytes.filter(|&m| m > 0) {
+        args.push("--memory".to_owned());
+        args.push(mem.to_string());
+        if let Some(swap) = update.memory_swap_bytes.filter(|&s| s == -1 || s > 0) {
+            args.push("--memory-swap".to_owned());
+            args.push(swap.to_string());
+        }
+    }
+    args.push(id.to_owned());
+    args
+}
+
+/// Applies live positive CPU / memory limits to a container via `docker update` (or Engine API).
+pub fn update_container_resources(ep: &DockerEndpoint, id: &str, update: &DockerContainerUpdate) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if update.is_empty() {
+        return Ok(());
+    }
+    if docker_executable().is_none()
+        && let Some(ran) = engine::update_container_resources(ep, id, update, QUICK)
+    {
+        return ran;
+    }
+    let owned = update_args(id, update);
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    run(ep, &refs, QUICK).map(drop)
 }
 
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).
@@ -794,5 +906,50 @@ mod local_tests {
         }
         assert!(endpoint_is_local(&DockerEndpoint::Socket { path: "/run/user/1000/docker.sock".into() }).unwrap());
         assert!(!endpoint_is_local(&DockerEndpoint::Tcp { host: "build:2376".into(), tls_cert_dir: None }).unwrap());
+    }
+
+    #[test]
+    fn builds_docker_update_args_and_engine_payload_without_sending_zero() {
+        let with_swap = DockerContainerUpdate {
+            cpus: Some(2.5),
+            memory_bytes: Some(4 * 1024 * 1024 * 1024),
+            memory_swap_bytes: Some(6 * 1024 * 1024 * 1024),
+        };
+        assert_eq!(
+            update_args("abc123", &with_swap),
+            ["update", "--cpus", "2.5", "--memory", "4294967296", "--memory-swap", "6442450944", "abc123"]
+        );
+        let payload: serde_json::Value = serde_json::from_str(&engine::update_payload(&with_swap).unwrap()).unwrap();
+        assert_eq!(payload["NanoCpus"], 2_500_000_000i64);
+        assert_eq!(payload["Memory"], 4_294_967_296u64);
+        assert_eq!(payload["MemorySwap"], 6_442_450_944i64);
+
+        let unlimited_swap = DockerContainerUpdate {
+            cpus: None,
+            memory_bytes: Some(2 * 1024 * 1024 * 1024),
+            memory_swap_bytes: Some(-1),
+        };
+        assert_eq!(
+            update_args("abc123", &unlimited_swap),
+            ["update", "--memory", "2147483648", "--memory-swap", "-1", "abc123"]
+        );
+        let payload: serde_json::Value =
+            serde_json::from_str(&engine::update_payload(&unlimited_swap).unwrap()).unwrap();
+        assert_eq!(payload.get("NanoCpus"), None);
+        assert_eq!(payload["Memory"], 2_147_483_648u64);
+        assert_eq!(payload["MemorySwap"], -1);
+
+        let unset_swap =
+            DockerContainerUpdate { cpus: None, memory_bytes: Some(2 * 1024 * 1024 * 1024), memory_swap_bytes: None };
+        assert_eq!(update_args("abc123", &unset_swap), ["update", "--memory", "2147483648", "abc123"]);
+        let payload: serde_json::Value = serde_json::from_str(&engine::update_payload(&unset_swap).unwrap()).unwrap();
+        assert_eq!(payload["Memory"], 2_147_483_648u64);
+        assert_eq!(payload.get("MemorySwap"), None);
+
+        // Zero values are ignored (Docker cannot clear limits via update).
+        let zero = DockerContainerUpdate { cpus: Some(0.0), memory_bytes: Some(0), memory_swap_bytes: Some(0) };
+        assert!(zero.is_empty());
+        assert_eq!(update_args("abc123", &zero), ["update", "abc123"]);
+        assert_eq!(engine::update_payload(&zero), None);
     }
 }

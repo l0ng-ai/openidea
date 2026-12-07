@@ -13,6 +13,9 @@ const repoData = vi.hoisted(() => ({
   /** Roots whose tags cannot be read (a working copy: Git's tags are not its). */
   noTags: new Set<string>(),
   branchReads: [] as string[],
+  tagReads: [] as string[],
+  /** Holds back every branch list until it resolves. */
+  branchGate: null as Promise<void> | null,
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -22,14 +25,17 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       vcsBranches: (root: string) => {
         repoData.branchReads.push(root);
-        return Promise.resolve({ status: "ok", data: repoData.branches[root] ?? [] });
+        const data = repoData.branches[root] ?? [];
+        return (repoData.branchGate ?? Promise.resolve()).then(() => ({ status: "ok", data }));
       },
-      vcsTags: (root: string) =>
-        Promise.resolve(
+      vcsTags: (root: string) => {
+        repoData.tagReads.push(root);
+        return Promise.resolve(
           repoData.noTags.has(root)
             ? { status: "error", error: { message: "not a git repository" } }
             : { status: "ok", data: repoData.tags[root] ?? [] },
-        ),
+        );
+      },
       vcsLog,
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
     },
@@ -44,10 +50,12 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 
 import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
+import { buildLogTree, type LogTreeInput } from "../log/branchTree";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
+import { setLogOptions } from "../logOptions";
 import { useBranchesPane } from "../logPaneActions";
-import { emptyFilters, useGitLog } from "../logStore";
+import { emptyFilters, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { useVcs } from "../store";
 
 const b = (name: string, opts: Partial<Branch> = {}): Branch => ({
@@ -111,6 +119,164 @@ describe("Git Log branches pane", () => {
     fireEvent.mouseDown(screen.getByText("feature"));
     expect(useGitLog.getState().filters.branches).toEqual([]);
     expect(screen.getByText("feature").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("one click filters the log when branchClickFilters is enabled, ignoring group rows", () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      render(<BranchesPanel />);
+      fireEvent.mouseDown(screen.getByText("feature"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("Local"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("main"));
+      expect(useGitLog.getState().filters.branches).toEqual(["main"]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
+  describe("a tag named like a branch", () => {
+    beforeEach(() => {
+      useVcs.setState({ branches: [...branches, b("release", { commit: "3" })] });
+      repoData.tags = { "/p": ["release", "v1"] };
+    });
+    afterEach(() => {
+      setLogOptions({ branchClickFilters: false });
+      repoData.tags = {};
+    });
+    /** The branch and tag rows named `release` and the tag `v1`, with Tags expanded. */
+    const rows = async () => {
+      await waitFor(() => fireEvent.mouseDown(screen.getByText("Tags")));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Branches" }), { key: "ArrowRight" });
+      await waitFor(() => expect(screen.getAllByText("release")).toHaveLength(2));
+      const [branch, tag] = screen.getAllByText("release").map((el) => el.closest("[data-row]")!);
+      return { branch: branch!, tag: tag!, v1: screen.getByText("v1").closest("[data-row]")! };
+    };
+    const deleteBranch = () => screen.getByRole("button", { name: "Delete Branch" });
+
+    it("filters by tags/<name> and keeps the tag selected, so Delete Branch is disabled", async () => {
+      setLogOptions({ branchClickFilters: true });
+      render(<BranchesPanel />);
+      const { branch, tag } = await rows();
+      fireEvent.mouseDown(tag);
+      expect(useGitLog.getState().filters.branches).toEqual(["tags/release"]);
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(branch).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("filters by heads/<name> on a double click of the branch", async () => {
+      render(<BranchesPanel />);
+      const { branch, tag } = await rows();
+      fireEvent.mouseDown(tag);
+      fireEvent.doubleClick(tag);
+      expect(useGitLog.getState().filters.branches).toEqual(["tags/release"]);
+      expect(deleteBranch()).toBeDisabled();
+      fireEvent.mouseDown(branch);
+      fireEvent.doubleClick(branch);
+      expect(useGitLog.getState().filters.branches).toEqual(["heads/release"]);
+      expect(branch).toHaveAttribute("aria-selected", "true");
+      expect(tag).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeEnabled();
+    });
+
+    it("selects the row a filter set elsewhere names: tags/, heads/, else the branch", async () => {
+      render(<BranchesPanel />);
+      const { branch, tag } = await rows();
+      act(() => setLogBranches(["tags/release"]));
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(branch).toHaveAttribute("aria-selected", "false");
+      act(() => setLogBranches(["release"]));
+      expect(branch).toHaveAttribute("aria-selected", "true");
+      expect(tag).toHaveAttribute("aria-selected", "false");
+      act(() => setLogBranches(["tags/release"]));
+      act(() => setLogBranches(["heads/release"]));
+      expect(branch).toHaveAttribute("aria-selected", "true");
+      expect(tag).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("keeps a tag with no branch of its name by its plain name, selected", async () => {
+      render(<BranchesPanel />);
+      const { v1 } = await rows();
+      fireEvent.mouseDown(v1);
+      fireEvent.doubleClick(v1);
+      expect(useGitLog.getState().filters.branches).toEqual(["v1"]);
+      expect(v1).toHaveAttribute("aria-selected", "true");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("spells out a tag whose own name starts with heads/", async () => {
+      repoData.tags = { "/p": ["heads/release"] };
+      render(<BranchesPanel />);
+      await waitFor(() => fireEvent.mouseDown(screen.getByText("Tags")));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Branches" }), { key: "ArrowRight" });
+      const tag = (await screen.findByText("heads/release")).closest("[data-row]")!;
+      fireEvent.mouseDown(tag);
+      fireEvent.doubleClick(tag);
+      expect(useGitLog.getState().filters.branches).toEqual(["tags/heads/release"]);
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByText("release").closest("[data-row]")).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("keeps a remote-tracking heads/<name> apart from the local branch <name>", async () => {
+      repoData.tags = {};
+      useVcs.setState({
+        branches: [...branches, b("release", { commit: "3" }), b("heads/release", { remote: true, commit: "4" })],
+      });
+      render(<BranchesPanel />);
+      const [local, remote] = (await screen.findAllByText("release")).map((el) => el.closest("[data-row]")!);
+      fireEvent.mouseDown(remote!);
+      fireEvent.doubleClick(remote!);
+      expect(useGitLog.getState().filters.branches).toEqual(["remotes/heads/release"]);
+      expect(remote).toHaveAttribute("aria-selected", "true");
+      expect(local).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("spells out a tag named like a full branch ref, refs/heads/<name>", async () => {
+      repoData.tags = { "/p": ["refs/heads/release"] };
+      render(<BranchesPanel />);
+      await waitFor(() => fireEvent.mouseDown(screen.getByText("Tags")));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Branches" }), { key: "ArrowRight" });
+      const tag = (await screen.findByText("refs/heads/release")).closest("[data-row]")!;
+      fireEvent.mouseDown(tag);
+      fireEvent.doubleClick(tag);
+      expect(useGitLog.getState().filters.branches).toEqual(["tags/refs/heads/release"]);
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByText("release").closest("[data-row]")).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("lists the tags once the branches are read", async () => {
+      useVcs.setState({ branchesLoaded: false });
+      render(<BranchesPanel />);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(screen.queryByText("Tags")).toBeNull();
+      act(() => useVcs.setState({ branchesLoaded: true }));
+      expect(await screen.findByText("Tags")).toBeInTheDocument();
+    });
+
+    it("filters an unambiguous branch by its plain name", async () => {
+      render(<BranchesPanel />);
+      await rows();
+      fireEvent.doubleClick(screen.getByText("feature"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+    });
+  });
+
+  it("right click selects the branch without changing the log filter when branchClickFilters is enabled", () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      render(<BranchesPanel />);
+      fireEvent.mouseDown(screen.getByText("feature"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("main"), { button: 2 });
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      expect(screen.getByText("main").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
   });
 
   it("collapses and expands every group from the toolbar", () => {
@@ -323,14 +489,59 @@ describe("Git Log branches pane with several repositories", () => {
       fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "v2" } });
       expect(await screen.findByText(/v2/)).toBeInTheDocument();
       fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "" } });
+      const gitReads = repoData.branchReads.filter((r) => r === "/p/a").length;
+      const tagReads = repoData.tagReads.length;
       const reads = repoData.branchReads.filter((r) => r === "/p/b").length;
       expect(reads).toBeGreaterThan(0);
       await act(async () => useVcs.setState({ version: useVcs.getState().version + 1 }));
-      await waitFor(() => expect(repoData.branchReads.filter((r) => r === "/p/a").length).toBeGreaterThan(1));
+      expect(repoData.tagReads).toHaveLength(tagReads);
+      expect(repoData.branchReads.filter((r) => r === "/p/a")).toHaveLength(gitReads);
+      repoData.tags["/p/a"] = ["v3.0"];
+      await act(async () => useVcs.setState((s) => ({ refsVersion: s.refsVersion + 1 })));
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "v3" } });
+      expect(await screen.findByText(/v3/)).toBeInTheDocument();
+      expect(repoData.tagReads.slice(tagReads)).toEqual(["/p/a"]);
       expect(repoData.branchReads.filter((r) => r === "/p/b")).toHaveLength(reads);
     } finally {
       repoData.noTags = new Set();
       useVcs.setState({ kinds: {} });
+    }
+  });
+
+  it("reuses a large tag tree across refreshes and rebuilds it when a tag changes", async () => {
+    const jobs: LogTreeInput[] = [];
+    class TestWorker {
+      onmessage?: (event: { data: ReturnType<typeof buildLogTree> }) => void;
+      postMessage(input: LogTreeInput) {
+        jobs.push(input);
+        queueMicrotask(() => this.onmessage?.({ data: buildLogTree(input) }));
+      }
+      terminate() {}
+    }
+    vi.stubGlobal("Worker", TestWorker);
+    try {
+      const tags = Array.from({ length: 4096 }, (_, i) => `release-${i}`);
+      repoData.tags["/p/a"] = tags;
+      render(<BranchesPanel />);
+      const search = screen.getByLabelText("Filter branches and tags");
+      fireEvent.change(search, { target: { value: "release-4095" } });
+      expect(await screen.findByText("release-4095")).toBeInTheDocument();
+      const count = jobs.length;
+      expect(count).toBeGreaterThan(0);
+      const reads = repoData.tagReads.length;
+      repoData.tags["/p/a"] = [...tags];
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Refresh" })));
+      expect(repoData.tagReads.slice(reads).sort()).toEqual(["/p/a", "/p/b"]);
+      expect(jobs).toHaveLength(count);
+
+      repoData.tags["/p/a"] = [...tags.slice(0, -1), "release-new"];
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Refresh" })));
+      expect(jobs).toHaveLength(count + 1);
+      expect(screen.queryByText("release-4095")).toBeNull();
+      fireEvent.change(search, { target: { value: "release-new" } });
+      expect(await screen.findByText("release-new")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
@@ -385,6 +596,173 @@ describe("Git Log branches pane with several repositories", () => {
     fireEvent.doubleClick(screen.getByText("dev"));
     expect(useGitLog.getState().filters).toMatchObject({ branches: ["dev"], paths: [linked] });
     expect(useGitLog.getState().filters.repositories ?? []).toEqual([]);
+  });
+
+  describe("a tag named like a branch", () => {
+    /** Every `release` row, Tags included (a search opens every group). */
+    const releaseRows = async (count: number) => {
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "release" } });
+      await waitFor(() => expect(screen.getAllByText("release")).toHaveLength(count));
+      return screen.getAllByText("release").map((el) => el.closest("[data-row]")!);
+    };
+    const deleteBranch = () => screen.getByRole("button", { name: "Delete Branch" });
+
+    it("keeps one repository's tag apart from another repository's branch of that name", async () => {
+      repoData.branches = { "/p/a": aBranches, "/p/b": [...bBranches, b("release")] };
+      repoData.tags = { "/p/a": ["release"] };
+      render(<BranchesPanel />);
+      const [branch, tag] = await releaseRows(2);
+      fireEvent.mouseDown(tag!);
+      fireEvent.doubleClick(tag!);
+      expect(useGitLog.getState().filters.branches).toEqual(["release"]);
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(branch).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("names the tag tags/<name> in the repository where its name is also a branch", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": bBranches };
+      repoData.tags = { "/p/a": ["release"], "/p/b": ["release"] };
+      render(<BranchesPanel />);
+      const [branch, tag] = await releaseRows(2);
+      fireEvent.mouseDown(tag!);
+      fireEvent.doubleClick(tag!);
+      expect(useGitLog.getState().filters).toMatchObject({
+        branches: ["tags/release", "release"],
+        branchTargets: [
+          { ref: "tags/release", repo: "/p/a" },
+          { ref: "release", repo: "/p/b" },
+        ],
+      });
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(branch).toHaveAttribute("aria-selected", "false");
+      // Grouped, each repository keeps its tag selected.
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      const [inA, tagInA, tagInB] = await releaseRows(3);
+      expect(tagInA).toHaveAttribute("aria-selected", "true");
+      expect(tagInB).toHaveAttribute("aria-selected", "true");
+      expect(inA).toHaveAttribute("aria-selected", "false");
+      expect(tag).toHaveAttribute("aria-selected", "true");
+      expect(branch).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("lists a repository's tags only once its branches are read, so a shared name is never picked half-known", async () => {
+      let release!: () => void;
+      repoData.branchGate = new Promise((resolve) => (release = resolve));
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": bBranches };
+      repoData.tags = { "/p/a": ["release"] };
+      try {
+        render(<BranchesPanel />);
+        fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "release" } });
+        await act(() => Promise.resolve());
+        expect(screen.queryAllByText("release")).toHaveLength(0);
+        await act(async () => release());
+        const [, tag] = await releaseRows(2);
+        fireEvent.mouseDown(tag!);
+        fireEvent.doubleClick(tag!);
+        expect(useGitLog.getState().filters.branches).toEqual(["tags/release"]);
+      } finally {
+        repoData.branchGate = null;
+      }
+    });
+
+    it("keeps Show in Git Log of an external log to the branch's repositories", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": bBranches };
+      repoData.tags = { "/p/a": ["release"] };
+      useGitLog.setState({
+        logTabs: [{ id: "ext", kind: "external", target: "/p", repositories: ["/p/a", "/p/b"], readOnly: true }],
+        shownLog: "ext",
+      });
+      try {
+        render(
+          <>
+            <BranchesPanel />
+            <ContextMenuHost />
+          </>,
+        );
+        const [branch] = await releaseRows(2);
+        fireEvent.contextMenu(branch!);
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Show in Git Log" }));
+        expect(useGitLog.getState().filters).toMatchObject({
+          branches: ["heads/release"],
+          branchTargets: [{ ref: "heads/release", repo: "/p/a" }],
+        });
+      } finally {
+        useGitLog.setState({ logTabs: [], shownLog: "log" });
+      }
+    });
+
+    it("selects a branch named heads/<name> for that name, not another repository's <name>", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("heads/release")], "/p/b": [...bBranches, b("release")] };
+      render(<BranchesPanel />);
+      const [inA, inB] = await releaseRows(2);
+      act(() => setLogBranches(["heads/release"]));
+      expect(inA).toHaveAttribute("aria-selected", "true");
+      expect(inB).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("keeps a tag selected across grouping when another repository has a branch named tags/<name>", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": [...bBranches, b("tags/release")] };
+      repoData.tags = { "/p/a": ["release"], "/p/b": ["release"] };
+      render(<BranchesPanel />);
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "release" } });
+      const tag = await waitFor(() => {
+        const rows = screen.getAllByText("release").map((el) => el.closest("[data-row]")!);
+        expect(rows).toHaveLength(3);
+        return rows[2]!;
+      });
+      fireEvent.mouseDown(tag);
+      fireEvent.doubleClick(tag);
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      // Local: A's release, B's tags › release; Tags: A's, B's.
+      const rows = await releaseRows(4);
+      expect(rows.map((row) => row.getAttribute("aria-selected"))).toEqual(["false", "false", "true", "true"]);
+      expect(deleteBranch()).toBeDisabled();
+    });
+
+    it("keeps a filter on heads/<name> on the branch git resolves it to", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("heads/release")], "/p/b": [...bBranches, b("release")] };
+      repoData.tags = { "/p/b": ["release"] };
+      render(<BranchesPanel />);
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "release" } });
+      await waitFor(() => expect(screen.getAllByText("release")).toHaveLength(3));
+      const [inA, inB] = screen.getAllByText("release").map((el) => el.closest("[data-row]")!);
+      act(() => setLogBranches(["heads/release"]));
+      expect(inA).toHaveAttribute("aria-selected", "true");
+      expect(inB).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("highlights, grouped, only the repositories the log queries for a name from the filter bar", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": bBranches };
+      repoData.tags = { "/p/b": ["release"] };
+      render(<BranchesPanel />);
+      fireEvent.click(await screen.findByRole("button", { name: "Group by Repository" }));
+      const [branchInA, tagInB] = await releaseRows(2);
+      act(() => setLogBranches(["release"]));
+      expect(branchInA).toHaveAttribute("aria-selected", "true");
+      expect(tagInB).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("selects only the picked repository's tag when grouped by repository", async () => {
+      repoData.branches = { "/p/a": [...aBranches, b("release")], "/p/b": [...bBranches, b("release")] };
+      repoData.tags = { "/p/a": ["release"], "/p/b": ["release"] };
+      render(<BranchesPanel />);
+      fireEvent.click(await screen.findByRole("button", { name: "Group by Repository" }));
+      const [inA, inB, tagInA, tagInB] = await releaseRows(4);
+      fireEvent.mouseDown(tagInA!);
+      fireEvent.doubleClick(tagInA!);
+      expect(useGitLog.getState().filters).toMatchObject({
+        branches: ["tags/release"],
+        branchTargets: [{ ref: "tags/release", repo: "/p/a" }],
+      });
+      expect(tagInA).toHaveAttribute("aria-selected", "true");
+      for (const row of [inA, inB, tagInB]) expect(row).toHaveAttribute("aria-selected", "false");
+      expect(deleteBranch()).toBeDisabled();
+      act(() => setLogFilters({ branches: ["release"], branchTargets: [{ ref: "release", repo: "/p/b" }] }));
+      expect(inB).toHaveAttribute("aria-selected", "true");
+      for (const row of [inA, tagInA, tagInB]) expect(row).toHaveAttribute("aria-selected", "false");
+    });
   });
 
   it("keeps the current marker ahead of the repository names, which may be cut off", async () => {

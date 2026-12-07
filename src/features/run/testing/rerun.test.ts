@@ -81,11 +81,11 @@ describe("rerunFailedConfig", () => {
     expect(c.name).toBe("Failed: cargo test");
   });
 
-  it("cargo: merges an existing -- section without duplicating --exact", async () => {
+  it("cargo: replaces the names of an existing -- section, keeping its options", async () => {
     const c = (await rerunFailedConfig(cfg("cargo", "cargo", ["test", "--", "--nocapture", "--exact", "old"]), [
       ["src/lib.rs", "a"],
     ]))!;
-    expect(c.args).toEqual(["test", "--", "--nocapture", "old", "a", "--exact"]);
+    expect(c.args).toEqual(["test", "--", "--nocapture", "a", "--exact"]);
   });
 
   it.each([
@@ -108,7 +108,7 @@ describe("rerunFailedConfig", () => {
       "src/a.test.ts",
       "src/b.test.ts",
       "-t",
-      "^(?:math adds \\(1\\+1\\))$",
+      "^(?:math (?:[>\\u203a] )?adds \\(1\\+1\\))$",
     ]);
   });
 
@@ -251,6 +251,33 @@ describe("rerunFailedConfig", () => {
         ["com.a.FooTest", "add", "[3] c"],
       ]))!.args,
     ).toEqual(["test", "--tests", "com.a.FooTest.add"]);
+  });
+
+  it("jvm: reruns a Kotlin or Spock test named with parentheses by its whole name", async () => {
+    const paths = [
+      ["a.ParserTest", "parse (empty input)"],
+      ["a.ParserTest", "add(int, int)"],
+      ["a.ParserTest", "check", "[1] a (b)"],
+    ];
+    expect((await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), paths))!.args).toEqual([
+      "test",
+      "--tests",
+      "a.ParserTest.parse (empty input)",
+      "--tests",
+      "a.ParserTest.add",
+      "--tests",
+      "a.ParserTest.check",
+    ]);
+    expect((await rerunFailedConfig(cfg("maven", "mvn", ["test"]), paths))!.args.slice(0, 2)).toEqual([
+      "test",
+      "-Dtest=a.ParserTest#parse (empty input)+add+check",
+    ]);
+    const runner = cfg("application", "java", ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.X"]);
+    expect((await rerunFailedConfig(runner, paths))!.args.slice(4)).toEqual([
+      "a.ParserTest#parse (empty input)",
+      "a.ParserTest#add",
+      "a.ParserTest#check",
+    ]);
   });
 
   it("maven: a rerun replaces the previous selection and lets modules without the tests pass", async () => {

@@ -39,8 +39,17 @@ use std::path::{Path, PathBuf};
 
 /// The header naming the project a request is about (an absolute path).
 pub const PROJECT_HEADER: &str = "x-openidea-project";
+/// Header carrying the unguessable per-session capability nonce for sessions spawned by OpenIDEA.
+pub const SESSION_NONCE_HEADER: &str = "x-openidea-mcp-nonce";
+/// Environment variable passed to `--mcp-stdio` holding the per-session capability nonce.
+pub const SESSION_NONCE_ENV: &str = "OPENIDEA_MCP_NONCE";
 /// The command-line flag that runs the executable as the stdio bridge.
 pub const STDIO_FLAG: &str = "--mcp-stdio";
+
+/// Mints a fresh 256-bit OS CSPRNG hex capability nonce for a single live agent session.
+pub fn mint_session_nonce() -> std::io::Result<String> {
+    server::new_token()
+}
 
 /// A tool as `tools/list` shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +95,24 @@ pub trait ToolRegistry: Send + Sync + 'static {
     fn tools_without_project(&self) -> Vec<Tool> {
         Vec::new()
     }
+    /// Standalone tools exposed to an internal OpenIDEA session identified by `session_nonce`
+    /// even when its working folder is not an open window or background project (e.g. a headless
+    /// `--scheduler` run or `ChatOnly` automation calling `schedule_next_run`).
+    fn tools_for_session_nonce(&self, _session_nonce: &str) -> Option<Vec<Tool>> {
+        None
+    }
+    /// Handles a standalone tool call for `session_nonce` before project resolution when the tool
+    /// does not require an open project window (`None` falls back to normal project routing).
+    fn call_for_session_nonce(
+        &self,
+        _session_nonce: &str,
+        _name: &str,
+        _arguments: &str,
+        _cancel: CancellationToken,
+        _client: &str,
+    ) -> Option<Result<String, ToolCallError>> {
+        None
+    }
     fn call_with_client(
         &self,
         project: &Path,
@@ -95,6 +122,18 @@ pub trait ToolRegistry: Send + Sync + 'static {
         _client: &str,
     ) -> Result<String, ToolCallError> {
         self.call(project, name, arguments, cancel)
+    }
+
+    fn call_from(
+        &self,
+        project: &Path,
+        name: &str,
+        arguments: &str,
+        cancel: CancellationToken,
+        client: &str,
+        _session_nonce: Option<&str>,
+    ) -> Result<String, ToolCallError> {
+        self.call_with_client(project, name, arguments, cancel, client)
     }
 
     /// Runs tool `name` with `arguments` (a JSON object, as text) for `project`.

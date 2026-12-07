@@ -37,13 +37,16 @@ pub fn prepare(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// cmd.exe drops an inherited variable longer than this outright, and batch files (`.cmd`,
+/// `.bat`) always run through it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CMD_ENV_LIMIT: usize = 8191;
+
 #[cfg(windows)]
 fn compact_batch_path(cmd: &mut Command) {
-    use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
 
-    // Rust runs these files through cmd.exe, which drops inherited variables over this limit.
-    const CMD_ENV_LIMIT: usize = 8191;
+    // Rust runs these files through cmd.exe.
     let extension = Path::new(cmd.get_program()).extension();
     if !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
         return;
@@ -52,23 +55,78 @@ fn compact_batch_path(cmd: &mut Command) {
         Some((_, path)) => path.map(OsStr::to_owned),
         None => std::env::var_os("PATH"),
     };
-    let Some(path) = path.filter(|p| p.encode_wide().count() > CMD_ENV_LIMIT) else { return };
-
-    // The IDE includes possible locations of as-yet uninstalled tools. Prune paths that are
-    // missing now, keeping search precedence and leaving UNC and relative paths alone.
-    let dirs = std::env::split_paths(&path).filter(|dir| {
+    let Some(path) = path else { return };
+    // The IDE includes possible locations of as-yet uninstalled tools: drop the ones missing
+    // now, leaving UNC and relative paths alone.
+    let present = |dir: &Path| {
         let local = dir.is_absolute()
             && matches!(dir.components().next(), Some(Component::Prefix(p))
                 if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
         !local
             || !std::fs::symlink_metadata(dir)
                 .is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
-    });
-    if let Ok(compact) = std::env::join_paths(dirs)
-        && compact.encode_wide().count() <= CMD_ENV_LIMIT
-    {
+    };
+    if let Some(compact) = compact_path_list(&path, CMD_ENV_LIMIT, present, short_path) {
         cmd.env("PATH", compact);
     }
+}
+
+/// The 8.3 form of `dir`, when the volume has one.
+#[cfg(windows)]
+fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u16; wide.len()];
+    let len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: both buffers are valid for their lengths and `wide` is NUL-terminated.
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), len) } as usize;
+    // 0 is an error; a value of at least the buffer's length is the size a longer form needs.
+    if written == 0 || written >= buf.len() {
+        return None;
+    }
+    buf.truncate(written);
+    Some(OsString::from_wide(&buf).into())
+}
+
+/// `path` (a `PATH` list) made to fit `limit` UTF-16 units where it is longer: later
+/// duplicates (without case on Windows) and directories `present` rejects are dropped, keeping
+/// the search order; when that is still too long, directories take `shorten`'s form, longest
+/// first, until it fits. `None` when `path` fits already or nothing got shorter.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compact_path_list(
+    path: &OsStr,
+    limit: usize,
+    present: impl Fn(&Path) -> bool,
+    shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
+) -> Option<OsString> {
+    let width = |s: &OsStr| s.to_string_lossy().encode_utf16().count();
+    let original = width(path);
+    if original <= limit {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path)
+        .filter(|d| !d.as_os_str().is_empty() && seen.insert(path_entry_key(d)) && present(d))
+        .collect();
+    let mut joined = std::env::join_paths(&dirs).ok()?;
+    if width(&joined) > limit {
+        let mut longest: Vec<usize> = (0..dirs.len()).collect();
+        longest.sort_by_key(|&i| std::cmp::Reverse(width(dirs[i].as_os_str())));
+        let mut total = width(&joined);
+        for i in longest {
+            if total <= limit {
+                break;
+            }
+            if let Some(short) = shorten(&dirs[i]).filter(|s| width(s.as_os_str()) < width(dirs[i].as_os_str())) {
+                total -= width(dirs[i].as_os_str()) - width(short.as_os_str());
+                dirs[i] = short;
+            }
+        }
+        joined = std::env::join_paths(&dirs).ok()?;
+    }
+    (width(&joined) < original).then_some(joined)
 }
 
 /// Starts the child as the leader of its own process group on Unix, so [`kill_tree`] and
@@ -283,6 +341,190 @@ fn taskkill_tree_of(pid: u32) {
         .stderr(Stdio::null());
     let _ = taskkill.status();
     windows_tree::wait_all(&started, TREE_EXIT_WAIT);
+}
+
+/// The registry environment behind [`registry_env_changes`], read with
+/// `CreateEnvironmentBlock` as Explorer does for the programs it starts after a
+/// `WM_SETTINGCHANGE`. It is read again only after `HKCU\Environment` or the machine's
+/// `Environment` key reports a change, so spawning a child costs two event polls.
+#[cfg(windows)]
+mod registry_env {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY};
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+        REG_NOTIFY_THREAD_AGNOSTIC, RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
+    };
+
+    type Vars = Vec<(OsString, OsString)>;
+
+    /// An open registry key and the event its next change signals.
+    struct Watch {
+        key: HKEY,
+        event: OwnedHandle,
+    }
+
+    // SAFETY: a registry key handle is a kernel handle, usable from any thread.
+    unsafe impl Send for Watch {}
+
+    impl Watch {
+        fn new(root: HKEY, path: &str) -> Option<Self> {
+            let path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+            let mut key: HKEY = std::ptr::null_mut();
+            // SAFETY: `path` is NUL-terminated; `key` receives a handle the watch owns.
+            if unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_NOTIFY, &mut key) } != ERROR_SUCCESS {
+                return None;
+            }
+            // SAFETY: plain call; a non-null result is a manual-reset event handle owned here.
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                // SAFETY: `key` was opened above and is closed once.
+                unsafe { RegCloseKey(key) };
+                return None;
+            }
+            // SAFETY: as above.
+            let watch = Watch { key, event: unsafe { OwnedHandle::from_raw_handle(event) } };
+            watch.arm().then_some(watch)
+        }
+
+        /// Asks to be told of the key's next change; `false` when it cannot be watched.
+        fn arm(&self) -> bool {
+            let filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC;
+            // SAFETY: both handles are owned by the watch and open.
+            let status = unsafe { RegNotifyChangeKeyValue(self.key, 0, filter, self.event.as_raw_handle(), 1) };
+            status == ERROR_SUCCESS
+        }
+
+        /// Whether the key changed since the last call; re-arms the watch when it did.
+        fn changed(&self) -> bool {
+            let event: HANDLE = self.event.as_raw_handle();
+            // SAFETY: an event handle owned by the watch.
+            if unsafe { WaitForSingleObject(event, 0) } != WAIT_OBJECT_0 {
+                return false;
+            }
+            // SAFETY: as above.
+            unsafe { ResetEvent(event) };
+            self.arm();
+            true
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            // SAFETY: the key was opened by `Watch::new` and is closed once.
+            unsafe { RegCloseKey(self.key) };
+        }
+    }
+
+    struct State {
+        startup: Vars,
+        current: Vars,
+        watches: Vec<Watch>,
+    }
+
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    pub(super) fn record() {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if state.is_none() {
+            *state = Some(start());
+        }
+    }
+
+    fn start() -> State {
+        // Watch before reading: a change in between is then read again, not missed.
+        let watches = [
+            (HKEY_CURRENT_USER, "Environment"),
+            (HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),
+        ]
+        .into_iter()
+        .filter_map(|(root, path)| Watch::new(root, path))
+        .collect();
+        let startup = read().unwrap_or_default();
+        State { current: startup.clone(), startup, watches }
+    }
+
+    pub(super) fn changes() -> Vec<(OsString, Option<OsString>)> {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get_or_insert_with(start);
+        // Poll every watch: each one that fired must be re-armed.
+        let changed = state.watches.iter().fold(false, |any, watch| watch.changed() | any);
+        if changed && let Some(fresh) = read() {
+            state.current = fresh;
+        }
+        if state.current == state.startup {
+            return Vec::new();
+        }
+        super::registry_diff(&|k| std::env::var_os(k), &state.startup, &state.current)
+    }
+
+    /// The environment a program Explorer starts now would get; `None` when it cannot be read.
+    pub(super) fn read() -> Option<Vars> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE;
+        // SAFETY: this process's pseudo-handle; `token` receives a handle owned here.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut token) } == 0 {
+            return None;
+        }
+        // SAFETY: as above.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut block: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: an open token; `block` receives a block destroyed below.
+        if unsafe { CreateEnvironmentBlock(&mut block, token.as_raw_handle(), 0) } == 0 || block.is_null() {
+            return None;
+        }
+        // SAFETY: the block holds `NAME=VALUE` entries, each NUL-terminated, then a final NUL.
+        let vars = unsafe { parse_block(block as *const u16) };
+        // SAFETY: the block was created above and is destroyed once.
+        unsafe { DestroyEnvironmentBlock(block) };
+        Some(vars)
+    }
+
+    /// # Safety
+    /// `block` points to UTF-16 entries, each NUL-terminated, ended by an empty one.
+    unsafe fn parse_block(block: *const u16) -> Vars {
+        let mut vars = Vars::new();
+        let mut at = block;
+        loop {
+            let mut len = 0;
+            // SAFETY: the caller guarantees the terminating NULs.
+            while unsafe { *at.add(len) } != 0 {
+                len += 1;
+            }
+            if len == 0 {
+                return vars;
+            }
+            // SAFETY: the `len` units before the NUL were just read.
+            let entry = unsafe { std::slice::from_raw_parts(at, len) };
+            // Per-drive directories (`=C:=C:\dir`) have an empty name: skip them.
+            if let Some(eq) = entry.iter().skip(1).position(|&c| c == u16::from(b'=')) {
+                let eq = eq + 1;
+                vars.push((OsString::from_wide(&entry[..eq]), OsString::from_wide(&entry[eq + 1..])));
+            }
+            // SAFETY: the entry's NUL is followed by the next entry or the final NUL.
+            at = unsafe { at.add(len + 1) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn reads_this_users_environment() {
+            let vars = super::read().expect("environment block");
+            let get = |k: &str| vars.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
+            assert!(get("SystemRoot").is_some_and(|v| !v.is_empty()), "{vars:?}");
+            assert!(get("Path").is_some_and(|v| !v.is_empty()), "{vars:?}");
+            assert!(vars.iter().all(|(k, _)| !k.is_empty() && !k.to_string_lossy().contains('=')));
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -676,7 +918,7 @@ pub fn host_var_os_in(dir: &Path, key: impl AsRef<OsStr>) -> Option<OsString> {
 }
 
 fn host_var_os_for(dir: Option<&Path>, key: &OsStr) -> Option<OsString> {
-    match child_env_changes(dir).into_iter().find(|(k, _)| k == key) {
+    match child_env_changes(dir).into_iter().find(|(k, _)| same_key(k, key)) {
         Some((_, fixed)) => fixed,
         None => std::env::var_os(key).or_else(|| shell_env_for(dir).find(|(k, _)| k == key).map(|(_, v)| v)),
     }
@@ -688,7 +930,7 @@ fn apply_changes(
     changes: &[(OsString, Option<OsString>)],
 ) -> Vec<(OsString, OsString)> {
     for (key, value) in changes {
-        let at = vars.iter().position(|(k, _)| k == key);
+        let at = vars.iter().position(|(k, _)| same_key(k, key));
         match (at, value) {
             (Some(i), Some(v)) => vars[i].1 = v.clone(),
             (Some(i), None) => {
@@ -701,23 +943,124 @@ fn apply_changes(
     vars
 }
 
-/// The AppImage fixes, the overlay, the manual proxy's, then those of the project holding
-/// `dir` (a later one wins); one entry per name.
+/// The registry's changes (Windows), the AppImage fixes, the overlay, the manual proxy's,
+/// then those of the project holding `dir` (a later one wins); one entry per name.
 fn child_env_changes(dir: Option<&Path>) -> Vec<(OsString, Option<OsString>)> {
-    let mut changes = appimage_fixes();
+    let mut changes = registry_env_changes();
+    changes.extend(appimage_fixes());
     let overlay = env_overlay();
-    changes.retain(|(k, _)| !overlay.iter().any(|(o, _)| o == k));
+    changes.retain(|(k, _)| !overlay.iter().any(|(o, _)| same_key(o, k)));
     changes.extend(overlay.iter().cloned());
     // A manual HTTP proxy reaches tools that read `HTTP_PROXY` (language servers, git, curl).
     let proxy = crate::proxy_settings::proxy().child_env();
-    changes.retain(|(k, _)| !proxy.iter().any(|(p, _)| p == k));
+    changes.retain(|(k, _)| !proxy.iter().any(|(p, _)| same_key(p, k)));
     changes.extend(proxy);
     if let Some(dir) = dir {
         let project = crate::project_env::for_dir(dir);
-        changes.retain(|(k, _)| !project.iter().any(|(p, _)| p == k));
+        changes.retain(|(k, _)| !project.iter().any(|(p, _)| same_key(p, k)));
         changes.extend(project.iter().cloned());
     }
     changes
+}
+
+/// Whether two variable names are the same variable: Windows ignores case (`Path` is `PATH`).
+fn same_key(a: &OsStr, b: &OsStr) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+/// What changed in the environment Windows gives new programs (the registry's machine and
+/// user variables) since this process started. A program installed meanwhile (Node.js, a
+/// JDK) adds its folder to `Path`; a child of the IDE must find it, as a program started
+/// from Explorer would, without restarting the IDE. Empty elsewhere.
+fn registry_env_changes() -> Vec<(OsString, Option<OsString>)> {
+    #[cfg(windows)]
+    {
+        registry_env::changes()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Remembers the registry environment this process starts with, so that later changes reach
+/// new children. Call at startup (otherwise the first child spawn records it). Does nothing
+/// outside Windows.
+pub fn record_startup_registry_env() {
+    #[cfg(windows)]
+    registry_env::record();
+}
+
+/// The entry of a `PATH`-like list as compared: without a trailing separator, and on
+/// Windows without case.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_entry_key(dir: &Path) -> String {
+    let text = dir.to_string_lossy();
+    let text = text.trim_end_matches(['\\', '/']);
+    if cfg!(windows) { text.to_ascii_lowercase() } else { text.to_owned() }
+}
+
+/// `old` → `fresh` applied to this process's `PATH`-like list `process`: entries that
+/// `fresh` dropped are removed and those it added are appended, so what the IDE put on
+/// `PATH` itself (managed tools, the user's `Path`) stays where it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn rebase_path_list(process: &OsStr, old: &OsStr, fresh: &OsStr) -> OsString {
+    let entries = |list: &OsStr| -> Vec<std::path::PathBuf> {
+        std::env::split_paths(list).filter(|d| !d.as_os_str().is_empty()).collect()
+    };
+    let old: Vec<String> = entries(old).iter().map(|d| path_entry_key(d)).collect();
+    let fresh = entries(fresh);
+    let fresh_keys: Vec<String> = fresh.iter().map(|d| path_entry_key(d)).collect();
+    let mut out: Vec<std::path::PathBuf> = entries(process)
+        .into_iter()
+        .filter(|d| {
+            let key = path_entry_key(d);
+            !old.contains(&key) || fresh_keys.contains(&key)
+        })
+        .collect();
+    for (dir, key) in fresh.into_iter().zip(fresh_keys) {
+        if !old.contains(&key) && !out.iter().any(|d| path_entry_key(d) == key) {
+            out.push(dir);
+        }
+    }
+    std::env::join_paths(out).unwrap_or_else(|_| process.to_owned())
+}
+
+/// The changes that bring this process's environment (`process`) from the registry
+/// environment it started with (`old`) to the current one (`fresh`): new and changed
+/// variables; removed ones while this process still has the value it started with; and
+/// `PATH` rebased ([`rebase_path_list`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn registry_diff(
+    process: &dyn Fn(&OsStr) -> Option<OsString>,
+    old: &[(OsString, OsString)],
+    fresh: &[(OsString, OsString)],
+) -> Vec<(OsString, Option<OsString>)> {
+    let get =
+        |vars: &[(OsString, OsString)], k: &OsStr| vars.iter().find(|(n, _)| same_key(n, k)).map(|(_, v)| v.clone());
+    let mut out = Vec::new();
+    for (key, value) in fresh {
+        let before = get(old, key);
+        if before.as_ref() == Some(value) {
+            continue;
+        }
+        let current = process(key);
+        if key.eq_ignore_ascii_case("PATH") {
+            let current = current.unwrap_or_default();
+            let rebased = rebase_path_list(&current, before.as_deref().unwrap_or_default(), value);
+            if rebased != current {
+                out.push((key.clone(), Some(rebased)));
+            }
+        } else if current.as_ref() != Some(value) {
+            out.push((key.clone(), Some(value.clone())));
+        }
+    }
+    for (key, value) in old {
+        if get(fresh, key).is_none() && process(key).as_ref() == Some(value) {
+            out.push((key.clone(), None));
+        }
+    }
+    out
 }
 
 /// Read on every call, not cached: startup rewrites `PATH` (login shell, managed tools).
@@ -1008,6 +1351,26 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(session, pid, "the child leads its own session");
+    }
+
+    #[test]
+    fn compacts_a_path_too_long_for_cmd() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let join = |dirs: &[&str]| OsString::from(dirs.join(sep));
+        let long = |name: &str| format!("/tools/{}/{name}", "x".repeat(40));
+        let (a, b, c, gone) = (long("a"), long("b"), long("c"), long("gone"));
+        let present = |d: &Path| !d.ends_with("gone");
+        let never = |_: &Path| None;
+        // Fits already: left alone.
+        assert_eq!(compact_path_list(&join(&[&a, &b]), 200, present, never), None);
+        // Later duplicates and missing directories go, the order stays.
+        let path = join(&[&a, &gone, &b, &a, &format!("{b}/"), "", &c]);
+        assert_eq!(compact_path_list(&path, 160, present, never), Some(join(&[&a, &b, &c])));
+        // Still too long: the longest directories take their short form until it fits.
+        let shorten = |d: &Path| Some(std::path::PathBuf::from(format!("/S/{}", d.file_name()?.to_string_lossy())));
+        let path = join(&[&a, &format!("{b}-longer"), &c]);
+        assert_eq!(compact_path_list(&path, 120, present, shorten), Some(join(&[&a, "/S/b-longer", &c])));
+        assert_eq!(compact_path_list(&path, 60, present, shorten), Some(join(&["/S/a", "/S/b-longer", "/S/c"])));
     }
 
     #[test]
@@ -1457,6 +1820,118 @@ mod tests {
         assert!(fixes(&plain).is_empty());
         assert!(fixes(&[("APPDIR", ""), ("PATH", "/usr/bin")]).is_empty());
         assert!(fixes(&[("APPDIR", "/"), ("PATH", "/usr/bin")]).is_empty());
+    }
+
+    fn os(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        vars.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+    }
+
+    fn list(dirs: &[&str]) -> OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn registry_path_changes_keep_what_the_ide_added_to_path() {
+        // The IDE put `tools` first at startup; meanwhile an installer appended `node`
+        // and an uninstaller removed `old`.
+        let process = list(&["tools", "sys", "old", "user"]);
+        let rebased = rebase_path_list(&process, &list(&["sys", "old", "user"]), &list(&["sys", "user", "node"]));
+        assert_eq!(rebased, list(&["tools", "sys", "user", "node"]));
+        // Nothing to add when the entry is already there (a trailing separator aside).
+        let sep = std::path::MAIN_SEPARATOR.to_string();
+        let rebased =
+            rebase_path_list(&list(&["sys", "node"]), &list(&["sys"]), &list(&["sys", &format!("node{sep}")]));
+        assert_eq!(rebased, list(&["sys", "node"]));
+    }
+
+    #[test]
+    fn registry_changes_are_new_changed_and_removed_variables() {
+        let old = os(&[("KEEP", "1"), ("CHANGED", "a"), ("GONE", "x"), ("OVERRIDDEN", "y"), ("PATH", "sys")]);
+        let fresh = os(&[("KEEP", "1"), ("CHANGED", "b"), ("NEW", "n"), ("PATH", "sys")]);
+        // The IDE was launched with `OVERRIDDEN` set otherwise: that value stays.
+        let process = |k: &OsStr| match k.to_str()?.to_ascii_uppercase().as_str() {
+            "KEEP" => Some("1".into()),
+            "CHANGED" => Some("a".into()),
+            "GONE" => Some("x".into()),
+            "OVERRIDDEN" => Some("launcher".into()),
+            "PATH" => Some(list(&["tools", "sys"])),
+            _ => None,
+        };
+        let got = registry_diff(&process, &old, &fresh);
+        let want: Vec<(OsString, Option<OsString>)> =
+            vec![("CHANGED".into(), Some("b".into())), ("NEW".into(), Some("n".into())), ("GONE".into(), None)];
+        assert_eq!(got, want);
+        assert!(registry_diff(&process, &old, &old).is_empty());
+        // A `Path` change reaches the process `PATH` (another case of the same variable).
+        let got = registry_diff(&process, &os(&[("Path", "sys")]), &os(&[("Path", "sys;node")]));
+        if cfg!(windows) {
+            assert_eq!(got, vec![("Path".into(), Some(list(&["tools", "sys", "node"])))]);
+        }
+    }
+
+    #[test]
+    fn changes_match_variable_names_as_the_platform_does() {
+        let vars = os(&[("Path", "a")]);
+        let got = apply_changes(vars, &[("PATH".into(), Some("b".into()))]);
+        if cfg!(windows) {
+            assert_eq!(got, os(&[("Path", "b")]));
+        } else {
+            assert_eq!(got, os(&[("Path", "a"), ("PATH", "b")]));
+        }
+    }
+
+    /// A variable set in `HKCU\Environment` after startup (as an installer or the System
+    /// Properties dialog does) reaches the next child without a restart.
+    #[cfg(windows)]
+    #[test]
+    fn a_user_variable_set_after_startup_reaches_new_children() {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
+
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(Some(0)).collect()
+        }
+        struct Cleanup(Vec<u16>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                // SAFETY: NUL-terminated names of a value this test created.
+                unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide("Environment").as_ptr(), self.0.as_ptr()) };
+            }
+        }
+
+        record_startup_registry_env();
+        let name = format!("OPENIDEA_REGISTRY_ENV_TEST_{}", std::process::id());
+        let value = wide("installed");
+        let wide_name = wide(&name);
+        // SAFETY: NUL-terminated names; the data is `value`'s bytes, NUL included.
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide("Environment").as_ptr(),
+                wide_name.as_ptr(),
+                REG_SZ,
+                value.as_ptr().cast(),
+                (value.len() * 2) as u32,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+        let cleanup = Cleanup(wide_name);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let seen = loop {
+            let seen = host_var_os(&name);
+            if seen.is_some() || std::time::Instant::now() >= deadline {
+                break seen;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(seen.as_deref(), Some(OsStr::new("installed")));
+        assert!(spawnable_host_vars().any(|(k, v)| k == name.as_str() && v == "installed"));
+        drop(cleanup);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while host_var_os(&name).is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(host_var_os(&name), None, "a removed variable is gone again");
     }
 
     #[test]

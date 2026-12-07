@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { autocompletion, completionStatus, selectedCompletion, startCompletion } from "@codemirror/autocomplete";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { matchActions } from "@/features/search/everywhere/model";
 import { resolveActionId } from "@/features/vim/rc";
@@ -10,6 +11,8 @@ import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { parseIdeaKeymap } from "@/platform/ideaKeymap";
 import { installKeyboardDispatcher, normalizeBinding, PRESETS, useKeymap } from "@/platform/keymap";
+import { intellijMacos } from "@/platform/keymaps/intellij-macos";
+import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import { useProject } from "@/platform/project";
 import { registerEditorActions } from "./actions";
 import { stickySelectionField, toggleStickySelection } from "./cm/stickySelection";
@@ -28,6 +31,32 @@ const ACTIONS = [
   ["editor.rightWithSelection", "EditorRightWithSelection", "Move Caret Right with Selection"],
   ["editor.lineStartWithSelection", "EditorLineStartWithSelection", "Move Caret to Line Start with Selection"],
   ["editor.lineEndWithSelection", "EditorLineEndWithSelection", "Move Caret to Line End with Selection"],
+] as const;
+
+const VISUAL_STUDIO_CARET_BINDINGS: Record<string, Record<string, string[]>> = {
+  "visualstudio-macos": {
+    "editor.leftWithSelection": ["Shift+Left", "Ctrl+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
+  },
+  "visualstudio-windows": {
+    "editor.leftWithSelection": ["Shift+Left", "Alt+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Alt+Shift+Right"],
+  },
+  "resharper-macos": {
+    "editor.leftWithSelection": ["Shift+Left", "Ctrl+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
+  },
+  "resharper-windows": {
+    "editor.leftWithSelection": ["Shift+Left", "Alt+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Alt+Shift+Right"],
+  },
+};
+
+const TEXT_ACTIONS = [
+  ["editor.textStart", "EditorTextStart", "Move Caret to Text Start"],
+  ["editor.textEnd", "EditorTextEnd", "Move Caret to Text End"],
+  ["editor.textStartWithSelection", "EditorTextStartWithSelection", "Move Caret to Text Start with Selection"],
+  ["editor.textEndWithSelection", "EditorTextEndWithSelection", "Move Caret to Text End with Selection"],
 ] as const;
 
 let dispose: () => void;
@@ -96,11 +125,79 @@ describe("Caret movement actions", () => {
     expect(search("Line End with Selection")).toContain("editor.lineEndWithSelection");
   });
 
-  it("maps IDEA action ids for IdeaVim and imported keymaps without default shortcuts", () => {
+  it("registers the text start / end actions in Editor Actions with IDEA ids and default shortcuts", () => {
+    for (const [id, ideaId, title] of TEXT_ACTIONS) {
+      expect(getAction(id)).toMatchObject({ title, category: "Editor Actions" });
+      expect(getAction(id)?.hidden).not.toBe(true);
+      expect(IDEA_ACTIONS[ideaId]).toBe(id);
+      expect(resolveActionId(ideaId)).toBe(id);
+    }
+    for (const preset of [intellijMacos, intellijWindows]) {
+      for (const [id] of TEXT_ACTIONS) expect(preset[id]).toEqual([]);
+    }
+  });
+
+  it("moves the completion popup's selection while it is open (#7714)", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "a",
+        selection: EditorSelection.cursor(1),
+        extensions: [
+          autocompletion({
+            override: [() => ({ from: 0, options: [{ label: "alpha" }, { label: "apple" }, { label: "axis" }] })],
+            activateOnTyping: false,
+            interactionDelay: 0,
+          }),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    _setFocusedCellEditor(view);
+    startCompletion(view);
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    expect(selectedCompletion(view.state)?.label).toBe("alpha");
+    await executeAction("editor.down");
+    expect(selectedCompletion(view.state)?.label).toBe("apple");
+    await executeAction("editor.up");
+    expect(selectedCompletion(view.state)?.label).toBe("alpha");
+    expect(view.state.selection.main.head).toBe(1);
+  });
+
+  it("moves to the document start / end and extends the selection from its anchor", async () => {
+    const view = makeView("alpha\n    beta\ngamma", 12); // "    be|ta"
+    _setFocusedCellEditor(view);
+
+    await executeAction("editor.textStartWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 12, head: 0 });
+
+    await executeAction("editor.textEndWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 12, head: 20 });
+
+    await executeAction("editor.textStart");
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
+
+    await executeAction("editor.textEnd");
+    expect(view.state.selection.main).toMatchObject({ anchor: 20, head: 20 });
+  });
+
+  it("leaves a single caret at the document boundary", async () => {
+    const view = makeView("alpha\n    beta\ngamma", 12);
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(12)], 1) });
+    _setFocusedCellEditor(view);
+
+    await executeAction("editor.textEnd");
+    expect(view.state.selection.ranges).toHaveLength(1);
+    expect(view.state.selection.main.head).toBe(20);
+  });
+
+  it("maps IDEA action ids for IdeaVim and imported keymaps with only intentional preset shortcuts", () => {
     for (const [id, ideaId] of ACTIONS) {
       expect(IDEA_ACTIONS[ideaId]).toBe(id);
       expect(resolveActionId(ideaId)).toBe(id);
-      for (const keymap of Object.values(PRESETS)) expect(keymap[id] ?? []).toEqual([]);
+      for (const [preset, keymap] of Object.entries(PRESETS)) {
+        expect(keymap[id] ?? []).toEqual(VISUAL_STUDIO_CARET_BINDINGS[preset]?.[id] ?? []);
+      }
     }
 
     const xml = `<keymap version="1" name="HomeRow" parent="VSCode (macOS)">

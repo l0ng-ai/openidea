@@ -46,6 +46,8 @@ const suite = (files: FileCoverage[]): CoverageSuite => ({ runner: "t", hasBranc
 describe("coverageSupports", () => {
   it("knows the coverage runners", () => {
     expect(coverageSupports(cfg("cargo", ["test"]))).toBe(true);
+    expect(coverageSupports(cfg("dotnet", ["test", "T.csproj"]))).toBe(true);
+    expect(coverageSupports(cfg("dotnet", ["run"]))).toBe(false);
     expect(coverageSupports(cfg("cargo", ["+nightly", "run"]))).toBe(true);
     expect(coverageSupports(cfg("cargo", ["build"]))).toBe(false);
     expect(coverageSupports(cfg("go", ["test", "./..."]))).toBe(true);

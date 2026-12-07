@@ -7,7 +7,6 @@
 //! * streaming results use a `Channel<T>` argument; cancellable requests take a
 //!   UI-allocated `RequestId` and are cancelled via `cancel_request`.
 
-pub mod agent;
 pub mod android;
 pub mod app;
 pub mod caches;
@@ -189,7 +188,6 @@ pub(crate) use command_paths;
 /// Every command, sorted by name: the commands in the bindings, and each command's declaration.
 fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
     let (commands, declarations) = command_paths!(@go []
-        desktop agent;
         desktop android;
         desktop app;
         desktop caches;
@@ -261,6 +259,16 @@ mod tests {
     fn restricted_mode_allows_clipboard_reads() {
         for name in ["clipboard_text", "clipboard_image", "clipboard_file_list"] {
             assert_eq!(super::trust_of(name), Some(super::TrustClass::Always), "{name}");
+        }
+    }
+
+    /// A plugin's settings page shows whether its secrets are stored in a window with no
+    /// project too (the welcome and clone windows). Reading the flag and storing a value
+    /// touch no project, so they are allowed there and still gated once a project is open.
+    #[test]
+    fn plugin_secrets_are_reachable_without_a_project() {
+        for name in ["plugin_secrets", "plugin_set_secret"] {
+            assert_eq!(super::trust_of(name), Some(super::TrustClass::OutsideRestricted), "{name}");
         }
     }
 

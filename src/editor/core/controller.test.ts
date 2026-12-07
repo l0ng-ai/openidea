@@ -187,6 +187,7 @@ describe("EditorController", () => {
     expect(backend.files.get("/p/copy.txt")).toBe("dirty\n");
     expect(ctrl.manager.get("/p/source.txt")?.getMeta()).toMatchObject({ path: "/p/source.txt", dirty: true });
     expect(ctrl.manager.get("/p/copy.txt")).toBeUndefined();
+    await expect(ctrl.copyAs("/p/source.txt", "/p/copy.txt")).rejects.toMatchObject({ kind: "alreadyExists" });
   });
 
   it("goes back to the line a stand-in view shows (Markdown Preview only), not the hidden caret", async () => {
@@ -202,6 +203,36 @@ describe("EditorController", () => {
       const slot = ctrl.activeSlot!;
       expect(slot.model.path).toBe("/p/a.md");
       expect(slot.caret().line).toBe(20);
+    } finally {
+      setShownLine("/p/a.md", null);
+    }
+  });
+
+  it("preserves explicitly clicked Markdown preview lines over subsequent passive shownLine scroll updates", async () => {
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.md": text }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.md", { focus: false });
+    const slot = ctrl.activeSlot!;
+    const host = document.createElement("div");
+    const view = slot.mount(host);
+    try {
+      setShownLine("/p/a.md", 15);
+      view.dispatch({
+        selection: EditorSelection.cursor(view.state.doc.line(21).from),
+        userEvent: "select.pointer",
+      });
+      setShownLine("/p/a.md", 50);
+      view.dispatch({
+        selection: EditorSelection.cursor(view.state.doc.line(56).from),
+        userEvent: "select.pointer",
+      });
+      // Passive scroll after clicking must not overwrite the clicked entry on Back/Forward.
+      setShownLine("/p/a.md", 50);
+      await ctrl.back();
+      expect(slot.caret().line).toBe(20);
+      await ctrl.forward();
+      expect(slot.caret().line).toBe(55);
     } finally {
       setShownLine("/p/a.md", null);
     }

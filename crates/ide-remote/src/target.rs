@@ -91,9 +91,15 @@ fn file_name(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
+/// `php`, or a versioned CLI such as `php8.3` or `php83`; not `phpunit` or `phpstan`.
+fn is_php(name: &str) -> bool {
+    name.strip_prefix("php").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
 /// The target's interpreter for a local interpreter executable, if it is one.
 fn interpreter<'a>(program: &str, target: &'a RunTarget) -> Option<&'a str> {
-    let name = file_name(program).trim_end_matches(".exe").to_ascii_lowercase();
+    let name = file_name(program).to_ascii_lowercase();
+    let name = name.trim_end_matches(".exe");
     let pick = |configured: &'a str, default: &'a str| {
         Some(if configured.trim().is_empty() { default } else { configured.trim() })
     };
@@ -103,6 +109,8 @@ fn interpreter<'a>(program: &str, target: &'a RunTarget) -> Option<&'a str> {
         pick(&target.node, "node")
     } else if name == "java" {
         pick(&target.java, "java")
+    } else if is_php(name) {
+        pick(&target.php, "php")
     } else {
         None
     }
@@ -122,6 +130,10 @@ pub fn argv_command(config: &RunConfig, target: &RunTarget, root: &Path, remote_
 /// Set by the Debug action on a configuration that runs on a run target: the Python program
 /// starts under debugpy and waits for the debugger.
 pub const DEBUG_PARAM: &str = "targetDebug";
+
+/// With [`DEBUG_PARAM`], for a PHP run in a container: the port on this machine where the
+/// debugger already listens for Xdebug.
+pub const XDEBUG_PORT_PARAM: &str = "targetDebugPort";
 
 /// `command` (an SSH target's) under the debug bootstrap at `bootstrap`: debugpy listens on the
 /// host's loopback `port`, which the IDE reaches through an SSH forward. `debugpy_lib` is the
@@ -198,6 +210,27 @@ pub(crate) const PATH_LIST_FLAGS: [&str; 6] =
 /// The separator of a `-cp` value on this (client) machine.
 pub fn classpath_separator() -> char {
     if cfg!(windows) { ';' } else { ':' }
+}
+
+/// The separator of a path list on a run target. Every kind runs a POSIX system: SSH commands
+/// go through a POSIX shell (`ide_ssh::shell`), and containers and WSL distributions are Linux.
+pub const TARGET_PATH_LIST_SEPARATOR: char = ':';
+
+/// `args` with each [`PATH_LIST_FLAGS`] value split on `client` (this machine's separator), each
+/// entry passed through `map`, and joined with [`TARGET_PATH_LIST_SEPARATOR`]; other arguments
+/// through `map` as a whole.
+fn target_path_lists(args: &[String], client: char, map: impl Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    for (i, arg) in args.iter().enumerate() {
+        let list = i > 0 && PATH_LIST_FLAGS.contains(&args[i - 1].as_str()) && !arg.contains("${");
+        if list && client != TARGET_PATH_LIST_SEPARATOR {
+            let entries: Vec<String> = arg.split(client).map(&map).collect();
+            out.push(entries.join(&TARGET_PATH_LIST_SEPARATOR.to_string()));
+        } else {
+            out.push(map(arg));
+        }
+    }
+    out
 }
 
 fn split_path_list(value: &str) -> Vec<&str> {
@@ -330,7 +363,7 @@ fn target_command(
         None if Path::new(command).is_absolute() => file_name(command).to_owned(),
         None => command.to_owned(),
     };
-    let args = config.args.iter().map(|a| map_text(a)).collect();
+    let args = target_path_lists(&config.args, classpath_separator(), map_text);
     RemoteCommand { program, args, cwd, env, shell_line: None }
 }
 
@@ -574,6 +607,19 @@ mod tests {
         assert_eq!(c.program, "make");
     }
 
+    #[test]
+    fn a_local_php_becomes_the_targets_php() {
+        let target = RunTarget { php: " /usr/local/bin/php ".into(), ..Default::default() };
+        for local in ["php", "php8.3", "php83", "/opt/homebrew/opt/php@8.3/bin/php", r"C:\xampp\php\PHP.EXE"] {
+            assert_eq!(interpreter(local, &target), Some("/usr/local/bin/php"), "{local}");
+            assert_eq!(interpreter(local, &RunTarget::default()), Some("php"), "{local}");
+        }
+        // Tools written in PHP are not the interpreter.
+        for tool in ["phpunit", "phpstan", "php-cs-fixer", "composer"] {
+            assert_eq!(interpreter(tool, &target), None, "{tool}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn debugs_node_on_an_ssh_host_through_its_loopback_port() {
@@ -640,6 +686,35 @@ mod tests {
             replace_root(r"C:\work\proj:C:\work\proj\src", r"C:\work\proj", "/mnt/c/work/proj"),
             "/mnt/c/work/proj:/mnt/c/work/proj/src",
             "each root of a PYTHONPATH list"
+        );
+    }
+
+    #[test]
+    fn joins_path_lists_with_the_targets_separator() {
+        // A Windows client: `;` between entries, the project under a drive letter (#8601).
+        let args: Vec<String> = [
+            "-Dfile.encoding=UTF-8",
+            "-cp",
+            r"C:\proj\target\classes;/app/.remote-libs/C/Users/me/.m2/a.jar",
+            "--module-path",
+            r"C:\proj\mods",
+            "-cp",
+            "${classpath}",
+            "com.example.Main",
+            "a;b",
+        ]
+        .map(String::from)
+        .into();
+        let mapped = target_path_lists(&args, ';', |s| replace_root(s, r"C:\proj", "/app"));
+        assert_eq!(mapped[2], "/app/target/classes:/app/.remote-libs/C/Users/me/.m2/a.jar");
+        assert_eq!(mapped[4], "/app/mods");
+        assert_eq!(mapped[6], "${classpath}", "placeholders stay as they are");
+        assert_eq!(mapped[8], "a;b", "only the values of path-list flags are lists");
+        // A POSIX client's lists are already the target's.
+        let posix: Vec<String> = ["-cp", "/proj/classes:/home/me/a.jar"].map(String::from).into();
+        assert_eq!(
+            target_path_lists(&posix, ':', |s| replace_root(s, "/proj", "/app")),
+            ["-cp", "/app/classes:/home/me/a.jar"]
         );
     }
 

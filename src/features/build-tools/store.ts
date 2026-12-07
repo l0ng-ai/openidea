@@ -148,10 +148,15 @@ export const PROFILE_RELOAD_DELAY_MS = 800;
 let profileReload: ReturnType<typeof setTimeout> | undefined;
 const profileRoots = new Set<string | null>();
 
-export function setProfile(profile: string | MavenProfile, checked: boolean) {
+export function setProfile(profile: string | MavenProfile, checked: boolean | undefined) {
   const id = typeof profile === "string" ? profile : profileKey(profile);
   const projectRoot = typeof profile === "string" ? null : (profile.projectRoot ?? null);
-  updateSettings((s) => ({ ...s, maven: { ...s.maven, profiles: { ...s.maven.profiles, [id]: checked } } }));
+  updateSettings((s) => {
+    const profiles = { ...s.maven.profiles };
+    if (checked === undefined) delete profiles[id];
+    else profiles[id] = checked;
+    return { ...s, maven: { ...s.maven, profiles } };
+  });
   // The Java language server and Build Project resolve the project with the profiles of the
   // last sync, so a new choice reloads it (IDEA re-imports on a profile change too).
   scheduleMavenReload(projectRoot);
@@ -285,7 +290,10 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
     } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
     else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
   }
-  if (linked) setPomsSkipped(poms, false);
+  if (linked) {
+    setPomsSkipped(poms, false);
+    linkedByUser.add("maven");
+  }
   if (unlinked === unlinkedBefore && extra === linkedBefore) return;
   if (unlinked !== unlinkedBefore)
     await call(commands.settingsSet("project", UNLINKED_PROJECTS, JSON.stringify(unlinked)));
@@ -633,8 +641,10 @@ export async function linkGradleProjects() {
 async function linkGradleBuildFiles(root: string, paths: string[]) {
   const gen = generation;
   if (useProject.getState().project?.trusted === false) return;
+  const before = new Set(useBuild.getState().model?.gradle?.map((g) => g.dir));
   const model = await call(commands.gradleLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  for (const build of model.gradle ?? []) if (!before.has(build.dir)) linkedByUser.add(`gradle:${build.dir}`);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
@@ -686,6 +696,9 @@ const TITLES: Record<BuildTool, string> = { maven: "Syncing Maven projects", gra
 
 /** Tools to sync again once their running sync ends: its options changed meanwhile. */
 const queuedSyncs = new Map<BuildTool, Set<string | null>>();
+
+/** Builds linked this session (`maven`, `gradle:<dir>`): their first sync starts like a root build's. */
+export const linkedByUser = new Set<string>();
 
 /** Syncs `tool` now, or right after the sync in progress (which used the previous options). */
 export function requestSync(tool: BuildTool, buildDir: string | null = null) {
@@ -797,6 +810,7 @@ export function resetBuild() {
   profileReload = undefined;
   profileRoots.clear();
   queuedSyncs.clear();
+  linkedByUser.clear();
   useAnalyzer.setState({ module: null });
   for (const tool of ["maven", "gradle"] as const) {
     cancelSync(tool);
@@ -819,7 +833,12 @@ export function resetBuild() {
 // Running (through the run feature's actions)
 
 export function runConfig(config: RunConfig, mode: "run" | "debug") {
-  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", { config, temporary: true });
+  // `select: false`: running a goal or task from the tool window leaves the selected configuration alone, like IDEA.
+  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", {
+    config,
+    temporary: true,
+    select: false,
+  });
 }
 
 /** Runs `config` in the Run tool window; resolves with its exit code (`null` when it didn't start or was stopped). */

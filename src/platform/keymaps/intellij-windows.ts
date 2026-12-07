@@ -148,12 +148,16 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": ["Ctrl+M"],
   "tree.scrollToCenter": [],
   "editor.scrollUp": ["Ctrl+Up"],
@@ -340,6 +344,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": ["Ctrl+Alt+Shift+H"],
 
   // Build
   "build.buildProject": ["Ctrl+F9"],
@@ -487,6 +492,10 @@ export const intellijWindows: Record<string, string[]> = {
   "db.openValueWindow": [],
   "db.findInValue": ["Ctrl+F"],
   "db.execute": ["Ctrl+Enter"],
+  // Notebook (keyWhen: notebookFocus); Alt+Enter stays Show Intentions.
+  "notebook.runCell": ["Ctrl+Enter"],
+  "notebook.runCellSelectBelow": ["Shift+Enter"],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Alt+Right"],
   "db.previousResultTab": ["Alt+Left"],
@@ -527,6 +536,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Pull Requests tool window (Create in its title bar, Refresh per tab) and the review's viewed toggle.
   "github.createPullRequest": ["Alt+Insert"],
   "github.refresh": ["Ctrl+F5"],
+  "github.issue.refresh": ["Ctrl+F5"],
   "github.pullRequest.refresh": ["Ctrl+F5"],
   "github.pullRequest.timeline.refresh": ["Ctrl+F5"],
   // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).

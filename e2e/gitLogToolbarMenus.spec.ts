@@ -523,17 +523,16 @@ test("Git Log file selection stays in place and opens a diff on activation", asy
   await expect(firstDiff).toHaveAttribute("aria-selected", "true");
 });
 
-test("a Git Log file's diff window under the modal commit interface takes focus: F7 works at once", async ({
-  workbench: page,
-}) => {
+test("a Git Log file's diff opens in the diff window under the modal commit interface", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const h = window.__ipc.handlers;
     h.vcs_commit_files = () => [{ path: "src/orders.ts", kind: "modified", oldPath: null }];
-    // Two differences far apart, so F7 has somewhere to go.
-    h.vcs_file_at = ({ rev }) => {
-      const lines = Array.from({ length: 80 }, (_, i) => `const step${i} = ${i};`);
-      if (rev === "0".repeat(40)) for (const i of [5, 60]) lines[i] = `const step${i} = ${i} * 2;`;
-      return `${lines.join("\n")}\n`;
+    h.vcs_file_at = () => "const step = 1;\n";
+    const w = window as unknown as { diffLaunches: unknown[] };
+    w.diffLaunches = [];
+    h.window_open_diff = ({ diff }) => {
+      w.diffLaunches.push(diff);
+      return null;
     };
     const projectModule = "/src/platform/project.ts";
     const { useProject } = await import(/* @vite-ignore */ projectModule);
@@ -543,12 +542,10 @@ test("a Git Log file's diff window under the modal commit interface takes focus:
   });
   await page.getByRole("listbox", { name: "Commits" }).getByRole("option").first().click();
   await page.getByRole("tree", { name: "Changed files" }).getByRole("treeitem", { name: "orders.ts" }).dblclick();
-  const dialog = page.getByRole("dialog", { name: /^orders\.ts/ });
-  await expect(dialog.getByText("1 of 2 differences", { exact: true })).toBeVisible();
-  // The diff's text has focus, not the toolbar's first button.
-  await expect(dialog.locator(".cm-editor.cm-focused")).toHaveCount(1);
-  await page.keyboard.press("F7");
-  await expect(dialog.getByText("2 of 2 differences", { exact: true })).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { diffLaunches: { path: string }[] }).diffLaunches))
+    .toEqual([expect.objectContaining({ path: expect.stringMatching(/orders\.ts$/) })]);
+  await expect(page.getByRole("dialog", { name: /^orders\.ts/ })).toHaveCount(0);
 });
 
 test("Not Cherry-Picked Commits dims other rows while keeping unpicked commits readable", async ({

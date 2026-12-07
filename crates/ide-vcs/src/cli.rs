@@ -290,6 +290,12 @@ pub fn restrict(cmd: &mut Command) {
     cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
 }
 
+/// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
+/// converted to UTF-8 from the encoding it names, instead of being printed in
+/// `i18n.logOutputEncoding`, which defaults to `i18n.commitEncoding`. Not for every git: `git stash`
+/// writes HEAD's subject into its own message in that encoding.
+pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
+
 /// Builds a `git` command with the environment every invocation needs.
 pub(crate) fn command(root: &Path) -> IdeResult<Command> {
     let restricted = !crate::execution_allowed();
@@ -446,7 +452,34 @@ fn run_raw_env_once(
     }
     session.finish(out.status.success(), &String::from_utf8_lossy(&out.stderr));
     refresh.after();
-    Ok(Output { stdout: out.stdout, stderr: out.stderr, code: out.status.code() })
+    let mut out = Output { stdout: out.stdout, stderr: out.stderr, code: out.status.code() };
+    if diffs_outside_a_repository(args, &out)
+        && let Some(reason) = untrusted(root, env)
+    {
+        out = Output { stdout: Vec::new(), stderr: reason, code: Some(128) };
+    }
+    Ok(out)
+}
+
+/// `git diff` that found no repository and fell back to comparing two paths (`--no-index`), whose
+/// usage then rejects the repository options (`unknown option 'cached'`).
+fn diffs_outside_a_repository(args: &[&str], out: &Output) -> bool {
+    subcommand(args) == "diff"
+        && !args.contains(&"--no-index")
+        && out.code == Some(129)
+        && String::from_utf8_lossy(&out.stderr).contains("git diff --no-index")
+}
+
+/// Git's own explanation when it doesn't trust the repository at `root` (owned by another user,
+/// not listed in `safe.directory`): commands that need a repository stop with it, but `git diff`
+/// treats the folder as no repository at all.
+fn untrusted(root: &Path, env: &[(&str, &std::ffi::OsStr)]) -> Option<Vec<u8>> {
+    let mut cmd = command(root).ok()?;
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.args(["rev-parse", "--git-dir"]).stdin(Stdio::null()).output().ok()?;
+    (!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("dubious ownership")).then_some(out.stderr)
 }
 
 /// `git diff` against the working tree rewrites the index when it meets files whose stat data
@@ -1301,7 +1334,7 @@ mod index_lock_tests {
         // Hooks run only in a trusted repository.
         let _scope = crate::ExecutionScope::enter(true);
         let out = run_raw(dir.path(), &["switch", "-q", "other"], None).unwrap();
-        assert_eq!(out.code, Some(1));
+        assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(std::fs::read_to_string(dir.path().join("hook-runs")).unwrap(), "ran\n");
         assert_eq!(run(dir.path(), &["branch", "--show-current"], None).unwrap().stdout_str().trim(), "other");
     }
@@ -1450,5 +1483,41 @@ mod capture_tests {
         canceller.join().unwrap();
         assert_eq!(error.to_string(), IdeError::cancelled().to_string());
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+}
+
+// Git for Windows ignores GIT_TEST_ASSUME_DIFFERENT_OWNER.
+#[cfg(all(test, not(windows)))]
+mod untrusted_tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        assert!(Command::new("git").current_dir(dir).args(args).status().unwrap().success(), "git {args:?}");
+    }
+
+    /// #8604: a repository Git doesn't trust made `git diff --cached` fail with the usage of
+    /// `git diff --no-index`; the error now carries Git's own explanation and fix.
+    #[test]
+    fn a_diff_in_an_untrusted_repository_reports_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        std::fs::write(root.join("f"), "a").unwrap();
+        git(root, &["add", "f"]);
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"]);
+        let args = ["diff", "--cached", "--name-status", "-z", "HEAD", "--"];
+        assert!(run_env(root, &args, None, &[]).is_ok());
+
+        let other_owner = [("GIT_TEST_ASSUME_DIFFERENT_OWNER", std::ffi::OsStr::new("1"))];
+        let Err(error) = run_env(root, &args, None, &other_owner) else { panic!("the diff succeeded") };
+        let message = error.message;
+        assert!(message.contains("dubious ownership") && message.contains("safe.directory"), "{message}");
+        assert!(!message.contains("--no-index"), "{message}");
+
+        // Comparing two paths on purpose keeps its own result.
+        std::fs::write(root.join("g"), "b").unwrap();
+        let out =
+            run_raw_env(root, &["diff", "--no-ext-diff", "--no-index", "--", "f", "g"], None, &other_owner).unwrap();
+        assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     }
 }

@@ -27,6 +27,7 @@ dist-ssr
 
 # Rust
 target/
+!/crates/ide-ssh/src/target/
 # Tauri generated schemas
 /src-tauri/gen/schemas
 *.tsbuildinfo

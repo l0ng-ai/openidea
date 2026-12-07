@@ -78,8 +78,8 @@ impl DebugManager {
         };
         self.js_page_request(s, "stopProfile", json!({})).await?;
         static HANDED_OVER: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "openidea-js-profile-{}-{}-{}",
+        let dir = ide_core::private_temp::dir("js-profile")?.join(format!(
+            "{}-{}-{}",
             std::process::id(),
             s.0,
             HANDED_OVER.fetch_add(1, Ordering::Relaxed)

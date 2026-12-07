@@ -18,6 +18,9 @@ something to show.
 | `go-app/`        | Go 1.22+                                                        | `go run ./cmd/server`               | `go test ./...`      | `OPENIDEA_FAIL=1 go test ./...`           | unused `fmt.Sprintf` result in `internal/store/store.go` |
 | `kotlin-gradle/` | JDK 21, Gradle 8 (no wrapper)                                   | `gradle run`                        | `gradle test`        | `gradle test -PopenideaFail`              | unused variable in `App.kt`                              |
 | `java-app/`      | JDK 21, Maven 3.9                                               | `mvn compile exec:java`             | `mvn test`           | `mvn test -DopenideaFail=true`            | unused variable in `App.java`                            |
+| `java-multimodule/` | JDK 21, Maven 3.9                                            | `mvn -q compile`                    | —                    | —                                         | —                                                        |
+| `kotlin-gradle-multi/` | JDK 21, Gradle 8 (no wrapper)                             | `gradle :app:run`                   | —                    | —                                         | —                                                        |
+| `spring-app/`    | JDK 21, Maven 3.9, Spring Framework 6.2, AspectJ 1.9    | `mvn compile exec:java -Dexec.mainClass=com.example.shop.AppConfig` | —  | —                                     | —                                                        |
 | `c-app/`         | gcc / g++ 12+, make, GDB 14+                                    | `make all`                          | —                    | —                                     | —                                                        |
 | `php-app/`       | PHP 8.5, Composer                                               | `composer quote`                    | `vendor/bin/pest`    | `OPENIDEA_FAIL=1 vendor/bin/pest`         | unused variable in `ThresholdCustoms.php`                |
 | `unittest-app/`  | Python 3.10+ (standard library only)                            | —                                   | `python -m unittest`; doctests in `inventory/stock.py` | `OPENIDEA_FAIL=1 python -m unittest`  | unused import in `inventory/stock.py`                    |
@@ -26,6 +29,7 @@ something to show.
 | `python-profiling/` | Python 3.10+ (standard library only)                      | `python cpu_heavy.py` (Run › Profile) | —                  | —                                     | —                                                        |
 | `tailwind-app/`  | Node 22+, pnpm/npm, Tailwind CSS 4, React                       | `pnpm dev`                          | —                    | —                                     | `flex` conflicting with `block` in `src/App.tsx`         |
 | `zig-app/`       | Zig 0.17                                                        | `zig build run`                     | `zig build test`     | —                                     | —                                                        |
+| `dotnet-coverage/` | .NET 10 SDK                                                    | —                                   | `dotnet test Calc.slnx`                 | —                          | — (Run with Coverage; `mtp/` is Microsoft.Testing.Platform) |
 | `swiftpm-app/`   | Swift 6+ (Xcode or a swift.org toolchain)                       | —                                   | `swift test` (XCTest and Swift Testing) | `OPENIDEA_FAIL=1 swift test` | —                                                        |
 | `biome-app/`     | Node 22+, `@biomejs/biome` (`npm install`)                      | `npm start`                         | —                    | —                                     | `let` never reassigned, `==` and a duplicate CSS `color` (Biome) |
 | `dprint-app/`    | Node 22+, `dprint` (`npm install`)                              | `npm start`                         | —                    | —                                     | unformatted `src/index.ts` / `src/data.json` (dprint); `README.md` keeps Prettier |
@@ -44,6 +48,16 @@ language servers, `smoke/run.test.ts` runs each project's run and test configura
 (the intentionally failing test included, then Rerun Failed Tests), and `smoke/debug.test.ts`
 debugs its entry point from the "Set a breakpoint here" line: when you change a fixture, run
 them for that language.
+
+The two multi-module fixtures exercise project structure in `language_smoke.rs`: navigation
+crosses from `app` into the other module and into a library, a rename edits both modules, and
+the build tool still compiles the result. The same test file also covers server restart with an
+unsaved edit open and external changes to an unmodified open file for TypeScript, Java and Kotlin.
+Run one locally with its real server installed, for example:
+
+```sh
+cargo test -p ide-host --test language_smoke -- --ignored --exact java_multimodule
+```
 
 ## Setup
 

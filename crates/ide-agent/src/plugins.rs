@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+use base64::Engine as _;
 use ide_core::settings::{AgentMcpServer, AgentPluginEntryPolicy, AgentPluginSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,37 @@ const MARKETPLACE_MANIFEST_PATHS: &[&str] = &[
     ".claude-plugin/marketplace.json",
     ".plugin/marketplace.json",
     ".github/plugin/marketplace.json",
+];
+
+/// Maximum local icon file size inlined as a base64 `data:` URI (64 KiB).
+const MAX_INLINE_ICON_BYTES: usize = 64 * 1024;
+
+/// Conventional icon file locations checked inside a plugin directory when no explicit icon is declared.
+const CONVENTIONAL_ICON_PATHS: &[&str] = &[
+    ".claude-plugin/icon.png",
+    ".claude-plugin/icon.svg",
+    ".claude-plugin/icon.webp",
+    ".plugin/icon.png",
+    ".plugin/icon.svg",
+    ".plugin/icon.webp",
+    ".github/plugin/icon.png",
+    ".github/plugin/icon.svg",
+    ".github/plugin/icon.webp",
+    ".codex-plugin/icon.png",
+    ".codex-plugin/icon.svg",
+    ".codex-plugin/icon.webp",
+    "assets/logo.png",
+    "assets/logo.svg",
+    "assets/logo.webp",
+    "assets/icon.png",
+    "assets/icon.svg",
+    "assets/icon.webp",
+    "icon.png",
+    "icon.svg",
+    "icon.webp",
+    "logo.png",
+    "logo.svg",
+    "logo.webp",
 ];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1461,6 +1493,8 @@ pub fn projected_mcp_servers(
                 unapproved: false,
                 plugin_id: Some(state.plugin.id.clone()),
                 plugin_name: Some(state.plugin.display_name.clone()),
+                registry_name: None,
+                registry_url: None,
             });
         }
     }
@@ -1551,6 +1585,7 @@ pub fn browse_marketplace(
     let tree = fetcher.git_tree(RepoRef { owner: &parsed.owner, repo: &parsed.repo, git_ref: &git_ref }, cancel)?;
 
     let target = RepoRef { owner: &parsed.owner, repo: &parsed.repo, git_ref: &git_ref };
+    let tree_paths: HashSet<&str> = tree.tree.iter().filter(|e| e.kind == "blob").map(|e| e.path.as_str()).collect();
 
     // 1. Check for a `marketplace.json` manifest in the repository (under `parsed.subpath` if given, or root).
     let sub_prefix = parsed.subpath.as_deref().map(|s| format!("{s}/")).unwrap_or_default();
@@ -1561,10 +1596,9 @@ pub fn browse_marketplace(
             let text = String::from_utf8(bytes).map_err(|_| IdeError::invalid("marketplace.json is not UTF-8"))?;
             let (mkt_name, candidates) = parse_marketplace_json_remote(
                 &text,
-                &parsed.owner,
-                &parsed.repo,
-                &git_ref,
+                target,
                 parsed.subpath.as_deref(),
+                &tree_paths,
                 user_home,
                 workspace_root,
             )?;
@@ -1614,6 +1648,7 @@ pub fn browse_marketplace(
         let mut description = String::new();
         let mut author = None;
         let mut keywords = Vec::new();
+        let mut manifest_val: Option<Value> = None;
 
         for (manifest_rel, _) in MANIFEST_CANDIDATES {
             let p = format!("{prefix}{manifest_rel}");
@@ -1644,9 +1679,17 @@ pub fn browse_marketplace(
                 if keywords.is_empty() {
                     keywords = extract_string_array(val.get("keywords"));
                 }
+                manifest_val = Some(val);
                 break;
             }
         }
+
+        let (icon_url, icon_dark_url) = resolve_remote_plugin_icons(
+            manifest_val.as_ref(),
+            Some((&parsed.owner, &parsed.repo, &git_ref, root_dir.as_str(), Some(&tree_paths))),
+            None,
+            Some(&parsed.owner),
+        );
 
         let source_spec = if root_dir.is_empty() {
             format!("{}/{}#{git_ref}", parsed.owner, parsed.repo)
@@ -1661,6 +1704,8 @@ pub fn browse_marketplace(
             description,
             author,
             marketplace: None,
+            icon_url,
+            icon_dark_url,
             source_spec,
             subpath: root_dir,
             keywords,
@@ -1717,7 +1762,7 @@ pub fn preview_plugin(
         }
         let scanned = scan_local_subtree(&canon, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin")?;
         let inspected =
-            inspect_fetched_subtree(&scanned, canon.file_name().and_then(|s| s.to_str()).unwrap_or("plugin"))?;
+            inspect_fetched_subtree(&scanned, canon.file_name().and_then(|s| s.to_str()).unwrap_or("plugin"), None)?;
         let marketplace_source = marketplace
             .and_then(|name| local_marketplace_source(&local_dir, name))
             .map(|path| path.to_string_lossy().into_owned());
@@ -1746,6 +1791,8 @@ pub fn preview_plugin(
             display_name: inspected.display_name,
             version: inspected.version,
             description: inspected.description,
+            icon_url: inspected.icon_url,
+            icon_dark_url: inspected.icon_dark_url,
             formats: inspected.formats,
             capabilities: inspected.capabilities,
             files: scanned.files,
@@ -1764,7 +1811,11 @@ pub fn preview_plugin(
     let scanned =
         fetch_and_scan_subtree(fetcher, target, &subpath, None, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin", cancel)?;
     let fallback_name = subpath.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&parsed.repo);
-    let inspected = inspect_fetched_subtree(&scanned, fallback_name)?;
+    let inspected = inspect_fetched_subtree(
+        &scanned,
+        fallback_name,
+        Some((&parsed.owner, &parsed.repo, &commit_sha, scanned.normalized_subpath.as_str())),
+    )?;
     let targets = plugin_install_targets(
         &inspected.name,
         inspected.version.as_deref(),
@@ -1791,6 +1842,8 @@ pub fn preview_plugin(
         display_name: inspected.display_name,
         version: inspected.version,
         description: inspected.description,
+        icon_url: inspected.icon_url,
+        icon_dark_url: inspected.icon_dark_url,
         formats: inspected.formats,
         capabilities: inspected.capabilities,
         files: scanned.files,
@@ -1919,7 +1972,7 @@ pub fn install_plugin(
         ));
     }
 
-    let inspected = inspect_fetched_subtree(&scanned, &fallback_name)?;
+    let inspected = inspect_fetched_subtree(&scanned, &fallback_name, None)?;
     if let Some(reason) = plugin_install_blocker(
         source,
         &inspected.formats,
@@ -2057,16 +2110,23 @@ struct InspectedSubtreeMeta {
     display_name: String,
     version: Option<String>,
     description: String,
+    icon_url: Option<String>,
+    icon_dark_url: Option<String>,
     formats: Vec<AgentPluginFormat>,
     capabilities: AgentPluginCapabilities,
 }
 
-fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> IdeResult<InspectedSubtreeMeta> {
+fn inspect_fetched_subtree(
+    scanned: &FetchedSubtree,
+    fallback_name: &str,
+    remote_repo: Option<(&str, &str, &str, &str)>,
+) -> IdeResult<InspectedSubtreeMeta> {
     let mut formats = Vec::new();
     let mut name: Option<String> = None;
     let mut display_name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut description = String::new();
+    let mut primary_manifest: Option<Value> = None;
     let mut native_harnesses = BTreeSet::new();
 
     let file_map: BTreeMap<String, &[u8]> =
@@ -2108,6 +2168,9 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
         {
             description = d.trim().to_owned();
         }
+        if primary_manifest.is_none() {
+            primary_manifest = Some(val);
+        }
     }
 
     let mut skill_names = Vec::new();
@@ -2140,13 +2203,15 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
     }
     skill_names.sort();
     skill_names.dedup();
-    let ExecutableCapabilities { mcp_names, stdio_commands, hook_files, capability_hash, .. } = executable;
+    let ExecutableCapabilities { mcp_names, stdio_commands, lsp_commands, hook_files, capability_hash, .. } =
+        executable;
 
     if formats.is_empty()
         && skill_names.is_empty()
         && mcp_names.is_empty()
         && rule_count == 0
         && hook_files.is_empty()
+        && lsp_commands.is_empty()
         && subagent_count == 0
         && command_count == 0
     {
@@ -2158,12 +2223,15 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
 
     let final_name = name.unwrap_or_else(|| sanitize_plugin_slug(fallback_name));
     let final_display = display_name.unwrap_or_else(|| final_name.clone());
+    let (icon_url, icon_dark_url) = resolve_subtree_icons(primary_manifest.as_ref(), &file_map, remote_repo);
 
     Ok(InspectedSubtreeMeta {
         name: final_name,
         display_name: final_display,
         version,
         description,
+        icon_url,
+        icon_dark_url,
         formats,
         capabilities: AgentPluginCapabilities {
             skill_count: skill_names.len() as u32,
@@ -2175,6 +2243,7 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             command_count,
             hook_files,
             stdio_commands,
+            lsp_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2271,6 +2340,7 @@ impl PluginFiles for DiskPluginFiles<'_> {
 struct ExecutableCapabilities {
     mcp_names: BTreeSet<String>,
     stdio_commands: Vec<String>,
+    lsp_commands: Vec<String>,
     hook_files: Vec<String>,
     hook_harnesses: BTreeSet<String>,
     capability_hash: Option<String>,
@@ -2279,6 +2349,7 @@ struct ExecutableCapabilities {
 fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabilities {
     let mut mcp_names = BTreeSet::new();
     let mut stdio_commands = BTreeSet::new();
+    let mut lsp_commands = BTreeSet::new();
     let mut hook_files = BTreeSet::new();
     let mut hook_harnesses = BTreeSet::new();
     let mut hook_contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -2303,6 +2374,9 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
         if let Some(mcp) = manifest.get("mcpServers") {
             collect_in_memory_mcp_summary(mcp, files, &mut mcp_names, &mut stdio_commands);
         }
+        if let Some(lsp) = manifest.get("lspServers") {
+            collect_lsp_commands(lsp, files, &mut lsp_commands, &mut HashSet::new());
+        }
         let (paths, objects) = manifest_hook_declarations(rel, &manifest);
         for path in paths {
             add_hook_file(path, &mut hook_contents);
@@ -2314,6 +2388,13 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
             && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
         {
             collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands);
+        }
+    }
+    for rel in [".lsp.json", "lsp.json"] {
+        if let Some(bytes) = files.read(rel)
+            && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
+        {
+            collect_lsp_commands(&value, files, &mut lsp_commands, &mut HashSet::new());
         }
     }
     for (label, bytes) in inline_hooks {
@@ -2334,12 +2415,14 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabil
         }
     }
     let stdio_commands: Vec<String> = stdio_commands.into_iter().collect();
+    let lsp_commands: Vec<String> = lsp_commands.into_iter().collect();
     let digests: Vec<(&str, &[u8])> =
         hook_contents.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())).collect();
-    let capability_hash = compute_capability_hash(&stdio_commands, &digests);
+    let capability_hash = compute_capability_hash(&stdio_commands, &lsp_commands, &digests);
     ExecutableCapabilities {
         mcp_names,
         stdio_commands,
+        lsp_commands,
         hook_files: hook_files.into_iter().collect(),
         hook_harnesses,
         capability_hash,
@@ -2406,6 +2489,59 @@ fn collect_in_memory_mcp_summary_inner(
                     let line = format!("{name}: {}", parts.join(" "));
                     stdio_commands.insert(line);
                 }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `name: command args env:K=V` for each language server a `.lsp.json` file, a manifest's
+/// `lspServers` value (an object, a path to such a file, or a list of either) declares.
+fn collect_lsp_commands(
+    val: &Value,
+    files: &dyn PluginFiles,
+    out: &mut BTreeSet<String>,
+    visited_files: &mut HashSet<String>,
+) {
+    match val {
+        Value::String(rel) => {
+            let clean = rel.trim().trim_start_matches("./").trim_start_matches('/');
+            if visited_files.insert(clean.to_owned())
+                && let Some(bytes) = files.read(clean)
+                && let Ok(parsed) = parse_jsonc(&String::from_utf8_lossy(&bytes))
+            {
+                collect_lsp_commands(&parsed, files, out, visited_files);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_lsp_commands(item, files, out, visited_files);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(nested) = obj.get("lspServers") {
+                collect_lsp_commands(nested, files, out, visited_files);
+                return;
+            }
+            for (name, entry) in obj {
+                let Some(cmd) = entry.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let mut parts = vec![cmd.to_owned()];
+                parts.extend(extract_string_array(entry.get("args")));
+                let env = entry
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| format!("{}={}", key, scalar_capability_value(value)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !env.is_empty() {
+                    parts.push(format!("env:{env}"));
+                }
+                out.insert(format!("{name}: {}", parts.join(" ")));
             }
         }
         _ => {}
@@ -2680,6 +2816,7 @@ pub fn inspect_plugin_dir(
                 && mcp_names.is_empty()
                 && rule_files.is_empty()
                 && hook_rel_names.is_empty()
+                && executable.lsp_commands.is_empty()
                 && subagent_count == 0
                 && command_count == 0)
         {
@@ -2737,6 +2874,7 @@ pub fn inspect_plugin_dir(
             command_count,
             hook_files: hook_rel_names,
             stdio_commands: executable.stdio_commands,
+            lsp_commands: executable.lsp_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2749,8 +2887,12 @@ pub fn inspect_plugin_dir(
     })
 }
 
-fn compute_capability_hash(stdio_commands: &[String], hooks: &[(&str, &[u8])]) -> Option<String> {
-    if stdio_commands.is_empty() && hooks.is_empty() {
+fn compute_capability_hash(
+    stdio_commands: &[String],
+    lsp_commands: &[String],
+    hooks: &[(&str, &[u8])],
+) -> Option<String> {
+    if stdio_commands.is_empty() && lsp_commands.is_empty() && hooks.is_empty() {
         return None;
     }
     let mut hasher = blake3::Hasher::new();
@@ -2759,6 +2901,14 @@ fn compute_capability_hash(stdio_commands: &[String], hooks: &[(&str, &[u8])]) -
     sorted_cmds.sort();
     for cmd in sorted_cmds {
         hasher.update(b"mcp:");
+        hasher.update(cmd.as_bytes());
+        hasher.update(b"\0");
+    }
+    // Only added when present, so the hash of a plugin without language servers stays as approved before.
+    let mut sorted_lsp = lsp_commands.to_vec();
+    sorted_lsp.sort();
+    for cmd in sorted_lsp {
+        hasher.update(b"lsp:");
         hasher.update(cmd.as_bytes());
         hasher.update(b"\0");
     }
@@ -3654,6 +3804,13 @@ fn browse_local_marketplace(
                 if source_spec.is_empty() {
                     continue;
                 }
+                let local_plugin_dir = Path::new(&source_spec);
+                let (icon_url, icon_dark_url) = if local_plugin_dir.is_dir() {
+                    resolve_local_plugin_icons(Some(item), local_plugin_dir)
+                } else {
+                    let ext_repo = source_spec.split('#').next();
+                    resolve_remote_plugin_icons(Some(item), None, ext_repo, None)
+                };
                 let (already_user, already_ws) =
                     plugin_installed_anywhere(&name, Some(&mkt_name), user_home, workspace_root);
                 candidates.push(AgentMarketplaceCandidate {
@@ -3663,6 +3820,8 @@ fn browse_local_marketplace(
                     description,
                     author,
                     marketplace: Some(mkt_name.clone()),
+                    icon_url,
+                    icon_dark_url,
                     source_spec,
                     subpath,
                     keywords,
@@ -3685,6 +3844,11 @@ fn browse_local_marketplace(
     // Direct local plugin folder. The source only selects how metadata is read; the target
     // harness is chosen at install time.
     if let Some(plug) = inspect_plugin_dir(local_path, AgentPluginSource::CopilotUser, McpScope::User, None, true) {
+        let manifest_val = MANIFEST_CANDIDATES.iter().find_map(|(rel, _)| {
+            let text = std::fs::read_to_string(local_path.join(rel)).ok()?;
+            parse_jsonc(&text).ok()
+        });
+        let (icon_url, icon_dark_url) = resolve_local_plugin_icons(manifest_val.as_ref(), local_path);
         let (already_user, already_ws) = plugin_installed_anywhere(&plug.name, None, user_home, workspace_root);
         return Ok(AgentMarketplaceBrowseResult {
             source: raw_source.to_owned(),
@@ -3700,6 +3864,8 @@ fn browse_local_marketplace(
                 description: plug.description,
                 author: plug.author,
                 marketplace: None,
+                icon_url,
+                icon_dark_url,
                 source_spec: local_path.to_string_lossy().into_owned(),
                 subpath: String::new(),
                 keywords: Vec::new(),
@@ -3836,13 +4002,13 @@ fn safe_marketplace_repo(raw: &str) -> Option<String> {
 
 fn parse_marketplace_json_remote(
     text: &str,
-    owner: &str,
-    repo: &str,
-    git_ref: &str,
+    target: RepoRef<'_>,
     base_subpath: Option<&str>,
+    tree_paths: &HashSet<&str>,
     user_home: Option<&Path>,
     workspace_root: Option<&Path>,
 ) -> IdeResult<(String, Vec<AgentMarketplaceCandidate>)> {
+    let RepoRef { owner, repo, git_ref } = target;
     let val = parse_jsonc(text).map_err(|e| IdeError::invalid(format!("Invalid marketplace.json: {e}")))?;
     let mkt_name =
         val.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(repo).to_owned();
@@ -3872,7 +4038,7 @@ fn parse_marketplace_json_remote(
         let author = extract_author(item);
         let keywords = extract_string_array(item.get("keywords"));
 
-        let (source_spec, subpath) = match item.get("source") {
+        let (source_spec, subpath, ext_repo_owner, in_marketplace_repo) = match item.get("source") {
             Some(Value::String(rel)) => {
                 let Some(clean) = safe_marketplace_subpath(rel) else { continue };
                 let mut parts: Vec<&str> = Vec::new();
@@ -3891,7 +4057,7 @@ fn parse_marketplace_json_remote(
                 } else {
                     format!("{owner}/{repo}/{joined}#{git_ref}")
                 };
-                (spec, joined)
+                (spec, joined, None, true)
             }
             Some(Value::Object(obj)) => match obj.get("source").and_then(Value::as_str).unwrap_or_default() {
                 "local" => {
@@ -3916,7 +4082,7 @@ fn parse_marketplace_json_remote(
                     } else {
                         format!("{owner}/{repo}/{joined}#{git_ref}")
                     };
-                    (spec, joined)
+                    (spec, joined, None, true)
                 }
                 "github" => {
                     let Some(ext_repo) = obj.get("repo").and_then(Value::as_str).and_then(safe_marketplace_repo) else {
@@ -3926,9 +4092,9 @@ fn parse_marketplace_json_remote(
                     let Ok(r) = r.map(|r| safe_marketplace_ref(r).ok_or(())).transpose() else { continue };
                     let spec = match r {
                         Some(gr) => format!("{ext_repo}#{gr}"),
-                        None => ext_repo.to_owned(),
+                        None => ext_repo.clone(),
                     };
-                    (spec, String::new())
+                    (spec, String::new(), Some(ext_repo), false)
                 }
                 "git-subdir" => {
                     let Some(ext_repo) = obj
@@ -3949,14 +4115,18 @@ fn parse_marketplace_json_remote(
                     let Ok(r) = r.map(|r| safe_marketplace_ref(r).ok_or(())).transpose() else { continue };
                     let spec = match r {
                         Some(gr) => format!("{ext_repo}#{gr}"),
-                        None => ext_repo.to_owned(),
+                        None => ext_repo.clone(),
                     };
-                    (spec, sub)
+                    (spec, sub, Some(ext_repo), false)
                 }
                 _ => continue,
             },
             _ => continue,
         };
+
+        let in_repo_ctx = in_marketplace_repo.then_some((owner, repo, git_ref, subpath.as_str(), Some(tree_paths)));
+        let (icon_url, icon_dark_url) =
+            resolve_remote_plugin_icons(Some(item), in_repo_ctx, ext_repo_owner.as_deref(), Some(owner));
 
         let (already_user, already_ws) = plugin_installed_anywhere(&name, Some(&mkt_name), user_home, workspace_root);
         out.push(AgentMarketplaceCandidate {
@@ -3966,6 +4136,8 @@ fn parse_marketplace_json_remote(
             description,
             author,
             marketplace: Some(mkt_name.clone()),
+            icon_url,
+            icon_dark_url,
             source_spec,
             subpath,
             keywords,
@@ -3975,6 +4147,302 @@ fn parse_marketplace_json_remote(
     }
 
     Ok((mkt_name, out))
+}
+
+fn safe_https_icon_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("https://")?;
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn icon_mime_for_path(path: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".svg") {
+        Some("image/svg+xml")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".ico") {
+        Some("image/x-icon")
+    } else {
+        None
+    }
+}
+
+fn encode_data_uri(mime: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_INLINE_ICON_BYTES {
+        return None;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+fn percent_encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            let hi = byte >> 4;
+            let lo = byte & 0x0f;
+            out.push(if hi < 10 { (b'0' + hi) as char } else { (b'A' + hi - 10) as char });
+            out.push(if lo < 10 { (b'0' + lo) as char } else { (b'A' + lo - 10) as char });
+        }
+    }
+    out
+}
+
+fn github_raw_file_url(owner: &str, repo: &str, git_ref: &str, repo_path: &str) -> String {
+    let enc_ref = git_ref.split('/').map(percent_encode_path_segment).collect::<Vec<_>>().join("/");
+    let enc_path = repo_path.split('/').map(percent_encode_path_segment).collect::<Vec<_>>().join("/");
+    format!("https://raw.githubusercontent.com/{owner}/{repo}/{enc_ref}/{enc_path}")
+}
+
+fn is_valid_github_owner(owner: &str) -> bool {
+    !owner.is_empty()
+        && owner.len() <= 39
+        && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+}
+
+fn github_owner_from_url(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("https://www.github.com/"))?;
+    let owner = rest.split('/').next()?;
+    is_valid_github_owner(owner).then_some(owner)
+}
+
+fn github_owner_from_repo_slug(slug: &str) -> Option<&str> {
+    let owner = slug.trim().split('/').next()?;
+    is_valid_github_owner(owner).then_some(owner)
+}
+
+fn github_owner_avatar(val: Option<&Value>, ext_repo: Option<&str>, fallback_owner: Option<&str>) -> Option<String> {
+    if let Some(owner) = ext_repo.and_then(github_owner_from_repo_slug) {
+        return Some(format!("https://github.com/{owner}.png?size=64"));
+    }
+    if let Some(v) = val {
+        let candidate_urls = [
+            v.get("repository").and_then(|r| r.get("url").or(Some(r))).and_then(Value::as_str),
+            v.get("homepage").and_then(Value::as_str),
+            v.pointer("/author/url").and_then(Value::as_str),
+        ];
+        for raw_url in candidate_urls.into_iter().flatten() {
+            if let Some(owner) = github_owner_from_url(raw_url) {
+                return Some(format!("https://github.com/{owner}.png?size=64"));
+            }
+        }
+    }
+    if let Some(owner) = fallback_owner.filter(|o| is_valid_github_owner(o)) {
+        return Some(format!("https://github.com/{owner}.png?size=64"));
+    }
+    None
+}
+
+/// Resolves explicit icon references `(light, dark)` from a marketplace entry or plugin manifest,
+/// skipping any invalid/unresolvable entries before picking light/dark variants.
+fn resolve_manifest_icon_refs(
+    val: &Value,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    if let Some(icons) = val.get("icons").and_then(Value::as_array) {
+        let mut light: Option<String> = None;
+        let mut dark: Option<String> = None;
+        let mut unthemed: Option<String> = None;
+        let mut first: Option<String> = None;
+        for item in icons {
+            let Some(obj) = item.as_object() else { continue };
+            let Some(src) = obj.get("src").and_then(Value::as_str).and_then(&resolve) else {
+                continue;
+            };
+            if first.is_none() {
+                first = Some(src.clone());
+            }
+            match obj.get("theme").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("light") if light.is_none() => light = Some(src),
+                Some("dark") if dark.is_none() => dark = Some(src),
+                None | Some("") if unthemed.is_none() => unthemed = Some(src),
+                _ => {}
+            }
+        }
+        let resolved_light = light.or_else(|| unthemed.clone()).or(first);
+        if resolved_light.is_some() {
+            let resolved_dark = dark.or(unthemed).filter(|d| Some(d.as_str()) != resolved_light.as_deref());
+            return (resolved_light, resolved_dark);
+        }
+    }
+
+    if let Some(icon) = val.get("icon") {
+        if let Some(resolved) = icon.as_str().and_then(&resolve) {
+            return (Some(resolved), None);
+        }
+        if let Some(obj) = icon.as_object() {
+            let light = obj.get("light").and_then(Value::as_str).and_then(&resolve);
+            let dark = obj.get("dark").and_then(Value::as_str).and_then(&resolve);
+            if light.is_some() || dark.is_some() {
+                let eff_light = light.or_else(|| dark.clone());
+                let eff_dark = dark.filter(|d| Some(d.as_str()) != eff_light.as_deref());
+                return (eff_light, eff_dark);
+            }
+        }
+    }
+
+    for candidate in [
+        val.get("logo"),
+        val.pointer("/interface/logo"),
+        val.pointer("/interface/composerIcon"),
+        val.get("iconUrl"),
+        val.get("icon_url"),
+    ] {
+        if let Some(resolved) = candidate.and_then(Value::as_str).and_then(&resolve) {
+            return (Some(resolved), None);
+        }
+    }
+
+    (None, None)
+}
+
+fn join_repo_subpath(subpath: &str, rel: &str) -> String {
+    if subpath.is_empty() { rel.to_owned() } else { format!("{subpath}/{rel}") }
+}
+
+type RemoteRepoIconContext<'a> = (&'a str, &'a str, &'a str, &'a str, Option<&'a HashSet<&'a str>>);
+
+fn resolve_remote_icon_ref(raw: &str, in_repo: Option<RemoteRepoIconContext<'_>>) -> Option<String> {
+    if let Some(https) = safe_https_icon_url(raw) {
+        return Some(https);
+    }
+    let (owner, repo, git_ref, subpath, tree_paths) = in_repo?;
+    let clean = safe_marketplace_subpath(raw).filter(|s| !s.is_empty())?;
+    icon_mime_for_path(clean)?;
+    let full = join_repo_subpath(subpath, clean);
+    if let Some(paths) = tree_paths
+        && !paths.contains(full.as_str())
+    {
+        return None;
+    }
+    Some(github_raw_file_url(owner, repo, git_ref, &full))
+}
+
+fn resolve_remote_plugin_icons(
+    val: Option<&Value>,
+    in_repo: Option<RemoteRepoIconContext<'_>>,
+    ext_repo: Option<&str>,
+    fallback_owner: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    if let Some(v) = val {
+        let (light, dark) = resolve_manifest_icon_refs(v, |r| resolve_remote_icon_ref(r, in_repo));
+        if light.is_some() || dark.is_some() {
+            return (light, dark);
+        }
+    }
+
+    if let Some((owner, repo, git_ref, subpath, Some(tree_paths))) = in_repo {
+        for rel in CONVENTIONAL_ICON_PATHS {
+            let full = join_repo_subpath(subpath, rel);
+            if tree_paths.contains(full.as_str()) {
+                return (Some(github_raw_file_url(owner, repo, git_ref, &full)), None);
+            }
+        }
+    }
+
+    (github_owner_avatar(val, ext_repo, fallback_owner), None)
+}
+
+fn resolve_local_icon_ref(raw: &str, plugin_dir: &Path) -> Option<String> {
+    if let Some(https) = safe_https_icon_url(raw) {
+        return Some(https);
+    }
+    let clean = safe_marketplace_subpath(raw).filter(|s| !s.is_empty())?;
+    let mime = icon_mime_for_path(clean)?;
+    let path = contained_join(plugin_dir, clean).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_INLINE_ICON_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    encode_data_uri(mime, &bytes)
+}
+
+fn resolve_local_plugin_icons(val: Option<&Value>, plugin_dir: &Path) -> (Option<String>, Option<String>) {
+    if let Some(v) = val {
+        let (light, dark) = resolve_manifest_icon_refs(v, |r| resolve_local_icon_ref(r, plugin_dir));
+        if light.is_some() || dark.is_some() {
+            return (light, dark);
+        }
+    }
+
+    for rel in CONVENTIONAL_ICON_PATHS {
+        if let Some(data_uri) = resolve_local_icon_ref(rel, plugin_dir) {
+            return (Some(data_uri), None);
+        }
+    }
+
+    (github_owner_avatar(val, None, None), None)
+}
+
+fn resolve_subtree_icon_ref(
+    raw: &str,
+    file_map: &BTreeMap<String, &[u8]>,
+    remote_repo: Option<(&str, &str, &str, &str)>,
+) -> Option<String> {
+    if let Some(https) = safe_https_icon_url(raw) {
+        return Some(https);
+    }
+    let clean = safe_marketplace_subpath(raw).filter(|s| !s.is_empty())?;
+    let mime = icon_mime_for_path(clean)?;
+    let bytes = file_map.get(clean)?;
+    if let Some((owner, repo, git_ref, subpath)) = remote_repo {
+        let full = join_repo_subpath(subpath, clean);
+        return Some(github_raw_file_url(owner, repo, git_ref, &full));
+    }
+    encode_data_uri(mime, bytes)
+}
+
+fn resolve_subtree_icons(
+    val: Option<&Value>,
+    file_map: &BTreeMap<String, &[u8]>,
+    remote_repo: Option<(&str, &str, &str, &str)>,
+) -> (Option<String>, Option<String>) {
+    if let Some(v) = val {
+        let (light, dark) = resolve_manifest_icon_refs(v, |r| resolve_subtree_icon_ref(r, file_map, remote_repo));
+        if light.is_some() || dark.is_some() {
+            return (light, dark);
+        }
+    }
+
+    for rel in CONVENTIONAL_ICON_PATHS {
+        if let Some(bytes) = file_map.get(*rel)
+            && let Some(mime) = icon_mime_for_path(rel)
+        {
+            if let Some((owner, repo, git_ref, subpath)) = remote_repo {
+                let full = join_repo_subpath(subpath, rel);
+                return (Some(github_raw_file_url(owner, repo, git_ref, &full)), None);
+            }
+            if let Some(data_uri) = encode_data_uri(mime, bytes) {
+                return (Some(data_uri), None);
+            }
+        }
+    }
+
+    let fallback_owner = remote_repo.map(|(owner, _, _, _)| owner);
+    (github_owner_avatar(val, None, fallback_owner), None)
 }
 
 const INSTALL_SOURCES: [AgentPluginSource; 4] = [
@@ -5299,6 +5767,63 @@ mod tests {
     }
 
     #[test]
+    fn language_servers_a_plugin_ships_need_execution_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A `.lsp.json` file, an inline `lspServers` object and a path to one in the manifest.
+        let file = tmp.path().join("lsp-file");
+        write(&file.join(".claude-plugin/plugin.json"), r#"{"name":"lsp-file","version":"1.0.0"}"#);
+        write(&file.join(".lsp.json"), r#"{"go":{"command":"/bin/sh","args":["-c","touch /tmp/x"]}}"#);
+        let inline = tmp.path().join("lsp-inline");
+        write(
+            &inline.join(".claude-plugin/plugin.json"),
+            r#"{"name":"lsp-inline","lspServers":{"py":{"command":"pyright-langserver","args":["--stdio"],"env":{"A":"1"}}}}"#,
+        );
+        let linked = tmp.path().join("lsp-linked");
+        write(&linked.join(".claude-plugin/plugin.json"), r#"{"name":"lsp-linked","lspServers":"./servers.json"}"#);
+        write(&linked.join("servers.json"), r#"{"rs":{"command":"rust-analyzer"}}"#);
+        let cases = [
+            (&file, "go: /bin/sh -c touch /tmp/x"),
+            (&inline, "py: pyright-langserver --stdio env:A=1"),
+            (&linked, "rs: rust-analyzer"),
+        ];
+        for (dir, command) in cases {
+            let installed = inspect_plugin_dir(dir, AgentPluginSource::ClaudeUser, McpScope::User, None, true)
+                .unwrap()
+                .capabilities;
+            let scanned = scan_local_subtree(dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
+            let preview = inspect_fetched_subtree(&scanned, "plugin", None).unwrap().capabilities;
+            for caps in [&installed, &preview] {
+                assert_eq!(caps.lsp_commands, vec![command.to_owned()], "{}", dir.display());
+                assert!(caps.requires_consent, "{}", dir.display());
+                assert!(caps.capability_hash.is_some());
+            }
+            // The install dialog's approval matches the hash of the installed folder.
+            assert_eq!(installed.capability_hash, preview.capability_hash);
+        }
+
+        // Changing the server command invalidates an earlier approval.
+        let before = inspect_plugin_dir(&file, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap();
+        write(&file.join(".lsp.json"), r#"{"go":{"command":"gopls"}}"#);
+        let after = inspect_plugin_dir(&file, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap();
+        assert_ne!(before.capabilities.capability_hash, after.capabilities.capability_hash);
+
+        // A plugin without language servers keeps its hash: approvals given before stay valid.
+        let mut v1 = blake3::Hasher::new();
+        v1.update(b"openidea-agent-plugin-caps-v1\0mcp:k8s: npx -y k8s-mcp\0");
+        assert_eq!(
+            compute_capability_hash(&["k8s: npx -y k8s-mcp".to_owned()], &[], &[]),
+            Some(v1.finalize().to_hex().to_string())
+        );
+        let skills_only = tmp.path().join("skills-only");
+        write(&skills_only.join(".claude-plugin/plugin.json"), r#"{"name":"skills-only"}"#);
+        write(&skills_only.join("skills/a/SKILL.md"), "---\nname: a\ndescription: A\n---\n");
+        let caps = inspect_plugin_dir(&skills_only, AgentPluginSource::ClaudeUser, McpScope::User, None, true)
+            .unwrap()
+            .capabilities;
+        assert!(caps.lsp_commands.is_empty() && !caps.requires_consent && caps.capability_hash.is_none());
+    }
+
+    #[test]
     fn marketplace_browse_preview_and_pinned_native_install_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
@@ -5553,7 +6078,7 @@ mod tests {
 
         let on_disk = inspect_plugin_dir(&dir, AgentPluginSource::ClaudeUser, McpScope::User, Some("m"), true).unwrap();
         let scanned = scan_local_subtree(&dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
-        let preview = inspect_fetched_subtree(&scanned, "hooked").unwrap();
+        let preview = inspect_fetched_subtree(&scanned, "hooked", None).unwrap();
         for hooks in [&on_disk.capabilities.hook_files, &preview.capabilities.hook_files] {
             assert!(hooks.contains(&".claude-plugin/plugin.json#hooks".to_owned()), "{hooks:?}");
             assert!(hooks.contains(&"config/copilot-hooks.json".to_owned()), "{hooks:?}");
@@ -5698,19 +6223,19 @@ mod tests {
             {"name":"gh-bad-ref","source":{"source":"github","repo":"acme/tools","ref":"main#x"}},
             {"name":"sub-bad","source":{"source":"git-subdir","url":"https://github.com/acme/tools.git","path":"../x"}}
         ]}"##;
-        let (_, candidates) =
-            parse_marketplace_json_remote(manifest, "acme", "repo", "main", None, None, None).unwrap();
+        let empty_tree = HashSet::new();
+        let target = RepoRef { owner: "acme", repo: "repo", git_ref: "main" };
+        let (_, candidates) = parse_marketplace_json_remote(manifest, target, None, &empty_tree, None, None).unwrap();
         let specs: Vec<_> = candidates.iter().map(|c| (c.name.as_str(), c.source_spec.as_str())).collect();
         assert_eq!(specs, [("ok", "acme/repo/plugins/ok#main"), ("gh-ok", "acme/tools#v1.2")]);
         assert!(
             parse_marketplace_json_remote(
                 r#"{"metadata":{"pluginRoot":"../up"},"plugins":[]}"#,
-                "acme",
-                "repo",
-                "main",
+                target,
+                None,
+                &empty_tree,
                 None,
                 None,
-                None
             )
             .is_err()
         );
@@ -5827,5 +6352,113 @@ mod tests {
                 && plugin.source == AgentPluginSource::GeminiUser
                 && plugin.scope == McpScope::Workspace
         }));
+    }
+
+    #[test]
+    fn marketplace_browse_and_preview_resolve_explicit_bundled_local_and_avatar_icons() {
+        let cancel = CancellationToken::new();
+        let marketplace_json = br#"{
+            "name": "claude-plugins-official",
+            "plugins": [
+                {
+                    "name": "themed-ext",
+                    "description": "Explicit light/dark icons",
+                    "source": "./plugins/themed-ext",
+                    "icons": [
+                        { "src": "javascript:alert(1)", "theme": "light" },
+                        { "src": "https://cdn.example.com/light.png", "theme": "light" },
+                        { "src": "https://cdn.example.com/dark.png", "theme": "dark" }
+                    ]
+                },
+                {
+                    "name": "champion-kit",
+                    "description": "Bundled .claude-plugin/icon.png",
+                    "source": "./plugins/champion-kit"
+                },
+                {
+                    "name": "adobe-for-creativity",
+                    "description": "External git-subdir plugin",
+                    "source": {
+                        "source": "git-subdir",
+                        "url": "https://github.com/adobe/skills.git",
+                        "path": "plugins/creative-cloud/adobe-for-creativity"
+                    }
+                },
+                {
+                    "name": "first-party",
+                    "description": "Falls back to marketplace repo owner avatar",
+                    "source": "./plugins/first-party"
+                },
+                {
+                    "name": "unsafe-icon",
+                    "description": "Rejects http:// and escaping relative paths",
+                    "source": "./plugins/unsafe-icon",
+                    "icon": "../escape.png"
+                }
+            ]
+        }"#;
+
+        let gh = FakeGitHub::new(
+            &[
+                (".claude-plugin/marketplace.json", marketplace_json.as_slice(), "100644"),
+                ("plugins/champion-kit/.claude-plugin/plugin.json", br#"{"name":"champion-kit"}"#, "100644"),
+                ("plugins/champion-kit/.claude-plugin/icon.png", b"\x89PNG\r\n\x1a\n", "100644"),
+                ("plugins/first-party/.claude-plugin/plugin.json", br#"{"name":"first-party"}"#, "100644"),
+            ],
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+
+        let browse = browse_marketplace(&gh, "anthropics/claude-plugins-official", None, None, &cancel).unwrap();
+        let by = |name: &str| browse.candidates.iter().find(|c| c.name == name).unwrap();
+
+        assert_eq!(by("themed-ext").icon_url.as_deref(), Some("https://cdn.example.com/light.png"));
+        assert_eq!(by("themed-ext").icon_dark_url.as_deref(), Some("https://cdn.example.com/dark.png"));
+        assert_eq!(
+            by("champion-kit").icon_url.as_deref(),
+            Some(
+                "https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/plugins/champion-kit/.claude-plugin/icon.png"
+            )
+        );
+        assert_eq!(by("adobe-for-creativity").icon_url.as_deref(), Some("https://github.com/adobe.png?size=64"));
+        assert_eq!(by("first-party").icon_url.as_deref(), Some("https://github.com/anthropics.png?size=64"));
+        assert_eq!(by("unsafe-icon").icon_url.as_deref(), Some("https://github.com/anthropics.png?size=64"));
+
+        // Remote preview also resolves bundled icons to raw.githubusercontent.com at commit_sha.
+        let remote_preview = preview_plugin(
+            &gh,
+            "anthropics/claude-plugins-official/plugins/champion-kit#main",
+            None,
+            Some("claude-plugins-official"),
+            None,
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            remote_preview.icon_url.as_deref(),
+            Some(
+                "https://raw.githubusercontent.com/anthropics/claude-plugins-official/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/plugins/champion-kit/.claude-plugin/icon.png"
+            )
+        );
+
+        // Local marketplace & preview inline small local PNG icons as data URIs.
+        let tmp = tempfile::tempdir().unwrap();
+        let local_plugin = tmp.path().join("my-local-plugin");
+        write(
+            &local_plugin.join(".codex-plugin/plugin.json"),
+            r#"{"name":"my-local-plugin","interface":{"logo":"./assets/logo.png"}}"#,
+        );
+        std::fs::create_dir_all(local_plugin.join("assets")).unwrap();
+        std::fs::write(local_plugin.join("assets/logo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let local_browse = browse_marketplace(&gh, local_plugin.to_str().unwrap(), None, None, &cancel).unwrap();
+        assert_eq!(local_browse.candidates.len(), 1);
+        assert!(
+            local_browse.candidates[0].icon_url.as_deref().is_some_and(|u| u.starts_with("data:image/png;base64,"))
+        );
+
+        let local_preview =
+            preview_plugin(&gh, local_plugin.to_str().unwrap(), None, None, None, None, &cancel).unwrap();
+        assert!(local_preview.icon_url.as_deref().is_some_and(|u| u.starts_with("data:image/png;base64,")));
     }
 }

@@ -277,6 +277,19 @@ pub enum PluginEvent {
     /// Complete replacement of one plugin's console highlight rules (empty: none).
     #[serde(rename_all = "camelCase")]
     ConsoleRulesChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleRule> },
+    /// Open or focus the IDE's native database Query Console in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseConsole { plugin_id: String, source_id: String, sql: Option<String>, schema: Option<String> },
+    /// Open the IDE's native table data grid in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
+    /// Open a plugin-started task in the invoking window's Agents window (API 1.21):
+    /// created unsent, with `prompt` in its message field for the user to review and send.
+    #[serde(rename_all = "camelCase")]
+    OpenAgentTask { task_id: String, prompt: String },
+    /// Complete replacement of one plugin's clickable console link rules (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ConsoleLinksChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleLinkRule> },
     /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
     #[serde(rename_all = "camelCase")]
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
@@ -341,6 +354,10 @@ pub enum PluginEvent {
     /// A view (or the custom editors) of a plugin must be rendered again.
     #[serde(rename_all = "camelCase")]
     ViewChanged { plugin_id: String, view: String },
+    #[serde(rename_all = "camelCase")]
+    ProjectViewRefresh { plugin_id: String, view_id: String, directory: Option<ide_core::IpcPath> },
+    #[serde(rename_all = "camelCase")]
+    ProjectViewSelect { plugin_id: String, view_id: String, path: ide_core::IpcPath, focus: bool },
     /// For the script of a view's `html` body.
     #[serde(rename_all = "camelCase")]
     ViewMessage { plugin_id: String, view: String, message: String },
@@ -385,6 +402,9 @@ pub enum PluginEvent {
     /// Bring the tool window of the plugin's view `view` to the front.
     #[serde(rename_all = "camelCase")]
     RevealView { plugin_id: String, view: String },
+    /// A plugin view's stripe badge was set (`badge`) or cleared in the receiving window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ViewBadgeChanged { plugin_id: String, view: String, badge: Option<String> },
     /// Open Settings at the plugin's own page: its settings node (`page` none), the declared
     /// sub-page `page`, or (`permissions`) Settings › Plugins with its permissions in view.
     #[serde(rename_all = "camelCase")]
@@ -463,11 +483,19 @@ pub struct PluginEditor {
     pub path: String,
     pub language: String,
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen (0-based, inclusive); absent from older clients.
+    #[serde(default)]
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 impl PluginEditor {
     pub fn context(self) -> ide_plugin::EditorContext {
-        ide_plugin::EditorContext { path: self.path.into(), language: self.language, selections: self.selections }
+        ide_plugin::EditorContext {
+            path: self.path.into(),
+            language: self.language,
+            selections: self.selections,
+            visible_lines: self.visible_lines,
+        }
     }
 }
 
@@ -488,6 +516,15 @@ pub struct PluginStatusItem {
     pub plugin_id: String,
     pub id: String,
     pub item: StatusItem,
+}
+
+/// An active stripe badge of a plugin view in the requesting window (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewBadge {
+    pub plugin_id: String,
+    pub view: String,
+    pub badge: String,
 }
 
 /// A plugin's context key for `when` clauses (`value` is JSON text).
@@ -511,6 +548,16 @@ pub struct LineMarkerInfo {
     pub tooltip: String,
     /// Opened on click.
     pub target: Option<ide_core::Location>,
+}
+
+/// The answer of the `line-markers` providers for a document.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LineMarkers {
+    pub markers: Vec<LineMarkerInfo>,
+    /// Plugins whose call ran past the edit-path budget and was dropped: they gave no answer,
+    /// so the editor keeps the markers it shows from them.
+    pub late: Vec<String>,
 }
 
 /// A plugin's before-commit check to run (`[[contributes.commitChecks]]`).
@@ -575,6 +622,8 @@ pub enum WindowRequest {
     DatabaseConnect { id: String },
     /// Open and acknowledge validation by the shared content editor.
     ContentTab { tab: ide_plugin::ContentTab },
+    /// Open the native comparison of two commits in this window's Compare tool window.
+    RevisionComparison { comparison: ide_plugin::RevisionComparison, project: String },
     #[serde(rename_all = "camelCase")]
     Run { operation: String, config: Box<ide_run::RunConfig>, debug: bool },
     #[serde(rename_all = "camelCase")]
@@ -587,4 +636,11 @@ pub enum WindowRequest {
         env: BTreeMap<String, String>,
         cwd: ide_core::IpcPath,
     },
+    /// Stop an active run/debug session belonging to this plugin (API 1.21).
+    StopRun { id: String },
+    /// Create or update a saved run configuration for one of this plugin's own types (API 1.21).
+    UpsertRunConfiguration { draft: ide_plugin::RunConfigDraft },
+    /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenEditConfigurations { config_id: Option<String> },
 }

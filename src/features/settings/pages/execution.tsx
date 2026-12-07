@@ -370,7 +370,17 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 361,
     projectScope: true,
-    keywords: ["debug", "breakpoint", "hotswap", "hot swap", "reload classes", "recompile"],
+    keywords: [
+      "debug",
+      "breakpoint",
+      "hotswap",
+      "hot swap",
+      "reload classes",
+      "recompile",
+      "built-in server",
+      "port",
+      "http",
+    ],
     sections: [
       {
         options: [
@@ -391,7 +401,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
               { value: "ask", label: "Ask" },
               { value: "never", label: "Never" },
             ],
-            hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds.",
+            hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.",
           },
         ],
       },
@@ -430,6 +440,19 @@ export const EXECUTION_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
+          },
+        ],
+      },
+      {
+        title: "Built-in Server",
+        options: [
+          {
+            kind: "number",
+            key: "debugger.builtInServerPort",
+            label: "Port",
+            min: 1024,
+            max: 65535,
+            hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
           },
         ],
       },
@@ -493,7 +516,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "debugger.skipLibraryCode",
             label: "Do not step into library scripts",
-            hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.",
+            hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals. .NET: Just My Code; turned off, symbols for NuGet packages and the framework are downloaded from the Microsoft and NuGet symbol servers.",
           },
         ],
       },

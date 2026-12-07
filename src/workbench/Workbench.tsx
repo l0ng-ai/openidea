@@ -8,11 +8,21 @@ import { useSyncExternalStore } from "react";
 import { useEditorRegistry } from "@/editor/api";
 import { Breadcrumbs } from "@/editor/core";
 import { basename, useProject } from "@/platform/project";
-import { remoteLocation, useRemote } from "@/platform/remote";
+import {
+  cancelRemoteConnect,
+  openingDisplayName,
+  openingDisplayPath,
+  remoteLocation,
+  remoteStageLabel,
+  useRemote,
+  useRemoteProgress,
+} from "@/platform/remote";
+import { isTauri } from "@/platform/ipc";
+import { useWindowGroup } from "@/platform/windowGroups";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
-import { useT } from "@/platform/i18n";
-import { ProgressBar } from "@/ui";
-import projectMark from "../../src-tauri/icons/source/openidea-mark.svg";
+import { useT, useTx } from "@/platform/i18n";
+import { Button, ProgressBar, T } from "@/ui";
+import logo from "@/assets/openidea-logo.svg";
 import { useDistractionFree } from "./distractionFree";
 import { EditorArea } from "./EditorArea";
 import { OverlayHost } from "./OverlayHost";
@@ -61,21 +71,49 @@ function LightEditFrame({ title }: { title?: string }) {
 
 function ProjectOpening({ path }: { path: string }) {
   const t = useT();
-  const label = t("app.project.opening", { name: basename(path) || path });
+  const tx = useTx();
+  const remoteProgress = useRemoteProgress((s) => (s.location === path ? s.progress : null));
+  const label = t("app.project.opening", { name: openingDisplayName(path) });
+  const displayPath = openingDisplayPath(path);
+  const stageText = remoteProgress
+    ? tx(remoteStageLabel(remoteProgress.stage)) +
+      (remoteProgress.fraction == null ? "" : ` ${Math.round(remoteProgress.fraction * 100)}%`)
+    : null;
+  const onCancel = () => {
+    const closeTab = !useProject.getState().project && useWindowGroup.getState().tabs.length > 1;
+    cancelRemoteConnect();
+    if (closeTab && isTauri()) {
+      void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().close()).catch(() => {});
+    }
+  };
   return (
     <div className={styles.opening} data-project-opening>
       <TitleBar />
       <WindowGroupTabs />
       <div className={styles.openingBody} role="status" aria-label={label}>
         <div className={styles.openingBrand} aria-hidden="true">
-          <img className={styles.openingLogo} src={projectMark} alt="" draggable={false} />
+          <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
           <span>OpenIDEA</span>
         </div>
-        <ProgressBar className={styles.openingProgress} aria-label={label} />
+        {remoteProgress ? (
+          <ProgressBar
+            value={remoteProgress.fraction}
+            className={styles.openingRemoteProgress}
+            aria-label={stageText ?? label}
+          />
+        ) : (
+          <ProgressBar className={styles.openingProgress} aria-label={label} />
+        )}
         <div className={styles.openingTitle}>{label}</div>
-        <div className={styles.openingPath} title={path}>
-          {path}
+        {stageText && <div className={styles.openingStage}>{stageText}</div>}
+        <div className={styles.openingPath} title={displayPath}>
+          {displayPath}
         </div>
+        {remoteProgress && (
+          <Button size="small" onClick={onCancel}>
+            <T>Cancel</T>
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -96,7 +134,7 @@ export function Workbench() {
   const statusBar = useAppearanceFlag("showStatusBar");
   const navBarPosition = useNavigationBarPosition();
   const frame = project ? styles.framed : lightEdit || standaloneTitle ? styles.lightEditFrame : undefined;
-  const tintName = openingPath ? basename(openingPath) || openingPath : project?.name;
+  const tintName = openingPath ? openingDisplayName(openingPath) : project?.name;
   const tintRoot = openingPath ?? (remoteTarget && root ? remoteLocation(remoteTarget, root) : root);
 
   return (

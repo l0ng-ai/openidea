@@ -22,14 +22,22 @@ pub use runtime::{
     RuntimeSetup, SettingsTarget, check_api, component_api, host_api,
 };
 pub use sandbox::{
-    MAX_READ_BYTES, inside_root, inside_roots, read_text, resolve_in_root, resolve_in_roots, resolve_new_in_root,
-    resolve_new_in_roots, resolve_real, resolve_writable_in_root, resolve_writable_in_roots,
+    MAX_READ_BYTES, Refusal, inside_root, inside_roots, read_text, resolve_granted, resolve_in_root, resolve_in_roots,
+    resolve_new_in_root, resolve_new_in_roots, resolve_real, resolve_writable, resolve_writable_in_root,
+    resolve_writable_in_roots,
 };
 pub use types::*;
 pub use wasmtime::component::Component;
+pub use wit_host::normalize_view_badge;
 
 mod execution;
 pub use execution::*;
+
+mod syntax_decorations;
+pub use syntax_decorations::{
+    MAX_SYNTAX_MARKS, MAX_SYNTAX_NAME, MAX_SYNTAX_NODES, MAX_SYNTAX_RANGES, SYNTAX_TOKENS, SyntaxSnapshotError,
+    filter_syntax_marks, syntax_foreground, syntax_token_allowed, validate_syntax_snapshot,
+};
 
 pub use ide_core::remote_settings::PluginRunTarget;
 

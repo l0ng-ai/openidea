@@ -44,3 +44,17 @@
 .xterm.openidea-terminal-path-hover.enable-mouse-events {
   cursor: pointer;
 }
+
+/* Match the IDE's 10px scrollbar with a 2px transparent inset (global.css).
+   `.terminal.xterm` outranks xterm's injected `.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider`
+   rules, whose `background` shorthand otherwise resets `background-clip` to `border-box`. */
+.terminal.xterm > .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: var(--scrollbar-thumb) content-box;
+}
+.terminal.xterm > .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider:hover,
+.terminal.xterm > .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider.xterm-active {
+  background: var(--scrollbar-thumb-hover) content-box;
+}

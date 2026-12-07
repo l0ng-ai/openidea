@@ -12,6 +12,7 @@ import type {
 import { closeSettings } from "@/features/settings/model/staging";
 import * as actions from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { SettingsFormContext, type SettingsForm } from "@/workbench/contributions";
 import { AgentPluginsPage, type PluginsBackend } from "./AgentPluginsPage";
 
 function makePlugin(
@@ -100,6 +101,7 @@ const SAMPLE_CATALOG: AgentPluginCatalog = {
           commandCount: 0,
           hookFiles: ["hooks/hooks.json"],
           stdioCommands: ["azure: npx -y @azure/mcp server start"],
+          lspCommands: ["go: gopls serve"],
           capabilityHash: "abc123",
           requiresConsent: true,
         },
@@ -114,10 +116,27 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
   const calls = {
     setEnabled: [] as Array<{ id: string; scope: McpScope; enabled: boolean; approve: boolean }>,
     install: [] as InstallAgentPluginRequest[],
+    addMarketplace: [] as Array<{ scope: McpScope; source: string }>,
+    browsed: [] as string[],
   };
 
   const backend: PluginsBackend = {
     list: async () => structuredClone(state),
+    addMarketplace: async (scope, source) => {
+      calls.addMarketplace.push({ scope, source });
+      state = {
+        ...state,
+        marketplaces: [
+          ...state.marketplaces,
+          { id: source, name: source.split("/").pop() ?? source, source, scope, discovered: false },
+        ],
+      };
+      return structuredClone(state);
+    },
+    removeMarketplace: async (_scope, source) => {
+      state = { ...state, marketplaces: state.marketplaces.filter((m) => m.source !== source) };
+      return structuredClone(state);
+    },
     setEnabled: async (id, scope, enabled, approveCapabilities = false) => {
       calls.setEnabled.push({ id, scope, enabled, approve: approveCapabilities });
       state = {
@@ -135,27 +154,32 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
       };
       return structuredClone(state);
     },
-    browseMarketplace: async (source) => ({
-      source,
-      marketplaceName: "acme-mkt",
-      owner: "acme",
-      repo: "plugins",
-      gitRef: "main",
-      treeSha: "1111111111111111111111111111111111111111",
-      candidates: [
-        {
-          name: "k8s-ops",
-          displayName: "k8s-ops",
-          version: "2.1.0",
-          description: "Kubernetes cluster diagnostics",
-          marketplace: "acme-mkt",
-          sourceSpec: "acme/plugins/k8s-ops#main",
-          subpath: "k8s-ops",
-          alreadyInstalledUser: false,
-          alreadyInstalledWorkspace: false,
-        },
-      ],
-    }),
+    browseMarketplace: async (source) => {
+      calls.browsed.push(source);
+      return {
+        source,
+        marketplaceName: "acme-mkt",
+        owner: "acme",
+        repo: "plugins",
+        gitRef: "main",
+        treeSha: "1111111111111111111111111111111111111111",
+        candidates: [
+          {
+            name: "k8s-ops",
+            displayName: "k8s-ops",
+            version: "2.1.0",
+            description: "Kubernetes cluster diagnostics",
+            marketplace: "acme-mkt",
+            iconUrl: "https://github.com/acme.png?size=64",
+            iconDarkUrl: null,
+            sourceSpec: "acme/plugins/k8s-ops#main",
+            subpath: "k8s-ops",
+            alreadyInstalledUser: false,
+            alreadyInstalledWorkspace: false,
+          },
+        ],
+      };
+    },
     preview: async (): Promise<AgentPluginPreview> => ({
       sourceKind: "github",
       owner: "acme",
@@ -168,6 +192,8 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
       displayName: "k8s-ops",
       version: "2.1.0",
       description: "Kubernetes cluster diagnostics",
+      iconUrl: "https://github.com/acme.png?size=64",
+      iconDarkUrl: null,
       formats: ["claude", "copilot", "codex"],
       capabilities: {
         skillCount: 3,
@@ -231,6 +257,19 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
   return { backend, calls };
 }
 
+function makeForm(scope: "global" | "project"): SettingsForm {
+  return {
+    scope,
+    apply: async () => true,
+    useValue: () => undefined,
+    set: () => undefined,
+    setMapEntry: () => undefined,
+    useExternal: (_k, base) => ({ value: base, current: base, set: () => undefined, saving: false }),
+  };
+}
+
+const PROJECT_FORM = makeForm("project");
+
 describe("AgentPluginsPage", () => {
   afterEach(() => {
     closeSettings();
@@ -238,7 +277,7 @@ describe("AgentPluginsPage", () => {
     vi.restoreAllMocks();
   });
 
-  it("groups by harness and scope, toggles native config, and deep-links projected children", async () => {
+  it("groups by agent and scope in Master-Detail, deep-links included items, and approves capabilities", async () => {
     useProject.setState({
       project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo,
     });
@@ -247,15 +286,20 @@ describe("AgentPluginsPage", () => {
     render(<AgentPluginsPage backend={backend} />);
 
     expect(await screen.findByRole("region", { name: "GitHub Copilot · User" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Claude Code · Workspace" })).toHaveTextContent(".claude/settings.json");
-    expect(screen.getAllByText("azure", { exact: true })).toHaveLength(2);
+    const claudeRegion = screen.getByRole("region", { name: "Claude Code · Workspace" });
+    expect(claudeRegion).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "58 skills → Skills" }));
+    // First selected plugin's detail pane links to Skills.
+    fireEvent.click(screen.getByRole("button", { name: "View in Skills →" }));
     expect(execSpy).toHaveBeenCalledWith("file.settings", "agents.skills");
 
-    fireEvent.click(screen.getByRole("button", { name: "Review & Enable…" }));
+    // Select the plugin requiring approval and approve via Consent Dialog.
+    fireEvent.click(within(claudeRegion).getByRole("button", { name: /azure/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review & Enable…" }));
     const dialog = await screen.findByRole("dialog", { name: /Approve Plugin Capabilities/ });
     expect(within(dialog).getByText("azure: npx -y @azure/mcp server start")).toBeInTheDocument();
+    expect(within(dialog).getByText("Language Server Process")).toBeInTheDocument();
+    expect(within(dialog).getByText("go: gopls serve")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Trust & Enable Plugin" }));
 
     await waitFor(() =>
@@ -268,32 +312,47 @@ describe("AgentPluginsPage", () => {
     );
   });
 
-  it("targets a supported native harness and keeps capability and scan consent required", async () => {
+  it("browses Marketplace tab and enforces target agent, capability, and scan consent on install", async () => {
     useProject.setState({
       project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo,
     });
     const { backend, calls } = createMockBackend();
-    render(<AgentPluginsPage backend={backend} />);
+    render(
+      <SettingsFormContext.Provider value={PROJECT_FORM}>
+        <AgentPluginsPage backend={backend} />
+      </SettingsFormContext.Provider>,
+    );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Install Plugin…" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Marketplace" }));
+    expect(await screen.findByRole("heading", { name: "k8s-ops" })).toBeInTheDocument();
+    // Marketplace list row renders its resolved plugin icon with `no-referrer` and falls back cleanly on error.
+    const marketImgs = document.querySelectorAll("img");
+    expect(marketImgs.length).toBeGreaterThanOrEqual(1);
+    expect(marketImgs[0]).toHaveAttribute("src", "https://github.com/acme.png?size=64");
+    expect(marketImgs[0]).toHaveAttribute("referrerpolicy", "no-referrer");
+    fireEvent.error(marketImgs[0]!);
+    expect(marketImgs[0]).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview & Install…" }));
+
     const installDlg = await screen.findByRole("dialog", { name: "Install Agent Plugin" });
-    fireEvent.click(within(installDlg).getByRole("button", { name: "awesome-copilot" }));
-    const previewButton = await within(installDlg).findByRole("button", { name: "Preview…" });
-    await waitFor(() => expect(previewButton).toBeEnabled());
-    fireEvent.click(previewButton);
-    await within(installDlg).findByLabelText("Target harness");
+    await within(installDlg).findByLabelText("Target agent");
+    // Preview header renders its resolved plugin icon too.
+    expect(installDlg.querySelector("img")).toHaveAttribute("src", "https://github.com/acme.png?size=64");
 
     expect(within(installDlg).queryByLabelText("Replace the existing plugin directory")).toBeNull();
-    const harness = within(installDlg).getByLabelText("Target harness");
-    fireEvent.click(harness);
-    const harnessList = await screen.findByRole("listbox", { name: "Target harness" });
-    expect(within(harnessList).getByText(/Gemini CLI.*gemini-extension\.json/)).toBeInTheDocument();
-    expect(within(harnessList).getByText(/Codex.*marketplaces it knows/)).toBeInTheDocument();
-    fireEvent.click(within(harnessList).getByText("GitHub Copilot"));
+    const targetAgent = within(installDlg).getByLabelText("Target agent");
+    fireEvent.click(targetAgent);
+    const agentList = await screen.findByRole("listbox", { name: "Target agent" });
+    expect(within(agentList).getByText(/Gemini CLI.*gemini-extension\.json/)).toBeInTheDocument();
+    expect(within(agentList).getByText(/Codex.*marketplaces it knows/)).toBeInTheDocument();
+    fireEvent.click(within(agentList).getByText("GitHub Copilot"));
 
     const install = within(installDlg).getByRole("button", { name: "Trust & Install Plugin" });
     expect(install).toBeDisabled();
-    fireEvent.click(within(installDlg).getByLabelText("Approve bundled MCP server and lifecycle hook execution"));
+    fireEvent.click(
+      within(installDlg).getByLabelText("Approve bundled MCP server, language server and lifecycle hook execution"),
+    );
     fireEvent.click(within(installDlg).getByLabelText("Confirm static security scan warnings"));
     expect(install).toBeDisabled();
     fireEvent.click(within(installDlg).getByLabelText("Replace the existing plugin directory"));
@@ -311,5 +370,25 @@ describe("AgentPluginsPage", () => {
       approveCapabilities: true,
       confirmWarnings: true,
     });
+  });
+
+  it("manages suggested marketplaces from the gear menu", async () => {
+    const { backend, calls } = createMockBackend();
+    render(<AgentPluginsPage backend={backend} />);
+
+    await screen.findByRole("region", { name: "GitHub Copilot · User" });
+    fireEvent.click(screen.getByRole("button", { name: "Plugin options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Manage Marketplaces…" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Plugin Marketplaces" });
+    expect(within(dialog).getByText("Suggested Marketplaces")).toBeInTheDocument();
+    const suggestedRow = within(dialog).getByText("Claude Official Plugins").closest("div")?.parentElement;
+    expect(suggestedRow).not.toBeNull();
+    fireEvent.click(within(suggestedRow!).getByRole("button", { name: "Add" }));
+
+    await waitFor(() =>
+      expect(calls.addMarketplace).toEqual([{ scope: "user", source: "anthropics/claude-plugins-official" }]),
+    );
+    await waitFor(() => expect(within(dialog).queryByText("Suggested Marketplaces")).toBeNull());
   });
 });

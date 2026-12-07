@@ -2,6 +2,7 @@ import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXC
 import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
+import { useBuildModel } from "@/platform/buildModel";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
 import {
   innermostTarget,
@@ -12,6 +13,7 @@ import {
   produceDirectory,
   produceFile,
   produceFuzz,
+  projectJavaLauncher,
   shebang,
   shellWord,
   fileTargets,
@@ -627,6 +629,26 @@ describe("single-file producers (scratches)", () => {
     expect(p.config!.args.at(-1)).toBe("demo.Hi");
   });
 
+  it("Java: a single file runs and compiles on the Project JDK, not the java on the PATH", () => {
+    const src = "public class Hi {\n  public static void main(String[] args) {}\n}";
+    // No `java` on the PATH: the Project JDK alone is enough.
+    const jdk: ToolEnv = { ...env({}, { windows: true }), java: "C:/jdk6/bin/java.exe" };
+    expect(run(scratch("Hi.java", src), jdk)).toMatchObject({ command: "C:/jdk6/bin/java.exe", args: ["Hi.java"] });
+    // The `javac` of the same JDK compiles a main class the source launcher would not pick.
+    const two = "class Parent {}\npublic class Test {\n  public static void main(String[] args) {}\n}\n";
+    const compiled = produceContext(scratch("Test.java", two), jdk)!.config!;
+    expect(compiled.command).toContain("C:/jdk6/bin/javac.exe -g");
+    expect(compiled.command).toMatch(/C:\/jdk6\/bin\/java\.exe -cp \S+ Test$/);
+    // A JDK setting is a home, its `bin`, or the launcher; relative to the project root.
+    expect(projectJavaLauncher("D:\\ProgramData\\java\\jdk-6u45", ROOT, true)).toBe(
+      "D:/ProgramData/java/jdk-6u45/bin/java.exe",
+    );
+    expect(projectJavaLauncher("/opt/jdk-17/bin", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("/opt/jdk-17/bin/java", null, false)).toBe("/opt/jdk-17/bin/java");
+    expect(projectJavaLauncher("tools/jdk", ROOT, false)).toBe("/work/app/tools/jdk/bin/java");
+    expect(projectJavaLauncher("  ", ROOT, false)).toBeNull();
+  });
+
   it("Java: a main class after another top-level class compiles with javac, then runs with java -cp", () => {
     const src =
       "class Parent {\n  void show() {}\n}\n\npublic class Test {\n" +
@@ -655,6 +677,10 @@ describe("single-file producers (scratches)", () => {
       command: "/bin/java",
       args: ["Hi.java"],
     });
+    // A type declared before the top-level main is a member of the implicit class, not the launch class.
+    const compact = scratch("Hi.java", "enum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n");
+    expect(run(compact)).toMatchObject({ command: "/bin/java", args: ["Hi.java"] });
+    expect(run({ ...compact, line: 2 })).toMatchObject({ command: "/bin/java", args: ["Hi.java"] });
   });
 
   it("Java: the gutter runs the main class it marks, nested ones and those of a JDK on Windows too", () => {
@@ -873,6 +899,17 @@ describe("single-file producers (scratches)", () => {
     expect(cpp.debug!.config.debugAdapter).toBe("lldb-dap");
     expect(c.debug!.config.debugAdapter).toBe("lldb-dap");
     expect(produceContext(scratch("lib.c", "int add(int a, int b);"), ALL)).toBeNull();
+  });
+
+  it("C / C++: pass the detected macOS SDK to clang so it finds the system headers", () => {
+    const sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    const mac = env({ clang: null, "clang++": null, rustc: null }, { macosSysroot: sdk });
+    const c = produceContext(scratch("a.c", "int main(void) { return 0; }"), mac)!;
+    expect(c.config!.command).toContain(`clang -g -isysroot ${sdk} -o `);
+    const cpp = produceContext(scratch("a.cpp", "int main() {}"), mac)!;
+    expect(cpp.config!.command).toContain(`clang++ -g -std=c++17 -isysroot ${sdk} -o `);
+    // The SDK is only a C/C++ compiler flag; other compiled languages keep their own flags.
+    expect(produceContext(scratch("a.rs", "fn main() {}"), mac)!.config!.command).not.toContain("-isysroot");
   });
 
   it("compiled binaries of same-named files in different directories don't collide", () => {
@@ -1173,6 +1210,100 @@ describe("project producers", () => {
     expect(
       produceDirectory({ path: `${ROOT}/shop/api/src/test/java`, root: ROOT, configs: nested })!.config!.args,
     ).toEqual([":api:test"]);
+  });
+
+  // The `test` task finds no test of another source set ("No tests found for given includes").
+  it("Gradle: a test suite's class, method, file and folder run the Test task of its source set", () => {
+    const gradle = [cfg({ id: "gradle:test", kind: "gradle", command: "./gradlew", args: ["test"], isTest: true })];
+    const task = (name: string, ...folders: string[]) => ({ name, sourceFolders: folders });
+    const project = (path: string, dir: string, testTasks?: ReturnType<typeof task>[]) => ({
+      path,
+      name: path,
+      dir,
+      buildFile: null,
+      tasks: [],
+      build: null,
+      testTasks,
+    });
+    // As Gradle reports them after a sync: a JVM test suite and a plain source set with its own Test task.
+    const reported = [
+      project(":", "", [task("test", "src/test/java"), task("integrationTest", "src/integrationTest/java")]),
+      project(":app", "app", [
+        task("test", "app/src/test/java"),
+        task("integrationTest", "app/src/integrationTest/java", "app/src/integrationTest/kotlin"),
+        task("functionalTest", "app/src/functionalTest/java"),
+      ]),
+    ];
+    const sync = (projects: ReturnType<typeof project>[]) =>
+      useBuildModel.setState({
+        model: {
+          maven: null,
+          sbt: [],
+          gradle: [
+            {
+              dir: "",
+              projects,
+              javaVersion: null,
+              command: "gradle",
+              env: {},
+              syncedAt: 1,
+              stale: false,
+              syncError: null,
+            },
+          ],
+        },
+      } as never);
+    const content =
+      "package demo;\n\nimport org.junit.jupiter.api.Test;\n\nclass GreeterIT {\n  @Test\n  void greets() {\n  }\n}\n";
+    const input = (path: string, line?: number): ContextInput => ({
+      path: `${ROOT}/${path}`,
+      root: ROOT,
+      configs: gradle,
+      content,
+      line,
+    });
+    const folder = (path: string) =>
+      produceDirectory({ path: `${ROOT}/${path}`, root: ROOT, configs: gradle })!.config!;
+    try {
+      sync(reported);
+      const file = "app/src/integrationTest/java/demo/GreeterIT.java";
+      expect(produceContext(input(file, 6), ALL)!.config!.args).toEqual([
+        ":app:integrationTest",
+        "--tests",
+        "demo.GreeterIT.greets",
+      ]);
+      expect(produceContext(input(file, 4), ALL)!.config!.args).toEqual([
+        ":app:integrationTest",
+        "--tests",
+        "demo.GreeterIT",
+      ]);
+      expect(produceFile(input(file), ALL)!.config).toMatchObject({
+        cwd: null,
+        args: [":app:integrationTest", "--tests", "*GreeterIT"],
+      });
+      expect(produceFile(input("app/src/functionalTest/java/demo/GreeterIT.java"), ALL)!.config!.args).toEqual([
+        ":app:functionalTest",
+        "--tests",
+        "*GreeterIT",
+      ]);
+      expect(folder("app/src/integrationTest/kotlin")).toMatchObject({
+        name: "All Tests",
+        args: [":app:integrationTest"],
+      });
+      expect(folder("app/src/integrationTest/java/demo").args).toEqual([":app:integrationTest", "--tests", "demo.*"]);
+      // The root project's own suite keeps the task unqualified, like `test`.
+      expect(produceFile(input("src/integrationTest/java/demo/GreeterIT.java"), ALL)!.config!.args).toEqual([
+        "integrationTest",
+        "--tests",
+        "*GreeterIT",
+      ]);
+      expect(produceFile(input("app/src/test/java/demo/GreeterIT.java"), ALL)!.config!.args[0]).toBe(":app:test");
+      // Before Gradle reports its tasks, `test` stays the guess.
+      sync(reported.map((p) => ({ ...p, testTasks: undefined })));
+      expect(produceFile(input(file), ALL)!.config!.args[0]).toBe(":app:test");
+    } finally {
+      useBuildModel.setState({ model: null } as never);
+    }
   });
 });
 
@@ -1597,7 +1728,7 @@ describe("CMake file context", () => {
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);
     expect(p?.config).toBeUndefined();
-    expect(p?.missing?.body).toContain("CMake Configure");
+    expect(p?.missing?.body).toContain("Reload CMake Project");
   });
 });
 

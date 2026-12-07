@@ -12,6 +12,7 @@ import {
   type Expr,
   type Param,
   type SourceFile,
+  type Tok,
 } from "./source";
 
 export interface QueryParam {
@@ -299,12 +300,99 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   };
 }
 
-export function controllersOf(file: SourceFile, external?: ExternalConstant): Controller[] {
+/** Interfaces whose methods carry request mappings (an OpenAPI-generated `OwnersApi`), by simple name. */
+export type MappedInterfaces = ReadonlyMap<string, { cls: ClassDecl; constants: Constants }>;
+
+/** The interfaces of `files` that declare request mappings, for [`controllersOf`] to inherit from. */
+export function mappedInterfaces(
+  files: readonly SourceFile[],
+  external?: (file: SourceFile) => ExternalConstant,
+): Map<string, { cls: ClassDecl; constants: Constants }> {
+  const out = new Map<string, { cls: ClassDecl; constants: Constants }>();
+  for (const file of files) {
+    let constants: Constants | undefined;
+    for (const cls of allClasses(file))
+      if (cls.kind === "interface" && cls.methods.some((m) => mapping(m.annotations)))
+        out.set(cls.name, { cls, constants: (constants ??= new Constants(file, external?.(file))) });
+  }
+  return out;
+}
+
+const literal = (value: string): Tok => ({
+  kind: "str",
+  text: JSON.stringify(value),
+  value,
+  start: 0,
+  end: 0,
+  nl: false,
+});
+const punct = (text: string): Tok => ({ kind: "p", text, start: 0, end: 0, nl: false });
+
+/** `ann` with its arguments resolved in the file that declares it: they may name that file's constants. */
+function resolvedIn(ann: Annotation, c: Constants): Annotation {
+  const args = new Map<string, Expr>();
+  for (const [key, expr] of ann.args) {
+    const values = c.strings(expr, key === "method");
+    if (!values.length) args.set(key, expr);
+    else if (values.length === 1) args.set(key, [literal(values[0]!)]);
+    else
+      args.set(key, [
+        punct("{"),
+        ...values.flatMap((v, i) => (i ? [punct(","), literal(v)] : [literal(v)])),
+        punct("}"),
+      ]);
+  }
+  return { ...ann, args };
+}
+
+const simpleName = (type: string) => type.slice(type.lastIndexOf(".") + 1);
+
+/**
+ * A controller method without a mapping of its own takes the one its interface declares, as Spring
+ * does (`OwnerRestController implements OwnersApi`): the interface method of the same name and
+ * parameter count. The class-level `@RequestMapping` is the controller's own, else the interface's.
+ */
+function inherited(
+  cls: ClassDecl,
+  method: ClassDecl["methods"][number],
+  interfaces: MappedInterfaces,
+): { cls: ClassDecl; method: ClassDecl["methods"][number] } | null {
+  if (mapping(method.annotations)) return null;
+  for (const type of cls.supertypes ?? []) {
+    const entry = interfaces.get(simpleName(type));
+    const iface = entry?.cls;
+    const declared = iface?.methods.find(
+      (m) => m.name === method.name && m.params.length === method.params.length && mapping(m.annotations),
+    );
+    if (!entry || !iface || !declared) continue;
+    const own = cls.annotations.some((a) => a.name === "RequestMapping");
+    const resolve = (a: Annotation) => resolvedIn(a, entry.constants);
+    const classMapping = own ? [] : iface.annotations.filter((a) => a.name === "RequestMapping").map(resolve);
+    // Parameter annotations (`@RequestParam`, `@RequestBody`) usually stay on the interface too.
+    const params = declared.params.map((p) => ({ ...p, annotations: p.annotations.map(resolve) }));
+    return {
+      cls: { ...cls, annotations: [...cls.annotations, ...classMapping] },
+      method: { ...method, annotations: [...method.annotations, ...declared.annotations.map(resolve)], params },
+    };
+  }
+  return null;
+}
+
+export function controllersOf(
+  file: SourceFile,
+  external?: ExternalConstant,
+  interfaces: MappedInterfaces = new Map(),
+): Controller[] {
   const constants = new Constants(file, external);
   const out: Controller[] = [];
   for (const cls of allClasses(file)) {
     if (!cls.annotations.some((a) => CONTROLLER.has(a.name))) continue;
-    const endpoints = cls.methods.map((m) => endpoint(cls, m, constants)).filter((e): e is Endpoint => !!e);
+    const endpoints = cls.methods
+      .map((m) => {
+        const from = interfaces.size ? inherited(cls, m, interfaces) : null;
+        return from ? endpoint(from.cls, from.method, constants) : endpoint(cls, m, constants);
+      })
+      .filter((e): e is Endpoint => !!e);
     out.push({ name: cls.name, offset: cls.nameStart, range: { from: cls.start, to: cls.end }, endpoints });
   }
   return out;

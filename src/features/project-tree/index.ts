@@ -15,6 +15,8 @@ import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
 import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
+  notifyProjectViewExpanded,
+  provideProjectViewExpanded,
   provideProjectViewSelection,
   registerOverlay,
   registerProjectViewRoot,
@@ -25,7 +27,7 @@ import {
   useLocalChanges,
   useProjectViewRoots,
 } from "@/workbench/contributions";
-import { registerProjectActions } from "./actions";
+import { registerPluginPaneActions, registerProjectActions } from "./actions";
 import { clearLibraryProbeCache } from "./addLibrary";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
@@ -41,6 +43,7 @@ import { initProjectTypes } from "./projectTypes";
 import {
   applyFsChange,
   dropOutlines,
+  expandedFolderPaths,
   initProjectTree,
   leadSelection,
   reloadAll,
@@ -51,6 +54,7 @@ import {
   setOpenFiles,
   setScopeFiles,
   setViewMode,
+  startProjectViewPanes,
   useProjectTree,
 } from "./store";
 
@@ -328,6 +332,8 @@ export function activate(): () => void {
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),
+    registerPluginPaneActions(),
+    startProjectViewPanes(),
     // Edit › Undo while the Project view has focus.
     registerUndoHandler(
       (command, focused) =>
@@ -341,6 +347,12 @@ export function activate(): () => void {
         .filter((n) => !n.group)
         .map((n) => n.path),
     ),
+    provideProjectViewExpanded(() => expandedFolderPaths(useProjectTree.getState())),
+    useProjectTree.subscribe((s, prev) => {
+      if (s.expanded === prev.expanded) return;
+      const opened = expandedFolderPaths(s, prev.expanded);
+      if (opened.length) notifyProjectViewExpanded(opened);
+    }),
     initProjectTypes(),
     onIdeEvent("fsChanged", (e) => {
       clearLibraryProbeCache([...e.created, ...e.removed]);

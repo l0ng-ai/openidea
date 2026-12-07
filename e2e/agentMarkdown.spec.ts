@@ -48,7 +48,13 @@ const REPLY = [
   "```",
 ].join("\n");
 
-async function openReply(page: Page, text: string, imageData?: string, theme?: "dark" | "light") {
+async function openReply(
+  page: Page,
+  text: string,
+  imageData?: string,
+  theme?: "dark" | "light",
+  status: "ready" | "running" = "ready",
+) {
   await page.goto("/");
   await page.getByRole("tree", { name: "Project" }).waitFor();
   await page.evaluate(
@@ -88,7 +94,7 @@ async function openReply(page: Page, text: string, imageData?: string, theme?: "
       });
       store.dockTask(task.id);
     },
-    { task: TASK, text, imageData, theme },
+    { task: { ...TASK, status }, text, imageData, theme },
   );
   const reply = page.locator("[class*='_markdown_']").first();
   await reply.locator("h1, p").first().waitFor();
@@ -214,7 +220,7 @@ test("styles quotes, rules, images and task lists", async ({ page }) => {
   expect(await css(reply, "blockquote", "border-left-width")).toBe("3px");
   expect(await css(reply, "hr", "border-left-width")).toBe("0px");
   expect(await css(reply, "hr", "border-top-width")).toBe("1px");
-  expect(await css(reply, "img", "max-width")).toBe("100%");
+  expect(await css(reply, "img", "max-height")).toBe("360px");
   // A checkbox stands in for the bullet.
   expect(await css(reply, "li:has(> input)", "list-style-type")).toBe("none");
 });
@@ -244,6 +250,47 @@ test("loads local reply images, and web ones when asked", async ({ page }) => {
   await load.click();
   await expect.poll(() => width("Web QR")).toBe(1);
   expect(fetched).toBe(1);
+});
+
+test("fits reply images within the chat without stretching them or enlarging small images", async ({ page }) => {
+  const [tall, wide, small] = await page.evaluate(() =>
+    [
+      [480, 1280],
+      [1600, 160],
+      [80, 40],
+    ].map(([w, h]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = w!;
+      canvas.height = h!;
+      canvas.getContext("2d")!.fillRect(0, 0, w!, h!);
+      return canvas.toDataURL();
+    }),
+  );
+  const reply = await openReply(page, `![Tall](${tall})\n\n![Wide](${wide})\n\n![Small](${small})`);
+  const image = (name: string) => reply.getByRole("img", { name, exact: true });
+  await expect.poll(() => image("Tall").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(480);
+  await expect.poll(() => image("Wide").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1600);
+  await expect.poll(() => image("Small").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(80);
+
+  const sizes = () =>
+    reply.evaluate((el) => ({
+      width: el.clientWidth,
+      images: [...el.querySelectorAll("img")].map((img) => ({
+        w: img.getBoundingClientRect().width,
+        h: img.getBoundingClientRect().height,
+        ratio: img.naturalWidth / img.naturalHeight,
+      })),
+    }));
+  for (const zoom of [1, 2]) {
+    await reply.evaluate((el, zoom) => el.style.setProperty("--markdown-zoom-scale", String(zoom)), zoom);
+    const { width, images } = await sizes();
+    for (const { w, h, ratio } of images) {
+      expect(w).toBeLessThanOrEqual(width + 1);
+      expect(h).toBeLessThanOrEqual(360);
+      expect(w / h).toBeCloseTo(ratio, 1);
+    }
+    expect(images[2]!.w).toBe(80 * zoom);
+  }
 });
 
 test("copies reply Markdown with the keyboard and keeps code copying separate", async ({ page, context }) => {
@@ -598,6 +645,38 @@ test("selects through code blocks and tables while keeping copy controls outside
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(flow);
 });
 
+test("holds a streaming diagram until its fence closes and reveals interrupted source", async ({ page }) => {
+  const partial = "Request flow\n\n~~~mermaid\nflowchart LR\nA --> B[";
+  const reply = await openReply(page, partial, undefined, undefined, "running");
+  const pending = reply.getByText("Generating diagram…");
+  await expect(pending).toBeVisible();
+  await expect(reply.locator("pre")).toBeHidden();
+  await expect(reply.getByRole("alert")).toHaveCount(0);
+
+  const update = (text: string, status: "ready" | "running") =>
+    page.evaluate(
+      async ({ text, status, id }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const { useAgents } = await import(storePath);
+        const { entries, tasks } = useAgents.getState();
+        useAgents.setState({
+          entries: new Map(entries).set(id, [entries.get(id)[0], { type: "agent", text }]),
+          tasks: new Map(tasks).set(id, { ...tasks.get(id), status }),
+        });
+      },
+      { text, status, id: TASK.id },
+    );
+  await update(partial, "ready");
+  await expect(reply.locator("pre")).toHaveText("flowchart LR\nA --> B[");
+  await expect(reply.locator("pre")).toBeVisible();
+  await expect(pending).toBeHidden();
+
+  await update(partial + "Server]\n~~~\n\nMore text", "running");
+  await expect(reply.locator(".mermaid-output svg")).toBeVisible();
+  await expect(pending).toBeHidden();
+  await expect(reply.getByText("More text")).toBeVisible();
+});
+
 test("keeps mermaid `<style>` rules scoped to the rendered svg after id rewriting", async ({ page }) => {
   const diagram = [
     "```mermaid",
@@ -831,19 +910,21 @@ test("keeps ordered, bulleted and task list markers unclipped inside measured ro
   await openReply(page, `## Feature Gaps\n\n${numbered}\n\n- [x] Checked task\n- [ ] Open task`);
   await page.evaluate(async (task) => {
     const storePath = "/src/features/agents/store.ts";
-    const actionsPath = "/src/platform/actions.ts";
     const store = await import(storePath);
-    const { executeAction } = await import(actionsPath);
     store.openTaskInEditorLocation(task.id);
-    await new Promise((r) => setTimeout(r, 150));
-    const stream = document.querySelector<HTMLElement>("[class*='_stream_']");
-    stream?.focus();
-    for (let i = 0; i < 12; i++) await executeAction("editor.increaseFontSize");
   }, TASK);
 
-  const stream = page.locator("[class*='_stream_']:visible");
+  const stream = page.locator("[class*='_session_']:not([class*='_docked_']) [class*='_stream_']:visible");
   const row = stream.locator("[class*='_conversationRow_'][data-measured]", { has: page.locator("ol") });
   await expect(row).toBeVisible();
+
+  await stream.focus();
+  await page.evaluate(async () => {
+    const actionsPath = "/src/platform/actions.ts";
+    const { executeAction } = await import(actionsPath);
+    for (let i = 0; i < 12; i++) await executeAction("editor.increaseFontSize");
+  });
+  await expect(stream).toHaveCSS("font-size", "25px");
 
   const bounds = await row.evaluate((rowEl) => {
     const rowLeft = rowEl.getBoundingClientRect().left;

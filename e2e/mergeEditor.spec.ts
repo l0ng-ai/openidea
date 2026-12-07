@@ -103,6 +103,29 @@ test("merge controls and pane titles fit while resizing the result", async ({ pa
   await expect.poll(() => text(result(page))).toContain("\nmine\n");
 });
 
+test("both merge dividers scroll all three panes and redraw their ribbons", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const base = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [base, base.replace("line 20\n", "ours\n"), base.replace("line 20\n", "theirs\n")]);
+  const host = page.locator("#merge-host");
+  const scrollers = host.locator(".cm-scroller");
+  const positions = () => scrollers.evaluateAll((panes) => panes.map((pane) => pane.scrollTop));
+  const left = host.getByRole("separator", { name: "Resize left merge pane" });
+  const right = host.getByRole("separator", { name: "Resize right merge pane" });
+  const ribbons = host.locator(".cm-mergeBand");
+  await expect(ribbons).toHaveCount(2);
+  const paths = () => ribbons.evaluateAll((bands) => bands.map((band) => band.getAttribute("d")));
+
+  for (const divider of [left, right]) {
+    const beforeScroll = await positions();
+    const beforeRibbons = await paths();
+    await divider.hover();
+    await page.mouse.wheel(0, 100);
+    await expect.poll(positions).toEqual(beforeScroll.map((top) => top + 100));
+    await expect.poll(async () => (await paths()).filter((path, i) => path !== beforeRibbons[i])).toHaveLength(2);
+  }
+});
+
 /**
  * Capture the Git boundary, keeping real editor state, dialogs and Apply behavior. Apply writes
  * the file through its document, which the page keeps in memory.
@@ -159,6 +182,30 @@ test("Apply saves a CRLF resolution with UTF-16 text as resolved", async ({ page
   expect(calls.map((call) => call.command)).toEqual(["vcsStage"]);
   // Documents keep `\n`; saving writes the file's own line ending.
   expect(await saved(page)).toBe(ours.replace(/\r\n/g, "\n"));
+});
+
+test("a manual edit spanning several changes stays editable and can be applied", async ({ page }) => {
+  await mountMerge(page);
+  await captureWrites(page);
+  await page.getByRole("button", { name: "Resolve Simple Conflicts" }).click();
+  await expect(status(page)).toHaveText("1 change left, 1 conflict");
+  const ours = page.getByRole("region", { name: "Your version" });
+  const theirs = page.getByRole("region", { name: "Their version" });
+  await ours.locator(".cm-merge-accept").click();
+  await theirs.locator(".cm-merge-ignore").click();
+  await expect(status(page)).toHaveText("All changes processed");
+
+  const content = result(page).locator(".cm-content");
+  await content.click();
+  await page.keyboard.press("Meta+A");
+  const combined = BASE.replace("price + tax", "cost + fee")
+    .replace("\nc\n", "\nC\n")
+    .replace("\nsame\n", "\ncombined\n");
+  await page.keyboard.insertText(combined);
+  await expect.poll(async () => (await text(result(page))).trimEnd()).toBe(combined.trimEnd());
+  await page.locator("#merge-host").getByRole("button", { name: "Apply", exact: true }).click();
+  await expect.poll(async () => (await writes(page)).some((call) => call.command === "vcsStage")).toBe(true);
+  expect(await saved(page)).toBe(combined);
 });
 
 test("Apply writes and stages unresolved text only after confirmation", async ({ page }) => {

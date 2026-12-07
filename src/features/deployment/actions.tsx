@@ -323,7 +323,7 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
 
 /** Compares every covered selection with `server`. */
 /** Sync with Deployed to: its own window on desktop (the browser build keeps the in-page dialog). */
-async function openComparison(server: DeploymentServerValid, paths: string[]) {
+export async function openComparison(server: DeploymentServerValid, paths: string[]) {
   if (!isTauri()) return openSync(server, paths);
   try {
     await showDeploymentComparison(server.id, paths);
@@ -539,6 +539,17 @@ export function registerDeploymentActions(): () => void {
       },
     },
     {
+      id: "deployment.syncWithLocal",
+      title: "Sync with Local…",
+      category: CATEGORY,
+      hidden: true,
+      run: async ({ arg }) => {
+        const value = arg as { server: string; path: string } | undefined;
+        const server = value && resolveServer(deployment(), value.server);
+        if (server && value?.path) await (await import("./remoteHost")).syncWithLocal(server, value.path);
+      },
+    },
+    {
       id: "deployment.uploadFolder",
       title: "Upload Folder…",
       category: CATEGORY,
@@ -573,6 +584,7 @@ export function registerDeploymentActions(): () => void {
       title: "Upload to…",
       description: "Upload the selected files and folders to a deployment server",
       category: CATEGORY,
+      icon: "export",
       when,
       keywords: ["deploy", "sftp", "upload", "remote"],
       run: withTargets(async (paths) => {
@@ -598,6 +610,7 @@ export function registerDeploymentActions(): () => void {
       title: "Download from Default Server",
       description: "Replace the selected files and folders with their copies on the default deployment server",
       category: CATEGORY,
+      icon: "download",
       when,
       keywords: ["deploy", "sftp", "download", "remote"],
       run: withTargets(async (paths) => transfer("download", await defaultServer("Download from", paths), paths)),
@@ -607,6 +620,7 @@ export function registerDeploymentActions(): () => void {
       title: "Download from…",
       description: "Replace the selected files and folders with their copies on a deployment server",
       category: CATEGORY,
+      icon: "download",
       when,
       keywords: ["deploy", "sftp", "download", "remote"],
       run: withTargets(async (paths) => transfer("download", await pickServer("Download from", paths), paths)),
@@ -615,6 +629,7 @@ export function registerDeploymentActions(): () => void {
       id: "deployment.compareWithDefault",
       title: "Compare with Deployed Version",
       category: CATEGORY,
+      icon: "diff",
       when,
       keywords: ["deploy", "sftp", "remote", "diff"],
       run: ({ arg }) => compareFile(arg, false),
@@ -623,6 +638,7 @@ export function registerDeploymentActions(): () => void {
       id: "deployment.compareWith",
       title: "Compare with Deployed Version on…",
       category: CATEGORY,
+      icon: "diff",
       when,
       keywords: ["deploy", "sftp", "remote", "diff"],
       run: ({ arg }) => compareFile(arg, true),
@@ -632,6 +648,7 @@ export function registerDeploymentActions(): () => void {
       title: "Sync with Deployed to…",
       description: "Compare local files with a deployment server and synchronize them",
       category: CATEGORY,
+      icon: "refresh",
       when,
       keywords: ["deploy", "sftp", "compare", "synchronize", "remote", "diff"],
       run: ({ arg }) => {
@@ -647,6 +664,7 @@ export function registerDeploymentActions(): () => void {
       title: "Sync with Deployed to Default Server",
       description: "Compare local files with the default deployment server and synchronize them",
       category: CATEGORY,
+      icon: "refresh",
       when,
       keywords: ["deploy", "sftp", "compare", "synchronize", "remote", "diff"],
       run: withTargets(async (paths) => {

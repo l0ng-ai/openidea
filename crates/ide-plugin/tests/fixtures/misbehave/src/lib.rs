@@ -5,9 +5,10 @@ wit_bindgen::generate!({
     inline: "
         package fixture:misbehave;
         world misbehave {
-            include openidea:plugin/plugin-syntax@1.20.0;
-            export openidea:plugin/providers@1.20.0;
-            export openidea:plugin/file-actions@1.20.0;
+            include openidea:plugin/plugin-syntax@1.22.0;
+            export openidea:plugin/providers@1.22.0;
+            export openidea:plugin/file-actions@1.22.0;
+            export openidea:plugin/syntax-decorations-provider@1.22.0;
         }
     ",
     path: "../../../../../wit",
@@ -218,6 +219,30 @@ impl commands::Guest for Misbehave {
                 let session_id = parts.next().unwrap_or_default();
                 let cwd = parts.next().unwrap_or_default();
                 openidea::plugin::agents::fork_session(agent, session_id, cwd).map(Some)
+            }
+            // `agents.start-task`: arg is "provider prompt…", or "fork provider
+            // session-id cwd prompt…" to continue a recorded session. Without the
+            // `agents` grant this is `denied`, not a trap.
+            "start-task" => {
+                use openidea::plugin::agents::{NewTask, RecordedSession};
+                let arg = arg.unwrap_or_default();
+                let (provider, prompt, fork) = if let Some(rest) = arg.strip_prefix("fork ") {
+                    let mut parts = rest.splitn(4, ' ');
+                    let provider = parts.next().unwrap_or_default();
+                    let session_id = parts.next().unwrap_or_default();
+                    let cwd = parts.next().unwrap_or_default();
+                    let prompt = parts.next().unwrap_or_default();
+                    (provider, prompt, Some(RecordedSession { session_id: session_id.into(), cwd: cwd.into() }))
+                } else {
+                    let mut parts = arg.splitn(2, ' ');
+                    (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), None)
+                };
+                openidea::plugin::agents::start_task(&NewTask {
+                    provider: provider.into(),
+                    prompt: prompt.into(),
+                    fork,
+                })
+                .map(Some)
             }
             // The user gave up: not the plugin failing.
             "cancel" => Err(types::Error::Cancelled),
@@ -509,6 +534,31 @@ impl exports::openidea::plugin::file_actions::Guest for Misbehave {
             overwrite: false,
         })];
         Ok(exports::openidea::plugin::file_actions::FileAction { operations, data: None, ..action })
+    }
+}
+
+/// The first node's name selects the failure: `panic`, `spin`, or `sleep:<ms>`.
+/// A normal name returns no marks, so a well behaved plugin beside this one
+/// still supplies its own.
+impl exports::openidea::plugin::syntax_decorations_provider::Guest for Misbehave {
+    fn syntax_decorations(
+        request: exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+    ) -> Vec<exports::openidea::plugin::syntax_decorations_provider::SyntaxMark> {
+        if let Some(name) = request.nodes.first().map(|node| node.name.as_str()) {
+            if name == "panic" {
+                panic!("boom");
+            } else if name == "spin" {
+                loop {
+                    std::hint::black_box(0);
+                }
+            } else if let Some(ms) = name.strip_prefix("sleep:").and_then(|n| n.parse::<u64>().ok()) {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                while std::time::Instant::now() < until {
+                    std::hint::black_box(0);
+                }
+            }
+        }
+        Vec::new()
     }
 }
 

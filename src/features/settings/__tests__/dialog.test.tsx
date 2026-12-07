@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
 
@@ -302,6 +302,38 @@ describe("Settings dialog", () => {
     expect(format).not.toBeChecked();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
+  });
+
+  it("notes on both pages that a selected Black wins when Ruff is selected too", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    // The Ruff page names Black as the winner and the way out.
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).getByRole("note")).toHaveTextContent(
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic/,
+    );
+    // The Black page states the same outcome without the switch instruction.
+    cleanup();
+    const black = await openDialog("python.black");
+    expect(within(black).getByRole("note")).toHaveTextContent(
+      /Black is selected here and Ruff is selected on its page too\. When both are selected, Black formats Python\./,
+    );
+  });
+
+  it("shows no overlap note while only one of the tools is selected", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({ settings: setAt(current, "languages.ruff.prefer", true) });
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).queryByRole("note")).not.toBeInTheDocument();
+    // An unrelated formatter page never grows the note, even with both Python tools selected.
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    cleanup();
+    const prettier = await openDialog("languages.prettier");
+    expect(within(prettier).queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("offers Ruff safe fixes as a distinct before-commit modification", async () => {
@@ -821,6 +853,17 @@ describe("Settings dialog", () => {
     const nav = within(psDialog).getByRole("navigation", { name: "Project Structure sections" });
     expect(within(nav).getByText("Project Settings")).toBeInTheDocument();
     expect(within(nav).getByText("Platform Settings")).toBeInTheDocument();
+    const navIcons = within(nav)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("svg")!);
+    expect(navIcons).toHaveLength(7);
+    for (const icon of navIcons) {
+      expect(icon).toHaveAttribute("width", "14");
+      expect(icon).toHaveAttribute("height", "14");
+      expect(icon.innerHTML).toContain("currentColor");
+      expect(icon.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    }
+    expect(new Set(navIcons.map((icon) => icon.innerHTML)).size).toBe(navIcons.length);
     expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     await act(async () => {
       fireEvent.click(within(nav).getByRole("button", { name: "Modules" }));

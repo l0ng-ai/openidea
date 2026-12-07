@@ -31,10 +31,13 @@ afterEach(() => {
 });
 
 describe("caret mouse bindings", () => {
-  it.each(Object.keys(PRESETS))("%s keeps the default gesture", (preset) => {
+  it.each(Object.keys(PRESETS))("%s keeps its default gesture", (preset) => {
     useKeymap.setState({ preset });
-    expect(PRESETS[preset]!["editor.addOrRemoveCaret"]).toEqual(["Alt+Shift+Button1"]);
-    expect(styles(event({ shiftKey: true }))[0]).not.toBeNull();
+    const visualStudioWindows = preset === "visualstudio-windows" || preset === "resharper-windows";
+    expect(PRESETS[preset]!["editor.addOrRemoveCaret"]).toEqual(
+      visualStudioWindows ? ["Ctrl+Alt+Button1"] : ["Alt+Shift+Button1"],
+    );
+    expect(styles(event(visualStudioWindows ? { ctrlKey: true } : { shiftKey: true }))[0]).not.toBeNull();
   });
 
   it("matches the complete stroke and only the left button", () => {

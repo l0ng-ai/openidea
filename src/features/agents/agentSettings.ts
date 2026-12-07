@@ -31,11 +31,10 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   confirmTerminateOnClose: true,
   defaults: {},
   mcpServers: {},
+  mcpRegistryUrl: "",
   skills: {},
   memory: {
-    autoMemory: "inherit",
     providers: {},
-    entries: {},
   },
   plugins: {
     marketplaces: [],

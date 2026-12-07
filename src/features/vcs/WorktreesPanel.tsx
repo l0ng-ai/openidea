@@ -107,16 +107,26 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
     }));
     return sections.length === 1 ? (sections[0]!.children ?? []) : sections;
   }, [groups]);
-  const columns = useMemo(() => {
-    const rows = tree.flatMap((n) => (n.worktree ? [n] : (n.children ?? [])));
-    return {
-      "--worktree-name-width": `${columnWidth(rows.map(folderOf), 600)}px`,
-      "--worktree-branch-width": `${columnWidth(
-        rows.map((n) => n.label),
-        400,
-      )}px`,
-    } as CSSProperties;
-  }, [tree]);
+  const rows = useMemo(() => tree.flatMap((n) => (n.worktree ? [n] : (n.children ?? []))), [tree]);
+  const hasReviews = useMemo(
+    () => rows.some((n) => !!n.worktree?.branch && !!reviews?.get(n.repo)?.has(n.worktree.branch)),
+    [rows, reviews],
+  );
+  const columns = useMemo(
+    () =>
+      ({
+        "--worktree-name-width": `${columnWidth(rows.map(folderOf), 600)}px`,
+        "--worktree-branch-width": `${columnWidth(
+          rows.map((n) => n.label),
+          400,
+        )}px`,
+        "--worktree-path-width": `${columnWidth(
+          rows.map((n) => n.worktree?.path ?? ""),
+          400,
+        )}px`,
+      }) as CSSProperties,
+    [rows],
+  );
   const selectedNodes = tree.flatMap((n) => [n, ...(n.children ?? [])]).filter((n) => selected.has(n.key));
   const selectedRepos = new Set(selectedNodes.map((n) => n.repo));
   const selectedWorktrees = selectedNodes.flatMap((n) => (n.worktree ? [n.worktree] : []));
@@ -250,6 +260,9 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
       },
     });
   const openSelected = (w?: Worktree) => {
+    if (w && canOpen(w)) void openWorktree(w.path);
+  };
+  const openSelectedInNewWindow = (w?: Worktree) => {
     if (w && canOpen(w)) void openWorktree(w.path, true);
   };
   const selectedReview = current?.branch && currentGroup ? reviews?.get(currentGroup.root)?.get(current.branch) : null;
@@ -259,7 +272,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
       label: "Open in New Window",
       icon: "folder",
       disabled: !canOpen(current),
-      run: () => openSelected(current),
+      run: () => openSelectedInNewWindow(current),
     },
     ...(selectedReview
       ? [
@@ -303,7 +316,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
 
   return (
     <div className={clsx(layout.panel, className)}>
-      <div className={layout.body} style={columns}>
+      <div className={clsx(layout.body, hasReviews && layout.hasReviews)} style={columns}>
         <div className={layout.toolbar} role="toolbar" aria-label={tx("Worktrees")} aria-orientation="vertical">
           <IconButton
             icon="refresh"
@@ -342,7 +355,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
             title="Open in New Window"
             size="small"
             disabled={!canOpen(current)}
-            onClick={() => openSelected(current)}
+            onClick={() => openSelectedInNewWindow(current)}
           />
           <IconButton
             icon={current?.locked ? "unlock" : "lock"}

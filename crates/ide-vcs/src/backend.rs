@@ -34,6 +34,43 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// What an update of a working copy changed ([`Backend::update`]): IntelliJ's Update Info.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateSummary {
+    /// Files and folders added, deleted, changed or merged.
+    pub changed: usize,
+    /// Each file or folder the update touched, with its action.
+    pub items: Vec<UpdatedItem>,
+    /// The working copy's revision before and after the update.
+    pub from_revision: Option<String>,
+    pub to_revision: Option<String>,
+    /// Externals the same update fetched, each at its own repository's revision.
+    pub externals: Vec<ExternalUpdate>,
+}
+
+/// The files of an external an update fetched (`svn:externals`): another repository, so its
+/// revisions are not the working copy's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalUpdate {
+    pub root: PathBuf,
+    pub items: Vec<UpdatedItem>,
+    /// The revision the external reached; the one it was at is not printed.
+    pub to_revision: Option<String>,
+}
+
+/// One file or folder of an [`UpdateSummary`]: `action` is svn's four status columns as it
+/// prints them (`U   `, ` U  `, `C   `, `   C`), or `restored` / `skipped`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdatedItem {
+    pub path: PathBuf,
+    pub action: String,
+    /// Its path in the repository (`/trunk/src/a.txt`), when known: a deleted file is read there.
+    pub repo_path: Option<String>,
+    /// The revision it was at before the update, when that is not the working copy's: an
+    /// update of a file whose BASE differs from its folder's (a mixed-revision working copy).
+    pub from_revision: Option<String>,
+}
+
 /// Finds the working copies of one non-Git version control system. Registered
 /// once at host startup; the host asks it about the project root and each
 /// content root of a trusted project only, because answering may run the
@@ -216,9 +253,16 @@ pub trait Backend: Send + Sync + Any {
     // ---- shared actions a backend may support ----
 
     /// Update Project (`vcs.update`): brings the working copy up to date with the
-    /// server (`svn update`, `p4 sync`), sending output lines to `output`. Git's
-    /// pull stays on [`Repo`].
-    fn update(&self, _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<()> {
+    /// server (`svn update`, `p4 sync`), sending output lines to `output`. `paths`
+    /// limits it to those files and folders (Update File / Update Directory); empty
+    /// is the whole working copy. Returns how many files and folders it changed.
+    /// Git's pull stays on [`Repo`].
+    fn update(
+        &self,
+        _paths: &[PathBuf],
+        _cancel: &CancellationToken,
+        _output: &dyn Fn(String),
+    ) -> IdeResult<UpdateSummary> {
         Err(IdeError::unavailable("this version control system cannot update the working copy"))
     }
 

@@ -1,4 +1,5 @@
 /** Folds parser events into a results tree with aggregated statuses and counts. */
+import { tx } from "@/platform/i18n";
 import type { TestEvent, TestLocation, TestStatus } from "./types";
 
 export interface TestNode {
@@ -9,9 +10,14 @@ export interface TestNode {
   /** Own status (leaf result, or a suite-level hint such as jest's `FAIL file`). */
   own: TestStatus | null;
   durationMs?: number;
+  reportName?: string;
   location?: TestLocation;
-  /** Output captured for this node: its console output and failure details. */
+  /** Output captured for this node: what it printed, then its failure details. */
   output: string[];
+  /** How many lines at the end of `output` are failure details, kept whatever the test printed before. */
+  failureLines?: number;
+  /** Printed lines left out after the first `HEAD` lines of `output`; a line there counts them. */
+  omittedLines?: number;
 }
 
 /** A node's output followed by its descendants' in tree order: a group shows the output of its tests. */
@@ -43,7 +49,23 @@ export interface TestCounts {
 }
 
 const SEP = "\u0000";
-const MAX_OUTPUT_LINES = 400;
+/** What a test printed is kept to its first `HEAD` lines and its last `TAIL` to `2 × TAIL` lines. */
+const HEAD = 100;
+const TAIL = 300;
+
+const omittedLine = (count: number) => tx`… ${count.toLocaleString()} lines not shown …`;
+
+/**
+ * Leaves out the middle of what `n` printed once it is longer than `HEAD + 2 × TAIL` lines. Cutting
+ * `TAIL` lines at a time keeps adding a line cheap, and the count in the marker exact.
+ */
+function cut(n: TestNode) {
+  const omitted = n.omittedLines ?? 0;
+  const end = n.output.length - (n.failureLines ?? 0) - HEAD - (omitted ? 1 : 0);
+  if (end <= 2 * TAIL) return;
+  n.omittedLines = omitted + end - TAIL;
+  n.output.splice(HEAD, end - TAIL + (omitted ? 1 : 0), omittedLine(n.omittedLines));
+}
 
 export function nodeStatus(node: TestNode): TestStatus | null {
   if (node.children.length === 0) return node.own;
@@ -97,13 +119,25 @@ export class TestResults {
   /** Puts lines before a test's output (what it printed, read after the run, goes before its failure). */
   prependOutput(path: string[], lines: readonly string[]) {
     const n = this.node(path);
-    n.output = [...lines, ...n.output].slice(0, MAX_OUTPUT_LINES);
+    if (n.omittedLines) {
+      // The start grows; what no longer fits in it is left out with the rest.
+      const start = [...lines, ...n.output.slice(0, HEAD)];
+      n.omittedLines += start.length - HEAD;
+      n.output.splice(0, HEAD + 1, ...start.slice(0, HEAD), omittedLine(n.omittedLines));
+    } else {
+      n.output = [...lines, ...n.output];
+      cut(n);
+    }
     this.version++;
   }
 
   /** Console Clear All: drops every node's captured output; statuses, durations and the tree stay. */
   clearOutput() {
-    for (const n of this.byId.values()) n.output = [];
+    for (const n of this.byId.values()) {
+      n.output = [];
+      n.failureLines = undefined;
+      n.omittedLines = undefined;
+    }
     this.version++;
   }
 
@@ -135,8 +169,13 @@ export class TestResults {
     const target = this.node(into);
     if (source.own && (!target.own || source.own === "failed")) target.own = source.own;
     target.durationMs ??= source.durationMs;
+    if (source.reportName !== undefined) target.reportName ??= source.reportName;
     target.location ??= source.location;
-    if (target.output.length === 0) target.output = source.output;
+    if (target.output.length === 0) {
+      target.output = source.output;
+      target.failureLines = source.failureLines;
+      target.omittedLines = source.omittedLines;
+    }
     for (const child of source.children) this.mergeInto(child, [...into, child.name]);
   }
 
@@ -157,20 +196,37 @@ export class TestResults {
           // A failure is sticky (jest reports `FAIL file` before its passing tests).
           if (n.own !== "failed" || e.status === "failed") n.own = e.status;
           if (e.durationMs !== undefined) n.durationMs = e.durationMs;
+          if (e.reportName !== undefined) n.reportName = e.reportName;
           break;
         }
         case "location": {
           const n = this.node(e.path);
-          // The first location wins, except that a place to search for (Ruby tests) gives way to a real one.
-          if (!n.location || (n.location.resolve === "rubyTest" && e.location.resolve !== "rubyTest"))
+          // A guessed declaration (Ruby or Django test) gives way to the real failure site.
+          if (
+            !n.location ||
+            (n.location.resolve === "rubyTest" && e.location.resolve !== "rubyTest") ||
+            (n.location.resolve === "pythonModule" && e.location.resolve === "path")
+          )
             n.location = e.location;
           break;
         }
         case "output": {
           const n = this.node(e.path);
-          if (n.output.length < MAX_OUTPUT_LINES) n.output.push(e.line);
+          const failureLines = n.failureLines ?? 0;
+          if (e.failure) {
+            n.output.push(e.line);
+            n.failureLines = failureLines + 1;
+          } else {
+            // Printed lines go before the failure details, which stay whole at the end.
+            if (failureLines) n.output.splice(n.output.length - failureLines, 0, e.line);
+            else n.output.push(e.line);
+            cut(n);
+          }
           break;
         }
+        case "move":
+          this.move(e.from, e.into);
+          break;
         case "summary":
           this.summary = { ...this.summary, ...stripUndefined(e) };
           break;

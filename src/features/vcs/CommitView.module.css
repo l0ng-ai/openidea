@@ -130,6 +130,8 @@
 }
 .commitBar {
   flex: none;
+  /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
+  container-type: inline-size;
   min-height: 32px;
   display: flex;
   flex-wrap: wrap;
@@ -189,20 +191,16 @@
   color: var(--warning);
 }
 .message {
-  --pad: 10px;
+  composes: framed from "../../ui/Input.module.css";
+  --pad: var(--space-2);
   flex: 1;
   min-height: 40px;
-  margin: 0;
-  padding: 6px var(--pad);
-  resize: none;
-  border: 0;
-  border-top: 1px solid var(--border);
-  outline: none;
+  /* Visible frame in NonModalCommitPanel's CommitInputBorder. */
+  margin: var(--space-1) var(--space-3);
   color: var(--fg-strong);
   line-height: var(--lh-code);
-  -webkit-user-select: text;
-  user-select: text;
-  /* Right margin guide at the subject length limit. */
+  /* Right margin guide at the subject length limit; the editor's content
+     carries the same 6px / var(--pad) padding (src/editor/TextField.tsx). */
   background:
     linear-gradient(
         to right,
@@ -212,12 +210,13 @@
         transparent calc(var(--pad) + var(--guide) + 1px)
       )
       no-repeat,
-    var(--bg-island, var(--bg-app));
+    var(--bg-editor);
 }
-.message::placeholder {
-  color: var(--fg-subtle);
-  font-family: var(--font-ui);
-  font-size: var(--fs-ui);
+.message > :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+:global(:root[data-compact]) .message {
+  margin: var(--space-0-5) var(--space-1-5);
 }
 .commitAuthor {
   display: flex;
@@ -302,7 +301,7 @@
 }
 /* Settings › Commit › Show right margin off. */
 .noMargin {
-  background: var(--bg-island, var(--bg-app));
+  background-image: none;
 }
 .inspections {
   flex: none;
@@ -330,11 +329,11 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 /* Only the active change list is bold, as in IDEA. */
-.inactiveList {
-  font-weight: 400;
+.activeList {
+  font-weight: 600;
 }
 .messageError {
-  box-shadow: inset 0 0 0 1px var(--danger);
+  composes: invalid from "../../ui/Input.module.css";
 }
 .inspectionError {
   color: var(--danger);
@@ -520,4 +519,35 @@
 }
 .inspectionFix:hover {
   text-decoration: underline;
+}
+
+/* The included changes at the right of the message toolbar (IDEA's CommitStatusPanel). */
+.legend {
+  display: inline-flex;
+  gap: var(--space-3);
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+.legend-added {
+  color: var(--vcs-added);
+}
+.legend-modified {
+  color: var(--vcs-modified);
+}
+.legend-deleted {
+  color: var(--vcs-deleted);
+}
+.legendCompact {
+  display: none;
+}
+@container (max-width: 300px) {
+  .legend {
+    gap: var(--space-2);
+  }
+  .legendFull {
+    display: none;
+  }
+  .legendCompact {
+    display: inline;
+  }
 }

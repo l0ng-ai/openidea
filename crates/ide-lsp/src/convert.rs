@@ -49,13 +49,16 @@ impl<'a> Conv<'a> {
     }
 
     fn text(&self, path: &Path) -> Option<Arc<DocText>> {
-        let mut cache = self.cache.lock();
-        cache
-            .entry(path.to_owned())
-            .or_insert_with(|| {
-                (self.lookup)(path).or_else(|| std::fs::read_to_string(path).ok().map(|t| Arc::new(DocText::new(&t))))
-            })
-            .clone()
+        // A hit is the common case (`pos` runs for every token, diagnostic and edit), so look
+        // it up by borrowed key rather than allocating one. The lookup and file read of a miss
+        // run outside the lock: they can be slow and lookup takes locks of its own.
+        let cached = self.cache.lock().get(path).cloned();
+        if let Some(cached) = cached {
+            return cached;
+        }
+        let text =
+            (self.lookup)(path).or_else(|| std::fs::read_to_string(path).ok().map(|t| Arc::new(DocText::new(&t))));
+        self.cache.lock().entry(path.to_owned()).or_insert(text).clone()
     }
 
     pub fn pos(&self, path: &Path, p: lsp::Position) -> Pos {
@@ -100,6 +103,41 @@ pub fn lsp_range(text: &DocText, enc: Encoding, r: Range) -> lsp::Range {
 
 pub fn lsp_text_edit(text: &DocText, enc: Encoding, e: &TextEdit) -> lsp::TextEdit {
     lsp::TextEdit { range: lsp_range(text, enc, e.range), new_text: e.new_text.clone() }
+}
+
+/// Saturates the `line` and `character` of each position in a server's message to `u32`, the type
+/// they are read into, where one out of range rejects the whole message. bash-language-server
+/// formats a file up to `Number.MAX_VALUE` (a float on the wire); applying an edit clamps a
+/// position past the end of the text.
+pub(crate) fn clamp_positions(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(clamp_positions),
+        Value::Object(fields) => {
+            if fields.contains_key("line") && fields.contains_key("character") {
+                for key in ["line", "character"] {
+                    if let Some(number) = fields.get_mut(key) {
+                        saturate(number);
+                    }
+                }
+            }
+            for (key, value) in fields.iter_mut() {
+                // Opaque payloads must survive resolve/execute round trips unchanged.
+                if !matches!(key.as_str(), "data" | "arguments") {
+                    clamp_positions(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Makes a number that isn't a `u32` one: saturated, without its fraction.
+fn saturate(number: &mut Value) {
+    let Some(n) = number.as_f64() else { return };
+    let saturated = n.clamp(0.0, f64::from(u32::MAX)) as u32;
+    if number.as_u64() != Some(u64::from(saturated)) {
+        *number = saturated.into();
+    }
 }
 
 // ---------------------------------------------------------------- kinds
@@ -904,6 +942,31 @@ pub fn workspace_symbols(conv: &Conv, r: lsp::WorkspaceSymbolResponse) -> Vec<Wo
     }
 }
 
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The first `(` or `[` right after a name (`Take(`, `Echo<T>(`, `Grid[`), else the label's start.
+fn parameter_list_start(label: &str) -> usize {
+    label
+        .match_indices(['(', '['])
+        .find(|(i, _)| label[..*i].chars().next_back().is_some_and(|c| is_word(c) || c == '>'))
+        .map_or(0, |(i, _)| i)
+}
+
+/// Where the string parameter label `name` is in `label`, at or after `from`: as a whole word
+/// (`a` is not the one in `max`), else anywhere.
+fn find_parameter(label: &str, name: &str, from: usize) -> Option<usize> {
+    let whole = |start: usize| {
+        let glued = |a: Option<char>, b: Option<char>| a.is_some_and(is_word) && b.is_some_and(is_word);
+        !glued(label[..start].chars().next_back(), name.chars().next())
+            && !glued(name.chars().next_back(), label[start + name.len()..].chars().next())
+    };
+    let rest = &label[from..];
+    let mut found = rest.match_indices(name).map(|(i, _)| from + i);
+    found.find(|&start| whole(start)).or_else(|| rest.find(name).map(|i| from + i))
+}
+
 pub fn signature_help(conv_enc: Encoding, h: lsp::SignatureHelp) -> Option<SignatureHelp> {
     if h.signatures.is_empty() {
         return None;
@@ -915,7 +978,9 @@ pub fn signature_help(conv_enc: Encoding, h: lsp::SignatureHelp) -> Option<Signa
         .signatures
         .into_iter()
         .map(|s| {
-            let mut search_from = 0usize; // byte offset in label
+            // Byte offset in the label: string labels are looked up from the parameter list on,
+            // so a name in front of it isn't taken for the parameter.
+            let mut search_from = parameter_list_start(&s.label);
             let parameters = s
                 .parameters
                 .unwrap_or_default()
@@ -924,12 +989,10 @@ pub fn signature_help(conv_enc: Encoding, h: lsp::SignatureHelp) -> Option<Signa
                     lsp::ParameterLabel::LabelOffsets([a, b]) => {
                         convert_offsets(&s.label, a as usize, b as usize, conv_enc)
                     }
-                    lsp::ParameterLabel::Simple(name) => match s.label[search_from..].find(&name) {
-                        Some(i) => {
-                            let start = search_from + i;
-                            let end = start + name.len();
-                            search_from = end;
-                            convert_offsets(&s.label, start, end, Encoding::Utf8)
+                    lsp::ParameterLabel::Simple(name) => match find_parameter(&s.label, &name, search_from) {
+                        Some(start) => {
+                            search_from = start + name.len();
+                            convert_offsets(&s.label, start, search_from, Encoding::Utf8)
                         }
                         None => (0, 0),
                     },
@@ -1137,6 +1200,26 @@ pub fn ranges_overlap(a: lsp::Range, b: lsp::Range) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn positions_are_saturated_to_u32_and_nothing_else_changes() {
+        let mut value = json!({
+            "range": { "start": { "line": -1, "character": 2.5 }, "end": { "line": f64::MAX, "character": 7 } },
+            "position": { "line": 4_294_967_296_u64, "character": 3 },
+            "foldingRange": { "startLine": 1e10, "endLine": 2 },
+            "data": { "line": -1, "character": 0.5 },
+        });
+        clamp_positions(&mut value);
+        assert_eq!(
+            value,
+            json!({
+                "range": { "start": { "line": 0, "character": 2 }, "end": { "line": u32::MAX, "character": 7 } },
+                "position": { "line": u32::MAX, "character": 3 },
+                "foldingRange": { "startLine": 1e10, "endLine": 2 },
+                "data": { "line": -1, "character": 0.5 },
+            })
+        );
+    }
 
     #[test]
     fn code_action_diagnostics_use_ide_coordinates_and_round_trip_for_resolve() {
@@ -1432,6 +1515,37 @@ mod tests {
     }
 
     #[test]
+    fn string_parameter_labels_are_whole_words_in_the_parameter_list() {
+        let bolded = |label: &str, parameters: &[&str]| {
+            let h: lsp::SignatureHelp = serde_json::from_value(json!({ "signatures": [{
+                "label": label,
+                "parameters": parameters.iter().map(|p| json!({ "label": p })).collect::<Vec<_>>(),
+            }] }))
+            .unwrap();
+            let units: Vec<u16> = label.encode_utf16().collect();
+            signature_help(Encoding::Utf16, h).unwrap().signatures[0]
+                .parameters
+                .iter()
+                .map(|&(a, b)| (a, String::from_utf16(&units[a as usize..b as usize]).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let at = |expected: &[(u32, &str)]| expected.iter().map(|&(a, p)| (a, p.to_owned())).collect::<Vec<_>>();
+        // Roslyn labels parameters by name: not the `a` of `Take`, the `t` of `string` or the method `count`.
+        assert_eq!(bolded("void Demo.Take(int a, int n)", &["a", "n"]), at(&[(19, "a"), (26, "n")]));
+        assert_eq!(bolded("void Demo.Log(string t)", &["t"]), at(&[(21, "t")]));
+        assert_eq!(bolded("int Demo.count(int count)", &["count"]), at(&[(19, "count")]));
+        // Generic methods, indexers, a tuple return type, type arguments without a parameter list.
+        assert_eq!(bolded("int Echo<value>(value value)", &["value"]), at(&[(16, "value")]));
+        assert_eq!(bolded("int Grid[int row, int r]", &["row", "r"]), at(&[(13, "row"), (22, "r")]));
+        assert_eq!(bolded("(int a, int b) Demo.Pair(int a)", &["a"]), at(&[(29, "a")]));
+        assert_eq!(bolded("Demo.Echo<T>", &["T"]), at(&[(10, "T")]));
+        // UTF-16 offsets after multi-byte names.
+        assert_eq!(bolded("void 日本😀.f(int 名前)", &["名前"]), at(&[(16, "名前")]));
+        // Not a whole word anywhere: the first occurrence, as before.
+        assert_eq!(bolded("f(xs)", &["x", "gone"]), at(&[(2, "x"), (0, "")]));
+    }
+
+    #[test]
     fn location_links_use_target_selection_range() {
         let conv = Conv::utf16();
         let r: lsp::GotoDefinitionResponse = serde_json::from_value(json!([{
@@ -1602,6 +1716,40 @@ mod tests {
         let lookup = |_: &Path| Some(Arc::new(DocText::new("é = 1")));
         let conv = Conv::new(Encoding::Utf8, lookup);
         assert_eq!(conv.pos(Path::new("/a"), lsp::Position::new(0, 2)), p(0, 1));
+    }
+
+    /// A miss runs the lookup outside the cache lock: converting another path from a second
+    /// thread must not wait for it.
+    #[test]
+    fn lookup_runs_without_holding_the_cache_lock() {
+        let state = Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
+        let lookup_state = state.clone();
+        let conv = Arc::new(Conv::new(Encoding::Utf8, move |path: &Path| {
+            if path == Path::new("/slow") {
+                let (lock, condvar) = &*lookup_state;
+                let mut flags = lock.lock().unwrap();
+                flags.0 = true;
+                condvar.notify_all();
+                let (_guard, timeout) =
+                    condvar.wait_timeout_while(flags, std::time::Duration::from_secs(5), |f| !f.1).unwrap();
+                assert!(!timeout.timed_out(), "the cache lock was held across the lookup");
+            }
+            Some(Arc::new(DocText::new("ab")))
+        }));
+        let slow = {
+            let conv = conv.clone();
+            std::thread::spawn(move || conv.pos(Path::new("/slow"), lsp::Position::new(0, 1)))
+        };
+        let (lock, condvar) = &*state;
+        let mut flags = lock.lock().unwrap();
+        while !flags.0 {
+            flags = condvar.wait(flags).unwrap();
+        }
+        drop(flags);
+        assert_eq!(conv.pos(Path::new("/fast"), lsp::Position::new(0, 1)), p(0, 1));
+        lock.lock().unwrap().1 = true;
+        condvar.notify_all();
+        assert_eq!(slow.join().unwrap(), p(0, 1));
     }
 
     #[test]

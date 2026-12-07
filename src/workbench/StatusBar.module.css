@@ -4,7 +4,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  padding: 0 10px;
+  padding: 0 10px var(--island-edge);
   font-family: var(--font-ui);
   font-size: var(--fs-chrome);
   color: var(--fg-muted);
@@ -21,6 +21,8 @@
   font-size: inherit;
   color: inherit;
 }
+/* StatusBar.Widget.widgetInsets 6,8 with hoverInsets 3,4,1,4: the hover fills all but 4px of
+   each side, so the item keeps 4px and its button the other 4px around the text. */
 .item {
   flex: none;
   display: flex;
@@ -55,7 +57,7 @@
 /* An overflowed item while its popup is closed: measurable, out of the flow, at the bar's end. */
 .overflowed {
   position: absolute;
-  inset: 0 10px 0 auto;
+  inset: 0 10px var(--island-edge) auto;
   display: flex;
   align-items: center;
   visibility: hidden;

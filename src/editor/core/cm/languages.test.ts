@@ -1,10 +1,11 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { LanguageDescription, indentUnit, type Language } from "@codemirror/language";
+import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
 import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { TreeFragment } from "@lezer/common";
 import { logWarning } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
@@ -81,6 +82,74 @@ describe("language modes", () => {
       "string:'b'",
       "string:E'x\\\\ny'",
     ]);
+  });
+
+  it("folds SQL subquery parentheses", async () => {
+    const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
+    const doc = [
+      "SELECT a",
+      "FROM t",
+      "WHERE x IN (",
+      "  SELECT y FROM s WHERE z > 1",
+      ")",
+      "AND EXISTS (",
+      "  SELECT 1 FROM u WHERE u.a = t.a",
+      ")",
+      ";",
+    ].join("\n");
+    const state = EditorState.create({ doc, extensions: [support!.language] });
+    ensureSyntaxTree(state, doc.length, 1000);
+    // The `IN (...)` subquery folds from the line that opens the parentheses to the matching close.
+    const inLine = state.doc.line(3);
+    const inFold = foldable(state, inLine.from, inLine.to)!;
+    expect(state.doc.lineAt(inFold.from).text.trim()).toBe("WHERE x IN (");
+    expect(state.doc.lineAt(inFold.to).text.trim()).toBe(")");
+    // The `EXISTS (...)` subquery folds the same way.
+    const existsLine = state.doc.line(6);
+    const existsFold = foldable(state, existsLine.from, existsLine.to)!;
+    expect(state.doc.lineAt(existsFold.from).text.trim()).toBe("AND EXISTS (");
+    expect(state.doc.lineAt(existsFold.to).text.trim()).toBe(")");
+    // A plain one-line value list (`VALUES (…)`) is not folded.
+    const valuesState = EditorState.create({
+      doc: "INSERT INTO t VALUES (1, 2, 3);",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(valuesState, valuesState.doc.length, 1000);
+    const vLine = valuesState.doc.line(1);
+    expect(foldable(valuesState, vLine.from, vLine.to)).toBeNull();
+  });
+
+  it("folds the SELECT part of a statement", async () => {
+    const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
+    // A standalone multi-line SELECT folds as a whole from its first line.
+    const selectState = EditorState.create({
+      doc: "SELECT x, y\nFROM s\nWHERE z > 1;",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(selectState, selectState.doc.length, 1000);
+    const selectFold = foldable(selectState, selectState.doc.line(1).from, selectState.doc.line(1).to)!;
+    expect(selectState.doc.lineAt(selectFold.from).text.trim()).toBe("SELECT x, y");
+    expect(selectState.doc.lineAt(selectFold.to).text.trim()).toBe("WHERE z > 1;");
+
+    // An `INSERT ... SELECT` folds only the SELECT part, keeping the INSERT header visible.
+    const insertState = EditorState.create({
+      doc: "INSERT INTO t (a, b)\nSELECT x, y\nFROM s\nWHERE z > 1;",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(insertState, insertState.doc.length, 1000);
+    const insertFold = foldable(insertState, insertState.doc.line(2).from, insertState.doc.line(2).to)!;
+    expect(insertState.doc.lineAt(insertFold.from).text.trim()).toBe("SELECT x, y");
+    // The INSERT line itself has no fold.
+    expect(foldable(insertState, insertState.doc.line(1).from, insertState.doc.line(1).to)).toBeNull();
+
+    // A SELECT inside a subquery is not the statement's own: only its parentheses fold.
+    const updateState = EditorState.create({
+      doc: "UPDATE t\nSET a = 1\nWHERE id IN (SELECT id\n  FROM s);",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(updateState, updateState.doc.length, 1000);
+    const subquery = foldable(updateState, updateState.doc.line(3).from, updateState.doc.line(3).to)!;
+    expect(updateState.sliceDoc(subquery.from, subquery.to)).toBe("SELECT id\n  FROM s");
   });
 
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
@@ -398,6 +467,69 @@ describe("language modes", () => {
       },
     });
     expect(unexpected).toEqual([]);
+  });
+
+  it.each(["js", "mjs", "cjs"])("keeps highlighting a .%s file after a Flow-style generic", async (extension) => {
+    const support = await loadSupport(findLanguageDescription("JavaScript", `/p/generic.${extension}`)!);
+    const source = [
+      "class A {",
+      "  create(data: string): Promise<number> {",
+      '    const x = "hello";',
+      "    return 1;",
+      "  }",
+      "}",
+    ].join("\n");
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(source),
+      tagHighlighter([
+        { tag: t.keyword, class: "keyword" },
+        { tag: t.string, class: "string" },
+        { tag: t.number, class: "number" },
+        { tag: t.typeName, class: "type" },
+      ]),
+      (from, to) => found.push(source.slice(from, to)),
+    );
+    // A `<number>` read as a JSX tag used to swallow the rest of the file.
+    expect(found).toEqual(["class", "string", "Promise", "const", '"hello"', "return", "1"]);
+  });
+
+  it("re-parses .js incrementally across the JSX dialect switch", async () => {
+    const support = await loadSupport(findLanguageDescription("JavaScript", "/p/generic.js")!);
+    const source = [
+      "class A {",
+      "  create(data: string): Promise<number> {",
+      '    const x = "hello";',
+      "    return 1;",
+      "  }",
+      "}",
+    ].join("\n");
+    const parser = support!.language.parser;
+    const at = source.length;
+    const insert = "\nconst el = <div>text</div>;";
+    const edited = source + insert;
+    // The first tree comes from the plain-JS parser (no close marker); adding one switches dialects.
+    const fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(source)), [
+      { fromA: at, toA: at, fromB: at, toB: at + insert.length },
+    ]);
+    let incremental = null;
+    const parse = parser.startParse(edited, fragments);
+    for (;;) {
+      incremental = parse.advance();
+      if (incremental) break;
+    }
+    expect(incremental!.toString()).toBe(parser.parse(edited).toString());
+    // And back: removing the marker switches the other way.
+    const back = TreeFragment.applyChanges(TreeFragment.addTree(incremental!), [
+      { fromA: at, toA: at + insert.length, fromB: at, toB: at },
+    ]);
+    let restored = null;
+    const restore = parser.startParse(source, back);
+    for (;;) {
+      restored = restore.advance();
+      if (restored) break;
+    }
+    expect(restored!.toString()).toBe(parser.parse(source).toString());
   });
 
   it("preserves TypeScript angle assertions and generic arrow functions", async () => {

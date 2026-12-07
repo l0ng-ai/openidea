@@ -21,11 +21,12 @@ import {
 import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
+import { osc7Directory } from "./osc7";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
-import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
+import { installLinkHighlights, xtermLinksAt, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
 import {
   installSmartCommands,
@@ -40,7 +41,7 @@ import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from 
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
 import { ownTerminalInput } from "./imeInput";
-import { findTerminalLinks, resolvePath, type TerminalLink } from "./links";
+import { resolvePath, type TerminalLink } from "./links";
 import { parseShellCommand } from "@/platform/commandLine";
 import { useProject } from "@/platform/project";
 import { hostOs, useRemote } from "@/platform/remote";
@@ -272,6 +273,11 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
+/** The part of xterm's internal decoration list used to flush pending deletions. */
+interface SortedDecorations {
+  _flushCleanupDeleted?(): void;
+}
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -382,7 +388,7 @@ export class TerminalSession {
       drawBoldTextInBrightColors: false,
       minimumContrastRatio: MIN_CONTRAST_RATIO,
       smoothScrollDuration: 0,
-      // Same width as the IDE's scrollbars (global.css); the slider is styled there too (Terminal.module.css).
+      // Same width as the IDE's scrollbars (global.css); the slider is styled to match in xtermInput.css.
       scrollbar: { width: 10 },
       theme: readTerminalTheme(),
       linkHandler: LINK_HANDLER,
@@ -392,11 +398,19 @@ export class TerminalSession {
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
+    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
+    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
+    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
+    // the search is closed (#8547). Flush each deletion while its marker still has its line.
+    const decorations = (
+      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
+    )._core?._decorationService?._decorations;
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
+      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
@@ -431,12 +445,8 @@ export class TerminalSession {
       this.term.onTitleChange((title) => this.update({ appTitle: title.trim() || null })),
       // OSC 7: `file://host/path` — shells report their cwd so relative links resolve correctly.
       this.term.parser.registerOscHandler(7, (data) => {
-        try {
-          const url = new URL(data);
-          if (url.protocol === "file:") this.update({ cwd: decodeURIComponent(url.pathname) });
-        } catch {
-          /* ignore malformed */
-        }
+        const cwd = osc7Directory(data);
+        if (cwd) this.update({ cwd });
         return true;
       }),
       // OSC 133 (shell integration): C = a command starts, D;<status> = it
@@ -700,19 +710,12 @@ export class TerminalSession {
   }
 
   private linksAt(y: number): ILink[] | undefined {
-    const line = this.term.buffer.active.getLine(y - 1);
-    if (!line) return undefined;
-    const text = line.translateToString(true);
-    const found = findTerminalLinks(text);
-    if (found.length === 0) return undefined;
-    return found.map((l) =>
-      xtermLink(this.term, line, y, l, (event) => {
-        // Plain click opens; a click that ends a drag-selection never reaches here.
-        event.preventDefault();
-        if (l.kind === "url") void openExternal(l.url);
-        else void openFileLink(l, this.snapshot.cwd);
-      }),
-    );
+    // Plain click opens; a click that ends a drag-selection never reaches here.
+    return xtermLinksAt(this.term, y, (l, event) => {
+      event.preventDefault();
+      if (l.kind === "url") void openExternal(l.url);
+      else void openFileLink(l, this.snapshot.cwd);
+    });
   }
 
   /** Moves the host into `container` and fits / starts once the pane has a size. */

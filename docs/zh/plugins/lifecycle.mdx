@@ -21,7 +21,7 @@ description: "插件代码何时加载和卸载、事件如何送达，以及如
 
 代码按需实例化：执行插件的某个命令，或发生 `activation` 中列出的事件时（见 [Manifest](/zh/plugins/manifest) 中的“激活”一节）。每创建一个新实例，IDE 都会调用 `Plugin::activate`，在这里订阅事件、恢复状态。`activate` 返回错误则本次激活失败。
 
-实例 **5 分钟**没有调用就会被回收：执行 `deactivate`，插件回到未运行状态，直到下一个事件到来。`on-schedule` 到点会激活插件，但不会让它一直存活。不要在内存里保存 `activate` 中无法重建的东西。
+实例 **5 分钟**没有调用就会被回收：执行 `deactivate`，插件回到未运行状态，直到下一个事件到来。`on-schedule` 和 `host::schedule` 定时器到点会激活插件，但不会让它一直存活。不要在内存里保存 `activate` 中无法重建的东西。
 
 ```rust
 use openidea_plugin::{Context, Error, EventKind, Plugin, host};
@@ -44,12 +44,14 @@ impl Plugin for MyPlugin {
 | `file-closed`                                         | `events`       | 文件的编辑器关闭（API 1.4）                                         |
 | `files-changed`                                       | `events`       | 打开的项目中有文件创建、修改或删除，已去抖（API 1.3）               |
 | `watched-files-changed`                               | `events`       | 用 `host::watch_paths` 监听的项目外路径有变化（API 1.18）           |
+| `project-tree-expanded`                               | `events`       | 项目视图中展开的文件夹，以及插件订阅时已展开的文件夹（API 1.21）    |
 | `editor-focused`                                      | `events`       | 焦点编辑器变化                                                      |
 | `vcs-changed`                                         | `events`       | 仓库状态变化（提交、检出、fetch 等）                                |
 | `settings-changed`                                    | `events`       | 本插件的某些设置变化（API 1.4）                                     |
 | `action-performed`                                    | `events.input` | 执行了某个 IDE 操作：id、标题、来源（键盘、菜单、工具栏等）、快捷键 |
 | `input-mode-changed`                                  | `events.input` | 焦点编辑器的 Vim 模式变化（API 1.4）                                |
 | `scheduled`                                           | 无             | `on-schedule` 的周期到了                                            |
+| `timer`                                               | 无             | 插件用 `host::schedule` 设的定时器到点（API 1.21），无需订阅        |
 | `run-exited`、`terminal-exited`、`content-tab-action` | 无             | 本插件启动的运行、终端或内容标签页结束或发来操作（API 1.4）         |
 
 在代码中用 `host::subscribe(EventKind::…)` 订阅（在整个会话内有效，空闲回收后仍然保留），或者声明 `activation = ["on-event:<kind>"]`，在首次使用前就能收到事件。`host::subscribe_paths(kind, globs)`（API 1.3）可以把 `file-opened`、`file-saved` 和 `files-changed` 限定到项目相对路径的 glob；宿主会在唤醒插件之前完成过滤。
@@ -109,9 +111,71 @@ API 1.3 增加了多页设置（`[[contributes.settings.pages]]`）、分组、�
 
 密钥不属于设置，用 `[[contributes.secrets]]` 声明（见 [权限与能力](/zh/plugins/capabilities)）。
 
+### 控件、选项标签和显示条件（API 1.21）
+
+声明 `engines.openidea = "^1.21"` 后，设置可以选择用哪种控件编辑、给 `enum` 的各个值配上标签，还可以只在另一项设置取某些值时才显示：
+
+```json
+{
+  "properties": {
+    "density": {
+      "type": "string",
+      "title": "Density",
+      "presentation": "segmented",
+      "enum": ["compact", "custom"],
+      "default": "compact",
+      "enumOptions": [
+        {
+          "value": "compact",
+          "label": "Compact",
+          "description": "Smaller rows",
+          "icon": "icons/compact.svg",
+          "iconDark": "icons/compact_dark.svg"
+        },
+        { "value": "custom", "label": "Custom" }
+      ]
+    },
+    "rowHeight": {
+      "type": "integer",
+      "title": "Row height",
+      "presentation": "slider",
+      "minimum": 16,
+      "maximum": 40,
+      "step": 2,
+      "default": 24,
+      "when": { "key": "density", "equals": "custom" }
+    },
+    "accent": { "type": "string", "title": "Accent", "presentation": "color", "default": "#3574f0" },
+    "packs": {
+      "type": "array",
+      "title": "Icon packs",
+      "presentation": "checkbox-list",
+      "items": { "type": "string", "enum": ["react", "rust"] },
+      "default": ["rust"]
+    }
+  }
+}
+```
+
+| `presentation`  | 适用的设置                                        | 控件                               |
+| --------------- | ------------------------------------------------- | ---------------------------------- |
+| `select`        | 带 `enum` 的 `string`                             | 下拉框（默认）                     |
+| `radio`         | 带 `enum` 的 `string`                             | 每个值一个单选按钮，说明显示在下方 |
+| `segmented`     | 带 `enum` 的 `string`                             | 一组相连的按钮，说明显示为工具提示 |
+| `slider`        | `minimum` 小于 `maximum` 的 `number` 或 `integer` | 滑块，按 `step`（可选）移动        |
+| `color`         | 不带 `enum` 和 `multiline` 的 `string`            | 色块加 `#rrggbb` 输入框            |
+| `checkbox-list` | `items` 是带 `enum` 的字符串的 `array`            | 每个值一个复选框                   |
+
+- `enumOptions` 为 `enum` 的每个值各写一项：`label` 代替原始值显示，`description` 可选，`icon` 是包内的 SVG（可选，`iconDark` 用于深色主题），会像其他插件图标一样经过净化。标签和说明可以被搜索到，并由插件的 `locales/` 翻译；保存的仍然是 `enum` 中的值。写在列表的 `items` 上时，它们标注的是各个复选框；表格列可以有标签，但不能有图标。
+- `minimum`、`maximum` 和 `step` 限定 `number` 或 `integer` 设置（或表格列）的取值范围；超出范围的已存值会回退到默认值。
+- `when` 让设置在条件不成立时隐藏（而不只是禁用）：同一页中 `key` 指定的设置要等于 `equals` 的值，或是 `in` 列出的值之一。它指向的必须是布尔、字符串或数字设置；一项设置因自身条件被隐藏时，依赖它的设置也一并隐藏。
+- 安装和 `openidea-plugin check` 会拒绝与设置类型不符的 `presentation`、与 `enum` 对不上的 `enumOptions`、指向本页之外的设置或形成循环的 `when`，以及在仍兼容旧 API 的清单中使用这些字段。旧清单会像以前的 IDE 一样继续忽略 `minimum`、`maximum` 和 `step`。
+
+[`settings-controls` fixture](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/settings-controls) 用到了所有控件。
+
 ## 重新加载、更新与回滚
 
-- **开发时重新加载：** 在 **设置 › 插件** 中选中插件并点击 **从磁盘重新加载**，或运行 **重新加载插件** 操作。链接的插件从其文件夹读取，所以重新构建后再加载就能用上新的代码和清单。
+- **开发时重新加载：** 在 **设置 › 插件** 中选中插件并点击 **从磁盘重新加载**，或运行 **重新加载插件** 操作。链接的插件从其文件夹读取，所以重新构建后再加载就能用上新的代码和清单。链接的插件还会在其文件夹中的任何文件变化后不久自动重新加载（重新构建的 `dist/plugin.wasm`、重新生成的主题），`.git`、`target`、`node_modules` 和编辑器临时文件除外。插件无法加载时，**设置 › 插件** 会显示错误，下一次有效保存后会重新加载。已安装的插件和项目插件不会被监视，需要手动重新加载。
 - **更新：** IDE 每天检查一次插件市场。发现已安装插件有新版本时会提示一次，并提供 **全部更新**；齿轮菜单里也有 **更新全部插件**。不要求新能力的更新沿用已有授权。
 - **磁盘上的版本：** 已安装的插件位于 `<app-data>/plugins/<id>/<version>/`，有一个 `active` 指针，只有新版本完全就位后才会切换。更新后的代码第一次启动就失败时，IDE 会自动回滚到之前的版本并告诉你原因。插件详情中的 **回滚到 `<version>`** 可以手动回滚。
 - **禁用与卸载：** 禁用会停止代码并撤回其贡献，存储保留。卸载会删除插件、它的存储和私有目录。

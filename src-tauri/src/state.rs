@@ -23,6 +23,8 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
+    pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -114,7 +116,8 @@ impl AppState {
             })
             .with_local_desktop()
             .with_local_database_tunnels()
-            .with_subversion(true),
+            .with_subversion(true)
+            .with_global_sink(global_sink.clone()),
         );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
@@ -127,6 +130,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {
                 process_to_main,

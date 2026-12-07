@@ -163,19 +163,33 @@
 .field:focus-within {
   border-color: var(--focus-ring);
 }
+/* The comment field (an editor, `src/editor/TextField.tsx`): grows with its text up to 320px. */
 .textarea {
   flex: 1;
+  min-width: 0;
   min-height: 22px;
-  max-height: 320px;
-  padding: 4px 8px;
-  overflow-y: auto;
-  border: 0;
-  outline: none;
-  background: transparent;
   color: var(--fg);
   font: inherit;
   line-height: 1.4;
-  resize: none;
+}
+.textarea :global(.cm-scroller) {
+  max-height: 320px;
+}
+.textarea :global(.cm-content) {
+  padding: 4px 8px;
+}
+.textarea :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+/* The enclosing code editor hides the native caret and selection to paint its own.
+   An inline comment uses native painting, except for Vim's block caret. */
+:global(.cm-lineInlay) .textarea :global(.cm-scroller:not(.cm-vimMode)) :is(:global(.cm-content), :global(.cm-line)) {
+  caret-color: var(--caret) !important;
+}
+:global(.cm-lineInlay) .textarea :global(.cm-content)::selection,
+:global(.cm-lineInlay) .textarea :global(.cm-line)::selection,
+:global(.cm-lineInlay) .textarea :global(.cm-line) ::selection {
+  background-color: var(--bg-editor-selection) !important;
 }
 .editorFooter {
   display: flex;

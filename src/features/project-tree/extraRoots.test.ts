@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileEntry } from "@/bindings";
+import { commands } from "@/bindings";
 import { registerProjectViewRoot } from "@/workbench/contributions";
+import { invalidateVirtualDocuments, virtualDocument } from "@/platform/virtualDocs";
 
 vi.mock("@/workbench/messages", () => ({
   confirm: async () => true,
@@ -16,7 +18,16 @@ vi.mock("@/editor/refactor", () => ({
 const { MemoryFs, setProjectFsForTests } = await import("./fs");
 const { DEFAULT_TREE_OPTIONS, buildModel, isLibKey, pathOfKey, visibleInfo, withExtraRoots } = await import("./model");
 const { menuGroupContext } = await import("./contextMenu");
-const { currentModel, initProjectTree, loadDir, revealPath, useProjectTree } = await import("./store");
+const {
+  canRevealInProjectTree,
+  currentModel,
+  initProjectTree,
+  isReadOnlyPath,
+  loadDir,
+  revealPath,
+  setViewMode,
+  useProjectTree,
+} = await import("./store");
 const { beginRename, commitEditing, deleteSelection } = await import("./operations");
 
 const entry = (path: string, kind: "file" | "dir" = "file"): FileEntry => ({
@@ -313,6 +324,135 @@ describe("library reveal root selection", () => {
   });
 });
 
+describe("library files in java-analyzer's cache", () => {
+  const CACHE = "/Users/me/Library/Caches/java-analyzer/sources";
+  const LIST = `${CACHE}/src/0123456789abcdef/java/util/List.java`;
+  const FOO = `${CACHE}/src/fedcba9876543210/org/demo/Foo.java`;
+  const BAR = `${CACHE}/stubs/00112233aabbccdd/org/demo/Bar.java`;
+  const BAZ = `${CACHE}/stubs/44556677eeff0011/org/demo/Baz.java`;
+  // A sources jar attached in Project Structure is listed too; jdtls still selects the class.
+  const ROOTS = [
+    "/jdk17/lib/src.zip!",
+    "/jdk21/lib/src.zip!",
+    "/m2/foo-1.0.jar!",
+    "/m2/foo-2.0.jar!",
+    "/m2/foo-2.0-sources.jar!",
+    "/m2/bar-1.0.jar!",
+    "/libs/classes",
+  ];
+  type Origin = { archive: string; entry: string; binaryArchive: string | null; decompiled: boolean };
+  const ORIGINS: Record<string, Origin> = {
+    [LIST]: {
+      archive: "/jdk21/lib/src.zip",
+      entry: "java.base/java/util/List.java",
+      binaryArchive: "/jdk21/lib/modules",
+      decompiled: false,
+    },
+    [FOO]: {
+      archive: "/m2/foo-2.0-sources.jar",
+      entry: "org/demo/Foo.java",
+      binaryArchive: "/m2/foo-2.0.jar",
+      decompiled: false,
+    },
+    [BAR]: { archive: "/m2/bar-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null, decompiled: true },
+    [BAZ]: { archive: "/libs/classes", entry: "org/demo/Baz.class", binaryArchive: null, decompiled: true },
+  };
+  let unregister = () => {};
+  beforeEach(() => {
+    localStorage.clear();
+    setProjectFsForTests(new MemoryFs({ "/p/pom.xml": "x" }, "/p"), "/p");
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [
+        {
+          label: "Libraries",
+          icon: "library",
+          children: ROOTS.map((path) => ({ label: path, icon: "library", path })),
+        },
+      ],
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    unregister();
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+  const answer = (origin: (path: string) => Promise<Origin | null>) =>
+    vi
+      .spyOn(commands, "lspLibrarySourceOrigin")
+      .mockImplementation(async (path) => ({ status: "ok", data: await origin(path) }));
+
+  it.each([
+    ["a JDK class in its own JDK's src.zip", LIST, "/jdk21/lib/src.zip!/java.base/java/util/List.java"],
+    ["a dependency class in the binary jar of its version", FOO, "/m2/foo-2.0.jar!/org/demo/Foo.class"],
+    ["a generated stub's class in its jar", BAR, "/m2/bar-1.0.jar!/org/demo/Bar.class"],
+    ["a generated stub's class in its class directory", BAZ, "/libs/classes/org/demo/Baz.class"],
+  ])("selects %s", async (_, path, expected) => {
+    const origin = answer(async (p) => ORIGINS[p] ?? null);
+    expect(revealPath(path, true)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(expected));
+    expect(origin).toHaveBeenCalledWith(path);
+    expect(useProjectTree.getState().revealRequest?.focus).toBe(true);
+  });
+
+  it.each([
+    ["has no origin for the file", async () => null],
+    ["fails", async () => Promise.reject(new Error("server gone"))],
+    [
+      "names an archive the Project view does not list",
+      async () => ({ ...ORIGINS[FOO]!, archive: "/m2/foo-3.0-sources.jar", binaryArchive: "/m2/foo-3.0.jar" }),
+    ],
+  ])("leaves the Project view alone when the server %s", async (_, origin) => {
+    const asked = answer(origin);
+    expect(revealPath(FOO)).toBe(false);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProjectTree.getState().revealRequest).toBeNull();
+  });
+
+  it("drops an answer that arrives after another file was revealed", async () => {
+    let finish!: (o: Origin) => void;
+    answer(() => new Promise((resolve) => (finish = resolve)));
+    revealPath(FOO);
+    expect(revealPath("/p/pom.xml")).toBe(true);
+    finish(ORIGINS[FOO]!);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProjectTree.getState().revealRequest?.path).toBe("/p/pom.xml");
+  });
+
+  it("drops an answer that arrives after the project changed", async () => {
+    let finish!: (o: Origin) => void;
+    answer(() => new Promise((resolve) => (finish = resolve)));
+    revealPath(FOO);
+    initProjectTree("/p", "proj");
+    finish(ORIGINS[FOO]!);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProjectTree.getState().revealRequest).toBeNull();
+  });
+
+  it("resolves jdtls and jar URIs without asking", () => {
+    const asked = answer(async () => null);
+    expect(
+      revealPath("jdt://contents/foo-1.0.jar/org.demo/Foo.class?=p/%5C/m2%5C/foo-1.0.jar%3Corg.demo%28Foo.class"),
+    ).toBe(true);
+    expect(useProjectTree.getState().revealRequest?.path).toBe("/m2/foo-1.0.jar!/org/demo/Foo.class");
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("does not ask for virtual or untitled .java URIs", () => {
+    const asked = answer(async () => null);
+    expect(revealPath("jar:///elsewhere/unlisted.jar!/org/demo/Foo.java")).toBe(false);
+    expect(revealPath("git-revision:deadbeef/src/Main.java")).toBe(false);
+    expect(revealPath("untitled:Scratch.java")).toBe(false);
+    expect(asked).not.toHaveBeenCalled();
+  });
+});
+
 describe("withExtraRoots file leaves", () => {
   const listings = new Map([
     ["/p", [entry("/p/App.csproj"), entry("/p/src", "dir")]],
@@ -427,5 +567,536 @@ describe("project view with a solution group of file leaves", () => {
     expect(pathOfKey(leaf.key)).toBe("/p/src/App.csproj");
     expect(menuGroupContext([leaf])).toEqual(menuGroupContext([model.byKey.get("/p/src/App.csproj")!]));
     expect(model.keyOfPath.get("/p/src/App.csproj")).toBe("/p/src/App.csproj");
+  });
+});
+
+describe("solution project folders with Dependencies, bin/obj exclusion, and Select Opened File", () => {
+  let unregister = () => {};
+  const deps = {
+    id: "dependencies",
+    label: "Dependencies",
+    icon: "library",
+    children: [
+      {
+        id: "packages",
+        label: "Packages",
+        icon: "package",
+        children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    const fs = new MemoryFs(
+      {
+        "/p/App.sln": "x",
+        "/p/README.md": "readme",
+        "/p/src/App/App.csproj": "<Project />",
+        "/p/src/App/Program.cs": "class Program {}",
+        "/p/src/App/Models/Order.cs": "class Order {}",
+        "/p/src/App/bin/Debug/App.dll": "bin",
+        "/p/src/App/obj/project.assets.json": "obj",
+      },
+      "/p",
+    );
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "dotnetSolution:/p/App.sln",
+      label: "Solution 'App'",
+      icon: "project-dotnet",
+      menuPath: "/p/App.sln",
+      beforeProject: true,
+      children: [
+        {
+          id: "folder:Services",
+          label: "Services",
+          icon: "folder",
+          children: [
+            {
+              id: "dotnetProject:/p/src/App/App.csproj",
+              label: "App",
+              icon: "project-dotnet",
+              path: "/p/src/App",
+              menuPath: "/p/src/App/App.csproj",
+              excludeNames: ["bin", "obj"],
+              children: [deps],
+            },
+            { label: "README.md", icon: "file", path: "/p/README.md", file: true },
+          ],
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    setViewMode("project");
+    unregister();
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+
+  it("defers loading until expanded, then shows Dependencies first and omits bin and obj", async () => {
+    const initial = currentModel();
+    const sln = initial.roots[0]!;
+    const folder = initial.children.get(sln.key)![0]!;
+    const app = initial.children.get(folder.key)![0]!;
+    expect([app.label, app.dir, app.path, app.readOnly]).toEqual(["App", true, "/p/src/App", undefined]);
+    expect(isLibKey(app.key)).toBe(true);
+    expect(pathOfKey(app.key)).toBe("/p/src/App");
+    expect(menuGroupContext([app])).toEqual({ paths: ["/p/src/App/App.csproj"], dirs: [false] });
+    // Before /p/src/App is loaded, expanding App marks it pending so the folder listing loads.
+    expect(initial.children.get(app.key)).toBeUndefined();
+    const infoBefore = visibleInfo(initial, new Set([sln.key, folder.key, app.key]));
+    expect(infoBefore.pending).toContain("/p/src/App");
+
+    await loadDir("/p");
+    await loadDir("/p/src");
+    await loadDir("/p/src/App");
+    const loaded = currentModel();
+    const kids = loaded.children.get(app.key)!;
+    expect(kids.map((k) => k.label)).toEqual(["Dependencies", "Models", "App.csproj", "Program.cs"]);
+    expect(kids[0]!.group).toBe(true);
+    const program = kids.find((k) => k.label === "Program.cs")!;
+    expect([program.dir, program.path, program.readOnly]).toEqual([false, "/p/src/App/Program.cs", undefined]);
+    expect(isReadOnlyPath(program.key)).toBe(false);
+    expect(isReadOnlyPath(program.path)).toBe(false);
+    // The plain folder tree below (where `src/App` compacts under key `/p/src`) still lists bin and obj.
+    expect(loaded.children.get("/p/src")!.map((k) => k.label)).toContain("bin");
+    expect(loaded.children.get("/p/src")!.map((k) => k.label)).toContain("obj");
+  });
+
+  it("reveals an opened file inside the solution tree via Select Opened File", async () => {
+    expect(revealPath("/p/src/App/Models/Order.cs")).toBe(true);
+    await vi.waitFor(() => {
+      const model = currentModel();
+      const key = model.keyOfPath.get("/p/src/App/Models/Order.cs");
+      expect(key).toBeDefined();
+      expect(isLibKey(key!)).toBe(true);
+      expect(pathOfKey(key!)).toBe("/p/src/App/Models/Order.cs");
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+  });
+
+  it("falls back to the folder tree for excluded bin/obj files, non-project files, and Project Files mode", async () => {
+    expect(revealPath("/p/src/App/bin/Debug/App.dll")).toBe(true);
+    await vi.waitFor(() => {
+      const model = currentModel();
+      const key = model.keyOfPath.get("/p/src/App/bin/Debug/App.dll");
+      expect(key).toBe("/p/src/App/bin/Debug/App.dll");
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+
+    expect(revealPath("/p/README.md")).toBe(true);
+    await vi.waitFor(() => {
+      const model = currentModel();
+      const key = model.keyOfPath.get("/p/README.md");
+      expect(key).toBe("/p/README.md");
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+
+    setViewMode("projectFiles");
+    expect(revealPath("/p/src/App/Models/Order.cs")).toBe(true);
+    await vi.waitFor(() => {
+      const model = currentModel();
+      const key = model.keyOfPath.get("/p/src/App/Models/Order.cs");
+      expect(key).toBe("/p/src/App/Models/Order.cs");
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+  });
+
+  it("reveals files inside a standalone project sitting at the repository root", async () => {
+    unregister();
+    const fs = new MemoryFs({ "/p/App.csproj": "<Project />", "/p/Program.cs": "class P {}" }, "/p");
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "dotnetProject:/p/App.csproj",
+      label: "App",
+      icon: "project-dotnet",
+      path: "/p",
+      menuPath: "/p/App.csproj",
+      beforeProject: true,
+      excludeNames: ["bin", "obj"],
+    });
+    expect(revealPath("/p/Program.cs")).toBe(true);
+    await vi.waitFor(() => {
+      const model = currentModel();
+      const key = model.keyOfPath.get("/p/Program.cs");
+      expect(key).toBeDefined();
+      expect(isLibKey(key!)).toBe(true);
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+  });
+});
+
+describe("legacy kotlin-language-server temporary library copies", () => {
+  const JDK_LOCAL_DATE = "/jdk21/lib/src.zip!/java.base/java/time/LocalDate.java";
+  const JDK8_STRING = "/jdk8/jre/lib/rt.jar!/java/lang/String.class";
+  const KOTLIN_COLLECTIONS = "/m2/kotlin-stdlib-2.0.0.jar!/kotlin/collections/CollectionsKt.class";
+  const KOTLIN_COLLECTIONS_SRC = "/m2/kotlin-stdlib-2.0.0-sources.jar!/kotlin/collections/Collections.kt";
+  const DEMO_A = "/m2/demo-1.0.jar!/org/demo/A.class";
+  const DEMO_A1 = "/m2/demo-1.0.jar!/org/demo/A1.class";
+  const CLASS_DIR_HELPER = "/libs/classes/org/demo/Helper.class";
+  const ROOTS = [
+    "/jdk21/lib/src.zip!",
+    "/jdk8/jre/lib/rt.jar!",
+    "/m2/kotlin-stdlib-2.0.0-sources.jar!",
+    "/m2/kotlin-stdlib-2.0.0.jar!",
+    "/m2/demo-1.0.jar!",
+    "/libs/classes",
+  ];
+  let unregister = () => {};
+
+  beforeEach(() => {
+    localStorage.clear();
+    setProjectFsForTests(
+      new MemoryFs(
+        {
+          "/p/build.gradle.kts": "plugins {}",
+          "/p/src/LocalDate1643.java": "package app; class LocalDate1643 {}",
+          [JDK_LOCAL_DATE]: "package java.time; public final class LocalDate {}",
+          [JDK8_STRING]: "class",
+          [KOTLIN_COLLECTIONS]: "class",
+          [KOTLIN_COLLECTIONS_SRC]: "package kotlin.collections",
+          [DEMO_A]: "class",
+          [DEMO_A1]: "class",
+          [CLASS_DIR_HELPER]: "class",
+        },
+        "/p",
+      ),
+      "/p",
+    );
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [
+        {
+          label: "Libraries",
+          icon: "library",
+          children: ROOTS.map((path) => ({ label: path, icon: "library", path })),
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    unregister();
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+
+  const mockTempFiles = (contents: Record<string, string>) =>
+    vi.spyOn(commands, "fsReadText").mockImplementation(async (path) => {
+      const text = contents[path];
+      if (text !== undefined) return { status: "ok", data: text };
+      return { status: "error", error: { kind: "notFound", message: `${path} not found` } };
+    });
+
+  it("reveals a macOS temp JDK copy inside modular JDK 9+ src.zip", async () => {
+    const temp = "/private/var/folders/gx/T/kotlinlangserver1146/LocalDate1643.java";
+    const read = mockTempFiles({ [temp]: "package java.time;\npublic final class LocalDate {}" });
+    const origin = vi.spyOn(commands, "lspLibrarySourceOrigin");
+
+    expect(revealPath(temp, true)).toBe(false);
+    await vi.waitFor(() => {
+      expect(useProjectTree.getState().revealRequest).toMatchObject({ path: JDK_LOCAL_DATE, focus: true });
+      const model = currentModel();
+      const key = model.keyOfPath.get(JDK_LOCAL_DATE);
+      expect(key).toBeDefined();
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+    expect(read).toHaveBeenCalledWith(temp);
+    expect(origin).not.toHaveBeenCalled();
+  });
+
+  it("reveals Linux and Windows temp copies, preferring binary jars over sources jars", async () => {
+    const linuxKt = "/tmp/kotlinlangserver9988/Collections1643.kt";
+    const winJava = "C:\\Users\\me\\AppData\\Local\\Temp\\kotlinlangserver55\\String42.java";
+    mockTempFiles({
+      [linuxKt]: '@file:JvmName("CollectionsKt")\npackage kotlin.collections\nfun listOf() = Unit',
+      [winJava]: "package java.lang;\npublic final class String {}",
+    });
+
+    expect(revealPath(linuxKt)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(KOTLIN_COLLECTIONS));
+
+    expect(revealPath(winJava)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(JDK8_STRING));
+  });
+
+  it("disambiguates numeric-suffix collisions using declared types and finds class-directory libraries", async () => {
+    const tempA = "/var/tmp/kotlinlangserver7/A1234.java";
+    const tempHelper = "/tmp/kotlinlangserver7/Helper99.java";
+    mockTempFiles({
+      [tempA]: "package org.demo;\npublic class A {}",
+      [tempHelper]: "package org.demo;\npublic class Helper {}",
+    });
+
+    expect(revealPath(tempA)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(DEMO_A));
+
+    expect(revealPath(tempHelper)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(CLASS_DIR_HELPER));
+  });
+
+  it("leaves regular project files and non-matching or stale temp copies alone", async () => {
+    const read = mockTempFiles({
+      "/tmp/kotlinlangserver7/Missing123.java": "package com.unknown;\npublic class Missing {}",
+    });
+    // Regular project file with trailing digits resolves directly in the project tree without reading temp sources.
+    expect(revealPath("/p/src/LocalDate1643.java")).toBe(true);
+    expect(useProjectTree.getState().revealRequest?.path).toBe("/p/src/LocalDate1643.java");
+    expect(read).not.toHaveBeenCalled();
+
+    // Unlisted package leaves the tree alone.
+    initProjectTree("/p", "proj");
+    expect(revealPath("/tmp/kotlinlangserver7/Missing123.java")).toBe(false);
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProjectTree.getState().revealRequest).toBeNull();
+
+    // Late answer after another reveal is dropped.
+    let finish!: (res: { status: "ok"; data: string }) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    revealPath("/tmp/kotlinlangserver7/LocalDate1643.java");
+    expect(revealPath("/p/build.gradle.kts")).toBe(true);
+    finish({ status: "ok", data: "package java.time;\npublic final class LocalDate {}" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProjectTree.getState().revealRequest?.path).toBe("/p/build.gradle.kts");
+  });
+});
+
+describe("C# decompiled and source-generated URIs in .NET Dependencies", () => {
+  let unregister = () => {};
+  const coreRefId = encodeURIComponent("/p/src/Core/Core.csproj");
+  const stjAnalyzerId = encodeURIComponent("/sdk/System.Text.Json.SourceGeneration.dll");
+
+  const deps = {
+    id: "dependencies",
+    label: "Dependencies",
+    icon: "library",
+    children: [
+      {
+        id: "packages",
+        label: "Packages",
+        icon: "package",
+        children: [
+          { label: "Newtonsoft.Json", detail: "13.0.3", icon: "package", leaf: true },
+          { label: "System.Text.Json", detail: "9.0.0", icon: "package", leaf: true },
+        ],
+      },
+      {
+        id: "projects",
+        label: "Projects",
+        icon: "project-dotnet",
+        children: [{ id: coreRefId, label: "Core", icon: "project-dotnet", leaf: true }],
+      },
+      {
+        id: "frameworks",
+        label: "Frameworks",
+        icon: "library",
+        children: [
+          { label: "Microsoft.NETCore.App", icon: "library", leaf: true },
+          { label: "Microsoft.AspNetCore.App", icon: "library", leaf: true },
+        ],
+      },
+      {
+        id: "analyzers",
+        label: "Analyzers",
+        icon: "library",
+        children: [{ id: stjAnalyzerId, label: "System.Text.Json.SourceGeneration.dll", icon: "library", leaf: true }],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    invalidateVirtualDocuments();
+    setProjectFsForTests(
+      new MemoryFs(
+        {
+          "/p/App.sln": "x",
+          "/p/src/App/App.csproj": "<Project />",
+          "/p/src/App/Program.cs": "class Program {}",
+          "/p/src/Core/Core.csproj": "<Project />",
+        },
+        "/p",
+      ),
+      "/p",
+    );
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "dotnetSolution:/p/App.sln",
+      label: "Solution 'App'",
+      icon: "project-dotnet",
+      menuPath: "/p/App.sln",
+      beforeProject: true,
+      children: [
+        {
+          id: "folder:Services",
+          label: "Services",
+          icon: "folder",
+          children: [
+            {
+              id: "dotnetProject:/p/src/App/App.csproj",
+              label: "App",
+              icon: "project-dotnet",
+              path: "/p/src/App",
+              menuPath: "/p/src/App/App.csproj",
+              excludeNames: ["bin", "obj"],
+              children: [deps],
+            },
+            {
+              id: "dotnetProject:/p/src/Core/Core.csproj",
+              label: "Core",
+              icon: "project-dotnet",
+              path: "/p/src/Core",
+              menuPath: "/p/src/Core/Core.csproj",
+              excludeNames: ["bin", "obj"],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invalidateVirtualDocuments();
+    setViewMode("project");
+    unregister();
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+
+  it.each([
+    [
+      "a NuGet package from a modern decompiled URI",
+      "csharp:/p/src/App/App.csproj/decompiled/Newtonsoft.Json.JsonConvert.cs",
+      "Newtonsoft.Json",
+    ],
+    [
+      "a direct System.* package ahead of Microsoft.NETCore.App",
+      "csharp:/p/src/App/App.csproj/decompiled/System.Text.Json.JsonSerializer.cs",
+      "System.Text.Json",
+    ],
+    [
+      "a BCL type under Microsoft.NETCore.App",
+      "csharp:/p/src/App/App.csproj/decompiled/System.String.cs",
+      "Microsoft.NETCore.App",
+    ],
+    [
+      "a legacy metadata URI under Microsoft.NETCore.App",
+      "csharp:/metadata/projects/App/assemblies/System.Runtime/symbols/System.String.cs",
+      "Microsoft.NETCore.App",
+    ],
+    ["a referenced project under Projects", "csharp:/p/src/App/App.csproj/decompiled/Core.Helper.cs", "Core"],
+    [
+      "a source-generated file under Analyzers",
+      "csharp:/p/src/App/App.csproj/generated/System.Text.Json.SourceGeneration/JsonSourceGenerator/MyContext.g.cs",
+      "System.Text.Json.SourceGeneration.dll",
+    ],
+    [
+      "an unlisted transitive assembly on the Dependencies group",
+      "csharp:/p/src/App/App.csproj/decompiled/SomeTransitive.Type.cs",
+      "Dependencies",
+    ],
+  ])("reveals %s", async (_, uri, expectedLabel) => {
+    expect(canRevealInProjectTree(uri)).toBe(true);
+    expect(revealPath(uri, true)).toBe(true);
+    await vi.waitFor(() => {
+      const targetKey = useProjectTree.getState().revealRequest?.path;
+      expect(targetKey).toBeDefined();
+      const model = currentModel();
+      const node = model.byKey.get(targetKey!);
+      expect(node?.label).toBe(expectedLabel);
+      expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(targetKey!)).toBe(true);
+    });
+  });
+
+  it("uses the cached csharp/metadata assembly name when the symbol namespace differs", async () => {
+    const uri = "csharp:/p/src/App/App.csproj/decompiled/Internal.CustomType.cs";
+    vi.spyOn(commands, "lspVirtualDocument").mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        uri,
+        text: "namespace Internal { public class CustomType {} }",
+        languageId: "csharp",
+        title: "Internal.CustomType.cs",
+        description: "Core",
+        decompiled: true,
+        encoding: "utf-8",
+        hasBom: false,
+        canReloadEncoding: false,
+      },
+    });
+    await virtualDocument(uri);
+    expect(revealPath(uri)).toBe(true);
+    await vi.waitFor(() => {
+      const key = useProjectTree.getState().revealRequest?.path;
+      expect(key).toBeDefined();
+      expect(currentModel().byKey.get(key!)?.label).toBe("Core");
+      expect(visibleInfo(currentModel(), useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+  });
+
+  it("reveals Windows percent-encoded csharp URIs under standalone projects", async () => {
+    unregister();
+    setProjectFsForTests(
+      new MemoryFs({ "D:/My Game/Game.csproj": "<Project />", "D:/My Game/Player.cs": "x" }, "D:/My Game"),
+      "D:/My Game",
+    );
+    initProjectTree("D:/My Game", "My Game");
+    unregister = registerProjectViewRoot({
+      id: "dotnetProject:D:/My Game/Game.csproj",
+      label: "Game",
+      icon: "project-dotnet",
+      path: "D:/My Game",
+      menuPath: "D:/My Game/Game.csproj",
+      beforeProject: true,
+      excludeNames: ["bin", "obj"],
+      children: [
+        {
+          id: "dependencies",
+          label: "Dependencies",
+          icon: "library",
+          children: [
+            {
+              id: "packages",
+              label: "Packages",
+              icon: "package",
+              children: [{ label: "UnityEngine.CoreModule", icon: "package", leaf: true }],
+            },
+          ],
+        },
+      ],
+    });
+    const uri = "csharp:/D:/My%20Game/Game.csproj/decompiled/UnityEngine.CoreModule.MonoBehaviour.cs";
+    expect(revealPath(uri)).toBe(true);
+    await vi.waitFor(() => {
+      const key = useProjectTree.getState().revealRequest?.path;
+      expect(key).toBeDefined();
+      expect(currentModel().byKey.get(key!)?.label).toBe("UnityEngine.CoreModule");
+      expect(visibleInfo(currentModel(), useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
+    });
+  });
+
+  it("returns false for unknown projects, projects without Dependencies, and Project Files mode", () => {
+    expect(revealPath("csharp:/elsewhere/Other.csproj/decompiled/System.String.cs")).toBe(false);
+    expect(revealPath("csharp:/metadata/projects/Unknown/assemblies/System.Runtime/symbols/System.String.cs")).toBe(
+      false,
+    );
+    // Core has no Dependencies subtree registered.
+    expect(revealPath("csharp:/p/src/Core/Core.csproj/decompiled/System.String.cs")).toBe(false);
+    // Project Files mode omits solution/Dependencies roots.
+    setViewMode("projectFiles");
+    expect(revealPath("csharp:/p/src/App/App.csproj/decompiled/System.String.cs")).toBe(false);
+    expect(useProjectTree.getState().revealRequest).toBeNull();
   });
 });

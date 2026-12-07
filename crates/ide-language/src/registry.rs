@@ -3,7 +3,7 @@ use crate::plugin_point::PluginLanguages;
 use ide_core::settings::{FileSettings, FileTypeAssociation};
 use ide_core::{IdeError, IdeResult, LanguageId};
 use parking_lot::RwLock;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -32,6 +32,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("erlang", include_str!("../../../languages/erlang.toml")),
     ("freemarker", include_str!("../../../languages/freemarker.toml")),
     ("fsharp", include_str!("../../../languages/fsharp.toml")),
+    ("fsharp-signature", include_str!("../../../languages/fsharp-signature.toml")),
     ("gitattributes", include_str!("../../../languages/gitattributes.toml")),
     ("gdscript", include_str!("../../../languages/gdscript.toml")),
     ("gdshader", include_str!("../../../languages/gdshader.toml")),
@@ -72,6 +73,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("objective-cpp", include_str!("../../../languages/objective-cpp.toml")),
     ("ocaml", include_str!("../../../languages/ocaml.toml")),
     ("ocaml-interface", include_str!("../../../languages/ocaml-interface.toml")),
+    ("odin", include_str!("../../../languages/odin.toml")),
     ("perl", include_str!("../../../languages/perl.toml")),
     ("php", include_str!("../../../languages/php.toml")),
     ("plaintext", include_str!("../../../languages/plaintext.toml")),
@@ -162,6 +164,8 @@ struct Tables {
     hashbangs: Vec<(String, usize)>,
     first_line: Vec<(regex_lite::Regex, usize)>,
     overrides: HashMap<PathBuf, usize>,
+    /// Extensions the user's File Types associate.
+    user_exts: HashSet<String>,
 }
 
 /// How a file name pattern is looked up.
@@ -218,6 +222,7 @@ impl Tables {
             for pattern in assoc.patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
                 match classify(pattern) {
                     Pattern::Ext(ext) => {
+                        t.user_exts.insert(ext.clone());
                         t.by_ext.insert(ext, i);
                     }
                     Pattern::Name(name) => {
@@ -407,8 +412,19 @@ impl LanguageRegistry {
     pub fn is_framework_marker(&self, path: &Path) -> bool {
         let state = self.state();
         let modes = state.languages.iter().flat_map(|l| &l.framework_ui_modes).map(|f| &f.root_markers);
-        let files = state.languages.iter().flat_map(|l| &l.framework_files).map(|f| &f.root_markers);
+        let files = state.languages.iter().flat_map(|l| &l.framework_files);
+        let files = files.flat_map(|f| [&f.root_markers, &f.exclude_markers]);
         modes.chain(files).flatten().any(|m| crate::markers::is_marker_path(path, m))
+    }
+
+    /// Editing `path` in place can change a file's language: a `framework-files` marker
+    /// that reads its content (`requirements*.txt::flask`).
+    pub fn is_content_marker(&self, path: &Path) -> bool {
+        let state = self.state();
+        let files = state.languages.iter().flat_map(|l| &l.framework_files);
+        files
+            .flat_map(|f| f.root_markers.iter().chain(&f.exclude_markers))
+            .any(|m| m.contains("::") && crate::markers::is_marker_path(path, m))
     }
 
     /// Detects by Override File Type, exact file name, then file-name pattern
@@ -430,10 +446,15 @@ impl LanguageRegistry {
         if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
             return languages[*i].id.clone();
         }
+        let user_ext = file_name
+            .to_ascii_lowercase()
+            .match_indices('.')
+            .any(|(dot, _)| t.user_exts.contains(&file_name[dot + 1..].to_ascii_lowercase()));
         let framework_language = |root_marker_in_parent| {
             languages.iter().find(|l| {
                 l.framework_files
                     .iter()
+                    .filter(|f| !(user_ext && is_nearest(f)))
                     .any(|f| f.root_marker_in_parent == root_marker_in_parent && is_framework_file(f, path))
             })
         };
@@ -491,9 +512,33 @@ fn is_framework_file(files: &crate::FrameworkFiles, path: &Path) -> bool {
         folders
             .filter_map(Path::parent)
             .any(|parent| crate::marked_root(Some(parent), parent, &files.root_markers).is_some())
+    } else if is_nearest(files) {
+        folders.next().is_some_and(|folder| nearest_declares(files, folder))
     } else {
         folders.next().is_some_and(|folder| crate::marked_root(None, folder, &files.root_markers).is_some())
     }
+}
+
+fn is_nearest(files: &crate::FrameworkFiles) -> bool {
+    !files.exclude_markers.is_empty() || !files.stop_markers.is_empty()
+}
+
+/// The nearest directory from `folder` up with an exclude, root or stop marker has a root marker.
+fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
+    let home = std::env::home_dir();
+    let has = |dir: &Path, markers: &[String]| markers.iter().any(|m| crate::markers::has_marker(dir, m));
+    for dir in folder.ancestors().take_while(|dir| Some(*dir) != home.as_deref()) {
+        if has(dir, &files.exclude_markers) {
+            return false;
+        }
+        if has(dir, &files.root_markers) {
+            return true;
+        }
+        if has(dir, &files.stop_markers) {
+            return false;
+        }
+    }
+    false
 }
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
@@ -705,6 +750,23 @@ mod tests {
         reg.detect(Path::new(path), None).0
     }
 
+    /// The .NET files get their SchemaStore schemas in the JSON server (#7729).
+    #[test]
+    fn dotnet_json_files_have_schemas() {
+        let registry = LanguageRegistry::load(None).unwrap();
+        for (path, url) in [
+            ("app/global.json", "https://json.schemastore.org/global.json"),
+            ("app/Properties/launchSettings.json", "https://json.schemastore.org/launchsettings.json"),
+        ] {
+            let language = registry.detect(Path::new(path), None);
+            let config = registry.get(&language).unwrap();
+            let settings = config.language_servers[0].settings.as_ref().unwrap();
+            let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+            let schema = settings["json"]["schemas"].as_array().unwrap().iter().find(|s| s["fileMatch"][0] == name);
+            assert_eq!(schema.unwrap()["url"], url, "{path}");
+        }
+    }
+
     #[test]
     fn builtins_parse_and_detect() {
         let reg = reg();
@@ -818,7 +880,7 @@ mod tests {
         for (lang, servers) in [
             ("python", vec!["basedpyright", "pyright", "ty", "pyrefly"]),
             ("typescript", vec!["vtsls", "typescript-language-server"]),
-            ("java", vec!["jdtls", "java-analyzer", "kmp-lsp"]),
+            ("java", vec!["java-analyzer", "jdtls", "kmp-lsp"]),
             ("kotlin", vec!["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]),
         ] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1107,10 +1169,36 @@ mod tests {
         // No other language starts a PHP server.
         for lang in reg.all() {
             for server in lang.language_servers.iter().filter(|s| s.joins.is_some()) {
-                assert_eq!((server.name.as_str(), server.joins.as_deref()), ("phoxite", Some("php")), "{}", lang.id);
+                assert!(["phoxite", "phpantom"].contains(&server.name.as_str()), "{}: {}", lang.id, server.name);
+                assert_eq!(server.joins.as_deref(), Some("php"), "{}", lang.id);
             }
         }
         assert!(php.language_servers.iter().all(|s| s.joins.is_none() && s.files.is_empty()));
+    }
+
+    #[test]
+    fn phpantom_reads_templates_and_configuration_where_it_serves_php() {
+        let reg = reg();
+        let php = reg.get(&LanguageId::new("php")).unwrap();
+        let of_php = php.language_servers.iter().find(|s| s.name == "phpantom").unwrap();
+        // It answers the Laravel strings itself.
+        assert_eq!(of_php.replaces, ["laravel-lsp"]);
+        // Only the XML it reads: an SVG would be parsed as PHP.
+        let xml = &["**/*.xml", "**/*.xlf", "**/*.xliff"][..];
+        for (language, files) in [("twig", &[][..]), ("yaml", &[][..]), ("xml", xml)] {
+            let cfg = reg.get(&LanguageId::new(language)).unwrap();
+            let phpantom = cfg.language_servers.iter().find(|s| s.name == "phpantom").unwrap();
+            assert_eq!(phpantom.joins.as_deref(), Some("php"), "{language}");
+            assert_eq!(phpantom.files, files, "{language}");
+            assert_eq!(
+                (&phpantom.command, &phpantom.args, &phpantom.root_markers),
+                (&of_php.command, &of_php.args, &of_php.root_markers),
+                "{language}"
+            );
+        }
+        let blade = reg.get(&LanguageId::new("blade")).unwrap();
+        let of_blade = blade.language_servers.iter().find(|s| s.name == "phpantom").unwrap();
+        assert_eq!((&of_blade.root_markers, &of_blade.replaces), (&of_php.root_markers, &of_php.replaces));
     }
 
     #[test]
@@ -1212,6 +1300,62 @@ mod tests {
     }
 
     #[test]
+    fn html_in_templates_of_a_jinja_project_is_jinja_html() {
+        let registry = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let detect = |rel: &str| registry.detect(&root.join(rel), None).as_str().to_owned();
+        for dir in ["web/app/templates/auth", "web/static", "other/templates", "site/templates"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        assert_eq!(detect("web/app/templates/index.html"), "html");
+        std::fs::write(root.join("web/pyproject.toml"), "[project]\ndependencies = [\"flask>=3\"]\n").unwrap();
+        assert!(registry.is_framework_marker(&root.join("web/pyproject.toml")));
+        assert_eq!(detect("web/app/templates/index.html"), "jinja-html");
+        assert_eq!(detect("web/app/templates/auth/login.HTML"), "jinja-html");
+        // Only HTML under `templates`, only below the project that declares the package.
+        assert_eq!(detect("web/static/index.html"), "html");
+        assert_eq!(detect("web/app/templates/mail.txt"), "plaintext");
+        assert_eq!(detect("other/templates/index.html"), "html");
+        assert!(registry.is_content_marker(&root.join("web/pyproject.toml")));
+        assert!(!registry.is_content_marker(&root.join("web/manage.py")));
+        // `.htm` is left alone, as by Django's rule.
+        assert_eq!(detect("web/app/templates/old.htm"), "html");
+        // A Django project, with or without manage.py above, keeps its templates.
+        std::fs::write(root.join("site/requirements.txt"), "django\njinja2\n").unwrap();
+        assert_eq!(detect("site/templates/index.html"), "html");
+        std::fs::write(root.join("site/manage.py"), "").unwrap();
+        assert_eq!(detect("site/templates/index.html"), "django-html");
+        assert_eq!(detect("site/templates/old.htm"), "html");
+    }
+
+    #[test]
+    fn jinja_rule_stops_at_the_nearest_project() {
+        let registry = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let detect = |rel: &str| registry.detect(&root.join(rel), None).as_str().to_owned();
+        for dir in ["web/src/templates", "lib/templates", "repo/.git", "repo/templates", "api/templates"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("requirements.txt"), "fastapi\n").unwrap();
+        assert_eq!(detect("api/templates/a.html"), "jinja-html");
+        // An Angular or other JavaScript package, and another repository, are not the Python project.
+        std::fs::write(root.join("web/package.json"), "{}").unwrap();
+        assert_eq!(detect("web/src/templates/x.component.html"), "html");
+        assert_eq!(detect("repo/templates/a.html"), "html");
+        // A nearer Django declaration (a reusable app) wins over the root's.
+        std::fs::write(root.join("lib/pyproject.toml"), "[project]\ndependencies = [\"django\", \"jinja2\"]\n")
+            .unwrap();
+        assert_eq!(detect("lib/templates/a.html"), "html");
+        // The user's association of the extension wins.
+        let mut types = FileTypes::default();
+        types.associations.insert("django-html".into(), assoc(&["*.html"], &[], &[]));
+        registry.set_file_types(types);
+        assert_eq!(detect("api/templates/a.html"), "django-html");
+    }
+
+    #[test]
     fn jinja_templates_are_html_only_by_inner_extension() {
         let reg = reg();
         let detect = |file: &str| reg.detect(Path::new(file), None).as_str().to_owned();
@@ -1221,9 +1365,9 @@ mod tests {
         assert_eq!(detect("templates/page.html.jinja2"), "jinja-html");
         assert_eq!(detect("templates/page.HTML.j2"), "jinja-html");
         assert_eq!(detect("templates/mail.htm.jinja"), "jinja-html");
-        // The HTML server only serves the HTML ones.
+        // The HTML and Tailwind servers only serve the HTML ones.
         let servers = |id: &str| reg.get(&LanguageId::new(id)).unwrap().language_servers.len();
-        assert_eq!((servers("jinja"), servers("jinja-html")), (0, 1));
+        assert_eq!((servers("jinja"), servers("jinja-html")), (0, 2));
     }
 
     #[test]
@@ -1475,10 +1619,14 @@ mod tests {
             ("init.lua", "lua"),
             ("main.dart", "dart"),
             ("build.zig", "zig"),
+            ("main.odin", "odin"),
             ("mix.exs", "elixir"),
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),
             ("a.mli", "ocaml.interface"),
+            ("Program.fs", "fsharp"),
+            ("build.fsx", "fsharp"),
+            ("Library.fsi", "fsharp.signature"),
             ("analysis.R", "r"),
             ("a.jl", "julia"),
             ("deploy.sh", "shellscript"),

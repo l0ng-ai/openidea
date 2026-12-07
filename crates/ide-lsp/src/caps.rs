@@ -14,6 +14,7 @@ pub fn client_capabilities() -> Value {
             "staleRequestSupport": {
                 "cancel": true,
                 "retryOnContentModified": [
+                    "textDocument/diagnostic",
                     "textDocument/semanticTokens/full",
                     "textDocument/inlayHint",
                     "textDocument/codeLens"
@@ -167,7 +168,13 @@ pub fn client_capabilities() -> Value {
             "typeHierarchy": { "dynamicRegistration": false }
         },
         // rust-analyzer: report when the project has loaded (`quiescent`).
-        "experimental": { "serverStatusNotification": true },
+        // java-analyzer: Spring bean and AOP markers of open documents may have changed
+        // (`spring_beans.rs`, `spring_aop.rs`).
+        "experimental": {
+            "serverStatusNotification": true,
+            "java-analyzer/springBeanMarkersChanged": true,
+            "java-analyzer/springAopMarkersChanged": true
+        },
         // Jupyter notebooks: code cells are synced with `notebookDocument/*` (see `notebook.rs`).
         "notebookDocument": { "synchronization": { "dynamicRegistration": false, "executionSummarySupport": false } }
     })
@@ -358,6 +365,11 @@ impl Restriction {
 
     fn allows(&self, key: &str) -> bool {
         self.keys.as_ref().is_none_or(|k| k.contains(&key))
+    }
+
+    /// Whether the server is used for go-to-implementation navigation (Spring bean markers too).
+    pub fn implementation(&self) -> bool {
+        self.allows("implementationProvider")
     }
 
     /// Whether the server's `publishDiagnostics` are shown.

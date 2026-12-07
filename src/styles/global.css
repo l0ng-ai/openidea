@@ -3,8 +3,8 @@
 @import "./tokens.css";
 
 /* Monochrome icons default to the theme icon grey; callers override for selected / disabled.
-   Programming ligatures follow `editor.ligatures` (`data-ligatures`), inherited by every mono
-   preview (Find results, Usages, …). */
+   Programming ligatures follow `editor.ligatures` (`data-ligatures`), inherited by the editors and
+   every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
   font-variant-ligatures: none;
@@ -72,6 +72,11 @@ body {
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
+}
+
+/* Output panes follow their last line. Keep macOS elastic offsets out of that position. */
+[role="log"] {
+  overscroll-behavior-y: none;
 }
 
 [data-scrollbar-drag-surface] {
@@ -298,9 +303,13 @@ a:hover {
   background: transparent;
 }
 
-/* Settings › Appearance › Antialiasing (IDE / Editor). */
+/* Settings › Appearance › Antialiasing (IDE / Editor). Windows defaults to ClearType subpixel. */
+:root[data-os="windows"] body,
 :root[data-aa-ide="subpixel"] body {
   -webkit-font-smoothing: subpixel-antialiased;
+}
+:root[data-aa-ide="greyscale"] body {
+  -webkit-font-smoothing: antialiased;
 }
 :root[data-aa-ide="none"] body {
   -webkit-font-smoothing: none;
@@ -313,4 +322,14 @@ a:hover {
 }
 :root[data-aa-editor="none"] .cm-editor {
   -webkit-font-smoothing: none;
+}
+
+/* Plugin foreground pairs. The mark sets only these two variables; this rule
+   is the only place that turns them into a colour. Light uses the light pair.
+   Dark and high-contrast dark use the dark pair. */
+.cm-plugin-fg {
+  color: var(--plugin-fg-dark);
+}
+:root[data-theme="light"] .cm-plugin-fg {
+  color: var(--plugin-fg-light);
 }

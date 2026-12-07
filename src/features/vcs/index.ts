@@ -21,8 +21,8 @@ import {
   registerTitleItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { executeAction, registerActions } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { provideRevisionComparisonService } from "@/workbench/gitActions";
+import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { installChangelists } from "./changelists";
@@ -34,7 +34,13 @@ import {
   comparisonPaneIds,
   type BranchComparisonData,
 } from "./CompareBranches";
-import { controlLabel, controlOperation, inProgress, installOperationNoticeExpiry } from "./operations";
+import {
+  controlLabel,
+  controlOperation,
+  inProgress,
+  installOperationNoticeExpiry,
+  openGitRevisionComparison,
+} from "./operations";
 import { annotationsShown, blameSlot } from "./blame";
 import { activateRevisionAnnotations } from "./annotateRevisionProvider";
 import { inlineBlame } from "./inlineBlame";
@@ -51,8 +57,8 @@ import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
-import { installCloneHandoff } from "./clone";
-import { changeMarkers } from "./gutter";
+import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
+import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
 import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
 import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareData } from "./directoryCompareKind";
@@ -73,6 +79,7 @@ import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
+import { installSvnToolWindow } from "./svnWorkingCopies";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -216,12 +223,14 @@ function registerGitContributions(): () => void {
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
+    installCloneFinishedEvents(),
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
     trackCommitWindow(),
     registerVcsToolWindow(),
     installVcsArgContext(),
+    provideRevisionComparisonService(openGitRevisionComparison),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,
@@ -232,11 +241,16 @@ function registerGitContributions(): () => void {
       menus: ["editorGutter"],
       order: 10,
       items: (_menu, { paths: [path] }) => {
-        if (!path || !getContext().vcsAvailable) return [];
-        const shown = editorsFor(path).some((h) => annotationsShown(h.view));
+        const action = getAction("vcs.annotate");
+        if (!path || !action || !isActionEnabled(action, undefined, path)) return [];
+        const editors = editorsFor(path);
+        const shown = editors.some((h) => annotationsShown(h.view));
+        const label = editors.some(({ view }) => hasLinkedHistory(view.state))
+          ? "Annotate with Git Blame"
+          : annotateLabel(path);
         return [
           {
-            label: shown ? "Close Annotations" : annotateLabel(path),
+            label: shown ? "Close Annotations" : label,
             run: () => void executeAction("vcs.annotate", path),
           },
         ];
@@ -401,6 +415,7 @@ export function activate(): () => void {
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
     installGitLog(),
+    installSvnToolWindow(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {

@@ -253,6 +253,13 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         return plain(StatusCode::BAD_REQUEST, "unsupported MCP-Protocol-Version");
     }
     let scope = req.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or(&scope).to_owned();
+    let session_nonce = req
+        .headers()
+        .get(crate::SESSION_NONCE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let project = project_of(&req);
     let streams =
         req.headers().get_all(header::ACCEPT).iter().any(|v| v.to_str().is_ok_and(|v| v.contains("text/event-stream")));
@@ -271,7 +278,15 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
     // Cancels the call when the client goes away (the response is dropped).
     let guard = cancel.clone().drop_guard();
     let mut handled = tokio::task::spawn_blocking(move || {
-        protocol::handle_body(registry.as_ref(), project.as_deref(), &body, &shared.requests, &scope, cancel)
+        protocol::handle_body(
+            registry.as_ref(),
+            project.as_deref(),
+            session_nonce.as_deref(),
+            &body,
+            &shared.requests,
+            &scope,
+            cancel,
+        )
     });
     if streams && !initializing {
         match tokio::time::timeout(STREAM_AFTER, &mut handled).await {

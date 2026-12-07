@@ -404,15 +404,16 @@ const caret = "var(--caret, var(--fg-strong))";
 const vimTheme = EditorView.theme({
   // A solid block with the character under it in the editor's background colour, as IdeaVim's
   // block caret: a translucent fill over light text on a dark theme read as a brighter letter.
-  "& .cm-vimCursorLayer .cm-fat-cursor": {
+  "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
     background: caret,
+    outline: "none",
   },
   // The package sets the letter's own colour inline; a partial block (replace, operator-pending)
   // draws no letter.
-  "&.cm-focused .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
+  "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
     color: "var(--bg-editor, var(--bg-island, var(--bg-app))) !important",
   },
-  "&:not(.cm-focused) .cm-vimCursorLayer .cm-fat-cursor": {
+  "&:not(.cm-focused) > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
     background: "none",
     outline: `1px solid ${caret}`,
   },
@@ -423,7 +424,6 @@ const vimTheme = EditorView.theme({
     // The command line is text like the code above it: same configured font and zoom.
     fontFamily: "var(--openidea-editor-font, var(--font-mono))",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
-    fontVariantLigatures: "none",
     background: "var(--bg-elev)",
     color: "var(--fg)",
     borderTop: "1px solid var(--border)",
@@ -432,8 +432,6 @@ const vimTheme = EditorView.theme({
   // and the input; only an important rule beats an inline declaration, and `inherit` then
   // picks up the panel's font.
   ".cm-vim-panel span": { fontFamily: "inherit !important" },
-  // Ligatures follow the editor's toggle, as the scroller's pair does.
-  "&.cm-openidea-ligatures .cm-vim-panel": { fontVariantLigatures: "normal" },
   ".cm-vim-panel input": { color: "var(--fg)", fontFamily: "inherit", fontSize: "inherit" },
 });
 

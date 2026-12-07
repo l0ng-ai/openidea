@@ -18,7 +18,7 @@ import {
   showContextMenu,
   type MenuItem,
 } from "@/ui";
-import { remoteParent, resolveServer, serverLabel } from "./model";
+import { localPathForRemote, remoteName, remoteParent, resolveServer, serverLabel } from "./model";
 import { OWNS_FILE_DROP } from "@/workbench/contributions";
 import { useRemoteUploadDrop } from "./useRemoteUploadDrop";
 import {
@@ -35,6 +35,16 @@ import {
 } from "./remoteHost";
 import { EMPTY_TREE, patchTree, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
+
+const ROOT_ENTRY: RemoteEntry = {
+  name: "",
+  path: "",
+  isDir: true,
+  isSymlink: false,
+  size: 0,
+  mtime: null,
+  permissions: "",
+};
 
 function useCurrentServer() {
   const settings = useWorkflowSettings((s) => s.deployment);
@@ -74,11 +84,19 @@ export function RemoteHostView() {
     );
 
   const roots = tree.root ? tree.listings[tree.root] : undefined;
+  const syncWithLocal = (path: string) => void executeAction("deployment.syncWithLocal", { server: server.id, path });
+  // The toolbar's Sync with Local… works on the one selected entry, else on the root.
+  const toolbarSyncPath = selected.size === 1 ? [...selected][0]! : selected.size ? null : tree.root;
+  const toolbarSyncMapped = !!toolbarSyncPath && !!localPathForRemote(toolbarSyncPath, tree.mappings);
 
   const menuFor = (node: RemoteEntry | null, selection: Set<string>): MenuItem[] => {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
     const entries = node && !selection.has(node.path) ? [node] : picked;
     const single = entries.length === 1 ? entries[0]! : null;
+    // Nothing selected: Download to… saves a copy of the whole root, Sync with Local… compares it.
+    const downloads: RemoteEntry[] =
+      entries.length || !tree.root ? entries : [{ ...ROOT_ENTRY, path: tree.root, name: remoteName(tree.root) }];
+    const syncPath = single?.path ?? (entries.length ? null : tree.root);
     const folder = single?.isDir ? single.path : single ? null : tree.root;
     const target = node ? (node.isDir ? node.path : remoteParent(node.path)) : tree.root;
     return [
@@ -112,9 +130,28 @@ export function RemoteHostView() {
       {
         id: "downloadTo",
         label: "Download to…",
-        disabled: !entries.length,
-        run: () => void downloadTo(server, entries),
+        disabled: !downloads.length,
+        run: () => void downloadTo(server, downloads),
       },
+      {
+        id: "syncWithLocal",
+        label: "Sync with Local…",
+        icon: "diff",
+        disabled: !syncPath || !localPathForRemote(syncPath, tree.mappings),
+        run: () => syncPath && syncWithLocal(syncPath),
+      },
+      ...(server.kind === "sftp" && server.sshConfig
+        ? [
+            { kind: "separator" as const },
+            {
+              id: "sshSession",
+              label: "Start SSH Session in Directory",
+              icon: "terminal" as const,
+              disabled: !target,
+              run: () => target && void executeAction("ssh.startSession", { id: server.sshConfig, cwd: target }),
+            },
+          ]
+        : []),
       { kind: "separator" },
       {
         id: "newFolder",
@@ -160,6 +197,13 @@ export function RemoteHostView() {
           onChange={(id) => useDeployment.setState({ remoteServer: id })}
         />
         <IconButton icon="refresh" size="small" title="Refresh" onClick={() => void refreshAll(server)} />
+        <IconButton
+          icon="diff"
+          size="small"
+          title="Sync with Local…"
+          disabled={!toolbarSyncMapped}
+          onClick={() => toolbarSyncPath && syncWithLocal(toolbarSyncPath)}
+        />
         <IconButton
           icon="collapse-all"
           size="small"

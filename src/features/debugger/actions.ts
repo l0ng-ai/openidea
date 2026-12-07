@@ -74,6 +74,8 @@ import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch"
 import { attachConfig } from "./attach";
 import {
   isTargetAttach,
+  isXdebugListen,
+  xdebugListenConfig,
   isRemoteConfig,
   targetAttachConfig,
   REMOTE_JVM,
@@ -100,6 +102,7 @@ import {
   startPreparedSession,
   stopSession,
   stopAssociatedProcess,
+  linkProcess,
   stopTarget,
   useDebug,
   type DebugSession,
@@ -132,6 +135,8 @@ function isAttachableTarget(arg: unknown): arg is {
   show?: boolean;
   /** Merged into the attach request's arguments (Xcode's `sourceMap`). */
   extra?: Record<string, unknown>;
+  /** Re-runs the full launch + attach flow after installing a missing adapter. */
+  retry?: () => void;
 } {
   const a = (arg && typeof arg === "object" ? arg : {}) as { attachable?: Partial<AttachableProcess> };
   return typeof a.attachable?.pid === "number" && typeof a.attachable.kind === "string";
@@ -760,6 +765,23 @@ export function registerDebugActions(): () => void {
           (async () => {
             const root = useProject.getState().project?.root;
             if (!root) return;
+            if (isXdebugListen(arg)) {
+              // The debugger listens before the program starts: Xdebug connects once, at PHP's start.
+              const listen = async (): Promise<void> => {
+                const listening = await startSession(xdebugListenConfig(arg, root), {
+                  runConfig: arg.runConfig,
+                  rerunnable: false,
+                  // Installing php-debug first: then listen and start the program, not listen alone.
+                  retry: () => void listen(),
+                });
+                if (listening == null) return;
+                const started = await arg.startProcess().catch(() => null);
+                if (started == null) await stopSession(listening, { stopProcess: false });
+                else linkProcess(listening, started);
+              };
+              await listen();
+              return;
+            }
             let launch: LaunchConfig;
             if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
             else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
@@ -770,13 +792,14 @@ export function registerDebugActions(): () => void {
             // Another JVM of the same run (a Gradle test worker, the one just detached) keeps it.
             const shared =
               process != null &&
-              (justDetached(process) ||
+              (justDetached(process, launch.adapter) ||
                 Object.values(useDebug.getState().sessions).some((s) => s.process === process && isLive(s)));
             const session = await startSession(launch, {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
               show: (arg as { show?: boolean }).show,
+              ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
             // The process was started for this debugger and waits for it (`suspend=y`): without
             // the attach it would never go on, and Stop on the finished session can't reach it.
@@ -824,6 +847,10 @@ export function registerDebugActions(): () => void {
             ? arg.configId
             : undefined,
           typeof arg === "object" && arg !== null && "allowBuildErrors" in arg && arg.allowBuildErrors === true,
+          typeof arg === "object" && arg !== null && "built" in arg && arg.built === true,
+          typeof arg === "object" && arg !== null && "classFiles" in arg && Array.isArray(arg.classFiles)
+            ? arg.classFiles.filter((file): file is string => typeof file === "string")
+            : undefined,
         ),
     },
     {

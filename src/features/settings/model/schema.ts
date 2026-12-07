@@ -309,11 +309,10 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     confirmTerminateOnClose: true,
     defaults: {},
     mcpServers: {},
+    mcpRegistryUrl: "",
     skills: {},
     memory: {
-      autoMemory: "inherit",
       providers: {},
-      entries: {},
     },
     plugins: {
       marketplaces: [],
@@ -383,6 +382,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
     const url = typeof s.url === "string" && s.url.trim() ? s.url.trim() : null;
     const headers = stringMap(s.headers);
     const agents = stringList(s.agents);
+    const registryName = typeof s.registryName === "string" && s.registryName.trim() ? s.registryName.trim() : null;
+    const registryUrl = typeof s.registryUrl === "string" && s.registryUrl.trim() ? s.registryUrl.trim() : null;
     out[name] = {
       transport,
       enabled,
@@ -392,6 +393,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
       ...(url ? { url } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(agents.length ? { agents } : {}),
+      ...(registryName ? { registryName } : {}),
+      ...(registryUrl ? { registryUrl } : {}),
     };
   }
   return out;
@@ -409,27 +412,12 @@ function agentSkillPolicies(v: unknown): Required<AgentSettings>["skills"] {
 function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
   const m = obj(v);
   const autoModes = ["inherit", "readWrite", "readOnly", "off"] as const;
-  const entryModes = ["auto", "always", "off"] as const;
   const providers: NonNullable<Required<AgentSettings>["memory"]["providers"]> = {};
   for (const [id, raw] of Object.entries(obj(m.providers))) {
     if (!id.trim()) continue;
     providers[id] = { autoMemory: oneOf(obj(raw).autoMemory, autoModes, "inherit") };
   }
-  const entries: NonNullable<Required<AgentSettings>["memory"]["entries"]> = {};
-  for (const [id, raw] of Object.entries(obj(m.entries))) {
-    if (!id.trim()) continue;
-    const r = obj(raw);
-    const agents = stringList(r.agents);
-    entries[id] = {
-      mode: oneOf(r.mode, entryModes, "auto"),
-      ...(agents.length ? { agents } : {}),
-    };
-  }
-  return {
-    autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
-    providers,
-    entries,
-  };
+  return { providers };
 }
 
 function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {
@@ -634,6 +622,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
+      mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),

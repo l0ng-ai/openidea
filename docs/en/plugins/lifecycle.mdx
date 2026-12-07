@@ -21,7 +21,7 @@ Declared contributions (commands, menus, themes, settings pages, …) are live a
 
 Code is instantiated lazily, when one of the plugin's commands runs or when an event listed in `activation` fires (see [Manifest › Activation](/en/plugins/manifest#activation)). On each new instance the IDE calls `Plugin::activate`; subscribe to events and restore state there. An error from `activate` fails the activation.
 
-An instance unused for **5 minutes** is reclaimed: `deactivate` runs and the plugin is not running again until its next event. `on-schedule` activates it when due but does not keep it alive. Keep nothing in memory you can't rebuild in `activate`.
+An instance unused for **5 minutes** is reclaimed: `deactivate` runs and the plugin is not running again until its next event. `on-schedule` and `host::schedule` timers activate it when due but do not keep it alive. Keep nothing in memory you can't rebuild in `activate`.
 
 ```rust
 use openidea_plugin::{Context, Error, EventKind, Plugin, host};
@@ -37,20 +37,22 @@ impl Plugin for MyPlugin {
 
 ## Events
 
-| Kind                                                  | Capability     | Delivered when                                                                          |
-| ----------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------- |
-| `file-opened`                                         | `events`       | A file opens in an editor                                                               |
-| `file-saved`                                          | `events`       | A file is written                                                                       |
-| `file-closed`                                         | `events`       | A file's editor closes (API 1.4)                                                        |
-| `files-changed`                                       | `events`       | Files are created, modified or removed in open projects, debounced (API 1.3)            |
-| `watched-files-changed`                               | `events`       | Paths outside the project watched with `host::watch_paths` changed (API 1.18)           |
-| `editor-focused`                                      | `events`       | The focused editor changes                                                              |
-| `vcs-changed`                                         | `events`       | A repository's state changed (commit, checkout, fetch…)                                 |
-| `settings-changed`                                    | `events`       | Some of this plugin's settings changed (API 1.4)                                        |
-| `action-performed`                                    | `events.input` | An IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut               |
-| `input-mode-changed`                                  | `events.input` | The focused editor's Vim mode changed (API 1.4)                                         |
-| `scheduled`                                           | none           | The `on-schedule` period elapsed                                                        |
-| `run-exited`, `terminal-exited`, `content-tab-action` | none           | A run, terminal or content tab this plugin started finished or sent an action (API 1.4) |
+| Kind                                                  | Capability     | Delivered when                                                                              |
+| ----------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------- |
+| `file-opened`                                         | `events`       | A file opens in an editor                                                                   |
+| `file-saved`                                          | `events`       | A file is written                                                                           |
+| `file-closed`                                         | `events`       | A file's editor closes (API 1.4)                                                            |
+| `files-changed`                                       | `events`       | Files are created, modified or removed in open projects, debounced (API 1.3)                |
+| `watched-files-changed`                               | `events`       | Paths outside the project watched with `host::watch_paths` changed (API 1.18)               |
+| `project-tree-expanded`                               | `events`       | Project view folders expanded, and those already open when the plugin subscribes (API 1.21) |
+| `editor-focused`                                      | `events`       | The focused editor changes                                                                  |
+| `vcs-changed`                                         | `events`       | A repository's state changed (commit, checkout, fetch…)                                     |
+| `settings-changed`                                    | `events`       | Some of this plugin's settings changed (API 1.4)                                            |
+| `action-performed`                                    | `events.input` | An IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                   |
+| `input-mode-changed`                                  | `events.input` | The focused editor's Vim mode changed (API 1.4)                                             |
+| `scheduled`                                           | none           | The `on-schedule` period elapsed                                                            |
+| `timer`                                               | none           | A timer the plugin set with `host::schedule` fired (API 1.21), without subscribing          |
+| `run-exited`, `terminal-exited`, `content-tab-action` | none           | A run, terminal or content tab this plugin started finished or sent an action (API 1.4)     |
 
 Subscribe in code with `host::subscribe(EventKind::…)` (it lasts for the session, across idle reclaim) or declare `activation = ["on-event:<kind>"]` to receive events before first use. `host::subscribe_paths(kind, globs)` (API 1.3) narrows `file-opened`, `file-saved` and `files-changed` to project-relative globs; the host filters before waking the plugin.
 
@@ -109,9 +111,71 @@ API 1.3 adds multiple pages (`[[contributes.settings.pages]]`), groups, string l
 
 Secrets are not settings: declare them with `[[contributes.secrets]]` (see [Permissions and capabilities](/en/plugins/capabilities#secrets)).
 
+### Controls, option labels and conditions (API 1.21)
+
+With `engines.openidea = "^1.21"`, a setting can choose its control, label its `enum` values, and show only while another setting has some value:
+
+```json
+{
+  "properties": {
+    "density": {
+      "type": "string",
+      "title": "Density",
+      "presentation": "segmented",
+      "enum": ["compact", "custom"],
+      "default": "compact",
+      "enumOptions": [
+        {
+          "value": "compact",
+          "label": "Compact",
+          "description": "Smaller rows",
+          "icon": "icons/compact.svg",
+          "iconDark": "icons/compact_dark.svg"
+        },
+        { "value": "custom", "label": "Custom" }
+      ]
+    },
+    "rowHeight": {
+      "type": "integer",
+      "title": "Row height",
+      "presentation": "slider",
+      "minimum": 16,
+      "maximum": 40,
+      "step": 2,
+      "default": 24,
+      "when": { "key": "density", "equals": "custom" }
+    },
+    "accent": { "type": "string", "title": "Accent", "presentation": "color", "default": "#3574f0" },
+    "packs": {
+      "type": "array",
+      "title": "Icon packs",
+      "presentation": "checkbox-list",
+      "items": { "type": "string", "enum": ["react", "rust"] },
+      "default": ["rust"]
+    }
+  }
+}
+```
+
+| `presentation`  | Setting                                              | Control                                         |
+| --------------- | ---------------------------------------------------- | ----------------------------------------------- |
+| `select`        | `string` with `enum`                                 | A drop-down (the default)                       |
+| `radio`         | `string` with `enum`                                 | A radio button per value, its description below |
+| `segmented`     | `string` with `enum`                                 | Adjoining buttons, the description as a tooltip |
+| `slider`        | `number` or `integer` with `minimum` below `maximum` | A slider moving by `step` (optional)            |
+| `color`         | `string` without `enum` or `multiline`               | A swatch and a `#rrggbb` field                  |
+| `checkbox-list` | `array` whose `items` are strings with `enum`        | A checkbox per value                            |
+
+- `enumOptions` describes each `enum` value once: a `label` shown instead of the value, an optional `description`, and an optional package SVG `icon` (`iconDark` for dark themes), sanitised like every plugin icon. Labels and descriptions are searchable and translated by the plugin's `locales/`; the stored value is still the `enum` value. On a list's `items` they label its checkboxes; table columns take labels but no icons.
+- `minimum`, `maximum` and `step` bound a `number` or `integer` setting or table column. A stored value outside the bounds falls back to the default.
+- `when` hides the setting (rather than disabling it) unless the setting `key` of the same page `equals` a value, or has one of the values listed in `in`. It names a boolean, string or number setting; a setting hidden by its own condition hides the ones that depend on it.
+- Installing and `openidea-plugin check` refuse a `presentation` that doesn't fit the setting, `enumOptions` that don't match `enum`, a `when` that names no setting of the page or forms a cycle, and these fields in a manifest that admits an older API. Older manifests still ignore `minimum`, `maximum` and `step`, as earlier IDEs did.
+
+The [`settings-controls` fixture](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/settings-controls) uses every control.
+
 ## Reload, update and roll back
 
-- **Reload while developing:** select the plugin in **Settings › Plugins** and click **Reload from disk**, or run the **Reload Plugins** action. Linked plugins are read from their folder, so a rebuild plus reload picks up new code and manifest changes.
+- **Reload while developing:** select the plugin in **Settings › Plugins** and click **Reload from disk**, or run the **Reload Plugins** action. Linked plugins are read from their folder, so a rebuild plus reload picks up new code and manifest changes. Linked plugins also reload by themselves shortly after any file in their folder changes (a rebuilt `dist/plugin.wasm`, a regenerated theme), ignoring `.git`, `target`, `node_modules` and editor temp files. If the plugin no longer loads, **Settings › Plugins** shows the error and the next valid save loads it again. Installed and project plugins are not watched; reload those by hand.
 - **Updates:** the IDE checks the marketplace daily. When it finds newer versions of installed plugins it says so once, with **Update All**; the gear menu has **Update All Plugins** too. An update that asks for nothing new keeps the existing grants.
 - **Versions on disk:** installed plugins live in `<app-data>/plugins/<id>/<version>/` with an `active` pointer that is switched only once the new version is in place. If an update's code fails to start the first time, the IDE rolls back to the previous version automatically and tells you why. **Roll Back to `<version>`** in the plugin's details does it by hand.
 - **Disable and uninstall:** disabling stops the code and withdraws its contributions; storage stays. Uninstalling removes the plugin, its storage and its private directory.

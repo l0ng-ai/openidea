@@ -36,6 +36,36 @@ function config(): RunConfig {
 }
 
 describe(".NET configurations", () => {
+  it("runs under dotnet watch when the option is on, keeping the launch profile; tests never do", async () => {
+    const c = withParams(config(), { ...params, watch: "true" }, dotnetProjectType);
+    expect(c.args.slice(0, 4)).toEqual(["watch", "--non-interactive", "run", "--project"]);
+    expect(c.args).toContain("local web");
+    expect(formParams({ ...c, params: {} })).toMatchObject({ watch: "true", project: params.project });
+    expect(formParams({ ...c, params: {}, args: ["watch", "test"] })).toBeNull();
+    expect(dotnetTestType.commandLine({ project: "T.csproj", watch: "true" })?.args).toEqual(["test", "T.csproj"]);
+
+    resolveDotnet.mockResolvedValue({
+      status: "ok",
+      data: { ...c, params: { ...c.params, programArgs: "", profileArgs: "--p 1" } },
+    });
+    const launched = await dotnetProjectType.prepareLaunch!(c);
+    // Stop only ends dotnet watch with the app when it has a terminal.
+    expect(launched.emulateTerminal).toBe(true);
+    expect(launched.args).toEqual([
+      "watch",
+      "--non-interactive",
+      "run",
+      "--project",
+      params.project,
+      "--framework",
+      "net10.0",
+      "--no-launch-profile",
+      "--",
+      "--p",
+      "1",
+    ]);
+  });
+
   it("generates run/test commands with spaces, framework/profile and separated program arguments", () => {
     const c = config();
     expect(c.args).toEqual([
@@ -59,7 +89,7 @@ describe(".NET configurations", () => {
       dotnetTestType,
     );
     expect(t.isTest).toBe(true);
-    expect(t.debugAdapter).toBeNull();
+    expect(t.debugAdapter).toBe("netcoredbg");
     expect(t.args).toEqual(["test", params.project, "--framework", "net9.0", "--filter", "Category=Unit"]);
     expect(dotnetProjectType.commandLine({ project: "App.csproj" })?.args).toEqual([
       "run",

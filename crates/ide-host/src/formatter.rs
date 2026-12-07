@@ -19,6 +19,54 @@ const BIOME_MARKERS: [&str; 3] = ["biome.json", "biome.jsonc", "node_modules/@bi
 const DPRINT_MARKERS: [&str; 5] =
     ["dprint.json", ".dprint.json", "dprint.jsonc", ".dprint.jsonc", "node_modules/dprint/package.json"];
 
+/// CSharpier's configuration and ignore files.
+const CSHARPIER_CONFIGS: [&str; 5] =
+    [".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml", ".csharpierignore"];
+
+/// The version of CSharpier in the `dotnet` tool manifest that applies to `file`: the nearest one
+/// in the project that lists it, up to a manifest marked `isRoot` (as `dotnet` searches).
+fn local_csharpier(file: &Path, root: &Path) -> Option<String> {
+    for dir in file.parent()?.ancestors().take_while(|dir| dir.starts_with(root)) {
+        let mut is_root = false;
+        // .NET 10's `dotnet new tool-manifest` writes the second location.
+        for manifest in [dir.join(".config").join("dotnet-tools.json"), dir.join("dotnet-tools.json")] {
+            let Some(json) = std::fs::read_to_string(manifest).ok().and_then(|text| {
+                let text = text.trim_start_matches('\u{feff}');
+                serde_json::from_str::<serde_json::Value>(&ide_core::jsonc::strip(text)).ok()
+            }) else {
+                continue;
+            };
+            let tool = json["tools"].as_object().and_then(|tools| {
+                tools.iter().find(|(name, _)| name.eq_ignore_ascii_case("csharpier")).map(|(_, tool)| tool)
+            });
+            if let Some(tool) = tool {
+                return Some(tool["version"].as_str().unwrap_or_default().to_owned());
+            }
+            is_root |= json["isRoot"] == serde_json::Value::Bool(true);
+        }
+        if is_root {
+            break;
+        }
+    }
+    None
+}
+
+/// CSharpier for a `.cs` file of a project that uses it. `None` keeps the language server: another
+/// language, a project without CSharpier, or only its configuration with no CSharpier installed.
+fn csharpier_for(tools: &Tools, file: &Path, root: &Path) -> Option<IdeResult<formatter::CSharpierCommand>> {
+    if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("cs")) {
+        return None;
+    }
+    let local = local_csharpier(file, root);
+    if local.is_none() && find_in_project(file, root, &CSHARPIER_CONFIGS).is_none() {
+        return None;
+    }
+    match tools.csharpier_command(file, local.as_deref()) {
+        Err(_) if local.is_none() => None,
+        command => Some(command),
+    }
+}
+
 /// The nearest of `names` in `file`'s folder or above, up to the project `root` (none outside it).
 fn find_in_project(file: &Path, root: &Path, names: &[&str]) -> Option<PathBuf> {
     file.parent()?
@@ -374,10 +422,53 @@ fn php_cs_fixer_edits(
     let copy = dir.path().join(name);
     std::fs::write(&copy, unsaved)?;
     formatter::run_php_cs_fixer(tools.php_cs_fixer_command(php, fixer, &copy)?, &Default::default())?;
-    let formatted = std::fs::read_to_string(&copy)?;
+    fixed_edits(unsaved, &std::fs::read_to_string(&copy)?)
+}
+
+/// Where a container finds the copy PHP-CS-Fixer fixes.
+const PHP_CS_FIXER_COPY: &str = "/openidea-php-cs-fixer";
+
+/// [`php_cs_fixer_edits`] with the PHP of `target`, the container run target PHP runs in: the
+/// folder of the copy is mounted for this run, the configuration and `vendor` are in the project.
+fn php_cs_fixer_container_edits(
+    data_dir: &Path,
+    root: &Path,
+    target: &ide_core::remote_settings::RunTarget,
+    fixer: &formatter::PhpCsFixer,
+    path: &Path,
+    unsaved: &str,
+) -> IdeResult<Vec<TextEdit>> {
+    let name = path.file_name().ok_or_else(|| IdeError::invalid("PHP-CS-Fixer: file has no name"))?;
+    let dir = tempfile::tempdir()?;
+    let copy = dir.path().join(name);
+    std::fs::write(&copy, unsaved)?;
+    let php = crate::ops::run::container::PhpContainer::open(data_dir, root, target)?;
+    let args = [
+        php.path(&fixer.bin)?,
+        "fix".into(),
+        "--config".into(),
+        php.path(&fixer.config)?,
+        "--using-cache=no".into(),
+        "--no-interaction".into(),
+        "--show-progress=none".into(),
+        format!("{PHP_CS_FIXER_COPY}/{}", name.to_string_lossy()),
+    ];
+    let cwd = php.path(fixer.config.parent().unwrap_or(root))?;
+    let volumes = [(dir.path().to_path_buf(), PHP_CS_FIXER_COPY.to_owned())];
+    let (command, container) = php.command(&cwd, &volumes, &args)?;
+    if let Err(error) = formatter::run_php_cs_fixer(command, &Default::default()) {
+        // A run that timed out left its container behind.
+        php.remove(&container);
+        return Err(error);
+    }
+    fixed_edits(unsaved, &std::fs::read_to_string(&copy)?)
+}
+
+/// The edits that turn `unsaved` into `formatted`.
+fn fixed_edits(unsaved: &str, formatted: &str) -> IdeResult<Vec<TextEdit>> {
     let text = ide_text::Document::new(unsaved);
     Ok(text
-        .diff(&formatted)
+        .diff(formatted)
         .changes
         .into_iter()
         .map(|c| TextEdit {
@@ -756,8 +847,11 @@ async fn provider_edits(
         }
         let php = ide_sdk::apply::setting_path(&project.root, &settings.languages.php.interpreter);
         let tools = Tools::new(&host.local_data_dir);
-        let edits = tokio::task::spawn_blocking(move || {
-            php_cs_fixer_edits(&tools, php.as_deref(), &fixer, &snap.path, &snap.text)
+        let container = crate::ops::run::container::php_target(&settings);
+        let (data_dir, root) = (host.data_dir.clone(), project.root.clone());
+        let edits = tokio::task::spawn_blocking(move || match container {
+            Some(target) => php_cs_fixer_container_edits(&data_dir, &root, &target, &fixer, &snap.path, &snap.text),
+            None => php_cs_fixer_edits(&tools, php.as_deref(), &fixer, &snap.path, &snap.text),
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
@@ -766,6 +860,39 @@ async fn provider_edits(
                 level: NotifyLevel::Info,
                 title: "PHP-CS-Fixer".into(),
                 body: Some("PHP-CS-Fixer does not support selection formatting; formatted the whole file".into()),
+            });
+        }
+        return Ok(Some(edits));
+    }
+    // CSharpier takes over Reformat Code for C# in projects that use it. It formats whole files
+    // only, so ranges (a selection, generated code) stay with the language server, as in Rider.
+    // It runs the project's tool, so Restricted Mode keeps the server too.
+    if options.tool.is_none()
+        && range.is_none()
+        && project.require_trust().is_ok()
+        && let Some(command) = csharpier_for(&Tools::new(&host.local_data_dir), &snap.path, &project.root)
+    {
+        if options.on_save && !settings.editor.format_on_save {
+            return Ok(None);
+        }
+        if snap.read_only {
+            return Err(IdeError::invalid("The file is read-only"));
+        }
+        let command = command?;
+        let (edits, excluded) = tokio::task::spawn_blocking(move || {
+            let formatted = formatter::run_csharpier(command, &snap.text, &Default::default())?;
+            if excluded_output(&snap.text, &formatted) {
+                return Ok((Vec::new(), true));
+            }
+            Ok::<_, IdeError>((diff_edits(&ide_text::Document::new(&snap.text), &formatted), false))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))??;
+        if excluded && !options.on_save {
+            project.sink.emit(IdeEvent::Notify {
+                level: NotifyLevel::Info,
+                title: "CSharpier".into(),
+                body: Some("CSharpier left the file unchanged: its configuration excludes it".into()),
             });
         }
         return Ok(Some(edits));
@@ -963,7 +1090,7 @@ async fn provider_edits(
 }
 
 /// The edits that turn `text` into `formatted`, one per changed region.
-fn diff_edits(text: &ide_text::Document, formatted: &str) -> Vec<TextEdit> {
+pub(crate) fn diff_edits(text: &ide_text::Document, formatted: &str) -> Vec<TextEdit> {
     text.diff(formatted)
         .changes
         .into_iter()
@@ -1057,6 +1184,54 @@ mod tests {
             assert_eq!(selected, configured, "{}", lang.id);
         }
         assert_eq!(external_tool(None, None, file, &settings).unwrap(), None);
+    }
+
+    #[test]
+    fn csharpier_is_found_in_the_projects_tool_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let file = root.join("src/App/A.cs");
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let manifest = |name: &str, version: &str, is_root: bool| {
+            format!(r#"{{"isRoot":{is_root},"tools":{{"{name}":{{"version":"{version}"}}}}}}"#)
+        };
+        // Outside the project it is not the project's.
+        write("dotnet-tools.json", &manifest("csharpier", "1.0.0", true));
+        assert_eq!(local_csharpier(&file, &root), None);
+        // .NET 10 writes the manifest at the root; names are case-insensitive, a BOM is fine.
+        write("repo/dotnet-tools.json", &format!("\u{feff}{}", manifest("CSharpier", "1.4.2", true)));
+        assert_eq!(local_csharpier(&file, &root).as_deref(), Some("1.4.2"));
+        // A nearer manifest without it passes the search on, unless it is the root one.
+        write("repo/src/.config/dotnet-tools.json", &manifest("dotnet-ef", "10.0.0", false));
+        assert_eq!(local_csharpier(&file, &root).as_deref(), Some("1.4.2"));
+        write("repo/src/.config/dotnet-tools.json", &manifest("dotnet-ef", "10.0.0", true));
+        assert_eq!(local_csharpier(&file, &root), None);
+        write("repo/src/.config/dotnet-tools.json", "not json");
+        assert_eq!(local_csharpier(&file, &root).as_deref(), Some("1.4.2"));
+    }
+
+    #[test]
+    fn only_csharp_files_of_csharpier_projects_leave_the_language_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tools = Tools::new(&root.join("data"));
+        let uses = |file: &str| csharpier_for(&tools, &root.join(file), root).is_some();
+        assert!(!uses("A.cs"));
+        // A configuration alone takes over only with a CSharpier installed (none on CI), else the
+        // language server keeps formatting.
+        std::fs::write(root.join(".csharpierrc"), "").unwrap();
+        assert_eq!(uses("A.cs"), tools.formatter_command("csharpier", &root.join("A.cs"), None).is_ok());
+        std::fs::write(root.join("dotnet-tools.json"), r#"{"tools":{"csharpier":{"version":"1.4.2"}}}"#).unwrap();
+        // `.csx`, project files and other languages keep their formatter.
+        for other in ["A.csx", "App.csproj", "a.fs"] {
+            assert!(!uses(other), "{other}");
+        }
+        // Without `dotnet` this is the "SDK is not installed" error, still CSharpier's.
+        assert!(uses("A.cs") && uses("B.CS"));
     }
 
     #[test]
@@ -1553,6 +1728,51 @@ mod tests {
         assert_eq!(formatter::php_cs_fixer(&file).unwrap().config, root.join(".php-cs-fixer.php"));
         std::fs::write(root.join("src/.php-cs-fixer.dist.php"), "<?php").unwrap();
         assert_eq!(formatter::php_cs_fixer(&file).unwrap().config, root.join("src/.php-cs-fixer.dist.php"));
+    }
+
+    /// With a real Docker daemon:
+    /// `cargo test -p ide-host --lib formatter::tests::php_cs_fixer_fixes_the_copy_in -- --ignored`.
+    #[test]
+    #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
+    fn php_cs_fixer_fixes_the_copy_in_a_container_run_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(".php-cs-fixer.dist.php"), "<?php").unwrap();
+        // Stands in for PHP-CS-Fixer: it needs the configuration, runs beside it, and indents
+        // the file it is given.
+        let stand_in = r#"<?php
+$file = end($argv);
+if ($argv[1] !== 'fix' || !is_file($argv[3]) || getcwd() !== dirname($argv[3]) || getenv('XDEBUG_MODE') !== 'off') {
+    fwrite(STDERR, 'unexpected run: ' . getcwd() . ' ' . implode(' ', $argv));
+    exit(16);
+}
+file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($file)));
+"#;
+        std::fs::write(root.join("vendor/bin/php-cs-fixer"), stand_in).unwrap();
+        let file = root.join("src").join("Kernel.php");
+        let fixer = formatter::php_cs_fixer(&file).unwrap();
+        let target = ide_core::remote_settings::RunTarget {
+            kind: ide_core::remote_settings::RunTargetKind::Docker,
+            id: "php".into(),
+            name: "PHP".into(),
+            image: "php:8.3-cli".into(),
+            ..Default::default()
+        };
+        let data = root.join("data");
+        let edits = php_cs_fixer_container_edits(&data, &root, &target, &fixer, &file, "<?php\n  echo 1;\n").unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].new_text, "  ");
+        assert!(!file.exists(), "the file on disk is left alone");
+
+        std::fs::write(
+            root.join("vendor/bin/php-cs-fixer"),
+            "<?php fwrite(STDERR, 'Configuration file is invalid'); exit(16);",
+        )
+        .unwrap();
+        let err = php_cs_fixer_container_edits(&data, &root, &target, &fixer, &file, "<?php\n").unwrap_err();
+        assert!(err.message.contains("Configuration file is invalid"), "{}", err.message);
     }
 
     #[cfg(unix)]

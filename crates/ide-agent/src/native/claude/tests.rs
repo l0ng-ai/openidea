@@ -212,6 +212,30 @@ async fn steer(h: &Harness) -> (Outcome, String) {
     (vec![outcome("prompt", r), outcome("steer", steered)], s)
 }
 
+/// Stops the turn while a steered message waits for the running tool.
+async fn steer_stop(h: &Harness) -> (Outcome, String) {
+    let s = h.new_session().await;
+    let prompt = h.prompt(&s, "Run the Bash command `sleep 5 && echo done`, then tell me its output in one line.");
+    let steer_and_stop = async {
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let steered = h
+            .request(
+                "_openidea/steer",
+                json!({ "sessionId": s, "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] }),
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        h.client.notify("session/cancel", json!({ "sessionId": s })).unwrap();
+        steered
+    };
+    let (r, steered) = tokio::join!(prompt, steer_and_stop);
+    if h.recording {
+        // Long enough for the CLI to run the steered message, had it kept it.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+    }
+    (vec![outcome("prompt", r), outcome("steer", steered)], s)
+}
+
 async fn subagent(h: &Harness) -> (Outcome, String) {
     let s = h.new_session().await;
     h.answer(&[Some("allow"), Some("allow")]);
@@ -253,6 +277,7 @@ const SCENARIOS: &[(&str, ScenarioFn)] = &[
     ("tool_approval", |h| Box::pin(tool_approval(h))),
     ("interrupt", |h| Box::pin(interrupt(h))),
     ("steer", |h| Box::pin(steer(h))),
+    ("steer_stop", |h| Box::pin(steer_stop(h))),
     ("subagent", |h| Box::pin(subagent(h))),
     ("resume", |h| Box::pin(resume(h))),
 ];
@@ -620,8 +645,18 @@ async fn replay_steer() {
     assert_eq!(r.stop("prompt"), "end_turn");
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("BANANA"));
     let steer = r.sent(0).into_iter().filter(|m| m["type"] == "user").nth(1).unwrap();
-    assert_eq!(steer["priority"], "now");
+    assert_eq!(steer["priority"], "next");
     assert!(steer["uuid"].as_str().unwrap().ends_with(history::STEER_MARK));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_steer_stop() {
+    let r = replay("steer_stop").await;
+    assert!(r.result("steer").is_ok(), "{:?}", r.result("steer"));
+    assert_eq!(r.stop("prompt"), "cancelled");
+    assert!(!r.h.text(&r.session, "agent_message_chunk").contains("BANANA"));
+    let interrupt = r.sent(0).into_iter().find(|m| m["request"]["subtype"] == "interrupt").unwrap();
+    assert_eq!(interrupt["request"]["cancel_queued"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -693,6 +728,73 @@ async fn fork_session_can_start_a_recorded_session_under_the_hosts_id() {
     let saved: Value =
         serde_json::from_slice(&std::fs::read(pending.path().join(format!("{target}.json"))).unwrap()).unwrap();
     assert_eq!(saved, json!({ "fork": source, "id": target, "at": null }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_session_pins_the_cut_to_the_kept_turns() {
+    struct NoLaunch;
+    impl Cli for NoLaunch {
+        fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+            panic!("session/fork must not launch the CLI")
+        }
+    }
+
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        Arc::new(NoLaunch),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let source = "11111111-1111-4111-8111-111111111111";
+    // Two finished turns and a third still running.
+    let dir = config.path().join("projects").join(history::escape(&h.cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut parent = Value::Null;
+    let mut lines = String::new();
+    for (uuid, kind, text) in [
+        ("u1", "user", "one"),
+        ("a1", "assistant", "1"),
+        ("u2", "user", "two"),
+        ("a2", "assistant", "2"),
+        ("u3", "user", "three"),
+        ("a3", "assistant", "partial"),
+    ] {
+        let entry = json!({"type": kind, "uuid": uuid, "parentUuid": parent,
+            "message": {"role": kind, "content": [{"type": "text", "text": text}]}});
+        lines += &format!("{entry}\n");
+        parent = json!(uuid);
+    }
+    std::fs::write(dir.join(format!("{source}.jsonl")), lines).unwrap();
+
+    let fork = |target: &'static str, turns: u64| {
+        h.request(
+            "session/fork",
+            json!({
+                "sessionId": source,
+                "cwd": h.cwd,
+                "mcpServers": [],
+                "_meta": { "openidea": { "forkSessionId": target, "forkTurns": turns } }
+            }),
+        )
+    };
+    let saved = |target: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(pending.path().join(format!("{target}.json"))).unwrap()).unwrap()
+    };
+
+    let target = "22222222-2222-4222-8222-222222222222";
+    let reply = fork(target, 2).await.unwrap();
+    assert_eq!(reply.pointer("/_meta/openidea/forkTurns"), Some(&json!(2)));
+    assert_eq!(saved(target), json!({ "fork": source, "id": target, "at": "a2" }));
+
+    // More turns than the transcript holds: left to the host to settle.
+    let target = "33333333-3333-4333-8333-333333333333";
+    let reply = fork(target, 4).await.unwrap();
+    assert_eq!(reply.pointer("/_meta/openidea/forkTurns"), None);
+    assert_eq!(saved(target), json!({ "fork": source, "id": target, "at": null }));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -799,7 +901,14 @@ fn scrub(frame: &mut Value) -> bool {
                 json!([{ "name": "review", "description": "Review a pull request", "argumentHint": "" },
                        { "name": "init", "description": "Write a CLAUDE.md", "argumentHint": "" }]),
             );
-            for k in ["agents", "account", "available_output_styles", "user_output_styles_dir", "output_style"] {
+            for k in [
+                "agents",
+                "account",
+                "stored_login_organization_uuid",
+                "available_output_styles",
+                "user_output_styles_dir",
+                "output_style",
+            ] {
                 o.remove(k);
             }
         }
@@ -1444,7 +1553,7 @@ async fn an_ephemeral_session_is_not_saved() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn session_merges_skills_and_memory_into_claude_settings_and_add_dir_env() {
+async fn session_merges_skills_and_auto_memory_into_claude_settings() {
     let cli = replay_cli(load_fixture("simple"));
     let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
@@ -1460,45 +1569,8 @@ async fn session_merges_skills_and_memory_into_claude_settings_and_add_dir_env()
                     "claudeSettings": "{\"skillOverrides\":{\"tdd\":\"user-invocable-only\"}}"
                 },
                 "memory": {
-                    "autoMemory": "readOnly",
-                    "claudeAutoMemory": false,
-                    "claudeMdExcludes": ["/repo/CLAUDE.local.md"],
-                    "claudeInstructionFiles": "claude-md-and-agents-md",
-                    "claudeAddDir": "/tmp/farm-memory",
-                    "claudeAdditionalDirsClaudeMd": true
-                }
-            }
-        }
-    });
-    h.request("session/new", params).await.unwrap();
-    let args = cli.launched.lock()[0].clone();
-    assert!(args.windows(2).any(|w| w == ["--add-dir", "/tmp/farm-skills"]), "{args:?}");
-    assert!(args.windows(2).any(|w| w == ["--add-dir", "/tmp/farm-memory"]), "{args:?}");
-    let settings_idx = args.iter().position(|a| a == "--settings").expect("--settings flag");
-    let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).unwrap();
-    assert_eq!(parsed["skillOverrides"]["tdd"], "user-invocable-only");
-    assert_eq!(parsed["autoMemoryEnabled"], false);
-    assert_eq!(parsed["claudeMdExcludes"], json!(["/repo/CLAUDE.local.md"]));
-    assert_eq!(
-        parsed["pluginConfigs"]["cc-plugin-agents-md@builtin"]["options"]["instructionFiles"],
-        "claude-md-and-agents-md"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn session_merges_memory_settings_without_plugin_dir_or_plugin_config_injection() {
-    let cli = replay_cli(load_fixture("simple"));
-    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
-    let h =
-        Harness::connect(cli.clone(), config.path().into(), config.path().join("pending"), cwd_path, Vec::new()).await;
-    let params = json!({
-        "cwd": h.cwd,
-        "mcpServers": [],
-        "_meta": {
-            "openidea": {
-                "memory": {
-                    "claudeInstructionFiles": "claude-md-and-agents-md"
+                    "autoMemory": "off",
+                    "claudeAutoMemory": false
                 },
                 "plugins": { "activePlugins": ["azure", "linear@mkt"] }
             }
@@ -1506,12 +1578,12 @@ async fn session_merges_memory_settings_without_plugin_dir_or_plugin_config_inje
     });
     h.request("session/new", params).await.unwrap();
     let args = cli.launched.lock()[0].clone();
+    assert!(args.windows(2).any(|w| w == ["--add-dir", "/tmp/farm-skills"]), "{args:?}");
     assert!(!args.iter().any(|a| a == "--plugin-dir"), "{args:?}");
     let settings_idx = args.iter().position(|a| a == "--settings").expect("--settings flag");
     let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).unwrap();
-    assert_eq!(
-        parsed["pluginConfigs"]["cc-plugin-agents-md@builtin"]["options"]["instructionFiles"],
-        "claude-md-and-agents-md"
-    );
-    assert!(parsed["pluginConfigs"]["azure"].is_null());
+    assert_eq!(parsed["skillOverrides"]["tdd"], "user-invocable-only");
+    assert_eq!(parsed["autoMemoryEnabled"], false);
+    assert!(parsed.get("claudeMdExcludes").is_none());
+    assert!(parsed.get("pluginConfigs").is_none());
 }

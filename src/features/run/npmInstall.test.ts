@@ -17,7 +17,13 @@ vi.mock("./store", () => run);
 import { emitLocalIdeEvent, type IdeEvent, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
-import { installDue, isWorkspaceMember, pnpmWorkspacePackages, registerNpmInstall } from "./npmInstall";
+import {
+  dependencySignature,
+  installDue,
+  isWorkspaceMember,
+  pnpmWorkspacePackages,
+  registerNpmInstall,
+} from "./npmInstall";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const err = () => Promise.resolve({ status: "error" as const, error: { kind: "notFound", message: "" } });
@@ -72,11 +78,11 @@ beforeEach(() => {
 afterEach(() => {
   dispose?.();
   vi.clearAllMocks();
-  useProject.setState({ project: null });
+  useProject.setState({ project: null, settings: null });
 });
 
-const open = async (root = "/p") => {
-  useProject.setState({ project: { root, trusted: true } as never });
+const open = async (root = "/p", settings: unknown = null) => {
+  useProject.setState({ project: { root, trusted: true } as never, settings: settings as never });
   dispose = registerNpmInstall();
   await vi.waitFor(() => expect(ipc.fsReadDir).toHaveBeenCalled());
   await settle();
@@ -99,6 +105,8 @@ it("asks once for a fresh clone and installs with the detected package manager i
   await open();
   expect(titles()).toEqual(["Dependencies are not installed"]);
   expect(notify.mock.calls[0]![0].body).toBe("Run 'pnpm install' to install them.");
+  // In the IDE only: branch switches would otherwise raise an OS notification each time.
+  expect(notify.mock.calls[0]![0].system).toBe(false);
 
   await fsChanged("/p/package.json");
   expect(titles()).toHaveLength(1);
@@ -132,6 +140,48 @@ it("asks when the lockfile changes after the install (a pull), not for package.j
   write("/p/package-lock.json", 90_000);
   await fsChanged("/p/package-lock.json");
   expect(titles()).toHaveLength(2);
+});
+
+it("signs only what an install resolves from, ignoring key order", () => {
+  const sig = (extra: object) => dependencySignature(JSON.parse(pkg({ react: "^19.0.0", vite: "^7.0.0" }, extra)));
+  const base = sig({});
+  expect(sig({ version: "2.0.0", scripts: { build: "vite build" }, engines: { node: ">=22" } })).toBe(base);
+  expect(sig({ dependencies: { vite: "^7.0.0", react: "^19.0.0" } })).toBe(base);
+  for (const extra of [
+    { overrides: { lodash: "4.17.21" } },
+    { resolutions: { lodash: "4.17.21" } },
+    { pnpm: { overrides: { lodash: "4.17.21" } } },
+    { pnpm: { patchedDependencies: { react: "patches/react.patch" } } },
+    { peerDependencies: { react: "*" } },
+    { workspaces: ["packages/*"] },
+  ])
+    expect(sig(extra), JSON.stringify(extra)).not.toBe(base);
+  expect(sig({ pnpm: { onlyBuiltDependencies: ["esbuild"] } })).toBe(base);
+});
+
+it("asks for an overrides change, not for a package with only overrides", async () => {
+  write("/p/package.json", 1_000, pkg({}, { overrides: { lodash: "4.17.21" } }));
+  await open();
+  expect(notify).not.toHaveBeenCalled();
+  dispose();
+
+  write("/p/package.json", 1_000, pkg({ react: "^19.0.0" }));
+  write("/p/node_modules/.package-lock.json", 2_000);
+  await open();
+  write("/p/package.json", 60_000, pkg({ react: "^19.0.0" }, { overrides: { lodash: "4.17.21" } }));
+  await fsChanged("/p/package.json");
+  expect(titles()).toEqual(["Dependencies changed since the last install"]);
+});
+
+it("does not take baselines stored before the signature widened as changed", async () => {
+  localStorage.setItem(
+    "openidea.npmInstall.v1",
+    JSON.stringify({ baseline: { "/p/package.json": JSON.stringify([{ react: "^19.0.0" }, null, null, null]) } }),
+  );
+  write("/p/package.json", 60_000, pkg({ react: "^19.0.0" }, { version: "1.0.1" }));
+  write("/p/node_modules/.package-lock.json", 2_000);
+  await open();
+  expect(notify).not.toHaveBeenCalled();
 });
 
 it("asks once at the workspace root for a member's dependency change", async () => {
@@ -237,4 +287,39 @@ it("checks packages right under the project root, each on its own outside a pnpm
     key: "npm-install:/p/web",
     body: "Run 'npm install' in 'web' to install them.",
   });
+});
+
+it("uses the configured Node.js package manager in the install prompt and command", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^19.0.0" }));
+  write("/p/bun.lock", 1_000);
+  await open("/p", { languages: { node: { packageManager: "npm" } } });
+  expect(titles()).toEqual(["Dependencies are not installed"]);
+  expect(notify.mock.calls[0]![0].body).toBe("Run 'npm install' to install them.");
+
+  act("Install");
+  await vi.waitFor(() => expect(run.startRun).toHaveBeenCalled());
+  expect(run.startRun.mock.calls[0]![0]).toMatchObject({
+    kind: "npm",
+    name: "npm install",
+    command: "npm",
+    args: ["install"],
+    cwd: "/p",
+  });
+});
+
+it("updates an active install prompt when the package manager setting changes unless ignored", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^19.0.0" }));
+  write("/p/bun.lock", 1_000);
+  await open("/p", { languages: { node: { packageManager: "npm" } } });
+  expect(notify.mock.calls.at(-1)![0].body).toBe("Run 'npm install' to install them.");
+
+  useProject.setState({ settings: { languages: { node: { packageManager: "pnpm" } } } as never });
+  await settle();
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify.mock.calls.at(-1)![0].body).toBe("Run 'pnpm install' to install them.");
+
+  act("Ignore");
+  useProject.setState({ settings: { languages: { node: { packageManager: "yarn" } } } as never });
+  await settle();
+  expect(notify).toHaveBeenCalledTimes(2);
 });

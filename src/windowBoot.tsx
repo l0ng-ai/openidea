@@ -4,7 +4,7 @@ import "./styles/global.css";
 import { installRepeatedDoubleClick } from "./platform/doubleClick";
 import { installErrorLogging, logError } from "./platform/errorLog";
 import { installImeKeyGuard } from "./platform/ime";
-import { installMiddleClickLinks } from "./platform/openUrl";
+import { installLinkClicks } from "./platform/openUrl";
 import { call, commands, isTauri } from "./platform/ipc";
 import { installPageSwipeTracking } from "./platform/pageSwipe";
 import { guessOs } from "./platform/platformInfo";
@@ -56,15 +56,22 @@ export async function installCommonWindowBoot(): Promise<void> {
     installMiddleClickPasteGuard();
   }
   if (desktop) {
-    // A double click on the title bar fills the work area; the backend steps the frame once per
-    // presented webview frame, because AppKit's own zoom hides the page until the resize ends.
+    const fullscreen = os !== "macos" ? trackFullscreen() : () => false;
+    // On macOS, a double click on the title bar fills the work area; the backend steps the frame
+    // once per presented webview frame, because AppKit's own zoom hides the page until the resize
+    // ends. On Windows, leave toggleMaximize unset to use native Win32 maximize/restore.
     installWindowDrag({
-      toggleMaximize: () => call(commands.windowToggleZoom()).catch((e) => console.warn("cannot zoom the window", e)),
+      toggleMaximize:
+        os === "macos"
+          ? () => call(commands.windowToggleZoom()).catch((e) => console.warn("cannot zoom the window", e))
+          : undefined,
+      // Windows title-bar drag must not run in full screen (#6029).
+      isFullscreen: os === "windows" ? fullscreen : undefined,
     });
+    if (os !== "macos") installFullscreenDragGuard(fullscreen);
   }
-  if (os !== "macos" && desktop) installFullscreenDragGuard(trackFullscreen());
   installPointerFocus();
-  installMiddleClickLinks();
+  installLinkClicks();
   installImeKeyGuard();
   installErrorLogging();
   installPageSwipeTracking(window);

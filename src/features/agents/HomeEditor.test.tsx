@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { AgentConfigOption, AgentProvider, CustomAgentInput, NewAgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
+import { closeAutomationDialog, useAutomations } from "./automationsModel";
 import homeStyles from "./Home.module.css";
 import { HOME, disconnect, savedDraft, updateComposer, useAgents } from "./store";
 
@@ -59,6 +60,7 @@ const option = (id: string, category: string, values: string[], current: string)
 
 beforeEach(() => {
   disconnect();
+  closeAutomationDialog();
   backend.branches = [];
   backend.create.mockReset().mockImplementation((req: NewAgentTask) => ok({ id: "new", config: req.config }));
   backend.probe.mockReset().mockImplementation(() => ok(null));
@@ -118,6 +120,38 @@ function codexWithFast(current = "false") {
   backend.providers = [codex];
   useAgents.setState({ providers: [codex], draft: savedDraft({ provider: "codex", config: {} }) });
 }
+
+it.each([false, true])("opens automation scheduling from the New Task composer (docked: %s)", async (docked) => {
+  render(<HomeEditor docked={docked} />);
+  await chooseModel("small");
+  await chooseEffort("medium");
+  fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "New Agent Automation…" }));
+  expect(useAutomations.getState().dialog).toMatchObject({
+    open: true,
+    prefillPrompt: "Check the project",
+    prefillSettings: {
+      provider: "fake",
+      config: expect.arrayContaining([
+        expect.objectContaining({ id: "model", current: "small" }),
+        expect.objectContaining({ id: "effort", current: "medium" }),
+      ]),
+    },
+  });
+  expect(backend.create).not.toHaveBeenCalled();
+  expect(useAgents.getState().composers.get(HOME)?.text).toBe("Check the project");
+  closeAutomationDialog();
+});
+
+it("allows scheduling even with an empty New Task draft", () => {
+  updateComposer(HOME, { text: "" });
+  render(<HomeEditor />);
+  expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "New Agent Automation…" }));
+  expect(useAutomations.getState().dialog).toMatchObject({ open: true, prefillPrompt: "" });
+  closeAutomationDialog();
+});
 
 it.each(["false", "true"])("leaves an untouched Codex Fast default (%s) to the runtime", async (current) => {
   codexWithFast(current);

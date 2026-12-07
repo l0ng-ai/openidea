@@ -33,9 +33,9 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { getChunks, getOriginalDoc, mergeViewSiblings, type Chunk } from "@codemirror/merge";
-import { defaultKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
@@ -46,6 +46,7 @@ import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import { caretExtension, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
+import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
@@ -402,18 +403,19 @@ export const viewerTheme = EditorView.theme(
     ...overviewStyles,
     "&.cm-editor": { height: "100%" },
     "&": {
-      backgroundColor: "var(--bg-app)",
-      color: "var(--fg)",
+      // The editor colour scheme's surface and text, as the regular editor (a scheme other than
+      // the theme's own changes these, not the UI's `--bg-app` / `--fg`).
+      backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
+      color: "var(--fg-editor, var(--fg))",
       fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
       ...findLocals,
     },
     ".cm-scroller": {
+      backgroundColor: "inherit",
       fontFamily: "var(--openidea-editor-font, var(--font-mono))",
       fontWeight: "var(--fw-code, 400)",
       lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-      fontVariantLigatures: "none",
     },
-    "&.cm-openidea-ligatures .cm-scroller": { fontVariantLigatures: "normal" },
     ".cm-content": {
       padding: "0 0 4px",
       caretColor: "var(--caret, var(--fg-strong))",
@@ -437,7 +439,7 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-activeLine": { backgroundColor: "var(--bg-current-line)" },
     ".cm-gutters": {
-      backgroundColor: "var(--bg-app)",
+      backgroundColor: "var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))))",
       color: "var(--fg-gutter)",
       border: "none",
     },
@@ -474,7 +476,7 @@ export const viewerTheme = EditorView.theme(
         },
         {
           [`.cm-diffGutter-fine.cm-diffGutter-${k}`]: {
-            backgroundColor: `color-mix(in srgb, var(--diff-${k}) 40%, var(--bg-app))`,
+            backgroundColor: `color-mix(in srgb, var(--diff-${k}) 40%, var(--bg-editor, var(--bg-app)))`,
           },
         },
       ]),
@@ -548,18 +550,6 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-collapsedLines:before": { content: "none" },
     ".cm-collapsedLines:after": { content: "none" },
-    // Clear of the overview lane over the scrollbar (12px wide).
-    "&.cm-openidea-withOverview .cm-deletedChunk .cm-chunkButtons": { insetInlineEnd: "17px" },
-    ".cm-chunkButtons button": {
-      font: "inherit",
-      fontFamily: "var(--font-ui)",
-      fontSize: "var(--fs-tiny)",
-      padding: "0 6px",
-      border: "1px solid var(--border-strong)",
-      borderRadius: "var(--radius-small)",
-      background: "var(--bg-elev)",
-      color: "var(--fg-secondary)",
-    },
     ".cm-panels": { backgroundColor: "var(--bg-elev)", color: "var(--fg)" },
     ".cm-searchMatch": inlineBackground("color-mix(in srgb, var(--accent) 22%, transparent)"),
     ...findStyles,
@@ -650,19 +640,23 @@ const lineNumbersAfter: Extension = gutter({
  * Base extensions for a read-only (or editable) viewer pane. `findBar`: the
  * viewer shows the editor's find bar (FindPanel) instead of CodeMirror's panel.
  * `lineNumbers: "after"` puts them on the right, for the left pane of a side-by-side diff.
+ * `path`: the file shown, whose tab size the pane draws tabs with.
  */
 export function viewerBase(opts: {
   readOnly: boolean;
   lineNumbers?: boolean | "after";
   findBar?: boolean;
+  path?: string;
 }): Extension[] {
   return [
     opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
     viewerEditorLook(),
+    opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     highlightActiveLine(),
     opts.findBar
-      ? [findExtension(), keymap.of(defaultKeymap)]
-      : [search({ top: true }), keymap.of([...searchKeymap, ...defaultKeymap])],
+      ? [findExtension(), keymap.of(editorBaseKeymap)]
+      : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
+    embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
     viewerTheme,
     changedLines,
@@ -690,6 +684,22 @@ export const documentTooltips: Extension = tooltips({
 /** The first line of a side's text, which decides hashbang-only scripts' language. */
 export const firstLineOf = (text: string): string => text.slice(0, text.search(/\r?\n|$/));
 
+const extLangCache = new Map<string, LanguageSupport | null>();
+
+function cacheExt(path: string, firstLine?: string | null): string | null {
+  if (firstLine?.startsWith("#!")) return null;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const dot = path.lastIndexOf(".");
+  if (dot <= slash + 1) return null;
+  return path.slice(dot + 1).toLowerCase();
+}
+
+/** Synchronously returns a previously resolved language for `path`'s extension, if cached. */
+export function cachedLanguageFor(path: string, firstLine?: string | null): LanguageSupport | null | undefined {
+  const ext = cacheExt(path, firstLine);
+  return ext !== null && extLangCache.has(ext) ? extLangCache.get(ext) : undefined;
+}
+
 /**
  * Loads the language `path` is shown with in the editor (`languageDescriptionFor`: Override
  * File Type, File Types patterns, hashbangs, framework modes, then the extension) through
@@ -698,7 +708,12 @@ export const firstLineOf = (text: string): string => text.slice(0, text.search(/
  * the file's own counts.
  */
 export function languageFor(path: string, firstLine?: string | null): Promise<LanguageSupport | null> {
+  const ext = cacheExt(path, firstLine);
   return languageDescriptionFor(path, firstLine ?? undefined)
     .then((desc) => (desc ? loadSupport(desc) : null))
+    .then((support) => {
+      if (ext !== null) extLangCache.set(ext, support);
+      return support;
+    })
     .catch(() => null);
 }

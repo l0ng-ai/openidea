@@ -34,6 +34,14 @@ const OUTPUT_EVERY: Duration = Duration::from_millis(200);
 const EARLY_CANCEL: Duration = Duration::from_secs(1);
 /// How long the client's connection outlives codex.
 const EXIT_GRACE: Duration = Duration::from_millis(100);
+/// How often running background terminals are listed again: codex announces neither a
+/// terminal that outlives its turn nor its end.
+#[cfg(not(test))]
+const TERMINAL_POLL: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const TERMINAL_POLL: Duration = Duration::from_millis(20);
+/// How long closing the connection waits for codex to stop the background terminals.
+const TERMINAL_CLEAN: Duration = Duration::from_secs(3);
 /// What a thread's name is asked for with, after its first turn.
 const NAME_PROMPT: &str = "Name this conversation for a list of tasks: a short title of at most six words, in the \
     language the user writes in. Reply with the title only, without quotes or a closing period.";
@@ -66,7 +74,7 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     attach(client, |events| {
-        let command = super::newest_install(&spec.command);
+        let command = super::newest_install(spec.executable());
         Peer::spawn_framed(&command, &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
     })
 }
@@ -187,6 +195,10 @@ fn attach(
     }
     tokio::spawn(async move {
         to_client.closed().await;
+        // Background terminals run in process groups of their own: stopping codex alone
+        // would leave them running with nothing left to report or stop them.
+        let threads: Vec<String> = shim.state.lock().threads.keys().cloned().collect();
+        shim.clean_terminals(&threads).await;
         codex.kill();
     });
     Ok(ours)
@@ -248,6 +260,14 @@ struct Thread {
     token_usage: Option<Value>,
     /// The thread has a name.
     named: bool,
+    /// Running background terminals of this session and its subagents, by task id:
+    /// `(thread, processId)`.
+    terminals: HashMap<String, (String, String)>,
+    /// The background tasks reported last.
+    shown_tasks: Vec<Value>,
+    /// The background terminals are being followed; `relist` asks for another listing.
+    watching: bool,
+    relist: bool,
     /// A name is being asked for.
     naming: bool,
 }
@@ -365,18 +385,25 @@ fn apply_thread_config(params: &Value, request: &mut Value) {
     if let Some(mem) = params.pointer("/_meta/openidea/memory")
         && let Some(map) = config.as_object_mut()
     {
+        let use_m = mem.get("codexUseMemories").and_then(Value::as_bool);
+        let gen_m = mem.get("codexGenerateMemories").and_then(Value::as_bool);
         let mut mem_cfg = serde_json::Map::new();
-        if let Some(use_m) = mem.get("codexUseMemories").and_then(Value::as_bool) {
-            mem_cfg.insert("use_memories".into(), json!(use_m));
+        if let Some(v) = use_m {
+            mem_cfg.insert("use_memories".into(), json!(v));
         }
-        if let Some(gen_m) = mem.get("codexGenerateMemories").and_then(Value::as_bool) {
-            mem_cfg.insert("generate_memories".into(), json!(gen_m));
+        if let Some(v) = gen_m {
+            mem_cfg.insert("generate_memories".into(), json!(v));
         }
         if !mem_cfg.is_empty() {
             map.insert("memories".into(), Value::Object(mem_cfg));
         }
-        if let Some(dev) = mem.get("codexDeveloperInstructions").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            map.insert("developer_instructions".into(), json!(dev));
+        // Codex's `memories` feature flag defaults to `false`; turn it on whenever the user
+        // explicitly asks to read or generate memories.
+        if use_m == Some(true) || gen_m == Some(true) {
+            let features = map.entry("features".to_owned()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(f) = features.as_object_mut() {
+                f.insert("memories".into(), json!(true));
+            }
         }
     }
     if !config.as_object().is_some_and(|m| m.is_empty()) {
@@ -416,6 +443,7 @@ impl CodexShim {
             "session/prompt" => self.prompt(&params).await,
             "_openidea/steer" => self.steer(&params).await,
             "_openidea/rollback" => self.rollback(&params).await,
+            "_openidea/stop_task" => self.stop_task(&params).await,
             "session/close" => self.close(&params).await,
             _ => Err(error(codes::METHOD_NOT_FOUND, format!("unsupported method {method}"))),
         }
@@ -439,7 +467,7 @@ impl CodexShim {
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": false, "sse": false, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "additionalDirectories": {} },
-                "_meta": { "openidea": { "rollback": true, "steer": true } },
+                "_meta": { "openidea": { "rollback": true, "steer": true, "backgroundTasks": true } },
             },
             "agentInfo": { "name": "codex", "title": "Codex", "version": version },
             "authMethods": [],
@@ -568,9 +596,26 @@ impl CodexShim {
         }
         let result = self.call("thread/fork", request).await?;
         let (id, options) = self.open_thread(&result, &models, settings);
+        // Cut by what the fork holds: a turn the source runs now may or may not be in it.
+        let wanted = params.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64);
+        let held = result.pointer("/thread/turns").and_then(Value::as_array).map(|t| t.len() as u64);
+        let mut kept = None;
+        if let (Some(turns), Some(held)) = (wanted, held)
+            && turns <= held
+        {
+            let dropped = held - turns;
+            if dropped > 0 {
+                self.rollback(&json!({ "sessionId": id, "turns": dropped })).await?;
+            }
+            kept = Some(turns);
+        }
         self.apply_skill_roots(&id, params).await;
         self.publish_skills(&id).await;
-        Ok(json!({ "sessionId": id, "configOptions": options }))
+        let mut reply = json!({ "sessionId": id, "configOptions": options });
+        if let Some(turns) = kept {
+            reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+        }
+        Ok(reply)
     }
 
     async fn set_config(&self, params: &Value) -> Result<Value, ResponseError> {
@@ -915,11 +960,144 @@ impl CodexShim {
     /// Stops following the session's thread (codex unloads it once nothing follows it).
     async fn close(&self, params: &Value) -> Result<Value, ResponseError> {
         let session = str_param(params, "sessionId")?;
+        let threads: Vec<String> = {
+            let state = self.state.lock();
+            state
+                .threads
+                .iter()
+                .filter(|(id, t)| *id == session || t.parent.as_deref() == Some(session))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        self.clean_terminals(&threads).await;
         let known = self.state.lock().threads.remove(session).is_some();
         if known && let Err(e) = self.call("thread/unsubscribe", json!({ "threadId": session })).await {
             tracing::debug!("codex: unsubscribing from {session}: {}", e.message);
         }
         Ok(json!({}))
+    }
+
+    /// Follows the background terminals of `session` and its subagents until none runs:
+    /// codex keeps them running after the turn that started them.
+    fn watch_terminals(self: &Arc<Self>, session: &str) {
+        {
+            let mut state = self.state.lock();
+            if state.gone {
+                return;
+            }
+            let Some(t) = state.threads.get_mut(session) else { return };
+            if t.watching {
+                t.relist = true;
+                return;
+            }
+            t.watching = true;
+        }
+        let (shim, session) = (self.clone(), session.to_owned());
+        self.runtime.spawn(async move {
+            loop {
+                let running = shim.list_terminals(&session).await;
+                let relist = {
+                    let mut state = shim.state.lock();
+                    let Some(t) = state.threads.get_mut(&session) else { return };
+                    let relist = std::mem::take(&mut t.relist);
+                    if !relist && !running {
+                        t.watching = false;
+                        return;
+                    }
+                    relist
+                };
+                if !relist {
+                    tokio::time::sleep(TERMINAL_POLL).await;
+                }
+            }
+        });
+    }
+
+    /// Reports the running background terminals of `session` and its subagents as the
+    /// session's background tasks; whether any runs. A codex without the (experimental)
+    /// listing has none to report.
+    async fn list_terminals(&self, session: &str) -> bool {
+        let threads: Vec<String> = {
+            let state = self.state.lock();
+            let children = state.threads.iter().filter(|(_, t)| t.parent.as_deref() == Some(session));
+            std::iter::once(session.to_owned()).chain(children.map(|(id, _)| id.clone())).collect()
+        };
+        let mut terminals = HashMap::new();
+        let mut tasks = Vec::new();
+        for thread in &threads {
+            let listed = match self.terminals_of(thread).await {
+                Ok(listed) => listed,
+                Err(e) => {
+                    tracing::debug!("codex: listing the background terminals of {thread}: {}", e.message);
+                    continue;
+                }
+            };
+            for (process, description) in listed {
+                let id = if thread == session { process.clone() } else { format!("{thread}:{process}") };
+                tasks.push(json!({ "task_id": id, "task_type": "local_bash", "description": description }));
+                terminals.insert(id, (thread.clone(), process));
+            }
+        }
+        let running = !tasks.is_empty();
+        let changed = {
+            let mut state = self.state.lock();
+            let Some(t) = state.threads.get_mut(session) else { return false };
+            t.terminals = terminals;
+            let changed = t.shown_tasks != tasks;
+            if changed {
+                t.shown_tasks = tasks.clone();
+            }
+            changed
+        };
+        if changed {
+            self.emit(session, json!({ "sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks }));
+        }
+        running
+    }
+
+    /// The running background terminals of `thread`, as `(processId, description)`.
+    async fn terminals_of(&self, thread: &str) -> Result<Vec<(String, String)>, ResponseError> {
+        let mut all = Vec::new();
+        let mut cursor = Value::Null;
+        let mut seen = HashSet::new();
+        loop {
+            let page =
+                self.call("thread/backgroundTerminals/list", json!({ "threadId": thread, "cursor": cursor })).await?;
+            all.extend(translate::background_terminals(&page));
+            match page.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() && seen.insert(next.to_owned()) => cursor = json!(next),
+                _ => return Ok(all),
+            }
+        }
+    }
+
+    /// `_openidea/stop_task`: stops one background terminal.
+    async fn stop_task(&self, params: &Value) -> Result<Value, ResponseError> {
+        let session = str_param(params, "sessionId")?;
+        let task = str_param(params, "taskId")?;
+        let known = self.state.lock().threads.get(session).and_then(|t| t.terminals.get(task).cloned());
+        let (thread, process) = known.unwrap_or_else(|| (session.to_owned(), task.to_owned()));
+        self.call("thread/backgroundTerminals/terminate", json!({ "threadId": thread, "processId": process })).await?;
+        self.list_terminals(session).await;
+        Ok(json!({}))
+    }
+
+    /// Stops the background terminals of `threads`; a codex without the (experimental)
+    /// method has none.
+    async fn clean_terminals(&self, threads: &[String]) {
+        if threads.is_empty() || self.state.lock().gone {
+            return;
+        }
+        let clean = async {
+            for thread in threads {
+                if let Err(e) = self.call("thread/backgroundTerminals/clean", json!({ "threadId": thread })).await {
+                    tracing::debug!("codex: stopping the background terminals of {thread}: {}", e.message);
+                }
+            }
+        };
+        if tokio::time::timeout(TERMINAL_CLEAN, clean).await.is_err() {
+            tracing::warn!("codex: stopping the background terminals timed out");
+        }
     }
 
     /// `session/cancel`: interrupts the session's turn, or the one about to start.
@@ -1261,6 +1439,19 @@ impl CodexShim {
                 t.turn = None;
             }
             t.completed = Some(id.to_owned());
+            // A command still open when its turn completed goes on in the background (a
+            // background terminal): its call returned, so it didn't fail with the turn. Its
+            // own completion reports how it ended. Sent before the prompt's answer settles the
+            // turn.
+            if completed {
+                let commands = t.items.values().filter(|i| i["type"] == "commandExecution");
+                for id in commands.filter_map(|i| i["id"].as_str()) {
+                    self.emit(
+                        thread,
+                        json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" }),
+                    );
+                }
+            }
             t.items.clear();
             t.last_chunk = None;
             let error = t.error.take();
@@ -1275,6 +1466,7 @@ impl CodexShim {
             t.naming |= name;
             (t.parent.clone(), (answer, error), name)
         };
+        self.watch_terminals(parent.as_deref().unwrap_or(thread));
         if name {
             let (shim, thread, turn) = (self.clone(), thread.to_owned(), id.to_owned());
             self.runtime.spawn(async move { shim.name_thread(&thread, &turn).await });

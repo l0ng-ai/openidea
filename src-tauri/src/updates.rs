@@ -2,7 +2,9 @@
 
 mod download;
 
-use crate::commands::window::{UpdateSource, check_update, update_endpoint_env, updater, updates_configured};
+use crate::commands::window::{
+    UpdateChannel, UpdateSource, check_update, update_endpoint_env, updater, updates_configured,
+};
 use crate::state::AppState;
 use ide_core::updates::{UpdateCheck, UpdatePolicy};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
@@ -23,6 +25,41 @@ pub(crate) struct DownloadedUpdate {
     pub path: PathBuf,
 }
 
+/// Whether this build installs its updates as an `.rpm`, through [`install_rpm`] rather than the plugin.
+///
+/// The plugin's own `rpm -U` fails on RPM 6 (Fedora 43+), which refuses packages without an OpenPGP
+/// signature, and the release RPMs carry none.
+pub fn installs_rpm(os: &str, bundle: Option<tauri::utils::config::BundleType>) -> bool {
+    os == "linux" && bundle == Some(tauri::utils::config::BundleType::Rpm)
+}
+
+/// The `pkexec` arguments that install `package`. The package has passed the updater's minisign
+/// check (`verify_file`) and rpm still checks the payload digests; drop `--nosignature` once CI
+/// signs the RPMs with `rpmsign --addsign`.
+pub fn rpm_install_args(package: &Path) -> Vec<std::ffi::OsString> {
+    ["rpm", "-U", "--nosignature"].map(Into::into).into_iter().chain([package.into()]).collect()
+}
+
+/// Installs the verified `bytes` with `pkexec rpm`, keeping rpm's own message in the error and the
+/// log. They go to a new file in a private temporary folder rather than being read again from the
+/// download cache, so what rpm installs as root is what the signature check saw.
+pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
+    let dir = tempfile::Builder::new().prefix("openidea-update-").tempdir()?;
+    let package = dir.path().join("update.rpm");
+    std::fs::write(&package, bytes)?;
+    let output = std::process::Command::new("pkexec")
+        .args(rpm_install_args(&package))
+        .output()
+        .map_err(|error| IdeError::unavailable(format!("cannot run pkexec: {error}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    let message = format!("rpm update failed ({}): {}", output.status, text.trim());
+    tracing::error!("{message}");
+    Err(IdeError::internal(message))
+}
+
 /// Tauri patches the installer copies; the raw exe shipped in the portable zip keeps no bundle type.
 pub fn portable_target(os: &str, arch: &str, bundle: Option<tauri::utils::config::BundleType>) -> Option<String> {
     (os == "windows" && bundle.is_none()).then(|| format!("windows-{arch}-portable"))
@@ -36,6 +73,11 @@ pub fn configured_source(state: &AppState) -> UpdateSource {
         &settings.appearance.locale,
         &state.updates.system_locale.lock(),
     )
+}
+
+/// The update channel the settings pick (Stable or Nightly; the build's own by default).
+pub fn configured_channel(state: &AppState) -> UpdateChannel {
+    UpdateChannel::resolve(&state.global_settings.effective().general.update_channel)
 }
 
 #[derive(Default)]
@@ -153,10 +195,11 @@ pub(crate) async fn download_update(
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
     let updater = updater(app, source)?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
-    let update =
-        cancellable(token, async { updater.check().await.map_err(|error| IdeError::unavailable(error.to_string())) })
-            .await?
-            .ok_or_else(|| IdeError::not_found("no update available"))?;
+    let update = cancellable(token, async {
+        updater.check().await.map_err(|error| IdeError::unavailable(ide_http::client::describe(&error)))
+    })
+    .await?
+    .ok_or_else(|| IdeError::not_found("no update available"))?;
     let directory = app
         .path()
         .app_cache_dir()
@@ -284,6 +327,18 @@ fn ready_owner(preferred: Option<&str>, live: &[String], ready: &HashSet<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpm_installs_on_linux_skip_the_signature_check_only() {
+        use tauri::utils::config::BundleType;
+        let args = rpm_install_args(Path::new("/tmp/openidea-update-x/update.rpm"));
+        assert_eq!(args, ["rpm", "-U", "--nosignature", "/tmp/openidea-update-x/update.rpm"]);
+        assert!(installs_rpm("linux", Some(BundleType::Rpm)));
+        assert!(!installs_rpm("linux", Some(BundleType::Deb)));
+        assert!(!installs_rpm("linux", Some(BundleType::AppImage)));
+        assert!(!installs_rpm("linux", None));
+        assert!(!installs_rpm("macos", Some(BundleType::Rpm)));
+    }
 
     #[test]
     fn only_unbundled_windows_builds_select_portable_updates() {

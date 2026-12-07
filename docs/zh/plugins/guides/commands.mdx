@@ -30,6 +30,7 @@ when = "editorFocus"                  # 可选：启用条件
 | `category` | 否   | 最多 256 字节。在查找操作和 **设置 › 按键映射** 中作为分组。                                                              |
 | `when`     | 否   | `when` 子句（见下）。为假时命令不可用，菜单项显示为灰色。                                                                 |
 | `icon`     | 否   | API 1.4（`engines.openidea = "^1.4"`）。内置图标名或包内 `.svg` 路径，工具栏菜单（`editor.title`、`mainToolbar`）会用到。 |
+| `hidden`   | 否   | API 1.22。为 `true` 时命令不出现在随处搜索和 **设置 › 键位映射** 中；gutter 动作、链接、菜单等插件入口仍可运行它。        |
 
 ### `when` 子句
 
@@ -112,7 +113,7 @@ mac = "Meta+Alt+C"        # 可选；缺省时 macOS 原样使用 `key`
 
 - 修饰键：`Meta`、`Ctrl`、`Alt`、`Shift`。按键：`A`–`Z`、`0`–`9`、`F1`–`F24`、`Enter`、`Escape`、
   `Tab`、`Space`、`Backspace`、`Delete`、`Insert`、`Home`、`End`、`PageUp`、`PageDown`、`Up`、`Down`、
-  `Left`、`Right`、`Minus`、`Equal`、`Comma`、`Period`、`Slash`、`Semicolon`、`Quote`。
+  `Left`、`Right`、`Minus`、`Equal`、`Comma`、`Period`、`Slash`、`Semicolon`、`Quote`，API 1.21 起还有 `Backslash`、`Backquote`。
 - 组合键序列（chord）是用空格分隔的两次按键：`Meta+K Meta+C`。
 - 除功能键外，每次按键都必须包含 `Ctrl`、`Alt` 或 `Meta`，单独的字母键留给输入。
 - 没有 `mac` 时，macOS 原样使用 `key`，`Ctrl` 仍然是 `Ctrl`。想用 `⌘` 就写 `mac` 并使用 `Meta`。
@@ -158,6 +159,7 @@ when = "editorLangId == markdown"   # 可选
 | `services.context`      | IDE 自带 Services 节点（运行配置、Docker）的右键菜单           | 1.18 |
 | `services.toolbar`      | 选中 IDE 自带节点时的 Services 工具栏                          | 1.18 |
 | `openIn`                | 编辑器、编辑器标签页和项目视图右键菜单里的 **打开方式** 子菜单 | 1.19 |
+| `runConsole.toolbar`    | Run 与 Debug 控制台的工具栏                                    | 1.21 |
 
 使用 1.0 之后加入的菜单，需要在 `engines.openidea` 中至少声明对应的 API 版本。每个条目都必须指向插件声明过的命令。
 菜单的 `when` 与命令自身的 `when` 同时生效。
@@ -285,25 +287,29 @@ API 1.5 新增 `Project::notify(level, title, body, actions)`：只在该项目�
 或声明 `activation = ["on-event:file-saved"]` 让第一个事件唤醒插件，然后在
 `Plugin::handle_events(events, ctx)` 中批量处理（WIT `events.wit`，导出 `event-handler`）。
 
-| 类型                    | 权限           | 触发时机                                          |
-| ----------------------- | -------------- | ------------------------------------------------- |
-| `file-opened`           | `events`       | 文件在编辑器中打开                                |
-| `file-saved`            | `events`       | 文件写入磁盘之后                                  |
-| `file-closed`           | `events`       | API 1.4：编辑器关闭（JSON 路径字符串）            |
-| `files-changed`         | `events`       | API 1.3：打开项目中防抖后的新建 / 修改 / 删除路径 |
-| `editor-focused`        | `events`       | 获得焦点的编辑器变化                              |
-| `vcs-changed`           | `events`       | 仓库状态变化（提交、检出、拉取等）                |
-| `settings-changed`      | `events`       | API 1.4：插件中发生变化的设置键                   |
-| `action-performed`      | `events.input` | 执行了 IDE 动作：id、标题、来源、快捷键           |
-| `input-mode-changed`    | `events.input` | API 1.4：当前编辑器的 Vim 模式变化                |
-| `watched-files-changed` | `events`       | API 1.18：用 `host::watch_paths` 监听的路径有变化 |
-| `scheduled`             | 无             | `on-schedule:<secs>` 的周期到了                   |
+| 类型                    | 权限           | 触发时机                                                                                                          |
+| ----------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `file-opened`           | `events`       | 文件在编辑器中打开                                                                                                |
+| `file-saved`            | `events`       | 文件写入磁盘之后                                                                                                  |
+| `file-closed`           | `events`       | API 1.4：编辑器关闭（JSON 路径字符串）                                                                            |
+| `files-changed`         | `events`       | API 1.3：打开项目中防抖后的新建 / 修改 / 删除路径                                                                 |
+| `editor-focused`        | `events`       | 获得焦点的编辑器变化                                                                                              |
+| `vcs-changed`           | `events`       | 仓库状态变化（提交、检出、拉取等）                                                                                |
+| `settings-changed`      | `events`       | API 1.4：插件中发生变化的设置键                                                                                   |
+| `action-performed`      | `events.input` | 执行了 IDE 动作：id、标题、来源、快捷键                                                                           |
+| `input-mode-changed`    | `events.input` | API 1.4：当前编辑器的 Vim 模式变化                                                                                |
+| `watched-files-changed` | `events`       | API 1.18：用 `host::watch_paths` 监听的路径有变化                                                                 |
+| `project-tree-expanded` | `events`       | API 1.21：项目视图中展开的文件夹（绝对路径的 JSON 数组，经 `Event::Other`）；插件订阅时会先收到一次已展开的文件夹 |
+| `scheduled`             | 无             | `on-schedule:<secs>` 的周期到了                                                                                   |
+| `timer`                 | 无             | API 1.21：`host::schedule` 设的定时器到点（`Event::Timer(id)`）                                                   |
 
 事件按窗口分批送达，旧的在前。空闲的插件会先攒 2 秒再被唤醒。`host::subscribe_paths(kind, &["config/*.yaml"])`
 （API 1.3）可以按项目相对通配符过滤 `file-opened`、`file-saved` 和 `files-changed`。
 `host::watch_paths(&paths)`（API 1.18）监听窗口项目之外、`fs.read` 授权覆盖的文件和目录（目录只看自身条目，
 不递归，最多 32 个路径），以绝对路径发送 `watched-files-changed`；项目、窗口关闭或授权撤销时监听随之结束，
-不监听任何远程内容。比 SDK 新的事件类型以
+不监听任何远程内容。`host::schedule(id, after_ms)`（API 1.21）在 250 毫秒到 24 小时后唤醒插件一次，
+在设置它的调用所属窗口里送达 `Event::Timer(id)`；同一个 id 再设一次即替换，重试和退避策略由插件自己决定，
+`host::cancel_schedule(id)` 取消（每个插件最多 16 个待触发；窗口关闭或插件停止时结束，空闲回收不影响）。比 SDK 新的事件类型以
 `Event::Other { kind, data }` 送达；这个枚举标记了 `#[non_exhaustive]`，匹配时要加 `_` 分支。
 可运行的示例见 [Key Promoter](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/key-promoter)
 （`action-performed`）和 [Git Toolbox](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/git-toolbox)

@@ -1,4 +1,5 @@
-use crate::{RebaseAction, RebaseOptions, Repo, cli, log_index::subject, manage::rebase_args, ops, repo::resolve};
+use crate::repo::{commit_encoding, commit_text, resolve};
+use crate::{RebaseAction, RebaseOptions, Repo, cli, log_index::subject, manage::rebase_args, ops};
 use gix::bstr::ByteSlice;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -391,8 +392,9 @@ fn simple_plan(r: &Repo, text: &str, comment: &str, cancel: &CancellationToken) 
             return None;
         }
         let commit = repo.find_commit(id).ok()?;
-        let raw = commit.message_raw_sloppy();
-        let author = commit.author().ok()?.name.trim().to_str_lossy().into_owned();
+        let encoding = commit_encoding(&commit);
+        let message = commit_text(commit.message_raw_sloppy(), encoding);
+        let author = commit_text(commit.author().ok()?.name.trim().as_bstr(), encoding);
         todo.push(RebaseTodoRow::Commit {
             line,
             action,
@@ -400,8 +402,8 @@ fn simple_plan(r: &Repo, text: &str, comment: &str, cancel: &CancellationToken) 
             id: id.to_string(),
             revision: revision.to_owned(),
             author,
-            summary: subject(raw),
-            message: raw.to_str_lossy().trim_end().to_owned(),
+            summary: subject(message.as_bytes().as_bstr()),
+            message: message.trim_end().to_owned(),
         });
     }
     (!todo.is_empty()).then_some(todo)

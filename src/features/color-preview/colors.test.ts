@@ -22,6 +22,11 @@ describe("findColors", () => {
     expect(texts("@media screen { }", "css")).toEqual([]);
     expect(texts("  color: $white; background: var(--off-white) off-white;", "scss")).toEqual([]);
     expect(texts("  color: #12345;", "css")).toEqual([]);
+    // A property name after an earlier declaration on the line (WebKit takes `background` as a system color).
+    expect(texts(".one { color: var(--brand); white: 0; }", "css")).toEqual([]);
+    expect(texts('<p style="color: var(--a); white: 0">', "html")).toEqual([]);
+    expect(texts("a:hover { white: 0 }", "css")).toEqual([]);
+    expect(texts(".one { color: var(--brand); border: 1px solid white; }", "css")).toEqual(["white"]);
   });
 
   it("takes only quoted hex values in code, and no names", () => {
@@ -68,6 +73,27 @@ describe("findColors", () => {
 
   it("leaves prose alone", () => {
     expect(texts("Fixed in #123, color `#fff`", "markdown")).toEqual([]);
+  });
+
+  it("detects modern color function syntaxes as non-editable swatches", () => {
+    expect(texts("  color: oklch(0.7 0.1 200);", "css")).toEqual(["oklch(0.7 0.1 200)"]);
+    expect(texts("  color: oklch(70%, 0.1, 200);", "css")).toEqual(["oklch(70%, 0.1, 200)"]);
+    expect(texts("  color: oklab(0.5 0.1 0.2 / 0.5);", "css")).toEqual(["oklab(0.5 0.1 0.2 / 0.5)"]);
+    expect(texts("  color: lch(52.2% 72.2 50);", "css")).toEqual(["lch(52.2% 72.2 50)"]);
+    expect(texts("  color: lab(52.2% 40.1 59.5);", "css")).toEqual(["lab(52.2% 40.1 59.5)"]);
+    expect(texts("  color: hwb(120deg 30% 40%);", "css")).toEqual(["hwb(120deg 30% 40%)"]);
+    expect(texts("  background: color(srgb 1 0 0);", "css")).toEqual(["color(srgb 1 0 0)"]);
+    expect(texts("  background: color(--accent 1 0 0);", "css")).toEqual(["color(--accent 1 0 0)"]);
+    expect(texts("  color: color-mix(in srgb, red 50%, blue);", "css")).toEqual(["color-mix(in srgb, red 50%, blue)"]);
+    expect(texts("  color: color-mix(in oklab, var(--a) 70%, white);", "scss")).toEqual([
+      "color-mix(in oklab, var(--a) 70%, white)",
+    ]);
+    expect(findColors("  color: oklch(0.7 0.1 200);", "css", isName)[0]).toMatchObject({ format: "function" });
+    // No plain `color(` calls, no malformed values, no `color-mix` without `in`:
+    expect(texts("const c = color(x);", "typescript")).toEqual([]);
+    expect(texts("  color: oklch(garbage);", "css")).toEqual([]);
+    expect(texts("  color: color();", "css")).toEqual([]);
+    expect(texts("  color: color-mix(red, blue);", "css")).toEqual([]);
   });
 });
 

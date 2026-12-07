@@ -4,8 +4,18 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { setLocale, tx } from "@/platform/i18n";
 import { setContext, useContextKeys } from "@/platform/context";
+import { useProject } from "@/platform/project";
 import { provideToolWindowService, useContributions } from "@/workbench/contributions";
-import { loadToolWindowLayout, moveToolWindow, resetToolWindowLayout, slotOfId } from "@/workbench/toolwindows/store";
+import { ToolWindowStripe } from "@/workbench/toolwindows/ToolWindows";
+import {
+  loadToolWindowLayout,
+  moveToolWindow,
+  resetToolWindowLayout,
+  slotOfId,
+  useToolWindowLayout,
+} from "@/workbench/toolwindows/store";
+import { handleRuntimeEvent } from "../runtimeUi";
+import { clearViewBadges, setViewBadge } from "../views/viewStore";
 import { registerWindowView, revealWindowView, type WindowView } from "../views/viewWindows";
 
 const disposers: (() => void)[] = [];
@@ -32,12 +42,16 @@ function add(pluginId: string, decl: Partial<WindowView> & Pick<WindowView, "id"
 beforeEach(() => {
   localStorage.clear();
   useContextKeys.setState({}, true);
+  useProject.setState({ settings: null });
+  clearViewBadges();
   show.mockClear();
   provideToolWindowService({ show } as never);
 });
 
 afterEach(() => {
   cleanup();
+  clearViewBadges();
+  useProject.setState({ settings: null });
   disposers
     .splice(0)
     .reverse()
@@ -252,4 +266,88 @@ it("discards a conditionally hidden tab and keeps it lazy when it becomes availa
   expect(screen.queryByText("beans body")).toBeNull();
   await userEvent.click(screen.getByRole("tab", { name: "Beans" }));
   expect(screen.getByText("beans body")).toBeVisible();
+});
+
+it("renders plugin view badges via StripeBadge and respects showToolWindowBadges", () => {
+  add("linter", { id: "findings", title: "Findings", location: "left" });
+  const tw = useContributions.getState().toolWindows.get("plugin.linter.findings")!;
+  expect(tw.useBadge).toBeDefined();
+
+  render(<ToolWindowStripe side="left" visible={useToolWindowLayout.getState().visible} windows={[tw]} />);
+  const button = screen.getByRole("button", { name: "Findings" });
+  expect(button).toHaveTextContent("");
+
+  act(() => handleRuntimeEvent({ type: "viewBadgeChanged", pluginId: "linter", view: "findings", badge: "12" }));
+  expect(button).toHaveTextContent("12");
+
+  // Numbers above 99 render as "99+".
+  act(() => handleRuntimeEvent({ type: "viewBadgeChanged", pluginId: "linter", view: "findings", badge: "150" }));
+  expect(button).toHaveTextContent("99+");
+
+  // Respects Settings > Appearance > Tool Windows > Show tool window badges.
+  act(() => useProject.setState({ settings: { appearance: { showToolWindowBadges: false } } }));
+  expect(button).not.toHaveTextContent("99+");
+  act(() => useProject.setState({ settings: { appearance: { showToolWindowBadges: true } } }));
+  expect(button).toHaveTextContent("99+");
+
+  // Short text badges display verbatim; "0", "", and null clear the badge.
+  act(() => handleRuntimeEvent({ type: "viewBadgeChanged", pluginId: "linter", view: "findings", badge: "!" }));
+  expect(button).toHaveTextContent("!");
+  act(() => handleRuntimeEvent({ type: "viewBadgeChanged", pluginId: "linter", view: "findings", badge: "0" }));
+  expect(button).not.toHaveTextContent("!");
+  expect(button).not.toHaveTextContent("0");
+
+  act(() => setViewBadge("linter", "findings", "5"));
+  expect(button).toHaveTextContent("5");
+  act(() => handleRuntimeEvent({ type: "viewBadgeChanged", pluginId: "linter", view: "findings", badge: null }));
+  expect(button).not.toHaveTextContent("5");
+});
+
+it("shows member badges on grouped tabs and aggregates visible members on the stripe icon", () => {
+  add("spring", { id: "routes", title: "Routes", location: "left", group: "framework" });
+  add("spring", { id: "beans", title: "Beans", location: "left", group: "framework", when: "plugin.spring.ready" });
+  setContext("plugin.spring.ready", true);
+
+  const tw = useContributions.getState().toolWindows.get(id)!;
+  render(
+    <>
+      <ToolWindowStripe side="left" visible={useToolWindowLayout.getState().visible} windows={[tw]} />
+      <tw.component id={id} />
+    </>,
+  );
+
+  const stripeButton = screen.getByRole("button", { name: "Routes" });
+  act(() => {
+    setViewBadge("spring", "routes", "3");
+    setViewBadge("spring", "beans", "5");
+  });
+  expect(screen.getByRole("tab", { name: /Routes/ })).toHaveTextContent("Routes3");
+  expect(screen.getByRole("tab", { name: /Beans/ })).toHaveTextContent("Beans5");
+  expect(stripeButton).toHaveTextContent("8");
+
+  // Numeric sum above 99 caps at "99+".
+  act(() => {
+    setViewBadge("spring", "routes", "60");
+    setViewBadge("spring", "beans", "50");
+  });
+  expect(stripeButton).toHaveTextContent("99+");
+
+  // Hiding a member removes its contribution from the stripe badge.
+  act(() => setContext("plugin.spring.ready", false));
+  expect(stripeButton).toHaveTextContent("60");
+
+  // Mixed text + numeric falls back to the first visible badged member's badge.
+  act(() => {
+    setContext("plugin.spring.ready", true);
+    setViewBadge("spring", "routes", "!");
+    setViewBadge("spring", "beans", "4");
+  });
+  expect(stripeButton).toHaveTextContent("!");
+
+  // Clearing all hides the stripe badge.
+  act(() => {
+    setViewBadge("spring", "routes", null);
+    setViewBadge("spring", "beans", "");
+  });
+  expect(stripeButton).toHaveTextContent("");
 });

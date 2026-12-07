@@ -39,7 +39,7 @@ import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
-import { useRowHeight } from "./density";
+import { useCompactMode, useRowHeight } from "./density";
 import { useIconRowHeight } from "./iconAppearance";
 
 export type { TreeReorder } from "./treeReorder";
@@ -72,7 +72,7 @@ export interface TreeOccurrence {
 
 export interface TreeHandle {
   focus(): void;
-  /** Selects `key` (must be visible, i.e. ancestors expanded) and scrolls to it; false when no row has `key`. */
+  /** Selects `key` (must be visible, i.e. ancestors expanded) and centers it unless it is in view; false when no row has `key`. */
   reveal(key: string): boolean;
   /** Scrolls the row with `key` into view without changing the selection. */
   scrollIntoView(key: string): void;
@@ -109,6 +109,7 @@ export interface TreeProps<T> {
   isExpandable: (node: T) => boolean;
   /** Called when an expandable node with unloaded children is expanded. */
   loadChildren?: (node: T) => void | Promise<void>;
+  showLoadingRow?: (node: T) => boolean;
   /** Custom row content (after the chevron). Defaults to icon + highlighted label + `getDetail`. */
   renderNode?: (node: T, state: TreeRowState) => ReactNode;
   getIcon?: (node: T, expanded: boolean) => IconName | (string & {}) | undefined;
@@ -163,6 +164,8 @@ export interface TreeProps<T> {
   /** CSS colour the row background is tinted with (File Colors). */
   rowTint?: (node: T) => string | undefined;
   "aria-label"?: string;
+  /** The window's or dialog's initial focus (`[data-autofocus]`). */
+  autoFocus?: boolean;
   handleRef?: Ref<TreeHandle>;
   /** Context key set while the tree itself has keyboard focus. */
   focusContext?: string;
@@ -311,6 +314,7 @@ export function Tree<T>(props: TreeProps<T>) {
     getChildren,
     isExpandable,
     loadChildren,
+    showLoadingRow,
     renderNode,
     getIcon,
     getDetail,
@@ -325,7 +329,8 @@ export function Tree<T>(props: TreeProps<T>) {
     speedSearchAbove = false,
     speedSearchField = false,
     rowHeight: fixedRowHeight,
-    indent = 20,
+    // Tree.leftChildIndent 7 + rightChildIndent 11.
+    indent = 18,
     className,
     rowClassName,
     rowTint,
@@ -363,7 +368,7 @@ export function Tree<T>(props: TreeProps<T>) {
         if (isOpen) {
           const children = getChildren(node);
           if (children) walk(children, depth + 1, index, key);
-          else
+          else if (showLoadingRow?.(node) ?? true)
             rows.push({
               node,
               key: `${key}\u0000loading`,
@@ -379,7 +384,7 @@ export function Tree<T>(props: TreeProps<T>) {
     };
     walk(roots, 0, -1, null);
     return rows;
-  }, [roots, expanded, getKey, isExpandable, getChildren]);
+  }, [roots, expanded, getKey, isExpandable, getChildren, showLoadingRow]);
 
   const matchMap = useMemo(() => {
     const m = new Map<string, number[]>();
@@ -416,10 +421,14 @@ export function Tree<T>(props: TreeProps<T>) {
   const defaultRowHeight = useRowHeight();
   const rowHeight = fixedRowHeight ?? themedRowHeight ?? defaultRowHeight;
   const getItemKey = useCallback((i: number) => rows[i]!.key, [rows]);
+  // Tree.border top/bottom 4 (2 in compact); padding the virtual list keeps scrollToIndex exact.
+  const padY = useCompactMode() ? 2 : 4;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
+    paddingStart: padY,
+    paddingEnd: padY,
     overscan: 12,
     getItemKey,
     observeElementRect: observeVisibleViewport,
@@ -560,6 +569,17 @@ export function Tree<T>(props: TreeProps<T>) {
         if (i === undefined) return false;
         setAnchor(key);
         commitSelection(new Set([key]), key);
+        // Centering a row in view would move the rows under the pointer between the clicks of a double-click.
+        const viewport = scrollRef.current;
+        const row = virtualizer.getVirtualItems().find((item) => item.index === i);
+        // At a fractional display scale the row can stick out by less than a pixel after it was scrolled into view.
+        if (
+          viewport &&
+          row &&
+          row.start >= viewport.scrollTop - 1 &&
+          row.end <= viewport.scrollTop + viewport.clientHeight + 1
+        )
+          return true;
         virtualizer.scrollToIndex(i, { align: "center" });
         return true;
       },
@@ -851,6 +871,7 @@ export function Tree<T>(props: TreeProps<T>) {
         ref={scrollRef}
         role="tree"
         aria-label={given(props["aria-label"])}
+        data-autofocus={props.autoFocus ? "" : undefined}
         aria-multiselectable={multiSelect || undefined}
         aria-activedescendant={
           leadRow && !leadRow.loading && virtualizer.getVirtualItems().some((v) => v.index === leadIndex)
@@ -889,7 +910,7 @@ export function Tree<T>(props: TreeProps<T>) {
             // on the root; reading it here applies the setting to every tree at once,
             // instantly, and keeps chevrons and level alignment consistent with it.
             const pad = (extra = 0) => {
-              const offset = `calc(${4 + extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
+              const offset = `calc(${extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
               return props.maxRowInset ? `min(${offset}, ${props.maxRowInset})` : offset;
             };
             const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };

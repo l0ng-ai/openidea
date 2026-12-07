@@ -1,16 +1,25 @@
 //! Java project queries and class-file navigation for servers other than jdtls.
 
 use crate::jdtls::{JavaClasspath, SERVER as JDTLS};
+use crate::library_source;
+use crate::server::{Running, Server};
+use crate::types::LibrarySourceOrigin;
 use crate::{ErrorKind, LspManager, Target, uri};
-use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
+use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `{ uri, scope: "runtime" | "test" }` → `{ projectRoot, classPaths, modulePaths, jdkHome }`.
 const CLASSPATH: &str = "java-analyzer/projectClasspath";
 const CLASS_FILE: &str = "java-analyzer/classFile";
+const SOURCE_ORIGIN: &str = "java-analyzer/sourceOrigin";
+const ATTACH_SOURCES: &str = "java-analyzer/attachSources";
+/// Asked on every reveal of a cached library file, Autoscroll from Source included.
+const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waiting for the server to start and import the project.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -33,9 +42,19 @@ impl LspManager {
     /// named in settings: its `dap` subcommand debugs modules jdtls doesn't serve.
     pub fn java_analyzer_binary(&self, path: &Path) -> Option<PathBuf> {
         self.servers_for(&LanguageId::new("java"), path).into_iter().find_map(|s| {
-            let binary = s.resolved_binary.read().clone().unwrap_or_else(|| s.effective_config().command.into());
+            let binary = binary(&s);
             is_java_analyzer(&binary).then_some(binary)
         })
+    }
+
+    /// Where jdtls is looked up for a class file: the project root, unless jdtls doesn't serve it
+    /// (a root without a build file) and the class is on disk in the project, then its module.
+    pub(crate) fn jdtls_class_route<'a>(&'a self, path: &'a Path, archive: bool) -> &'a Path {
+        if archive || !path.starts_with(&self.project_root) || self.java_served_by_jdtls(&self.project_root) {
+            &self.project_root
+        } else {
+            path
+        }
     }
 
     /// Resolve a compiled class to the document that the project's Java server opens.
@@ -46,10 +65,11 @@ impl LspManager {
         archive: Option<(PathBuf, String)>,
         internal_name: impl Future<Output = IdeResult<String>>,
     ) -> IdeResult<String> {
-        if self.java_served_by_jdtls(&self.project_root) {
+        let jdtls_route = self.jdtls_class_route(path, archive.is_some());
+        if self.java_served_by_jdtls(jdtls_route) {
             let result = self.jdtls_class_file(path, archive.clone()).await;
             // Starting jdtls can expose a configured fallback.
-            if result.is_ok() || self.java_served_by_jdtls(&self.project_root) {
+            if result.is_ok() || self.java_served_by_jdtls(jdtls_route) {
                 return result;
             }
         }
@@ -83,7 +103,167 @@ impl LspManager {
                 .map(|path| path.to_string_lossy().into_owned())
                 .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")));
         }
+        // A preferred server found missing only now exposes the jdtls fallback.
+        if self.java_served_by_jdtls(jdtls_route) {
+            return self.jdtls_class_file(path, archive).await;
+        }
         Err(crate::unsupported(&servers, "Java class-file resolution"))
+    }
+
+    /// Raw `java-analyzer/sourceOrigin` answer and the running instance that owns `path`.
+    async fn raw_java_source_origin(&self, path: &Path) -> IdeResult<Option<(Arc<Server>, Running, RawSourceOrigin)>> {
+        // The cache lies outside every server's root: ask the running instances that advertise
+        // the request, without routing (which may create an instance for the path).
+        let running: Vec<_> = self
+            .servers
+            .lock()
+            .iter()
+            .filter_map(|s| s.running().map(|run| (s.clone(), run)))
+            .filter(|(_, run)| run.caps.read().raw["experimental"][SOURCE_ORIGIN] == true)
+            .collect();
+        for (server, run) in running {
+            let target = Target::new(server.clone(), run.clone());
+            let params = json!({ "uri": uri::path_to_uri_string(path) });
+            // Another instance (a different module's server) may have materialized the file.
+            match self.call::<_, Option<RawSourceOrigin>>(&target, SOURCE_ORIGIN, params, None, ORIGIN_TIMEOUT).await {
+                Ok(Some(origin)) => return Ok(Some((server, run, origin))),
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::debug!(server = target.server.name, "{SOURCE_ORIGIN}: {e}");
+                    continue;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The archive entry behind a library file that a running java-analyzer materialized in its
+    /// cache. `None` when no running server advertises the request or the file isn't in its cache.
+    pub async fn java_source_origin(&self, path: &Path) -> IdeResult<Option<LibrarySourceOrigin>> {
+        let Some((_, _, origin)) = self.raw_java_source_origin(path).await? else {
+            return Ok(None);
+        };
+        let parse_uri = |u: &str| {
+            uri::uri_to_path(u).ok_or_else(|| {
+                IdeError::new(ErrorKind::Protocol, format!("{SOURCE_ORIGIN}: expected a file URI, got {u}"))
+            })
+        };
+        let archive = parse_uri(&origin.archive)?;
+        let binary_archive = origin.binary_archive.as_deref().map(parse_uri).transpose()?;
+        let (archive, binary_archive) = tokio::task::spawn_blocking(move || {
+            let norm = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned();
+            (norm(archive), binary_archive.map(norm))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?;
+        Ok(Some(LibrarySourceOrigin { archive, entry: origin.entry, binary_archive, decompiled: origin.decompiled }))
+    }
+
+    /// Replaces the remembered `java-analyzer/attachSources` bindings (loaded from project cache).
+    pub fn set_java_source_attachments(&self, attachments: HashMap<PathBuf, PathBuf>) {
+        *self.attached_java_sources.lock() = attachments;
+    }
+
+    /// Remembered `java-analyzer/attachSources` bindings (binary jar → sources archive).
+    pub fn java_source_attachments(&self) -> HashMap<PathBuf, PathBuf> {
+        self.attached_java_sources.lock().clone()
+    }
+
+    /// Re-attaches remembered custom source archives before a java-analyzer instance is announced
+    /// ready, and notifies the replay hook when any stubs may have been rewritten on disk.
+    pub(crate) async fn replay_java_source_attachments(&self, server: &Arc<Server>, run: &Running) {
+        if run.caps.read().raw["experimental"][ATTACH_SOURCES] != true {
+            return;
+        }
+        let entries: Vec<(PathBuf, PathBuf)> =
+            self.attached_java_sources.lock().iter().map(|(jar, src)| (jar.clone(), src.clone())).collect();
+        if entries.is_empty() {
+            return;
+        }
+        let target = Target::new(server.clone(), run.clone());
+        let mut replayed = false;
+        for (archive, sources) in entries {
+            if !tokio::fs::metadata(&sources).await.is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            let params = json!({
+                "archive": uri::path_to_uri_string(&archive),
+                "sources": uri::path_to_uri_string(&sources),
+            });
+            match self.call::<_, AttachSourcesResult>(&target, ATTACH_SOURCES, params, None, REQUEST_TIMEOUT).await {
+                Ok(result) => replayed |= result.attached,
+                Err(e) => tracing::debug!(server = target.server.name, "{ATTACH_SOURCES} replay: {e}"),
+            }
+        }
+        let hook = replayed.then(|| self.java_sources_replayed_hook.read().clone()).flatten();
+        if let Some(hook) = hook {
+            let _ = tokio::task::spawn_blocking(move || hook()).await;
+        }
+    }
+
+    /// Attaches `sources` (or a local `-sources.jar` when `None`) to the jar behind a cached
+    /// java-analyzer file. Returns the same path at the declaration matching the caret's symbol
+    /// once the stub has been replaced in place, or `None` if no sources were attached for it.
+    pub async fn java_attach_library_sources(
+        &self,
+        path: &Path,
+        sources: Option<PathBuf>,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Option<(Location, PathBuf, PathBuf)>> {
+        let Some((server, run, origin)) = self.raw_java_source_origin(path).await? else {
+            return Ok(None);
+        };
+        if run.caps.read().raw["experimental"][ATTACH_SOURCES] != true {
+            return Err(crate::unsupported(&[server], "Java source attachment"));
+        }
+        let raw_jar = raw_binary_jar(&origin).ok_or_else(|| IdeError::invalid("not a library jar class"))?;
+        let name = read_identifier_at(path, pos).await;
+        let params = match &sources {
+            Some(src) => json!({
+                "archive": uri::path_to_uri_string(&raw_jar),
+                "sources": uri::path_to_uri_string(src),
+            }),
+            None => json!({ "archive": uri::path_to_uri_string(&raw_jar) }),
+        };
+        let target = Target::new(server, run);
+        let result: AttachSourcesResult =
+            self.call(&target, ATTACH_SOURCES, params, Some(cancel), REQUEST_TIMEOUT).await?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !result.attached {
+            return Ok(None);
+        }
+        let attached_sources = result
+            .sources
+            .as_deref()
+            .and_then(uri::uri_to_path)
+            .or(sources)
+            .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{ATTACH_SOURCES}: missing sources URI")))?;
+        // Confirm the stub was actually replaced (a chosen archive may not contain this class).
+        let updated = self
+            .call::<_, Option<RawSourceOrigin>>(
+                &target,
+                SOURCE_ORIGIN,
+                json!({ "uri": uri::path_to_uri_string(path) }),
+                Some(cancel),
+                ORIGIN_TIMEOUT,
+            )
+            .await?;
+        if updated.is_none_or(|o| o.decompiled) {
+            return Ok(None);
+        }
+        self.attached_java_sources.lock().insert(raw_jar.clone(), attached_sources.clone());
+        let target_path = path.to_path_buf();
+        let range = tokio::task::spawn_blocking(move || {
+            let text = std::fs::read_to_string(&target_path).ok()?;
+            name.as_deref().map(|n| library_source::declaration_range(&text, n))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+        .unwrap_or_default();
+        Ok(Some((Location { path: path.to_path_buf().into(), uri: None, range }, raw_jar, attached_sources)))
     }
 
     /// Runtime (`test == false`) or test classpath of the module at `path` from the first
@@ -127,6 +307,41 @@ impl LspManager {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSourceOrigin {
+    archive: String,
+    entry: String,
+    binary_archive: Option<String>,
+    #[serde(default)]
+    decompiled: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachSourcesResult {
+    attached: bool,
+    sources: Option<String>,
+}
+
+fn raw_binary_jar(origin: &RawSourceOrigin) -> Option<PathBuf> {
+    let raw = origin.binary_archive.as_deref().unwrap_or(&origin.archive);
+    let path = uri::uri_to_path(raw)?;
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar")).then_some(path)
+}
+
+async fn read_identifier_at(path: &Path, pos: Pos) -> Option<String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&path).ok()?;
+        let line = text.lines().nth(pos.line as usize)?;
+        library_source::identifier_at(line, pos.col).map(str::to_owned)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[derive(serde::Deserialize)]
 struct ClassFileDocument {
     uri: String,
 }
@@ -166,6 +381,16 @@ fn parse(v: &Value) -> Option<ServerClasspath> {
     })
 }
 
+fn binary(server: &Server) -> PathBuf {
+    server.resolved_binary.read().clone().unwrap_or_else(|| server.effective_config().command.into())
+}
+
+/// Whether the server tells when it imported the project. java-analyzer, which a user may
+/// configure under jdtls' name, does not.
+pub(crate) fn reports_import(server: &Server) -> bool {
+    server.name == JDTLS && !is_java_analyzer(&binary(server))
+}
+
 /// `java-analyzer` or `java-analyzer.exe`, wherever it is installed.
 fn is_java_analyzer(binary: &Path) -> bool {
     binary.file_stem().is_some_and(|stem| stem == "java-analyzer")
@@ -180,20 +405,23 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn missing_jdtls_leaves_java_analyzer_to_serve_the_module() {
+    fn missing_java_analyzer_leaves_jdtls_to_serve_the_module() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         let manager =
             LspManager::new(root.to_path_buf(), Arc::new(LanguageRegistry::load(None).unwrap()), Arc::new(|_| {}));
-        assert!(manager.java_served_by_jdtls(root));
-        assert!(manager.java_analyzer_binary(root).is_none());
-
-        let jdtls = manager.servers_for(&LanguageId::new("java"), root).into_iter().find(|s| s.name == JDTLS).unwrap();
-        let generation = jdtls.begin_start().unwrap();
-        assert!(jdtls.fail_start(generation, Conn::Missing, manager.sink(), ServerStatus::Missing, None));
-
         assert!(!manager.java_served_by_jdtls(root));
         assert_eq!(manager.java_analyzer_binary(root).as_deref(), Some(Path::new("java-analyzer")));
+
+        let analyzer = manager
+            .servers_for(&LanguageId::new("java"), root)
+            .into_iter()
+            .find(|s| s.name == "java-analyzer")
+            .unwrap();
+        let generation = analyzer.begin_start().unwrap();
+        assert!(analyzer.fail_start(generation, Conn::Missing, manager.sink(), ServerStatus::Missing, None));
+
+        assert!(manager.java_served_by_jdtls(root));
     }
 
     #[test]
@@ -203,6 +431,18 @@ mod tests {
         assert!(is_java_analyzer(Path::new("/tools/java-analyzer.exe")));
         assert!(!is_java_analyzer(Path::new("/opt/jdtls/bin/jdtls")));
         assert!(!is_java_analyzer(Path::new("/opt/java-analyzer/bin/start.sh")));
+    }
+
+    /// Nothing waits for the import of a server that never reports it.
+    #[test]
+    fn java_analyzer_under_jdtls_name_is_not_waited_for() {
+        let server = |name: &str, command: &str| {
+            let config = toml::from_str(&format!("name = \"{name}\"\ncommand = \"{command}\"")).unwrap();
+            Server::new(config, PathBuf::from("/p"), LanguageId::new("java"))
+        };
+        assert!(reports_import(&server("jdtls", "jdtls")));
+        assert!(!reports_import(&server("jdtls", "/tools/java-analyzer")));
+        assert!(!reports_import(&server("java-analyzer", "java-analyzer")));
     }
 
     #[test]

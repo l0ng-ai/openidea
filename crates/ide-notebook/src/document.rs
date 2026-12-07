@@ -259,13 +259,19 @@ impl NotebookDocument {
         }
         if self.is_dirty() {
             let text = self.to_text();
-            ide_vfs::write_atomic_strict(&self.path, text.as_bytes())?;
+            ide_vfs::save_file_strict(&self.path, text.as_bytes())?;
             self.baseline_text = text.into();
             self.baseline = self.root.clone();
         }
         // A save is a typing-group boundary; undo after it must become dirty.
         self.break_typing_group();
         Ok(self.snapshot())
+    }
+
+    /// Whether the file on disk differs from what was last loaded or saved here (a missing
+    /// or unreadable file counts as unchanged: there is nothing to take from it).
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read(&self.path).is_ok_and(|disk| disk != self.baseline_text.as_bytes())
     }
 
     pub fn reload(&mut self) -> IdeResult<NotebookSnapshot> {

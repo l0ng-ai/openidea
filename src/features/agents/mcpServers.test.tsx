@@ -1,15 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   McpExternalSource,
   McpImportSelection,
   McpProbeResult,
+  McpRegistryPage,
   McpScope,
   McpServer,
   McpServerInput,
   McpServerStatus,
+  ProjectInfo,
 } from "@/bindings";
-import { McpServersPage, type McpBackend } from "./McpServersPage";
+import { closeSettings, openSettings, splitPageTarget, useSettingsDialog } from "@/features/settings/model/staging";
+import { useProject } from "@/platform/project";
+import { SettingsFormContext, type SettingsForm } from "@/workbench/contributions";
+import { IdeMcpServerPage, McpServersPage, type McpBackend } from "./McpServersPage";
+import { resolveRegistryInstallInput, type McpRegistrySearchParams } from "./mcpModel";
 
 const server = (partial: Partial<McpServer> & Pick<McpServer, "id" | "name" | "scope">): McpServer => ({
   enabled: true,
@@ -60,6 +66,124 @@ const INITIAL_SOURCES: McpExternalSource[] = [
   },
 ];
 
+const SAMPLE_REGISTRY_PAGE_1: McpRegistryPage = {
+  registryUrl: "https://api.mcp.github.com",
+  total: 2,
+  nextCursor: "cursor-2",
+  servers: [
+    {
+      name: "microsoft/playwright-mcp",
+      displayName: "Playwright MCP",
+      suggestedName: "playwright-mcp",
+      description: "Automate web browsers using accessibility trees.",
+      version: "0.0.1-seed",
+      publisher: "microsoft",
+      iconUrl: "https://avatars.githubusercontent.com/u/6154722?v=4",
+      iconDarkUrl: null,
+      repositoryUrl: "https://github.com/microsoft/playwright-mcp",
+      websiteUrl: null,
+      license: "Apache-2.0",
+      stars: 40441,
+      installOptions: [
+        {
+          id: "pkg:0",
+          label: "npm (npx)",
+          transport: "stdio",
+          registryType: "npm",
+          packageIdentifier: "@playwright/mcp",
+          command: "npx",
+          args: ["-y", "@playwright/mcp"],
+          url: null,
+          headers: [],
+          inputs: [],
+          runtimeAvailable: true,
+        },
+      ],
+    },
+    {
+      name: "io.github.netdata/mcp-server",
+      displayName: "Netdata",
+      suggestedName: "netdata",
+      description: "Real-time infrastructure monitoring.",
+      version: "2.13.0",
+      publisher: "netdata",
+      iconUrl: "https://cdn.example.com/netdata-light.png",
+      iconDarkUrl: "https://cdn.example.com/netdata-dark.png",
+      repositoryUrl: "https://github.com/netdata/netdata",
+      websiteUrl: "https://www.netdata.cloud",
+      license: "GPL-3.0",
+      stars: 74200,
+      installOptions: [
+        {
+          id: "remote:0",
+          label: "Streamable HTTP",
+          transport: "http",
+          registryType: "streamable-http",
+          packageIdentifier: null,
+          command: null,
+          args: [],
+          url: "https://app.netdata.cloud/api/v1/mcp",
+          headers: [{ name: "Authorization", value: "Bearer {NETDATA_CLOUD_API_TOKEN}" }],
+          inputs: [
+            {
+              key: "header:Authorization:NETDATA_CLOUD_API_TOKEN",
+              label: "NETDATA_CLOUD_API_TOKEN",
+              kind: "header",
+              description: "Netdata Cloud API token",
+              required: true,
+              secret: true,
+              defaultValue: null,
+              placeholder: null,
+              choices: [],
+              headerName: "Authorization",
+              flag: null,
+              templateToken: "{NETDATA_CLOUD_API_TOKEN}",
+            },
+          ],
+          runtimeAvailable: true,
+        },
+      ],
+    },
+  ],
+};
+
+const SAMPLE_REGISTRY_PAGE_2: McpRegistryPage = {
+  registryUrl: "https://api.mcp.github.com",
+  total: 3,
+  nextCursor: null,
+  servers: [
+    {
+      name: "microsoft/markitdown",
+      displayName: "MarkItDown",
+      suggestedName: "markitdown",
+      description: "Convert files and office documents to Markdown.",
+      version: "1.0.0",
+      publisher: "microsoft",
+      iconUrl: null,
+      iconDarkUrl: null,
+      repositoryUrl: "https://github.com/microsoft/markitdown",
+      websiteUrl: null,
+      license: "MIT",
+      stars: 199509,
+      installOptions: [
+        {
+          id: "pkg:0",
+          label: "PyPI (uvx)",
+          transport: "stdio",
+          registryType: "pypi",
+          packageIdentifier: "markitdown-mcp",
+          command: "uvx",
+          args: ["markitdown-mcp==0.0.1a4"],
+          url: null,
+          headers: [],
+          inputs: [],
+          runtimeAvailable: false,
+        },
+      ],
+    },
+  ],
+};
+
 class FakeMcpBackend implements McpBackend {
   servers: McpServer[] = [...INITIAL_SERVERS];
   sources: McpExternalSource[] = [...INITIAL_SOURCES];
@@ -69,6 +193,8 @@ class FakeMcpBackend implements McpBackend {
   importedSelected: Array<{ scope: McpScope; selections: McpImportSelection[]; overwrite: boolean }> = [];
   removed: string[] = [];
   imported = 0;
+  registrySearches: McpRegistrySearchParams[] = [];
+  savedRegistryUrls: string[] = [];
 
   list = vi.fn(async () => this.servers);
 
@@ -94,9 +220,35 @@ class FakeMcpBackend implements McpBackend {
       env: input.env ?? [],
       headers: input.headers ?? [],
       agents: input.agents ?? [],
+      registryName: input.registryName ?? null,
+      registryUrl: input.registryUrl ?? null,
     });
     this.servers = [...this.servers.filter((s) => s.id !== (input.id ?? id)), next];
     return this.servers;
+  });
+
+  searchRegistry = vi.fn(async (params: McpRegistrySearchParams): Promise<McpRegistryPage> => {
+    this.registrySearches.push(params);
+    const registryUrl = params.registryUrl ?? "https://api.mcp.github.com";
+    if (params.cursor === "cursor-2") {
+      return { ...SAMPLE_REGISTRY_PAGE_2, registryUrl };
+    }
+    const q = (params.query ?? "").trim().toLowerCase();
+    const servers = q
+      ? SAMPLE_REGISTRY_PAGE_1.servers.filter(
+          (s) => s.name.toLowerCase().includes(q) || s.displayName.toLowerCase().includes(q),
+        )
+      : SAMPLE_REGISTRY_PAGE_1.servers;
+    return {
+      ...SAMPLE_REGISTRY_PAGE_1,
+      registryUrl,
+      servers,
+      nextCursor: q ? null : SAMPLE_REGISTRY_PAGE_1.nextCursor,
+    };
+  });
+
+  saveRegistryUrl = vi.fn(async (url: string) => {
+    this.savedRegistryUrls.push(url);
   });
 
   saveJson = vi.fn(async (scope: McpScope, rawJson: string, _fallback: string | null, agents: string[]) => {
@@ -169,6 +321,11 @@ class FakeMcpBackend implements McpBackend {
         name: "dengliu_kubernetes__get_pod_logs",
         description: "Fetch pod logs (plugin: Kubernetes [dengliu.kubernetes])",
       },
+      { name: "list_database_connections", description: "Lists the configured database data sources" },
+      { name: "list_database_schemas", description: "Lists the schemas visible to a data source" },
+      { name: "list_schema_objects", description: "Lists tables, views, routines and sequences" },
+      { name: "get_database_object_description", description: "Describes a table's columns, keys and indexes" },
+      { name: "execute_sql_query", description: "Runs one SELECT, WITH or EXPLAIN statement after confirmation" },
     ],
   }));
 
@@ -206,18 +363,115 @@ class FakeMcpBackend implements McpBackend {
   });
 }
 
-describe("McpServersPage", () => {
-  it("renders User and Workspace groups with server summaries", async () => {
+function makeForm(scope: "global" | "project"): SettingsForm {
+  return {
+    scope,
+    apply: async () => true,
+    useValue: () => undefined,
+    set: () => undefined,
+    setMapEntry: () => undefined,
+    useExternal: (_k, base) => ({ value: base, current: base, set: () => undefined, saving: false }),
+  };
+}
+
+const PROJECT_FORM = makeForm("project");
+
+afterEach(() => {
+  useProject.setState({ project: null });
+  closeSettings();
+});
+
+describe("McpServersPage & IdeMcpServerPage (Agents › MCP)", () => {
+  it("aliases legacy agents.mcpServers and agents.mcpServer to the split MCP sub-pages", () => {
+    expect(splitPageTarget("agents.mcpServers")).toEqual({ pageId: "agents.mcp.servers", focus: null });
+    expect(splitPageTarget("agents.mcpServer")).toEqual({ pageId: "agents.mcp.server", focus: null });
+    openSettings("agents.mcpServer");
+    expect(useSettingsDialog.getState().pageId).toBe("agents.mcp.server");
+  });
+
+  it("renders External Servers in Master-Detail, toggles, probes tools, and edits servers", async () => {
     const backend = new FakeMcpBackend();
     render(<McpServersPage backend={backend} />);
 
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    expect(screen.getByText("linear")).toBeInTheDocument();
-    expect(screen.getByText("HTTP · https://example.com/mcp (claude)")).toBeInTheDocument();
-    expect(screen.getByText("azure")).toBeInTheDocument();
-    expect(screen.getByText("npx -y @azure/mcp@latest server start")).toBeInTheDocument();
-    const workspace = screen.getByRole("region", { name: "Workspace" });
-    expect(within(workspace).getByText(/stay off until turned on here/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "slack-official" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Global" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "This project" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Detected from Agents" })).toBeInTheDocument();
+
+    // Probe tools in the detail panel
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    expect(await screen.findByText("search_issues")).toBeInTheDocument();
+
+    // Toggle server off
+    fireEvent.click(screen.getByRole("switch", { name: "Enable slack-official" }));
+    await waitFor(() => expect(backend.toggled).toEqual([{ id: "user::slack-official", enabled: false }]));
+
+    // Delete server
+    fireEvent.click(screen.getByRole("button", { name: "Delete Server" }));
+    await waitFor(() => expect(backend.removed).toEqual(["user::slack-official"]));
+  });
+
+  it("imports a detected external server into the active Settings scope", async () => {
+    useProject.setState({ project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo });
+    const backend = new FakeMcpBackend();
+    render(
+      <SettingsFormContext.Provider value={PROJECT_FORM}>
+        <McpServersPage backend={backend} />
+      </SettingsFormContext.Provider>,
+    );
+
+    const detected = await screen.findByRole("region", { name: "Detected from Agents" });
+    fireEvent.click(within(detected).getByRole("button", { name: /github-mcp-server/ }));
+    expect(await screen.findByRole("heading", { name: "github-mcp-server" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Import to Project" }));
+    await waitFor(() =>
+      expect(backend.importedSelected).toEqual([
+        { scope: "workspace", selections: [{ sourceId: "copilot-cli", name: "github-mcp-server" }], overwrite: true },
+      ]),
+    );
+  });
+
+  it("switches to the Registry tab and supports one-click install", async () => {
+    const backend = new FakeMcpBackend();
+    render(<McpServersPage backend={backend} />);
+
+    await screen.findByRole("heading", { name: "slack-official" });
+    fireEvent.click(screen.getByRole("tab", { name: "Registry" }));
+
+    const registry = await screen.findByTestId("mcp-registry-tab");
+    expect(await within(registry).findByText("Playwright MCP")).toBeInTheDocument();
+
+    const pwRow = within(registry).getByText("Playwright MCP").closest("[role='listitem']")!;
+    fireEvent.click(within(pwRow as HTMLElement).getByRole("button", { name: "Install" }));
+    await waitFor(() => expect(backend.saved.some((s) => s.name === "playwright-mcp")).toBe(true));
+  });
+
+  it("renders the dedicated IDE Server page and inspects exposed IDE tools", async () => {
+    const backend = new FakeMcpBackend();
+    render(<IdeMcpServerPage backend={backend} />);
+
+    expect(await screen.findByTestId("mcp-ide-server-page")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Tools" }));
+    expect(await screen.findByText("check_files")).toBeInTheDocument();
+  });
+
+  it("lists the database tools under Exposed IDE Tools", async () => {
+    const backend = new FakeMcpBackend();
+    render(<IdeMcpServerPage backend={backend} />);
+
+    expect(await screen.findByTestId("mcp-ide-server-page")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Tools" }));
+
+    expect(await screen.findByText("list_database_connections")).toBeInTheDocument();
+    for (const name of [
+      "list_database_schemas",
+      "list_schema_objects",
+      "get_database_object_description",
+      "execute_sql_query",
+    ]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
   });
 
   it("labels MCP servers contributed by a plugin", async () => {
@@ -225,116 +479,63 @@ describe("McpServersPage", () => {
     backend.servers = [server({ id: "plugin:slack", name: "slack", scope: "user", pluginId: "slack" })];
     render(<McpServersPage backend={backend} />);
 
-    await waitFor(() => expect(screen.getByText("slack")).toBeInTheDocument());
-    expect(screen.getByText("from plugin slack")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "slack" })).toBeInTheDocument();
+    expect(screen.getByText("From plugin slack")).toBeInTheDocument();
   });
 
-  it("filters servers across sections by search query", async () => {
+  it("filters servers by search query", async () => {
     const backend = new FakeMcpBackend();
     render(<McpServersPage backend={backend} />);
 
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    const search = screen.getByPlaceholderText("Type to search...");
-    fireEvent.change(search, { target: { value: "azure" } });
+    await screen.findByRole("heading", { name: "slack-official" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search MCP servers" }), { target: { value: "azure" } });
 
-    expect(screen.getByText("azure")).toBeInTheDocument();
-    expect(screen.queryByText("slack-official")).not.toBeInTheDocument();
-  });
-
-  it("toggles server enabled state via its switch", async () => {
-    const backend = new FakeMcpBackend();
-    render(<McpServersPage backend={backend} />);
-
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    const sw = screen.getByRole("switch", { name: "Enable slack-official" });
-    expect(sw).toHaveAttribute("aria-checked", "true");
-
-    fireEvent.click(sw);
-    await waitFor(() => expect(backend.toggled).toEqual([{ id: "user::slack-official", enabled: false }]));
-    expect(screen.getByRole("switch", { name: "Enable slack-official" })).toHaveAttribute("aria-checked", "false");
-  });
-
-  it("probes a server and displays discovered tools inside its expandable card", async () => {
-    const backend = new FakeMcpBackend();
-    render(<McpServersPage backend={backend} />);
-
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "Test slack-official" }));
-
-    await waitFor(() => expect(backend.testServer).toHaveBeenCalledWith("user::slack-official"));
-    expect(await screen.findByText("search_issues")).toBeInTheDocument();
-    expect(screen.getByText("Search issues across repositories")).toBeInTheDocument();
-    expect(screen.getByText("Tools (2)")).toBeInTheDocument();
-  });
-
-  it("discovers external agent CLI configs and imports into Global settings", async () => {
-    const backend = new FakeMcpBackend();
-    render(<McpServersPage backend={backend} />);
-
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "Review & Import" }));
-
-    expect(await screen.findByText("GitHub Copilot CLI")).toBeInTheDocument();
-    expect(screen.getByText("github-mcp-server")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select github-mcp-server" }));
-    fireEvent.click(screen.getByRole("button", { name: "Import Selected (1)" }));
-
-    await waitFor(() => expect(backend.importedSelected).toHaveLength(1));
-    expect(backend.importedSelected[0]).toEqual({
-      scope: "user",
-      selections: [{ sourceId: "copilot-cli", name: "github-mcp-server" }],
-      overwrite: false,
-    });
+    const list = screen.getByRole("region", { name: "This project" });
+    expect(within(list).getByText("azure")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Global" })).not.toBeInTheDocument();
   });
 
   it("saves servers from pasted mcpServers JSON with selected agent chips", async () => {
     const backend = new FakeMcpBackend();
     render(<McpServersPage backend={backend} />);
 
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    await screen.findByRole("heading", { name: "slack-official" });
+    fireEvent.click(screen.getAllByRole("button", { name: "More Actions" })[0]!);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add from JSON…" }));
 
     const dialog = await screen.findByRole("dialog");
-    const jsonField = within(dialog).getByLabelText("JSON:");
-    fireEvent.change(jsonField, {
+    fireEvent.change(within(dialog).getByLabelText("JSON:"), {
       target: {
-        value: JSON.stringify({
-          mcpServers: {
-            playwright: { command: "npx", args: ["@playwright/mcp@latest"] },
-          },
-        }),
+        value: JSON.stringify({ mcpServers: { playwright: { command: "npx", args: ["@playwright/mcp@latest"] } } }),
       },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "GitHub Copilot" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
 
     await waitFor(() => expect(backend.savedJson).toHaveLength(1));
-    expect(backend.savedJson[0]?.agents).toEqual(["copilot"]);
-    await waitFor(() => expect(screen.getByText("playwright")).toBeInTheDocument());
+    expect(backend.savedJson[0]).toMatchObject({ scope: "user", agents: ["copilot"] });
+    expect(await screen.findByText("playwright")).toBeInTheDocument();
   });
 
-  it("adds a new workspace MCP server with optional agent filter", async () => {
+  it("adds a project MCP server with an agent filter", async () => {
+    useProject.setState({ project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo });
     const backend = new FakeMcpBackend();
-    render(<McpServersPage backend={backend} />);
+    render(
+      <SettingsFormContext.Provider value={PROJECT_FORM}>
+        <McpServersPage backend={backend} />
+      </SettingsFormContext.Provider>,
+    );
 
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "Add Workspace MCP Server" }));
+    await screen.findByRole("heading", { name: "slack-official" });
+    fireEvent.click(screen.getByRole("button", { name: "Add Server…" }));
 
     const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByPlaceholderText("my-mcp-server"), {
-      target: { value: "filesystem" },
-    });
-    fireEvent.change(within(dialog).getByPlaceholderText("npx"), {
-      target: { value: "npx" },
-    });
+    fireEvent.change(within(dialog).getByPlaceholderText("my-mcp-server"), { target: { value: "filesystem" } });
+    fireEvent.change(within(dialog).getByPlaceholderText("npx"), { target: { value: "npx" } });
     fireEvent.change(within(dialog).getByPlaceholderText("-y @modelcontextprotocol/server-filesystem /path"), {
       target: { value: "-y @modelcontextprotocol/server-filesystem ." },
     });
-    fireEvent.change(within(dialog).getByPlaceholderText("claude, codex"), {
-      target: { value: "claude, codex" },
-    });
-
+    fireEvent.change(within(dialog).getByPlaceholderText("claude, codex"), { target: { value: "claude, codex" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
 
     await waitFor(() => expect(backend.saved).toHaveLength(1));
@@ -346,60 +547,235 @@ describe("McpServersPage", () => {
       args: ["-y", "@modelcontextprotocol/server-filesystem", "."],
       agents: ["claude", "codex"],
     });
-    await waitFor(() => expect(screen.getByText("filesystem")).toBeInTheDocument());
   });
 
-  it("imports workspace MCP servers from the project and says how many were added", async () => {
+  it("imports MCP servers from project files and says how many were added", async () => {
     const backend = new FakeMcpBackend();
     render(<McpServersPage backend={backend} />);
 
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Import from Project" }));
+    await screen.findByRole("heading", { name: "slack-official" });
+    fireEvent.click(screen.getAllByRole("button", { name: "More Actions" })[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Import from Project Files" }));
 
     await waitFor(() => expect(backend.imported).toBe(1));
-    await waitFor(() => expect(screen.getByText("imported-fs")).toBeInTheDocument());
-    expect(screen.getByRole("status")).toHaveTextContent("Imported 1 MCP server from the project.");
+    expect(await screen.findByText("imported-fs")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Imported 1 MCP server(s) from project files.");
 
-    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Import from Project" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "More Actions" })[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Import from Project Files" }));
     await waitFor(() => expect(backend.imported).toBe(2));
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "No new MCP servers in the project's .mcp.json or .vscode/mcp.json.",
+        "No new MCP servers found in .mcp.json or .vscode/mcp.json.",
       ),
     );
   });
 
-  it("deletes a user MCP server from the More Actions menu", async () => {
-    const backend = new FakeMcpBackend();
+  async function openRegistry(backend: FakeMcpBackend) {
     render(<McpServersPage backend={backend} />);
+    await screen.findByRole("heading", { name: "slack-official" });
+    fireEvent.click(screen.getByRole("tab", { name: "Registry" }));
+    return screen.findByTestId("mcp-registry-tab");
+  }
 
-    await waitFor(() => expect(screen.getByText("linear")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "More actions for linear" }));
-    fireEvent.click(await screen.findByText("Delete Server"));
+  it("prompts for required secret headers before installing a remote registry server", async () => {
+    const backend = new FakeMcpBackend();
+    const registry = await openRegistry(backend);
 
-    await waitFor(() => expect(backend.removed).toEqual(["user::linear"]));
-    await waitFor(() => expect(screen.queryByText("linear")).toBeNull());
+    const row = (await within(registry).findByText("Netdata")).closest("[role='listitem']") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Install…" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Install MCP Server — Netdata" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Required field missing: NETDATA_CLOUD_API_TOKEN",
+    );
+    expect(backend.saved).toHaveLength(0);
+
+    fireEvent.change(within(dialog).getByLabelText(/NETDATA_CLOUD_API_TOKEN/), { target: { value: "nd-secret-123" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
+
+    await waitFor(() => expect(backend.saved).toHaveLength(1));
+    expect(backend.saved[0]).toMatchObject({
+      name: "netdata",
+      transport: "http",
+      url: "https://app.netdata.cloud/api/v1/mcp",
+      headers: [{ name: "Authorization", value: "Bearer nd-secret-123" }],
+      registryName: "io.github.netdata/mcp-server",
+    });
   });
 
-  it("expands the built-in openidea MCP card to inspect core and plugin tools", async () => {
+  function stubIntersectionObserver() {
+    const observers: Array<{ callback: IntersectionObserverCallback; targets: Set<Element> }> = [];
+    class FakeIntersectionObserver {
+      readonly targets = new Set<Element>();
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    return {
+      trigger(target: Element) {
+        for (const observer of observers) {
+          if (observer.targets.has(target)) {
+            observer.callback(
+              [{ target, isIntersecting: true } as unknown as IntersectionObserverEntry],
+              {} as IntersectionObserver,
+            );
+          }
+        }
+      },
+      isObserving(target: Element) {
+        return observers.some((o) => o.targets.has(target));
+      },
+    };
+  }
+
+  it("loads more registry results on scroll and confirms installs whose runtime is missing", async () => {
+    const io = stubIntersectionObserver();
+    try {
+      const backend = new FakeMcpBackend();
+      const registry = await openRegistry(backend);
+      await within(registry).findByText("Playwright MCP");
+
+      const sentinel = screen.getByTestId("mcp-registry-sentinel");
+      await waitFor(() => expect(io.isObserving(sentinel)).toBe(true));
+      io.trigger(sentinel);
+
+      expect(await within(registry).findByText("MarkItDown")).toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-registry-sentinel")).not.toBeInTheDocument();
+
+      const row = within(registry).getByText("MarkItDown").closest("[role='listitem']") as HTMLElement;
+      fireEvent.click(within(row).getByRole("button", { name: "Install…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Install MCP Server — MarkItDown" });
+      expect(within(dialog).getByText(/`uvx` was not found on PATH/)).toBeInTheDocument();
+      expect(backend.saved).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("pauses infinite scroll on append error and recovers via Retry", async () => {
+    const io = stubIntersectionObserver();
+    try {
+      const backend = new FakeMcpBackend();
+      const baseSearch = backend.searchRegistry;
+      let failOnce = true;
+      backend.searchRegistry = vi.fn(async (params: McpRegistrySearchParams) => {
+        if (params.cursor === "cursor-2" && failOnce) {
+          failOnce = false;
+          throw new Error("Registry temporarily unavailable");
+        }
+        return baseSearch(params);
+      });
+      const registry = await openRegistry(backend);
+      await within(registry).findByText("Playwright MCP");
+
+      const sentinel = screen.getByTestId("mcp-registry-sentinel");
+      await waitFor(() => expect(io.isObserving(sentinel)).toBe(true));
+      io.trigger(sentinel);
+
+      expect(await within(registry).findByRole("alert")).toHaveTextContent("Registry temporarily unavailable");
+      expect(within(registry).getByText("Playwright MCP")).toBeInTheDocument();
+      fireEvent.click(within(registry).getByRole("button", { name: "Retry" }));
+      expect(await within(registry).findByText("MarkItDown")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("switches to a custom MCP registry only when validated by the backend", async () => {
     const backend = new FakeMcpBackend();
-    render(<McpServersPage backend={backend} />);
+    const baseSearch = backend.searchRegistry;
+    backend.searchRegistry = vi.fn(async (params: McpRegistrySearchParams) => {
+      if (params.registryUrl === "http://insecure.example") throw new Error("Only https:// MCP registries are allowed");
+      return baseSearch(params);
+    });
+    const registry = await openRegistry(backend);
+    await within(registry).findByText("Playwright MCP");
 
-    await waitFor(() => expect(screen.getByText("3 MCP tools")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /Built-in IDE/i }));
+    fireEvent.click(screen.getByLabelText("MCP registry source"));
+    const listbox = await screen.findByRole("listbox", { name: "MCP registry source" });
+    fireEvent.click(within(listbox).getByText("Custom Registry…"));
 
-    expect(await screen.findByText("Tools (3)")).toBeInTheDocument();
-    expect(screen.getByText("Running on port 26371")).toBeInTheDocument();
-    expect(screen.getByText("check_files")).toBeInTheDocument();
-    expect(screen.getByText("dengliu_kubernetes__get_pod_logs")).toBeInTheDocument();
+    const input = await screen.findByLabelText("Custom MCP registry URL");
+    fireEvent.change(input, { target: { value: "http://insecure.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use Registry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only https:// MCP registries are allowed");
+    expect(backend.savedRegistryUrls).toEqual([]);
 
-    // Searching by a built-in tool name keeps the openidea card visible and narrows displayed tools.
-    const search = screen.getByPlaceholderText("Type to search...");
-    fireEvent.change(search, { target: { value: "pod_logs" } });
-    expect(screen.getByText("Tools (1)")).toBeInTheDocument();
-    expect(screen.getByText("dengliu_kubernetes__get_pod_logs")).toBeInTheDocument();
-    expect(screen.queryByText("check_files")).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "https://mcp.corp.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use Registry" }));
+    await waitFor(() => expect(backend.savedRegistryUrls).toEqual(["https://mcp.corp.example"]));
+  });
+
+  it("resolves URL variables, env vars, named CLI args, and masked previews", () => {
+    const entry = SAMPLE_REGISTRY_PAGE_1.servers[0]!;
+    const resolved = resolveRegistryInstallInput(
+      entry,
+      {
+        id: "pkg:0",
+        label: "Docker (docker)",
+        transport: "stdio",
+        registryType: "oci",
+        packageIdentifier: "ghcr.io/example/tool",
+        command: "docker",
+        args: ["run", "-i", "--rm", "ghcr.io/example/tool:1.0.0"],
+        url: null,
+        headers: [],
+        runtimeAvailable: true,
+        inputs: [
+          {
+            key: "env:API_KEY",
+            label: "API_KEY",
+            kind: "env",
+            description: null,
+            required: true,
+            secret: true,
+            defaultValue: null,
+            placeholder: null,
+            choices: [],
+            headerName: null,
+            flag: null,
+            templateToken: null,
+          },
+          {
+            key: "arg:0:--root",
+            label: "root",
+            kind: "arg",
+            description: null,
+            required: true,
+            secret: false,
+            defaultValue: null,
+            placeholder: null,
+            choices: [],
+            headerName: null,
+            flag: "--root",
+            templateToken: null,
+          },
+        ],
+      },
+      { "env:API_KEY": "top-secret", "arg:0:--root": "/tmp/ws" },
+      { scope: "user", registryUrl: "https://api.mcp.github.com" },
+    );
+    expect(resolved.env).toEqual([{ name: "API_KEY", value: "top-secret" }]);
+    expect(resolved.args).toEqual(["run", "-i", "--rm", "ghcr.io/example/tool:1.0.0", "--root", "/tmp/ws"]);
+
+    const masked = resolveRegistryInstallInput(
+      SAMPLE_REGISTRY_PAGE_1.servers[1]!,
+      SAMPLE_REGISTRY_PAGE_1.servers[1]!.installOptions[0]!,
+      { "header:Authorization:NETDATA_CLOUD_API_TOKEN": "top-secret" },
+      { scope: "user", registryUrl: "https://api.mcp.github.com", maskSecrets: true },
+    );
+    expect(masked.headers).toEqual([{ name: "Authorization", value: "Bearer •••" }]);
   });
 });

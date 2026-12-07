@@ -15,6 +15,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
   maybeEditorService,
+  provideAgentsService,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
@@ -23,10 +24,12 @@ import {
   registerOverlay,
   registerRunningAgentTasksProvider,
   registerStatusItem,
+  registerTitleItem,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
 import {
   AUTOMATIONS_KIND,
@@ -38,7 +41,6 @@ import {
   TASK_DRAG,
   TOOL_WINDOW,
   isInterrupted,
-  providerIcon,
 } from "./model";
 import {
   openAutomationDialog,
@@ -55,11 +57,13 @@ import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
 import {
   activeAgentTasks,
+  agentIcon,
   closeActiveTask,
   closeAndNewTask,
   connect,
   disconnect,
   openHome,
+  openTaskWithPrompt,
   refreshModels,
   refreshProviders,
   refreshTaskModels,
@@ -194,7 +198,7 @@ export function activate(): () => void {
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       // Busy / done marker in the tab's trailing slot (#2233).
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
@@ -245,7 +249,7 @@ export function activate(): () => void {
       title: () => "New Agent Task",
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       restorable: true,
@@ -264,6 +268,13 @@ export function activate(): () => void {
       label: "Generate Commit Message with Agent",
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
+    }),
+    registerTitleItem({
+      id: "agents.newTask",
+      title: "New Agent Task",
+      align: "right",
+      priority: 10,
+      component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerMenuGroup({
@@ -425,7 +436,7 @@ export function activate(): () => void {
       },
       {
         id: "agents.automatedRunsAttention",
-        title: "Show Active & Needs Input Automated Runs",
+        title: "Show Latest & Active Automated Runs",
         category: "Agents",
         hidden: true,
         run: () => setAutomatedRunFilter("attention"),
@@ -501,7 +512,9 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideAgentsService({ openTaskWithPrompt });
   return () => {
+    provideAgentsService(undefined);
     disposers.reverse().forEach((d) => d());
     disconnect();
   };

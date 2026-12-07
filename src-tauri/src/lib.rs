@@ -7,8 +7,7 @@
 #![recursion_limit = "1024"]
 
 mod application_focus;
-#[cfg(target_os = "macos")]
-mod background_tab;
+mod built_in_server;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
@@ -255,6 +254,8 @@ pub fn run() {
         {
             let state = app.state::<AppState>();
             state.host.mcp.apply(&state.host);
+            let port = state.host.global_settings.effective().debugger.built_in_server_port;
+            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {
@@ -291,12 +292,6 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
-            // A background tab's detached page is suspended: it would never answer the close, and a
-            // prompt it shows would stay off screen while the rest of the group closes around it.
-            #[cfg(target_os = "macos")]
-            if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                macos::attach(&webview);
-            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }
@@ -327,10 +322,12 @@ pub fn run() {
                 project.agents.unsubscribe(window.label());
             }
             window_zoom::forget(window.label());
+            if let Some(menu_state) = window.try_state::<menu::MenuState>() {
+                menu_state.disabled_by_window.lock().remove(window.label());
+            }
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
-                macos::forget_background(window.label());
                 titlebar::forget(window);
             }
             if windows::auxiliary_parent(window.label()).is_none() {
@@ -340,9 +337,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
-                        let keep_for_automations = settings.agents.automations.auto_start_service
-                            && settings.agents.automations.keep_alive_in_background
-                            && state.host.automations.has_enabled_schedules();
+                        let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         w.keep_alive.store(
                             settings.general.close_without_welcome || keep_for_automations,
                             std::sync::atomic::Ordering::SeqCst,
@@ -446,11 +441,21 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);
     // A keymap accelerator only draws the shortcut: its key reached the menu because the keymap declined it.
+    // Not for an item that never runs in the focused window's page (an application action chosen in a
+    // diff window), whose page has no action to decline it with.
     #[cfg(target_os = "macos")]
-    if !menu::fires_natively(&menu::spec(menu::Os::Mac), id)
-        && (macos::handling_key_press() || macos::native_modal_open())
     {
-        return;
+        let spec = menu::spec(menu::Os::Mac);
+        let key_runs = || {
+            menu::route(&spec, id)
+                .zip(windows::target_window(app))
+                .is_some_and(|(route, w)| windows::key_equivalent_runs(w.label(), &route.action))
+        };
+        if !menu::fires_natively(&spec, id)
+            && ((macos::handling_key_press() && !key_runs()) || macos::native_modal_open())
+        {
+            return;
+        }
     }
     dispatch_menu_action(app, id);
 }
@@ -478,6 +483,10 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
                 }
                 windows::MenuDestination::Close => {
                     let _ = w.close();
+                    return;
+                }
+                windows::MenuDestination::CycleWindows { forward } => {
+                    windows::cycle(app, w.label(), forward);
                     return;
                 }
             };

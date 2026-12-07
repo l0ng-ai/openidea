@@ -146,7 +146,7 @@ You can also create **Python** (a script or module), **pytest** and **Django tes
 | Run Context Configuration   | `⌃⇧R` | `Ctrl+Shift+F10` |
 | Debug Context Configuration | `⌃⇧D` | none             |
 
-Run with Coverage uses coverage.py in the project interpreter, and Profile uses py-spy. When one is missing, the IDE says so and offers the command that installs it (for example `uv add --dev coverage` in a uv project). See [Coverage](/en/guide/coverage) and [Profiler](/en/guide/profiler).
+Run with Coverage uses coverage.py in the project interpreter, and Profile uses yappi, py-spy or the standard library's cProfile. When one is missing, the IDE says so and offers the command that installs it (for example `uv add --dev coverage` in a uv project). See [Coverage](/en/guide/coverage) and [Profiler](/en/guide/profiler).
 
 Jupyter notebooks (`.ipynb`) run on a Python interpreter; see [Notebooks](/en/guide/notebook).
 
@@ -200,6 +200,10 @@ An HTML file elsewhere with Django tags shows a banner that switches it to Djang
 
 `.jinja`, `.jinja2` and `.j2` files open as Jinja2 templates. The extension before them decides what is between the tags: `page.html.j2`, `base.html.jinja` and the other `.html.*` / `.htm.*` names are **Jinja2 HTML** files, any other name (`nginx.conf.j2`, `values.yaml.jinja2`, `base.jinja`) is a **Jinja2 Template** of plain text. Tags, expressions, filters and comments are highlighted, block statements (`{% block %}`, `{% if %}`, `{% for %}`, `{% macro %}` and the others) fold and indent their content, and Jinja's tags, filters and tests complete. Typing `%` between braces makes `{% %}`. **Comment with Line Comment** and **Comment with Block Comment** use `{# … #}`. In Jinja2 HTMLs the markup is highlighted too, tags close and rename in pairs, and the HTML language server and Emmet work between the template tags. A Python debug configuration stops at breakpoints in both. To open another file as a Jinja2 template, such as a `base.jinja` that holds HTML, use its **Override File Type**.
 
+`.html` files under a `templates` folder open as Jinja2 HTML too when the project declares `flask`, `quart`, `fastapi`, `starlette` or `jinja2` in `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.cfg` or `setup.py` in the nearest folder above it that says (a folder declaring `django`, or a `package.json` or `.git`, ends the search). A Django project (`manage.py`) keeps them as Django templates, and **Override File Type** wins over both.
+
+In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string` and `template_name`. A name resolves against the file's own `templates` folder, then the closest ones; a custom `template_folder` is not read.
+
 ### Celery
 
 The **Celery** configuration type (**Run › Edit Configurations…**) runs a worker, `python -m celery -A <app> worker`, with the Celery Beat scheduler when **Run Beat scheduler** is on (`-B`). In **Enqueue task** mode it sends one task to the broker with `celery call`: the task's module and name, its arguments as a JSON list and keyword arguments as a JSON object. **Parameters** go after the command (`--loglevel INFO`, `-P solo`). Both run on the project interpreter and can be debugged; breakpoints in tasks stop in the worker's pool processes when **Attach to subprocess automatically while debugging** is on.
@@ -212,5 +216,5 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.
 - Code intelligence and diagnostics come from the language server; the IDE has no Python analysis of its own.
-- Coverage and profiling need coverage.py and py-spy in your environment; the IDE does not keep its own copies of them.
+- Coverage and profiling need coverage.py (and yappi or py-spy for the better profilers) in your environment; the IDE does not keep its own copies of them.
 - Gutter run icons come from a line-based scan, so unusual test layouts may not get an icon. They can still run through a pytest configuration.

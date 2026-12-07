@@ -1,14 +1,22 @@
 /**
  * Applies Settings › Editor › Color Scheme (scheme + attribute overrides) as one
- * stylesheet, and Editor › Font › Typography Settings as the root's
- * `--fw-code` / `--fw-code-bold`. When the IDE theme turns light or dark, a chosen
+ * stylesheet, and Editor › Font as the root's `--openidea-editor-*` font variables
+ * and Typography Settings' `--fw-code` / `--fw-code-bold`, so every view of file text
+ * follows them. When the IDE theme turns light or dark, a chosen
  * scheme of the other kind is switched back to the theme's own, unless it was chosen
  * in the same change as the theme (one Apply of both).
  */
 import { useProject } from "@/platform/project";
-import { editorPrefs, fontWeightVars } from "@/platform/editorSettings";
+import { editorFontVars, editorPrefs, fontWeightVars } from "@/platform/editorSettings";
 import { schemeAfterThemeChange, schemeCss } from "@/platform/colorScheme";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { useSystemFontStore } from "@/platform/systemFonts";
+
+function fontVars(): Record<string, string> {
+  const settings = useProject.getState().settings;
+  const prefs = editorPrefs(settings);
+  return { ...editorFontVars(settings), ...fontWeightVars(prefs.fontWeight, prefs.boldFontWeight) };
+}
 
 export function installColorScheme(): () => void {
   if (typeof document === "undefined") return () => {};
@@ -21,8 +29,9 @@ export function installColorScheme(): () => void {
     const prefs = editorPrefs(settings);
     const css = schemeCss(settings?.editor?.colorScheme, prefs.colorOverrides, undefined, prefs.customSchemes);
     if (el.textContent !== css) el.textContent = css;
-    for (const [name, value] of Object.entries(fontWeightVars(prefs.fontWeight, prefs.boldFontWeight)))
-      if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+    for (const [name, value] of Object.entries(fontVars()))
+      if (!value) root.style.removeProperty(name);
+      else if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
   };
   let kind = root.dataset.theme;
   // The scheme set by the latest settings change, until the next task: the theme's
@@ -58,6 +67,8 @@ export function installColorScheme(): () => void {
     clearTimeout(clearPicked);
     clearPicked = setTimeout(() => (picked = undefined));
   });
+  // The installed font list arrives after startup and changes how a family resolves (`monoFontFamily`).
+  const unsubscribeFonts = useSystemFontStore.subscribe(apply);
   const observer =
     typeof MutationObserver !== "undefined"
       ? new MutationObserver(() => {
@@ -71,10 +82,10 @@ export function installColorScheme(): () => void {
   });
   return () => {
     unsubscribe();
+    unsubscribeFonts();
     clearTimeout(clearPicked);
     observer?.disconnect();
     el.remove();
-    root.style.removeProperty("--fw-code");
-    root.style.removeProperty("--fw-code-bold");
+    for (const name of Object.keys(fontVars())) root.style.removeProperty(name);
   };
 }

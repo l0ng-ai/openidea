@@ -22,6 +22,7 @@ import {
   explicitCompletion,
   makeCompletion,
   matchRanges,
+  mergeResults,
   completionValidFor,
   pruneItems,
   positionCompletionInfo,
@@ -34,6 +35,7 @@ import {
   currentCompletions,
   snippet,
   startCompletion,
+  type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { useProject } from "@/platform/project";
@@ -246,6 +248,14 @@ describe("completion helpers", () => {
     expect(triggerCharacter("if (", "java")).toBeNull();
     expect(triggerCharacter("foo(", "kotlin")).toBeNull();
     expect(triggerCharacter("foo(")).toBeNull();
+    // `new ` opens the class lookup in Java, as in IDEA.
+    expect(triggerCharacter("Foo foo = new ", "java")).toBe(" ");
+    expect(triggerCharacter("return new ", "java")).toBe(" ");
+    expect(triggerCharacter("new ", "java")).toBe(" ");
+    expect(triggerCharacter("renew ", "java")).toBeNull();
+    expect(triggerCharacter("a.new ", "java")).toBeNull();
+    expect(triggerCharacter("new  ", "java")).toBeNull();
+    expect(triggerCharacter("x = new ", "kotlin")).toBeNull();
   });
 
   it("finds identifier ends", () => {
@@ -303,7 +313,7 @@ describe("applying completions", () => {
   ])("applies a Java interface completion in $doc", ({ doc, prefix, label, expected }) => {
     const { view, req, pos } = setup(doc);
     const suggestion = item({ label, kind: "interface", insertText: `${label} `, isSnippet: true });
-    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), pos - prefix.length);
+    apply(view, makeCompletion(suggestion, { ...req, languageId: "java" }), pos - prefix.length);
     expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
     expect(view.state.selection.main.head).toBe(expected.indexOf("|"));
   });
@@ -334,7 +344,7 @@ describe("applying completions", () => {
     const typed = doc.slice(0, doc.indexOf("|")).match(/\w+$/)![0];
     apply(
       view,
-      makeCompletion(item({ label, kind: "keyword", insertText: label }), { ...req, language: "java" }),
+      makeCompletion(item({ label, kind: "keyword", insertText: label }), { ...req, languageId: "java" }),
       pos - typed.length,
     );
     expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
@@ -357,7 +367,7 @@ describe("applying completions", () => {
       replaceRange: { start: { line: 0, col: 1 }, end: { line: 0, col: pos } },
       replaceRangeTab: { start: { line: 0, col: 1 }, end: { line: 0, col: 17 } },
     });
-    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, pos, "replace");
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, languageId: "java" }), 1, pos, "replace");
     expect(view.state.doc.toString()).toBe('@SuppressWarnings("unused")');
     expect(view.state.selection.main.head).toBe(17);
   });
@@ -365,7 +375,7 @@ describe("applying completions", () => {
   it("keeps spacing in a Java annotation attribute completion", () => {
     const { view, req } = setup("@Tag(va|)");
     const suggestion = item({ label: "value", kind: "field", insertText: "value = ", isSnippet: true });
-    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), 5);
+    apply(view, makeCompletion(suggestion, { ...req, languageId: "java" }), 5);
     expect(view.state.doc.toString()).toBe("@Tag(value = )");
     expect(view.state.selection.main.head).toBe(13);
   });
@@ -374,7 +384,7 @@ describe("applying completions", () => {
     const { view, req } = setup("@Ov|\n@Ovpublic void run() {}", "", [EditorState.allowMultipleSelections.of(true)]);
     view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(7)]) });
     const suggestion = item({ label: "Override", kind: "interface", insertText: "Override ", isSnippet: true });
-    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, 3, "insert");
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, languageId: "java" }), 1, 3, "insert");
     expect(view.state.doc.toString()).toBe("@Override\n@Override public void run() {}");
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 20]);
   });
@@ -614,6 +624,37 @@ describe("applying completions", () => {
     }
   });
 
+  it.each([
+    { doc: "    @Over|\n", label: "Override", kind: "interface" as const, expected: "    @Override\n" },
+    { doc: "for (;;) { brea|\n}", label: "break", kind: "keyword" as const, expected: "for (;;) { break;\n}" },
+  ])("applies Java-specific text for $label in a Java editor", async ({ doc, label, kind, expected }) => {
+    const { view } = setup(doc);
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        const insertText = kind === "interface" ? `${label} ` : label;
+        return Promise.resolve({ isIncomplete: false, items: [item({ label, kind, insertText, isSnippet: true })] });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7234, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      // The lookup ignores an accept right after it opens.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("lists same-name Java imports from different packages", async () => {
     const { view } = setup("@RequestBod|");
     const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];
@@ -825,6 +866,95 @@ describe("applying completions", () => {
     });
   }
 
+  it.each(['return render(request, "shop/pro|", context)', '{% include "shop/pro|" %}'])(
+    "keeps the full path range ahead of word templates in %s",
+    async (doc) => {
+      const { view, pos } = setup(doc);
+      const word: CompletionSource = () => ({
+        from: pos - 3,
+        options: [{ label: "todo" }, { label: "date" }],
+        validFor: /^\w*$/,
+      });
+      const path: CompletionSource = () => ({
+        from: pos - "shop/pro".length,
+        options: [{ label: "shop/product_list.html", type: "file" }],
+        validFor: /^[^"'\n]*$/,
+      });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          completionExtension(),
+          EditorState.languageData.of(() => [{ openideaCompletion: word }, { openideaCompletion: path }]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() =>
+        expect(currentCompletions(view.state).map((option) => option.label)).toEqual(["shop/product_list.html"]),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(doc.replace("shop/pro|", "shop/product_list.html"));
+    },
+  );
+
+  it("preserves filter: false and extra metadata when a single longest-prefix source wins", () => {
+    const shorter: CompletionResult = {
+      from: 8,
+      options: [{ label: "todo" }],
+      validFor: /^\w*$/,
+    };
+    const validFor = () => true;
+    const getMatch = () => [0, 2];
+    const update = () => null;
+    const longest: CompletionResult = {
+      from: 5,
+      to: 10,
+      options: [{ label: "^4.19.0" }],
+      filter: false,
+      validFor,
+      getMatch,
+      update,
+      commitCharacters: ["."],
+    };
+    const merged = mergeResults([shorter, longest]);
+    expect(merged).toBe(longest);
+    expect(merged?.filter).toBe(false);
+    expect(merged?.validFor).toBe(validFor);
+    expect(merged?.getMatch).toBe(getMatch);
+    expect(merged?.update).toBe(update);
+    expect(merged?.commitCharacters).toEqual(["."]);
+  });
+
+  it("merges equal-prefix winners in registration order and drops shorter prefixes", () => {
+    const first: CompletionResult = {
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }],
+      validFor: /^\w*$/,
+    };
+    const shorter: CompletionResult = {
+      from: 7,
+      options: [{ label: "shorter" }],
+      validFor: /^\w*$/,
+    };
+    const second: CompletionResult = {
+      from: 4,
+      to: 10,
+      options: [{ label: "second-a" }],
+      validFor: /^\w*$/,
+    };
+    const merged = mergeResults([first, shorter, second]);
+    expect(merged).toEqual({
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }, { label: "second-a" }],
+      validFor: /^\w*$/,
+    });
+
+    const differentValidFor = mergeResults([first, { ...second, validFor: /^[\w-]*$/ }]);
+    expect(differentValidFor?.options.map((o) => o.label)).toEqual(["first-a", "first-b", "second-a"]);
+    expect(differentValidFor?.validFor).toBeUndefined();
+  });
+
   it("applies additional edits (imports) in the same change", () => {
     const { view, req } = setup("\nfoo.ba|");
     const c = makeCompletion(
@@ -984,6 +1114,21 @@ describe("explicit completion", () => {
       }
     },
   );
+
+  it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
+    const view = editor(["println", "print"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(false);
+      expect(completionStatus(view.state)).toBe("active");
+      expect(view.state.doc.toString()).toBe("pri");
+    } finally {
+      now.mockRestore();
+      view.destroy();
+    }
+  });
 
   it("keeps a sole candidate in the list when auto-insert is off", async () => {
     useProject.setState({ settings: { editor: { completion: { autoInsertSingle: false } } } as unknown as Settings });

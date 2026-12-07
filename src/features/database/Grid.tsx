@@ -20,6 +20,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
@@ -108,6 +109,8 @@ export interface GridProps {
   onFind?: () => void;
   /** Go to Column: a new object selects that column's cell in the current row, scrolls to it and focuses the grid. */
   revealColumn?: { col: number } | null;
+  /** A new object selects that cell, scrolls to it and focuses the grid (a navigation into the text behind it). */
+  revealCell?: { row: number; col: number } | null;
   /** Horizontal scroll offset to restore on mount, when a caller keeps view state across mounts. */
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
@@ -265,6 +268,9 @@ export function Grid(props: GridProps) {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_H,
     overscan: 12,
+    // Rows are drawn one header row lower than the virtualizer places them, and a horizontal
+    // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
+    scrollPaddingEnd: ROW_H + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
   /** Scrolls sideways so column `c` is visible (the first one with the row numbers). */
   const scrollColumnIntoView = (c: number) => {
@@ -297,6 +303,24 @@ export function Grid(props: GridProps) {
     // Runs once per request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealColumn]);
+  const { revealCell } = props;
+  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
+  const focusRevealed = useRef(false);
+  useEffect(() => {
+    if (!revealCell || revealCell.row >= rowCount) return;
+    const { row, col } = revealCell;
+    setSel({ r0: row, c0: col, r1: row, c1: col });
+    focusRevealed.current = true;
+    virtualizer.scrollToIndex(row, { align: "center" });
+    scrollColumnIntoView(col);
+    // Runs once per request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealCell]);
+  useEffect(() => {
+    if (!focusRevealed.current || !sel) return;
+    focusRevealed.current = false;
+    scrollRef.current?.focus({ preventScroll: true });
+  }, [sel]);
   const totalWidth = useMemo(() => numberWidth + widths.reduce((a, b) => a + b, 0), [numberWidth, widths]);
   const template = `${numberWidth}px ${widths.map((w) => `${w}px`).join(" ")}`;
   // Retried as columns are measured, until the content is wide enough to reach the offset.
@@ -359,7 +383,9 @@ export function Grid(props: GridProps) {
     const head = header ? cols.map((c) => columns[c]!.name) : null;
     const text =
       format === "onerow"
-        ? toOneRow(rows, (c) => !!numeric[cols[c]!])
+        ? toOneRow(rows, (v, c) =>
+            sqlLiteral(v, props.driver, literalKind(props.driver, columns[cols[c]!]!.type, !!numeric[cols[c]!])),
+          )
         : format === "tsv"
           ? toTsv(head, rows)
           : toCsv(head, rows);

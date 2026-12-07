@@ -631,6 +631,12 @@ export function RunTargetsEditor() {
             onChange={(java) => update({ java })}
             placeholder="java"
           />
+          <TextField
+            label="PHP interpreter"
+            value={current.php}
+            onChange={(php) => update({ php })}
+            placeholder="php"
+          />
         </Section>
       )}
       <div className={styles.note}>
@@ -641,7 +647,7 @@ export function RunTargetsEditor() {
         </T>{" "}
         <T>
           {
-            "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python and Node.js configurations can be debugged there; coverage and profiling stay on this machine."
+            "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python, Node.js and PHP configurations can be debugged there; coverage and profiling stay on this machine."
           }
         </T>
         {distros.length > 0 && (

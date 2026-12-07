@@ -13,6 +13,20 @@ test("opens a file from the project tree and types into it", async ({ workbench:
   await expect(editor.locator(".cm-content")).not.toContainText("// typed by e2e");
 });
 
+test("typing over a select-all leaves no extra line when the file has no final newline", async ({
+  workbench: page,
+}) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await expect(editor.locator(".cm-line").last()).not.toHaveText("");
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type("xyz");
+  await expect(editor.locator(".cm-line")).toHaveCount(1);
+  await expect(editor.locator(".cm-content")).toHaveText("xyz");
+});
+
 test("indentation shows the language and current width with room for the keyboard choices", async ({
   workbench: page,
 }) => {

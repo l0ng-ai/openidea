@@ -127,6 +127,37 @@ class FakeBackend implements BuildBackend {
       this.fail = reject;
     });
   }
+  dotnetFormat(file: string, verify: boolean, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: verify ? "formatVerify" : "format", file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetPublish(file: string, options: string[], _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: `publish ${options.join(" ")}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetCommand(
+    file: string,
+    command: string,
+    options: string[],
+    _request: number,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ) {
+    this.calls.push({ kind: `${command} ${options.join(" ")}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
   cancel(request: number) {
     this.cancelled.push(request);
   }
@@ -188,6 +219,112 @@ describe("build feature", () => {
     setContext("build.maven", false);
     setContext("build.gradle", false);
     clearContext("editorPath");
+  });
+
+  it("shows dotnet format in the Build window, reruns it and publishes no build completion", async () => {
+    const completed = vi.fn();
+    const off = onBuildCompleted(completed);
+    try {
+      void executeAction("build.dotnetFormat", { file: "/p/App.sln", verify: true });
+      await act(async () => {});
+      expect(fake.calls.at(-1)).toEqual({ kind: "formatVerify", file: "/p/App.sln", clear: [] });
+      await act(async () => {
+        fake.resolve(result([err("/p/A.cs", 0, "Fix whitespace formatting.")], false));
+      });
+      expect(notes.at(-1)).toMatchObject({ title: "dotnet format failed", level: "error" });
+      expect(openFile).toHaveBeenCalledWith("/p/A.cs", expect.anything());
+
+      void rerunBuild();
+      await act(async () => {});
+      expect(fake.calls.at(-1)).toMatchObject({ kind: "formatVerify", file: "/p/App.sln", clear: ["/p/A.cs"] });
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+      expect(notes.at(-1)).toMatchObject({ title: "dotnet format completed", level: "info" });
+      expect(completed).not.toHaveBeenCalled();
+
+      // A later ordinary build is not rerun as a format.
+      void startBuild("build");
+      await act(async () => {});
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+      void rerunBuild();
+      await act(async () => {});
+      expect(fake.calls.at(-1)).toMatchObject({ kind: "build" });
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+    } finally {
+      off();
+    }
+  });
+
+  it("shows dotnet publish in the Build window, cancels it and reruns it with the same options", async () => {
+    const publish = { kind: "publish -p:PublishProfile=Folder", file: "/p/App/App.csproj" };
+    void executeAction("build.dotnetPublish", { file: publish.file, options: ["-p:PublishProfile=Folder"] });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(publish);
+    act(() => stopBuild());
+    expect(fake.cancelled).toHaveLength(1);
+    await act(async () => {
+      fake.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    });
+    expect(useBuildRun.getState().status).toBe("cancelled");
+
+    void rerunBuild();
+    await act(async () => {});
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls.at(-1)).toMatchObject(publish);
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(notes.at(-1)).toMatchObject({ title: "dotnet publish completed", level: "info" });
+  });
+
+  it("builds a .NET solution in the Build window, reports its errors and reruns it (#7853)", async () => {
+    const build = { kind: "build --configuration Release", file: "/p/Big.sln" };
+    const done: boolean[] = [];
+    const ran = executeAction("build.dotnetCommand", {
+      file: build.file,
+      command: "build",
+      options: ["--configuration", "Release"],
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(build);
+    expect(useBuildRun.getState()).toMatchObject({ title: "dotnet build", status: "running" });
+    const failure = result(
+      [{ severity: "error", text: "; expected", path: "/p/App/Program.cs", range: null, code: "CS1002" }],
+      false,
+    );
+    await act(async () => {
+      fake.resolve(failure);
+    });
+    await ran;
+    expect(done).toEqual([false]);
+    expect(notes.at(-1)).toMatchObject({ title: "Build failed: 1 error", level: "error" });
+
+    void rerunBuild();
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(build);
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(notes.at(-1)).toMatchObject({ level: "info" });
+  });
+
+  it("titles dotnet clean and restore after the command", async () => {
+    const finish = async (command: string) => {
+      void executeAction("build.dotnetCommand", { file: "/p/App/App.csproj", command });
+      await act(async () => {});
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+      return notes.at(-1)?.title;
+    };
+    expect(await finish("clean")).toBe("dotnet clean completed");
+    expect(await finish("restore")).toBe("dotnet restore completed");
   });
 
   it("shows the CMake hammer and builds the selected target through the shared action", async () => {

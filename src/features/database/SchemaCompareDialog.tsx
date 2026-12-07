@@ -60,10 +60,10 @@ function SidePicker({ label, side, onChange }: { label: string; side: Side; onCh
       value: s.id ?? "",
       label: s.name ?? "",
       verbatim: true,
-      icon: "database",
+      icon: "toolwindow-database",
     }));
   if (side.id && !sourceOptions.some((o) => o.value === side.id))
-    sourceOptions.push({ value: side.id, label: targetLabel(side.id), icon: "database" });
+    sourceOptions.push({ value: side.id, label: targetLabel(side.id), icon: "toolwindow-database" });
   const names = schemas?.status === "ok" ? schemas.value : [];
   const schemaOptions: SelectOption[] = names.map((n) => ({
     value: n,

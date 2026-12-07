@@ -924,7 +924,8 @@ pub fn merge(base: &mut Value, layer: Value) {
 /// Excludes project-relative Maven POM paths and the project's excluded folders (everything
 /// below them, such as checkouts in `.worktrees`) from JDTLS import, preserving user exclusions.
 /// `build_files` (`file:` URIs), when given, are the only build files jdtls imports: the
-/// exclusions cannot leave out a module of a reactor jdtls imports.
+/// exclusions cannot leave out a module of a reactor jdtls imports, and its folder scan
+/// doesn't reach a POM linked below another Maven project's folder.
 pub fn configure_maven_import(
     cfg: &mut LanguageServerConfig,
     root: &Path,
@@ -968,11 +969,11 @@ pub fn configure_maven_import(
         exclusions.push(json!(format!("{folder}/**")));
         exclusions.push(json!(folder));
     }
+    if let Some(files) = build_files {
+        merge_init_options(cfg, json!({"projectConfigurations": files}));
+    }
     if !excluded_poms.is_empty() || !excluded_folders.is_empty() {
         merge_init_options(cfg, json!({"settings": {"java": {"import": {"exclusions": exclusions}}}}));
-        if let Some(files) = build_files {
-            merge_init_options(cfg, json!({"projectConfigurations": files}));
-        }
         if let Some(settings) = &mut cfg.settings {
             merge(
                 settings,
@@ -1549,6 +1550,9 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if name == "phoxite" {
         crate::php::configure_phoxite(cfg, root, s);
     }
+    if name == "phpantom" {
+        crate::php::configure_phpantom(cfg, s);
+    }
 
     // Node-based servers (`#!/usr/bin/env node`) run on the selected Node.js.
     if let Some(dir) = node_dir(root, s) {
@@ -2066,12 +2070,42 @@ pub fn apply_maven_env(c: &mut RunConfig, root: &Path, s: &Settings) {
     }
 }
 
+/// The JDK environment of the Maven or Gradle build a command line runs (`mvn`, `mvnw`,
+/// `mvnd`, `gradle`, `gradlew`): the Maven runner JRE or the Gradle JVM, as the IDE's own runs
+/// of that build use. Other commands are left alone.
+pub fn apply_build_tool_env(c: &mut RunConfig, root: &Path, s: &Settings) {
+    // Either separator: a Windows path in a configuration is matched on every host.
+    let name = ide_run::wrap::program_name(&c.command).to_ascii_lowercase();
+    match name.as_str() {
+        n if n.starts_with("mvn") => apply_maven_env(c, root, s),
+        n if n.starts_with("gradle") => {
+            let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
+            let env = gradle_build_env(root, &build_dir, &c.command, s, None);
+            apply_java_home(c, &env, java_home_is_derived(c));
+            for (key, value) in env {
+                c.env.entry(key).or_insert(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Points run configurations at the selected toolchains: Python configs use the
 /// project interpreter, npm scripts the chosen package manager and Node.js,
 /// cargo / go configs the selected toolchain, Maven / Gradle their runner JDK
 /// (and Maven the configured home and options).
 pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings) {
     apply_to_run_configs_in(configs, root, None, s)
+}
+
+/// Replaces the leading package manager token in a detected npm config's display name
+/// (`"bun run dev"` or `"packages/web: bun run dev"`).
+fn rewrite_package_manager_name(name: &mut String, old: &str, new: &str) {
+    if let Some(rest) = name.strip_prefix(old).and_then(|s| s.strip_prefix(' ')) {
+        *name = format!("{new} {rest}");
+    } else if let Some((prefix, rest)) = name.rsplit_once(&format!(": {old} ")) {
+        *name = format!("{prefix}: {new} {rest}");
+    }
 }
 
 /// [`apply_to_run_configs`] with an inherited fallback project: a workspace member
@@ -2124,7 +2158,9 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             && c.kind == "npm"
             && c.detected
             && matches!(c.command.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && c.command != pm
         {
+            rewrite_package_manager_name(&mut c.name, &c.command, pm);
             c.command = pm.to_owned();
         }
         if c.extras.target.is_none() {
@@ -2272,22 +2308,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             }
             // A JUnit configuration runs the module's own Maven or Gradle command line: it needs
             // that build's environment (its JDK), not another launcher or extra options.
-            "junit" => {
-                let name = Path::new(&c.command).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-                match name.as_deref() {
-                    Some(n) if n.starts_with("mvn") => apply_maven_env(c, root, s),
-                    Some(n) if n.starts_with("gradle") => {
-                        let build_dir =
-                            c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
-                        let env = gradle_build_env(root, &build_dir, &c.command, s, None);
-                        apply_java_home(c, &env, java_home_is_derived(c));
-                        for (key, value) in env {
-                            c.env.entry(key).or_insert(value);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            "junit" => apply_build_tool_env(c, root, s),
             "maven" => {
                 apply_maven_env(c, root, s);
                 if let Some(mvn) = &mvn
@@ -3150,9 +3171,12 @@ mod maven_linkage_tests {
         configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], &[], Some(&files));
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options["projectConfigurations"], json!(files));
-        // Nothing unlinked: jdtls finds the build files itself.
+        // Nothing unlinked, but a linked POM the folder scan can't reach: still listed.
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(&files));
+        assert_eq!(serde_json::to_value(cfg.initialization_options).unwrap()["projectConfigurations"], json!(files));
+        let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], None);
         assert!(serde_json::to_value(cfg.initialization_options).unwrap().get("projectConfigurations").is_none());
     }
 

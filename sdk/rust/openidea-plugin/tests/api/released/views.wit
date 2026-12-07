@@ -1,4 +1,4 @@
-package openidea:plugin@1.19.0;
+package openidea:plugin@1.21.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -126,6 +126,15 @@ interface views {
     use detail-types.{process-log};
     use process.{command};
 
+    /// A repository-wide comparison of two full commit object IDs.
+    record revision-comparison {
+        repository: string,
+        left: string,
+        right: string,
+        left-label: option<string>,
+        right-label: option<string>,
+    }
+
     /// An editor toolbar action; at most one action is the Save handler.
     record content-action { id: string, label: string, icon: option<string>, primary: bool, save: bool }
     /// A plugin-owned content editor, scoped by key to the invoking window.
@@ -171,6 +180,11 @@ interface views {
     /// and deleted files, instead of next to an empty text. Both sides none is
     /// `invalid`.
     open-file-diff: func(diff: file-diff, file-name: option<string>) -> result<_, error>;
+    /// Opens the IDE's comparison of two commits (API 1.21): a tab of the Compare
+    /// tool window with the changed-file tree, as Compare Versions in the Git Log.
+    /// From a command or event of a trusted project window; requires `vcs.read`.
+    /// The repository must be a mapped Git root of the invoking project.
+    open-revision-comparison: func(comparison: revision-comparison) -> result<_, error>;
 
     /// The view (or every custom editor of that id) shows outdated content:
     /// the IDE renders it again.
@@ -178,6 +192,8 @@ interface views {
     /// Brings one of the plugin's own views to the front in the window the
     /// current command or event came from; `invalid` outside one.
     reveal: func(view: string) -> result<_, error>;
+    /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
+    set-badge: func(view: string, badge: option<string>) -> result<_, error>;
     /// Sends a message to the script of a view's `html` body.
     post-message: func(view: string, message: string) -> result<_, error>;
     /// Opens a terminal tab in the window the call came from, running

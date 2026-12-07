@@ -1,52 +1,12 @@
-.row {
-  min-height: var(--h-row);
-  padding-block: 2px;
-}
-
-.entryTitle {
-  flex-shrink: 0;
-  color: var(--fg-strong);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.subtitle {
-  flex: 1;
+.filterSelect {
+  flex: 1 1 120px;
   min-width: 0;
-  color: var(--fg-muted);
-  font-size: var(--fs-small);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.modeSelect {
-  flex-shrink: 0;
-  margin-left: auto;
-}
-
-.modeSelect > span {
-  flex: none;
-}
-
-.scopeSelect {
-  min-width: 120px;
-}
-
-.hint {
-  color: var(--fg-muted);
-  font-size: var(--fs-small);
-  line-height: 1.4;
-}
-
-.policyBox {
+.policyStrip {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: 10px 12px;
-  border-radius: var(--radius-control);
-  background: var(--bg-elev);
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .policyHeader {
@@ -58,21 +18,29 @@
 }
 
 .policyTitleGroup {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--space-1-5);
 }
 
 .policyTitle {
   font-weight: 600;
   color: var(--fg-strong);
+  font-size: var(--fs-ui);
 }
 
-.policyControls {
+.policyHint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.providerRows {
   display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
+  flex-direction: column;
+  border-radius: var(--radius-control);
+  background: var(--bg-control);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
 }
 
 .providerRow {
@@ -81,71 +49,76 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--space-2);
+  padding: 5px 10px;
 }
 
-.providerChips {
-  display: flex;
+.providerRow + .providerRow {
+  border-top: 1px solid var(--border);
+}
+
+.providerRowInfo {
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
 }
 
-.providerChip {
+.providerMeta {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.providerRowControls {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: 2px 7px;
-  border-radius: var(--radius-small);
-  background: var(--bg-app);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: var(--fs-tiny);
-  color: var(--fg-secondary);
+  gap: var(--space-1-5);
+  flex: none;
 }
 
-.resetInline {
-  padding: 0 3px;
-  border: 0;
-  background: none;
-  color: var(--link);
-  font: inherit;
-  cursor: pointer;
-}
-
-.resetInline:hover {
-  text-decoration: underline;
+.providerSelect {
+  width: 128px;
 }
 
 .dialogBody {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4) 0;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+  padding: 12px 16px;
+  min-width: min(480px, 84vw);
 }
 
 .fieldRow {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
   gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.field {
+  flex: 1 1 180px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
 }
 
 .fieldLabel {
-  font-size: var(--fs-small);
   color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
 }
 
 .textarea {
   width: 100%;
-  min-height: 120px;
-  padding: 7px 9px;
+  min-height: 140px;
+  padding: 8px;
+  box-sizing: border-box;
+  border: 0;
   border-radius: var(--radius-control);
-  border: 1px solid var(--border-input, var(--border));
   background: var(--bg-input, var(--bg-app));
+  box-shadow: inset 0 0 0 1px var(--border-button);
   color: var(--fg);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
@@ -153,6 +126,32 @@
   resize: vertical;
 }
 
+.textarea:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 0 1px var(--accent);
+}
+
+.errorBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-feedback-error);
+  box-shadow: inset 0 0 0 1px var(--border-feedback-error);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.errorBox > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger);
+}
+
+/* Auto-memory row of the memory picker (MemoryPicker.tsx). */
 .autoRow {
   display: flex;
   align-items: center;
@@ -162,7 +161,6 @@
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
 }
-
 .autoInfo {
   display: flex;
   flex-direction: column;
@@ -170,7 +168,6 @@
   min-width: 0;
   flex: 1;
 }
-
 .autoTitle {
   display: flex;
   align-items: center;
@@ -179,7 +176,6 @@
   color: var(--fg-strong);
   font-size: var(--fs-ui);
 }
-
 .autoSub {
   color: var(--fg-muted);
   font-size: var(--fs-tiny);

@@ -6,19 +6,37 @@
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { scriptPackageManager } from "./npmGutter";
+import { notifyInstallFailure } from "./installDependencies";
 import { startRun } from "./store";
 
 const LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 /** Rewritten by every install: npm, pnpm, Yarn classic, Yarn's node-modules linker. */
 const MARKERS = [".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml"];
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+/** What an install resolves from, compared between checks: the dependency lists plus overrides, patches and workspaces. */
+const INSTALL_FIELDS = [
+  ...DEP_FIELDS,
+  "bundleDependencies",
+  "bundledDependencies",
+  "peerDependenciesMeta",
+  "dependenciesMeta",
+  "overrides",
+  "resolutions",
+  "workspaces",
+  "pnpm.overrides",
+  "pnpm.patchedDependencies",
+  "pnpm.packageExtensions",
+  "pnpm.peerDependencyRules",
+];
 // ponytail: bun writes bun.lock just after node_modules and leaves no marker, so a lockfile this
 // close to the install counts as written by it.
 const SLACK_MS = 2000;
-const STORE_KEY = "openidea.npmInstall.v1";
+// v2: the signature gained `INSTALL_FIELDS` beyond `DEP_FIELDS`; v1 baselines would all read as changed.
+const STORE_KEY = "openidea.npmInstall.v2";
 
 export type InstallDue = "missing" | "stale" | null;
 
@@ -37,9 +55,25 @@ export function installDue(f: {
   return Math.max(f.lockAt ?? 0, f.editedAt ?? 0) > f.installedAt + SLACK_MS ? "stale" : null;
 }
 
-/** The dependency fields of a `package.json`, as compared between checks (scripts and the rest do not count). */
+/** `value` as JSON with object keys sorted, so reordering entries is no change. */
+const canonical = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+        )
+      : value;
+
+/** The install fields of a `package.json`, as compared between checks (scripts, version and the rest do not count). */
 export function dependencySignature(pkg: Record<string, unknown> | null): string {
-  return JSON.stringify(DEP_FIELDS.map((f) => pkg?.[f] ?? null));
+  const at = (path: string) =>
+    path
+      .split(".")
+      .reduce<unknown>((v, k) => (v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined), pkg);
+  return JSON.stringify(INSTALL_FIELDS.map((f) => canonical(at(f) ?? null)));
 }
 
 interface Store {
@@ -167,6 +201,8 @@ const installing = new Set<string>();
 /** Root and state already notified this session. */
 const notified = new Set<string>();
 
+const configuredPackageManager = () => validateLanguages(useProject.getState().settings?.languages).node.packageManager;
+
 async function inspect(root: string) {
   const files = await listDir(root);
   const nodeModules = files.get("node_modules");
@@ -211,7 +247,7 @@ async function inspect(root: string) {
     });
   return {
     due,
-    pm: scriptPackageManager(rootPkg, [...files.keys()]),
+    pm: scriptPackageManager(rootPkg, [...files.keys()], configuredPackageManager()),
     state: JSON.stringify([due, lockAt, pkgs.map((p) => [p.path, p.signature])]),
   };
 }
@@ -264,7 +300,7 @@ function check(root: string) {
         notifications().expire?.(key);
         return;
       }
-      const seen = `${root}\n${state}`;
+      const seen = `${root}\n${pm}\n${state}`;
       if (installing.has(root) || notified.has(seen) || readStore().ignored[root] === state) return;
       notified.add(seen);
       const command = `${pm} install`;
@@ -273,6 +309,8 @@ function check(root: string) {
         group: "run",
         level: "warning",
         key,
+        // Branch switches rewrite lockfiles: this waits for the user's return, not the desktop.
+        system: false,
         title: due === "missing" ? "Dependencies are not installed" : "Dependencies changed since the last install",
         body: rel ? tx`Run '${command}' in '${rel}' to install them.` : tx`Run '${command}' to install them.`,
         actions: [
@@ -379,9 +417,10 @@ export function registerNpmInstall(): () => void {
       {
         id: "npm.install",
         title: "Install Node.js Dependencies",
+        icon: "project-node",
         category: "Run",
         when: "projectOpen",
-        run: ({ arg }) => installForActive(arg),
+        run: ({ arg }) => installForActive(arg).catch(notifyInstallFailure),
       },
     ]),
     onIdeEvent("fsChanged", (e) => {
@@ -394,7 +433,14 @@ export function registerNpmInstall(): () => void {
     }),
     onIdeEvent("projectTrustChanged", () => recheck()),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) void open();
+      if (s.project?.root !== prev.project?.root) {
+        void open();
+      } else if (
+        validateLanguages(s.settings?.languages).node.packageManager !==
+        validateLanguages(prev.settings?.languages).node.packageManager
+      ) {
+        recheck();
+      }
     }),
   ];
   return () => disposers.forEach((d) => d());

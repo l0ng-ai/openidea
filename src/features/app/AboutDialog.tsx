@@ -8,7 +8,7 @@ import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc"
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
 import { Dialog, IconButton, selectableText } from "@/ui";
-import logo from "../../../src-tauri/icons/128x128.png";
+import logo from "@/assets/openidea-logo.svg";
 import { buildInfo, guessOs } from "./host";
 import styles from "./app.module.css";
 

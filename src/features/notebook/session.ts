@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { EditorState } from "@codemirror/state";
+import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
   NotebookCellDoc,
@@ -22,6 +23,7 @@ export const notebookBackend = {
   edit: (id: string, version: number, edit: NotebookEdit) => call(commands.notebookEdit(id, version, edit)),
   save: (id: string) => call(commands.notebookSave(id)),
   reload: (id: string) => call(commands.notebookReload(id)),
+  reloadExternal: (id: string) => call(commands.notebookReloadExternal(id)),
   undo: (id: string) => call(commands.notebookUndo(id)),
   redo: (id: string) => call(commands.notebookRedo(id)),
   close: (id: string) => call(commands.notebookClose(id)),
@@ -76,12 +78,19 @@ export interface NotebookViewState {
   reveal: CellReveal | null;
 }
 
+/** Identifies one notebook editor among those showing a session (split panes). */
+export type NotebookView = object;
+
 export interface CellReveal {
   cell: string;
   /** 0-based line, UTF-16 column within the cell. */
   selection?: { line: number; col: number };
   /** Where the cell lands in the viewport: at the top, or scrolled only as far as needed. */
   align?: "start" | "auto";
+  /** What takes focus: the cell's text (default), or the cell itself, selected without editing it. */
+  target?: "cell";
+  /** The only editor to act on it; every one when absent. */
+  view?: NotebookView;
   seq: number;
 }
 
@@ -165,6 +174,8 @@ export class NotebookSession {
   /** The cell whose editor holds DOM focus, tracked so history can put its caret back. */
   focusedCell: string | null = null;
   scrollTop = 0;
+  /** Measured cell heights must travel with the scroll offset when a tab remounts. */
+  measurements: VirtualItem[] = [];
   /** The last `reveal` request a cell editor carried out. */
   revealed = 0;
 
@@ -258,9 +269,27 @@ export class NotebookSession {
     return null;
   }
   /** Shows `cell` (and a location in it) in the notebook's editor. */
-  reveal(cell: string, selection?: { line: number; col: number }, align: CellReveal["align"] = "start") {
+  reveal(
+    cell: string,
+    selection?: { line: number; col: number },
+    align: CellReveal["align"] = "start",
+    options?: Pick<CellReveal, "target" | "view">,
+  ) {
     this.selectedCell = cell;
-    this.publish({ reveal: { cell, selection, align, seq: ++this.revealSeq } });
+    this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });
+  }
+  /** Claims a request for the cell it names; false once it has been carried out. */
+  takeReveal(reveal: CellReveal): boolean {
+    if (this.revealed >= reveal.seq) return false;
+    this.revealed = reveal.seq;
+    return true;
+  }
+  /** Shows a Markdown cell's source, or its rendered text. */
+  setMarkdownEditing(cell: string, editing: boolean) {
+    if (this.markdownEditing.has(cell) === editing) return;
+    if (editing) this.markdownEditing.add(cell);
+    else this.markdownEditing.delete(cell);
+    this.publish();
   }
   /**
    * Moves the caret from `cell` into the nearest cell before or after it that shows an editor
@@ -294,11 +323,21 @@ export class NotebookSession {
       }
       this.accept(snapshot);
       this.recover("load");
-      this.stopEvents = onIdeEvent("notebookKernel", (event) => {
+      const offKernel = onIdeEvent("notebookKernel", (event) => {
         if (this.disposed || event.path !== snapshot.path || event.id !== snapshot.id) return;
         this.publish({ kernel: event.state });
         if (event.message) this.reportOperation(event.message, "kernel");
       });
+      // Another program wrote the file (a save replaces it, so it can arrive as created).
+      const paths = new Set([this.path, snapshot.path]);
+      const offFiles = onIdeEvent("fsChanged", (event) => {
+        if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
+          void this.reloadExternal();
+      });
+      this.stopEvents = () => {
+        offKernel();
+        offFiles();
+      };
       void this.detectEnvironments();
     })()
       .catch((error) => {
@@ -308,6 +347,24 @@ export class NotebookSession {
       })
       .finally(() => this.publish({ loading: false }));
     return this.loading;
+  }
+  /**
+   * Takes a change another program made to the file, as an editor reloads a file it has no
+   * unsaved changes in. With unsaved changes, a run or a lifecycle operation here, the file is
+   * left alone and Save reports the conflict; the backend checks again under its lock.
+   */
+  private async reloadExternal() {
+    const snapshot = this.state.snapshot;
+    if (!snapshot || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    try {
+      const reloaded = await this.backend.reloadExternal(snapshot.id);
+      if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
+      this.editors.clear();
+      this.output.reset();
+      this.accept(reloaded);
+    } catch {
+      // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    }
   }
   async detectEnvironments(refreshServers = false) {
     // Saved servers answer over the network, or not at all: local interpreters do not wait.

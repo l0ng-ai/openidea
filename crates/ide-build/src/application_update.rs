@@ -29,7 +29,7 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
         let repo = crate::maven::local_repository_for(&p.options);
         args.extend([
             "process-resources".into(),
-            crate::maven::plugin_goal("help:evaluate", repo.as_deref()),
+            crate::maven::plugin_goal("help:evaluate", repo.as_deref(), crate::maven::maven_version(&p.command)),
             "-Dexpression=project.build.outputDirectory".into(),
             format!("-Doutput={}", manifest.display()),
         ]);
@@ -49,9 +49,8 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
             &script,
             format!(
                 r#"import org.gradle.util.GradleVersion
-
-gradle.projectsEvaluated {{
-    def p = gradle.rootProject.project({})
+{}
+def register = {{ p ->
     def update = {{ t ->
         t.dependsOn 'processResources'
         // Resolved here so the action holds no task or project (configuration cache).
@@ -63,9 +62,14 @@ gradle.projectsEvaluated {{
     if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaUpdateResources', update)
     else p.tasks.create('openideaUpdateResources', update)
 }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`; init scripts also
+// run in included builds, which may have a project at the same path.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path} && p.gradle.parent == null) p.afterEvaluate {{ register(p) }} }}
+else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
-                literal(&p.path),
-                literal(&manifest.to_string_lossy())
+                crate::gradle::ISOLATED_PROJECTS_SCRIPT,
+                literal(&manifest.to_string_lossy()),
+                path = literal(&p.path),
             ),
         )?;
         return Ok(ResourceBuild {
@@ -202,6 +206,42 @@ mod tests {
         let action = &script[script.find("doLast").unwrap()..script.find("// `register`").unwrap()];
         assert!(!action.contains("p.") && !action.contains("tasks"), "{action}");
         assert!(!script.contains("build/resources/main")); // The task owns custom output locations.
+    }
+
+    /// The resource-update task's init script on a real Gradle, with and without Isolated Projects (#8261).
+    #[test]
+    fn gradle_resources_update_with_and_without_isolated_projects() {
+        let Some((gradle, version)) = crate::gradle::test_gradle() else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let builds = crate::gradle::write_test_builds(
+            &base,
+            // The build realizes tasks early and moves the resources in `afterEvaluate`.
+            "plugins { id 'java' }\ntasks.all {}\nafterEvaluate { sourceSets.main.output.resourcesDir = file('build/custom') }\n",
+            "plugins { java }\ntasks.all {}\nafterEvaluate { sourceSets[\"main\"].output.setResourcesDir(file(\"build/custom\")) }\n",
+            &[("src/main/resources/static/index.html", "after")],
+        );
+        for (root, isolated) in builds {
+            // Before Gradle 8.8 the script keeps reading the project from the root, as before.
+            if isolated && version < (8, 8) {
+                continue;
+            }
+            let cache = root.join("cache");
+            let mut model = crate::load(&root, &cache, None);
+            model.gradle[0].command = gradle.to_string_lossy().into_owned();
+            for pass in if isolated { &["miss", "hit"][..] } else { &["run"][..] } {
+                let plan = plan(&root, &model, Path::new("app"), &cache).unwrap();
+                let out = crate::gradle::run_test_gradle(&root, &plan.cwd, &plan.command, &plan.args)
+                    .unwrap_or_else(|e| panic!("{pass}:\n{e}"));
+                assert_eq!(out.contains("Reusing configuration cache."), *pass == "hit", "{out}");
+                let dir = fs::read_to_string(cache.join("resource-output.txt")).unwrap();
+                assert_eq!(Path::new(&dir), root.join("app/build/custom"));
+                assert_eq!(fs::read_to_string(Path::new(&dir).join("static/index.html")).unwrap(), "after");
+            }
+        }
     }
 
     #[test]

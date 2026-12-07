@@ -8,18 +8,21 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from "react";
+import { flushSync } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { NotebookCell, NotebookCellDoc } from "@/bindings";
+import { focusedCellEditor } from "@/editor/api";
+import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { useProject } from "@/platform/project";
 import { Button, Dialog, EmptyState, IconButton, Select, Spinner, type SelectOption } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
 import { debugCell } from "./debugCell";
 import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
-import { notebookSession, type CellReveal, type NotebookSession } from "./session";
+import { trackNotebookFocus } from "./runCell";
+import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
 
 export function NotebookEditor({ input }: { input: EditorInput }) {
@@ -32,6 +35,9 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [selected, select] = useState<string | null>(session.selectedCell);
+  const [view] = useState<NotebookView>(() => ({}));
+  // A notebook shown again keeps the cell selected since its last reveal.
+  const [revealedBefore] = useState(session.revealed);
   const [reloadOpen, setReloadOpen] = useState(false);
   // Fold state lives in the session (it outlives scrolled-away cells); this re-renders on a change.
   const [, refold] = useReducer((n: number) => n + 1, 0);
@@ -58,6 +64,15 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     session.selectedCell = id;
     select(id);
   };
+  const edit = (cell: NotebookCell) => {
+    if (cell.cellType !== "code" && cell.cellType !== "markdown") return;
+    // A cell editor that mounts with the request loses the focus again to StrictMode's second mount.
+    flushSync(() => {
+      if (session.collapsedCells.delete(cell.id)) refold();
+      if (cell.cellType === "markdown") session.setMarkdownEditing(cell.id, true);
+    });
+    session.reveal(cell.id, undefined, "auto", { view });
+  };
   const virtualizer = useVirtualizer({
     count: cells.length,
     getScrollElement: () => scroll.current,
@@ -65,13 +80,21 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     estimateSize: () => 220,
     overscan: 3,
     initialOffset: session.scrollTop,
+    initialMeasurementsCache: session.measurements,
   });
+  useLayoutEffect(
+    () => () => {
+      session.measurements = virtualizer.takeSnapshot();
+    },
+    [session, virtualizer],
+  );
   useEffect(() => {
     invoke(session.load());
   }, [session, invoke]);
-  const reveal = state.reveal;
+  useLayoutEffect(() => (root.current ? trackNotebookFocus(root.current, session, view) : undefined), [session, view]);
+  const reveal = state.reveal && (state.reveal.view ?? view) === view ? state.reveal : null;
   useEffect(() => {
-    if (!reveal) return;
+    if (!reveal || reveal.seq <= revealedBefore) return;
     const index = session.cells().findIndex((cell) => cell.id === reveal.cell);
     if (index < 0) return;
     session.selectedCell = reveal.cell;
@@ -94,12 +117,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
 
   // Markdown cells follow the Markdown preview size, code cells and outputs the editor font, not the UI font.
   const markdownFontSize = useMarkdownPreviewFontSize();
-  const editor = useProject((s) => s.settings?.editor as { fontSize?: number; lineHeight?: number } | undefined);
-  const fontVars = {
-    "--markdown-preview-font-size": `${markdownFontSize}px`,
-    ...(editor?.fontSize ? { "--openidea-editor-font-size": `${editor.fontSize}px` } : {}),
-    ...(editor?.lineHeight ? { "--openidea-editor-line-height": `${editor.lineHeight}px` } : {}),
-  } as CSSProperties;
+  const fontVars = { "--markdown-preview-font-size": `${markdownFontSize}px` } as CSSProperties;
   const disabled = state.frozen || !state.snapshot;
   const historyDisabled = disabled || state.running;
   const options: SelectOption[] = state.environments.map((sdk) => ({
@@ -150,11 +168,6 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
             event.stopPropagation();
             invoke(event.shiftKey || key === "y" ? session.redo() : session.undo());
           }
-        }
-        if (event.key === "Enter" && (event.shiftKey || event.ctrlKey) && active?.cellType === "code") {
-          event.preventDefault();
-          event.stopPropagation();
-          invoke(session.execute([active.id]));
         }
       }}
     >
@@ -341,6 +354,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
                       reveal={reveal?.cell === cell.id ? reveal : null}
                       collapsed={session.collapsedCells.has(cell.id)}
                       outputsHidden={session.hiddenOutputs.has(cell.id)}
+                      onEdit={() => edit(cell)}
                       onSelect={() => choose(cell.id)}
                       onToggleCollapsed={() => toggle(session.collapsedCells, cell.id)}
                       onToggleOutputs={() => toggle(session.hiddenOutputs, cell.id)}
@@ -407,6 +421,7 @@ function NotebookCellView({
   reveal,
   collapsed,
   outputsHidden,
+  onEdit,
   onSelect,
   onToggleCollapsed,
   onToggleOutputs,
@@ -422,18 +437,38 @@ function NotebookCellView({
   reveal: CellReveal | null;
   collapsed: boolean;
   outputsHidden: boolean;
+  /** Puts the caret in the cell's text, showing it first. */
+  onEdit: () => void;
   onSelect: () => void;
   onToggleCollapsed: () => void;
   onToggleOutputs: () => void;
 }) {
-  const [editing, setEditing] = useState(session.markdownEditing.has(cell.id));
+  const section = useRef<HTMLElement>(null);
+  const editing = session.markdownEditing.has(cell.id);
   const known = cell.cellType === "code" || cell.cellType === "markdown";
   const structuralDisabled = frozen || running;
+  useLayoutEffect(() => {
+    if (reveal?.target !== "cell" || !session.takeReveal(reveal)) return;
+    section.current?.focus({ preventScroll: true });
+    // A cell editor removed while it has focus (rendered Markdown) never reports losing it.
+    if (!focusedCellEditor()) {
+      setContext("textEditorActive", false);
+      setContext("editorTextFocus", false);
+    }
+  }, [reveal, session]);
   return (
     <section
+      ref={section}
       className={`${styles.cell} ${selected ? styles.selected : ""}`}
+      tabIndex={-1}
       onFocusCapture={onSelect}
       onClick={onSelect}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.target !== event.currentTarget || frozen) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        onEdit();
+      }}
       aria-label={`${tx("Cell")} ${index + 1}: ${cell.cellType}`}
     >
       <div className={styles.cellToolbar}>
@@ -490,11 +525,7 @@ function NotebookCellView({
             size="small"
             title={editing ? "Preview Markdown" : "Edit Markdown"}
             disabled={frozen}
-            onClick={() => {
-              if (editing) session.markdownEditing.delete(cell.id);
-              else session.markdownEditing.add(cell.id);
-              setEditing(!editing);
-            }}
+            onClick={() => session.setMarkdownEditing(cell.id, !editing)}
           />
         )}
         {cell.cellType === "code" && cell.outputs.length > 0 && !collapsed && (
@@ -545,23 +576,13 @@ function NotebookCellView({
       ) : cell.cellType === "markdown" && !editing ? (
         <div
           onDoubleClick={() => {
-            if (!frozen) {
-              session.markdownEditing.add(cell.id);
-              setEditing(true);
-            }
+            if (!frozen) session.setMarkdownEditing(cell.id, true);
           }}
         >
           {cell.source ? (
             <MarkdownCell source={cell.source} attachments={cell.attachments} path={session.path} />
           ) : (
-            <Button
-              variant="ghost"
-              disabled={frozen}
-              onClick={() => {
-                session.markdownEditing.add(cell.id);
-                setEditing(true);
-              }}
-            >
+            <Button variant="ghost" disabled={frozen} onClick={() => session.setMarkdownEditing(cell.id, true)}>
               Edit Markdown
             </Button>
           )}
@@ -574,7 +595,7 @@ function NotebookCellView({
           type={cell.cellType}
           frozen={frozen}
           doc={doc}
-          reveal={reveal}
+          reveal={reveal?.target === "cell" ? null : reveal}
         />
       )}
       {collapsed || cell.cellType !== "code" ? null : outputsHidden && cell.outputs.length > 0 ? (

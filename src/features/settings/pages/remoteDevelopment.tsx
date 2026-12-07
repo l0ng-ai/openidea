@@ -149,6 +149,16 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
           keywords: ["Idle timeout", "Custom duration", "Never"],
           component: IdleTimeout,
         },
+        {
+          kind: "select",
+          key: "general.closeRemoteWindow",
+          label: "When closing a remote window",
+          options: [
+            { value: "ask", label: "Ask" },
+            { value: "keep", label: "Keep backend running" },
+            { value: "stop", label: "Stop backend" },
+          ],
+        },
       ],
     },
   ],
