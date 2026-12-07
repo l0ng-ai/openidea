@@ -637,19 +637,30 @@ function TwoPaneDiff({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidesKey, gitlink, metadataLoading]);
 
+  const [sourceIsDir, setSourceIsDir] = useState<string | null>(null);
+
   const reload = useCallback(async () => {
     if (!attached) return;
     const ticket = ++reloadTicket.current;
     try {
       const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p);
+      let dir = false;
       const [a, b, modeA, modeB, probes] = await Promise.all([
         attached.a ? null : loadSide(path, left),
         attached.b ? null : loadSide(path, right),
         modeLeft === undefined ? loadSideMode(path, left) : modeLeft,
         modeRight === undefined ? loadSideMode(path, right) : modeRight,
-        Promise.all(paths.map((p) => call(commands.fsProbe(p)).catch(() => null))),
+        Promise.all(
+          paths.map((p) =>
+            call(commands.fsProbe(p)).catch((e) => {
+              if (/\bis a directory\b/i.test(errorMessage(e))) dir = true;
+              return null;
+            }),
+          ),
+        ),
       ]);
       if (ticket !== reloadTicket.current) return;
+      setSourceIsDir(dir ? path : null);
       const prev = staticsRef.current;
       if (prev?.key !== sidesKey || prev.a !== a || prev.b !== b) {
         const next = { key: sidesKey, a, b };
@@ -1424,10 +1435,12 @@ function TwoPaneDiff({
     };
   }, [path, fileSource, gitlink, metadataLoading]);
   const worktreeSource = onDisk === path ? path : null;
-  const source = gitlink || metadataLoading ? null : (fileSource ?? worktreeSource);
+  const statusDir = useVcs((s) => s.status.some((f) => stripSlash(f.path) === stripSlash(path) && f.dir));
+  const isDir = !gitlink && (statusDir || sourceIsDir === path);
+  const source = gitlink || metadataLoading || isDir ? null : (fileSource ?? worktreeSource);
 
   const jumpToSource = useCallback(() => {
-    if (gitlink || metadataLoading) return;
+    if (gitlink || metadataLoading || isDir) return;
     const views = viewsRef.current;
     const fileA = sideFile(left, path);
     const fileB = sideFile(right, path);
@@ -1458,7 +1471,7 @@ function TwoPaneDiff({
       const line = mapLine(Chunk.build(from, to), at.number - 1, from, to);
       open(line, to.line(line + 1).text === at.text ? head - at.from : 0);
     });
-  }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading]);
+  }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading, isDir]);
 
   const currentChunk = (useFocusedPane = false, fallback = true): { chunk: Chunk; index: number } | undefined => {
     const views = viewsRef.current;

@@ -939,4 +939,36 @@ describe("Diff navigation caret", () => {
       useKeymap.setState(keymap);
     }
   });
+
+  it("hides Jump to Source and ignores F4 for a folder property diff", async () => {
+    const keymap = useKeymap.getState();
+    applyKeymapSettings("intellij-macos", {});
+    const unregister = registerCompareActions();
+    const uninstall = installKeyboardDispatcher(window);
+    probe.mockResolvedValue({ status: "error", error: { kind: "invalid", message: "/p/EJSH is a directory" } });
+    const folderDiff = {
+      kind: "diff",
+      key: "diff:folder",
+      data: {
+        path: "/p/EJSH",
+        left: { type: "rev", rev: "HEAD" },
+        right: { type: "worktree" },
+      },
+    } as unknown as EditorInput;
+    const mounted = render(<DiffEditor input={folderDiff} />);
+    try {
+      await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(2));
+      expect(screen.queryByRole("button", { name: /Jump to Source/ })).toBeNull();
+      const right = document.querySelectorAll<HTMLElement>(".cm-content")[1]!;
+      right.focus();
+      fireEvent.keyDown(right, { key: "F4", code: "F4" });
+      await waitFor(() => expect(probe).toHaveBeenCalledWith("/p/EJSH"));
+      expect(openFile).not.toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
+      uninstall();
+      unregister();
+      useKeymap.setState(keymap);
+    }
+  });
 });

@@ -2864,7 +2864,7 @@ export const commands = {
 	/**  Whether the repository has the executable Git hook `name` (Push dialog › Run Git hooks). */
 	vcsHasHook: (repo: string | null, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("vcs_has_hook", { repo, name })),
 	vcsIgnoreBlameRevision: (path: string, commit: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_ignore_blame_revision", { path, commit })),
-	vcsIgnoredFiles: () => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("vcs_ignored_files")),
+	vcsIgnoredFiles: () => typedError<FileStatus_Serialize[], IdeError>(__TAURI_INVOKE("vcs_ignored_files")),
 	/**  An image at the selected Git revision or index stage as a data URL, absent if the path is missing. */
 	vcsImageAt: (path: string, rev: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_image_at", { path, rev })),
 	/**
@@ -3010,9 +3010,9 @@ export const commands = {
 	vcsStashPush: (repo: string | null, message: string | null, includeUntracked: boolean, keepIndex: boolean, paths: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stash_push", { repo, message, includeUntracked, keepIndex, paths })),
 	vcsStashes: (repo: string | null) => typedError<Stash_Serialize[], IdeError>(__TAURI_INVOKE("vcs_stashes", { repo })),
 	/**  Changes of every repository of the project. */
-	vcsStatus: () => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("vcs_status")),
+	vcsStatus: () => typedError<FileStatus_Serialize[], IdeError>(__TAURI_INVOKE("vcs_status")),
 	/**  Changes of `paths` only: the dirty-scope refresh after a watcher batch. */
-	vcsStatusPaths: (paths: string[]) => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("vcs_status_paths", { paths })),
+	vcsStatusPaths: (paths: string[]) => typedError<FileStatus_Serialize[], IdeError>(__TAURI_INVOKE("vcs_status_paths", { paths })),
 	vcsTags: (repo: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_tags", { repo })),
 	vcsUndoBranchCreation: (repo: string | null, name: string, created: BranchCreation, previousHead: {
 	branch: string | null,
@@ -10194,7 +10194,9 @@ export type FileStamp = {
 	mtime: number | null,
 };
 
-export type FileStatus = {
+export type FileStatus = FileStatus_Serialize | FileStatus_Deserialize;
+
+export type FileStatus_Deserialize = {
 	path: IpcPath,
 	relPath: string,
 	/**  Staged change, if any. */
@@ -10202,6 +10204,20 @@ export type FileStatus = {
 	/**  Unstaged (working tree) change, if any. */
 	unstaged: ChangeKind | null,
 	renamedFrom: string | null,
+	/**  True when the entry itself is a directory (e.g. a Subversion folder with property changes). */
+	dir?: boolean,
+};
+
+export type FileStatus_Serialize = {
+	path: IpcPath,
+	relPath: string,
+	/**  Staged change, if any. */
+	staged: ChangeKind | null,
+	/**  Unstaged (working tree) change, if any. */
+	unstaged: ChangeKind | null,
+	renamedFrom: string | null,
+	/**  True when the entry itself is a directory (e.g. a Subversion folder with property changes). */
+	dir?: boolean,
 };
 
 /**  One language's file name and hashbang patterns on top of its definition. */
