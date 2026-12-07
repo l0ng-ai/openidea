@@ -108,7 +108,8 @@ pub struct Documents {
     detect_language: Box<DetectLanguage>,
     detect_ui_mode: Box<DetectUiMode>,
     editorconfig: EditorConfig,
-    defaults: RwLock<FileDefaults>,
+    /// Shared so readers get a cheap snapshot; writers copy it only when a reader still holds it.
+    defaults: RwLock<Arc<FileDefaults>>,
 }
 
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
@@ -343,13 +344,14 @@ impl Documents {
 
     /// Settings-derived defaults for new files, fallback decoding and EditorConfig support.
     pub fn set_file_defaults(&self, defaults: FileDefaults) {
-        *self.defaults.write() = defaults;
+        *self.defaults.write() = Arc::new(defaults);
     }
 
     /// The settings changed: `defaults` replace the current ones, except for what the build
     /// model contributed.
     pub fn set_settings_defaults(&self, defaults: FileDefaults) {
         let mut current = self.defaults.write();
+        let current = Arc::make_mut(&mut current);
         let pom_encodings = std::mem::take(&mut current.pom_encodings);
         *current = FileDefaults { pom_encodings, ..defaults };
     }
@@ -360,6 +362,7 @@ impl Documents {
     pub fn set_pom_encodings(&self, encodings: Vec<(PathBuf, String)>) {
         let changed: Vec<PathBuf> = {
             let mut defaults = self.defaults.write();
+            let defaults = Arc::make_mut(&mut defaults);
             let mut changed: Vec<PathBuf> = defaults
                 .pom_encodings
                 .iter()
@@ -543,7 +546,9 @@ impl Documents {
         Ok((loaded.with_code_insight_limit(defaults.max_code_insight_bytes), false))
     }
 
-    pub fn file_defaults(&self) -> FileDefaults {
+    /// The current defaults, as a cheap shared snapshot: later settings changes do not
+    /// alter it, and readers must not hold it to keep settings fresh.
+    pub fn file_defaults(&self) -> Arc<FileDefaults> {
         self.defaults.read().clone()
     }
 
