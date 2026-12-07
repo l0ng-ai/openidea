@@ -7,6 +7,7 @@ import { resetNavigationModifier } from "@/platform/navigationModifier";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { useEditorRegistry } from "@/editor/api";
 
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
 const docOutline = vi.hoisted(() => vi.fn<typeof commands.docOutline>());
@@ -40,9 +41,10 @@ const { lspDoc } = await import("./lsp");
 const { registerLspActions } = await import("./actions");
 const { registerNavigationActions } = await import("@/editor/navigation");
 const { activate: activateCodeInsight } = await import("@/features/code-insight");
+const { dismissUsagesPopup, useUsagesPopup } = await import("@/features/code-insight/usages");
 const { provideEditorService, provideToolWindowService } = await import("@/workbench/contributions");
 const openFile = vi.fn(async () => {});
-provideEditorService({ openFile } as never);
+provideEditorService({ openFile, activeCursor: () => null } as never);
 provideToolWindowService({ show: vi.fn(), hide: vi.fn() } as never);
 
 const DOC = { doc: 7, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false };
@@ -81,6 +83,7 @@ afterEach(() => {
   deactivateInsight();
   setContext("diffEditorFocus", false);
   setContext("textEditorActive", false);
+  useEditorRegistry.setState({ active: null });
   wrapper.remove();
   resetNavigationModifier();
   vi.restoreAllMocks();
@@ -97,6 +100,21 @@ function pane(withDoc: boolean, head = 9): EditorView {
   });
   return view;
 }
+
+function activeTextEditor(): EditorView {
+  const view = new EditorView({
+    parent: document.body,
+    state: EditorState.create({ doc: "other", extensions: [lspDoc.of({ ...DOC, doc: 8, path: "/p/Other.java" })] }),
+  });
+  useEditorRegistry.setState({ active: { view, ctx: { ...DOC, doc: 8, path: "/p/Other.java" } } });
+  return view;
+}
+
+const usage = (line: number) => ({
+  path: "/p/Main.java",
+  range: { start: { line, col: 0 }, end: { line, col: 3 } },
+  uri: null,
+});
 
 const keyBinding = () =>
   window.dispatchEvent(
@@ -171,6 +189,22 @@ describe("usages in a focused diff pane", () => {
     expect(lspReferences.mock.calls[0]![2]).toEqual({ line: 0, col: 9 });
   });
 
+  it("shows the usages of a declaration clicked with Command", async () => {
+    lspGoto.mockResolvedValue({
+      status: "ok",
+      data: [{ path: DOC.path, range: { start: { line: 0, col: 8 }, end: { line: 0, col: 11 } }, uri: null }],
+    });
+    activeTextEditor();
+    const view = pane(true, 0);
+    vi.spyOn(view, "posAtCoords").mockReturnValue(9);
+    view.contentDOM.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, metaKey: true }),
+    );
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalled());
+    expect(lspReferences.mock.calls[0]![1]).toBe(7);
+    expect(lspReferences.mock.calls[0]![2]).toEqual({ line: 0, col: 9 });
+  });
+
   it("shows the usages of a declaration's own name on Command+B", async () => {
     lspGoto.mockResolvedValue({
       status: "ok",
@@ -195,4 +229,39 @@ describe("usages in a focused diff pane", () => {
       expect(lspReferences).not.toHaveBeenCalled();
     },
   );
+
+  it("searches the pane's document, not the active text editor's", async () => {
+    activeTextEditor();
+    pane(true).contentDOM.focus();
+    await executeAction("find.usages");
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalled());
+    expect(lspReferences.mock.calls[0]![1]).toBe(7);
+  });
+
+  it("widens to Project and Libraries on a second Show Usages while the popup holds the focus", async () => {
+    lspReferences.mockResolvedValue({
+      status: "ok",
+      data: { locations: [usage(0), usage(1)], incomplete: null, librariesSkipped: true },
+    });
+    pane(true).contentDOM.focus();
+    await executeAction("find.showUsages");
+    await vi.waitFor(() => expect(useUsagesPopup.getState().scope).toBe("project"));
+    setContext("diffEditorFocus", false);
+    expect(await executeAction("find.showUsages")).toBe(true);
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalledTimes(2));
+    expect(lspReferences.mock.calls[1]![1]).toBe(7);
+    expect(lspReferences.mock.calls[1]![5]).toBe(true);
+    dismissUsagesPopup();
+  });
+
+  it("answers an empty search with a hint in the pane, not in the active text editor", async () => {
+    const other = activeTextEditor();
+    const view = pane(true);
+    view.contentDOM.focus();
+    await executeAction("find.showUsages");
+    const shown = () => document.querySelector<HTMLElement>(".cm-lsp-hint[data-usages]");
+    await vi.waitFor(() => expect(shown()).not.toBeNull());
+    expect(view.dom.contains(shown())).toBe(true);
+    expect(other.dom.querySelector(".cm-lsp-hint")).toBeNull();
+  });
 });

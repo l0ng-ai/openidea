@@ -11,6 +11,7 @@ import { overriddenMethods, overriddenReferences } from "@/editor/lsp/overridden
 import { commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
+import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
 import { synchronizeDocumentIndexes, toolWindowService } from "@/workbench/contributions";
 import {
@@ -376,6 +377,7 @@ export function resetUsages() {
   recentSearches = [];
   useUsagesPopup.setState({ open: false, symbol: null, groups: [], note: null, loading: false, scope: null });
   popupTarget = null;
+  syncWidenable();
 }
 
 export async function findUsages(c: CaretContext | null = caretContext()) {
@@ -519,10 +521,21 @@ const HINT_MS = 4000;
  */
 let popupTarget: { c: CaretContext; widenable: boolean; hintUntil: number } | null = null;
 
-export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
-  const target = popupTarget;
+function widenableTarget() {
   const popup = useUsagesPopup.getState();
-  if (target?.widenable && ((popup.open && popup.scope === "project") || Date.now() < target.hintUntil)) {
+  const t = popupTarget;
+  return t?.widenable && ((popup.open && popup.scope === "project") || Date.now() < t.hintUntil) ? t : null;
+}
+
+/** The popup takes focus from a diff pane: a second Show Usages must still be enabled there. */
+function syncWidenable() {
+  setContext("usagesWidenable", widenableTarget() !== null);
+}
+useUsagesPopup.subscribe(syncWidenable);
+
+export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
+  const target = widenableTarget();
+  if (target) {
     await searchPopup(target.c, true, true);
     return;
   }
@@ -543,6 +556,7 @@ export function setUsagesPopupScope(scope: UsageScope) {
 async function searchPopup(c: CaretContext, libraries: boolean, widenable: boolean) {
   // Set from the start: the scope chooser can switch while this search goes on.
   popupTarget = { c, widenable, hintUntil: 0 };
+  syncWidenable();
   const reopened = useUsagesPopup.getState().open;
   if (reopened) useUsagesPopup.setState({ loading: true, scope: libraries ? "libraries" : "project" });
   if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
@@ -587,6 +601,7 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     if (popupRequest !== request) return;
     const scope = searchedScope(libraries, librariesSkipped, widenable);
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
+    syncWidenable();
     const total = usageCount(groups);
     if (shown || reopened || total > 1) {
       if (!early && !reopened)
@@ -597,7 +612,11 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     if (early) useUsagesPopup.setState({ open: false, loading: false });
     // As in IDEA, the hint offers to widen the search, which Show Usages does while it shows.
     const widen = scope === "project" && again !== "";
-    if (widen) popupTarget.hintUntil = Date.now() + HINT_MS;
+    if (widen) {
+      popupTarget.hintUntil = Date.now() + HINT_MS;
+      syncWidenable();
+      setTimeout(syncWidenable, HINT_MS + 1);
+    }
     // The count and scope, for tests: the hint is the whole answer.
     const counted: Record<string, string> = scope ? { usages: String(total), scope } : { usages: String(total) };
     if (!total) {
@@ -606,11 +625,12 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
           `No usages found in Project Files. Press ${again} again to search in 'Project and Libraries'`,
           "info",
           counted,
+          c.view,
         );
-      else if (scope === "project") hint("No usages found in Project Files", "info", counted);
+      else if (scope === "project") hint("No usages found in Project Files", "info", counted, c.view);
       else {
         const none = c.word ? `No usages of '${c.word}' found` : "No usages found";
-        hint(note ? `${none}. ${note}` : none, "info", counted);
+        hint(note ? `${none}. ${note}` : none, "info", counted, c.view);
       }
       return;
     }
@@ -622,9 +642,10 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
         `Only one usage in Project Files. Press ${again} again to search in 'Project and Libraries'`,
         "info",
         counted,
+        c.view,
       );
-    else if (scope === "libraries") hint("Only one usage in Project and Libraries", "info", counted);
-    else hint("Only one usage in Project Files", "info", counted);
+    else if (scope === "libraries") hint("Only one usage in Project and Libraries", "info", counted, c.view);
+    else hint("Only one usage in Project Files", "info", counted, c.view);
   } catch (e) {
     if (popupRequest !== request || isCancelled(e)) return;
     if (early && !shown && !reopened) useUsagesPopup.setState({ open: false, loading: false });

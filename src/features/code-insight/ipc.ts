@@ -2,6 +2,7 @@
 import { openCodeLocation } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
 import { activeEditor, editorsFor, whenSynced } from "@/editor/api";
+import { showHint } from "@/editor/lsp/hint";
 import { docOf } from "@/editor/lsp/lsp";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import { executeAction } from "@/platform/actions";
@@ -23,9 +24,15 @@ export async function lspRequest<T>(run: () => Promise<Result<T>>): Promise<T> {
 
 export const isUnavailable = (e: unknown) => e instanceof IpcError && e.kind === "unavailable";
 
-/** Small hint at the caret (via editor/lsp), or a notification without an editor; `data`: its `data-*` attributes. */
-export function hint(text: string, tone: "info" | "warning" | "error" = "info", data?: Record<string, string>) {
-  if (activeEditor()) void executeAction("editor.showHint", { text, tone, data });
+/** Small hint at the caret of `view` (a diff pane) or of the active editor, or a notification without an editor; `data`: its `data-*` attributes. */
+export function hint(
+  text: string,
+  tone: "info" | "warning" | "error" = "info",
+  data?: Record<string, string>,
+  view?: EditorView | null,
+) {
+  if (view) showHint(view, text, { tone, data });
+  else if (activeEditor()) void executeAction("editor.showHint", { text, tone, data });
   else
     notifications().notify({
       group: "lsp",
@@ -60,17 +67,7 @@ export function caretContext(): CaretContext | null {
     const view = ed && ed.ctx.doc === cursor.doc ? ed.view : null;
     return { ...cursor, word: view ? wordAt(view, cursor.offset) : null, view };
   }
-  if (!ed) return null;
-  const head = ed.view.state.selection.main.head;
-  const line = ed.view.state.doc.lineAt(head);
-  return {
-    doc: ed.ctx.doc,
-    path: ed.ctx.path,
-    line: line.number - 1,
-    col: head - line.from,
-    word: wordAt(ed.view, head),
-    view: ed.view,
-  };
+  return ed ? viewContext(ed.view) : null;
 }
 
 /** The context of a given editor (a diff's focused pane), from its own caret. */

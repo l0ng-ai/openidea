@@ -153,7 +153,7 @@ export function activate(): () => void {
           id: "find.showUsages",
           title: "Show Usages",
           category: "Find",
-          when: EDITOR_WHEN,
+          when: `${EDITOR_WHEN} || usagesWidenable`,
           run: () => showUsagesPopup(),
         },
         (view) => showUsagesPopup(viewContext(view)),
