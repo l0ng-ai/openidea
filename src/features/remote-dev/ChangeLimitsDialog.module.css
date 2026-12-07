@@ -45,8 +45,8 @@
 .pendingBanner {
   padding: 7px 10px;
   border-radius: var(--radius-small);
-  border: 1px solid color-mix(in srgb, var(--warn, #d29922) 45%, var(--border-subtle));
-  background: color-mix(in srgb, var(--warn, #d29922) 10%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--warning) 10%, var(--bg-elev));
   color: var(--fg);
   font-size: var(--fs-small);
   line-height: 1.4;
