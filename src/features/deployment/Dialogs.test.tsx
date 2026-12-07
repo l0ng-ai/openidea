@@ -33,7 +33,6 @@ function openSync(entries: SyncEntry[]) {
       entries,
       error: null,
       choices: initialSyncChoices(entries),
-      tracked: false,
       hideSame: true,
       running: false,
     },

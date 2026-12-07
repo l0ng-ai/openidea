@@ -50,15 +50,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.trackingFolder {
-  flex: none;
-  padding: 0 10px 4px;
-  color: var(--fg-subtle);
-  font-size: var(--fs-small);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .treeHost {
   flex: 1;
   min-height: 0;

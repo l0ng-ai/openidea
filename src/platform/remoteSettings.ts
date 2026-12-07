@@ -59,8 +59,6 @@ export interface DeploymentSettingsValid {
   deleteRemote: boolean;
   preserveTimestamps: boolean;
   exclude: string[];
-  /** Remote Host sync: server id → project folder (project-relative, "" = root) mirroring its whole root. */
-  trackingFolders: Record<string, string>;
 }
 
 export type RunTargetKindValid = "ssh" | "docker" | "compose" | "wsl";
@@ -126,7 +124,6 @@ export const DEFAULT_DEPLOYMENT: DeploymentSettingsValid = {
   deleteRemote: false,
   preserveTimestamps: true,
   exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"],
-  trackingFolders: {},
 };
 
 export const DEFAULT_RUN_TARGET: RunTargetValid = {
@@ -237,9 +234,6 @@ export function validateDeployment(raw: unknown): DeploymentSettingsValid {
     deleteRemote: bool(o.deleteRemote, d.deleteRemote),
     preserveTimestamps: bool(o.preserveTimestamps, d.preserveTimestamps),
     exclude: strings(o.exclude, d.exclude),
-    trackingFolders: Object.fromEntries(
-      Object.entries(obj(o.trackingFolders)).filter((e): e is [string, string] => typeof e[1] === "string"),
-    ),
   };
 }
 

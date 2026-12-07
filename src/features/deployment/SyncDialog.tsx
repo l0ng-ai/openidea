@@ -24,15 +24,7 @@ import { TitleBar } from "@/workbench/TitleBar";
 import { usePlatform } from "@/platform/platformInfo";
 import { closeSync, openSync, runSync, type SyncRunMode } from "./actions";
 import { createDeploymentComparison, type DeploymentComparison } from "./comparison";
-import {
-  defaultSyncAction,
-  formatSize,
-  formatTime,
-  syncChoices,
-  syncSteps,
-  trackedName,
-  type SyncChoice,
-} from "./model";
+import { defaultSyncAction, formatSize, formatTime, syncChoices, syncSteps, type SyncChoice } from "./model";
 import { patchSync, useDeployment, type SyncDialogState } from "./store";
 import { SyncPreview } from "./SyncPreview";
 import styles from "./Deployment.module.css";
@@ -89,9 +81,6 @@ function SyncComparison({
 }) {
   const root = useProject((s) => s.project?.root ?? null);
   const server = useWorkflowSettings((s) => s.deployment.servers.find((item) => item.id === sync.server));
-  // Remote Host compares one tracking folder with the server root: rows are named from that folder.
-  const localRoot = sync.tracked ? (sync.paths[0] ?? root) : root;
-  const displayName = (path: string) => trackedName(path, root, sync.tracked ? localRoot : null);
   const tx = useTx();
   const txt = useTxTemplate();
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -253,7 +242,7 @@ function SyncComparison({
     if (!server || busy) return;
     touched.current.clear();
     setGeneration((n) => n + 1);
-    void openSync(server, sync.paths, { tracked: sync.tracked });
+    void openSync(server, sync.paths);
   };
 
   return (
@@ -362,9 +351,9 @@ function SyncComparison({
           </label>
         </div>
         <div className={styles.comparisonRoots}>
-          <span title={localRoot ?? ""}>
+          <span title={root ?? ""}>
             <Icon name="folder" size={14} />
-            <span>{localRoot ?? tx("Local files")}</span>
+            <span>{root ?? tx("Local files")}</span>
           </span>
           <span title={server?.rootPath}>
             <Icon name="web" size={14} />
@@ -455,7 +444,7 @@ function SyncComparison({
                             {entry.local && (
                               <span className={styles.fileName}>
                                 <Icon name={fileIconName(entry.path)} size={14} />
-                                {displayName(entry.path)}
+                                {entry.path}
                               </span>
                             )}
                           </td>
@@ -483,7 +472,7 @@ function SyncComparison({
                             {entry.remote && (
                               <span className={styles.fileName}>
                                 <Icon name={fileIconName(entry.path)} size={14} />
-                                {displayName(entry.path)}
+                                {entry.path}
                               </span>
                             )}
                           </td>

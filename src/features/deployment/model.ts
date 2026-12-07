@@ -83,67 +83,6 @@ export function initialSyncChoices(entries: readonly SyncEntry[]): Record<string
   return Object.fromEntries(entries.map((e) => [e.path, defaultSyncAction(e.status)]));
 }
 
-/** Whether any row would transfer or delete something. */
-export function hasSyncWork(choices: Record<string, SyncChoice>): boolean {
-  return Object.values(choices).some((c) => c !== "skip");
-}
-
-/** The absolute local folder of a tracking folder (project-relative, "" = the project root). */
-export function trackingFolderPath(projectRoot: string, folder: string): string {
-  const rel = folder.replace(/^\/+|\/+$/g, "");
-  return rel ? `${projectRoot.replace(/\/+$/, "")}/${rel}` : projectRoot;
-}
-
-/**
- * macOS: `/tmp`, `/var` and `/etc` are links to `/private/…`, and the folder dialog may return either
- * form, so compare paths without the `/private` prefix.
- */
-const withoutPrivateAlias = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, "");
-
-/**
- * A Sync row's name (`path`, project-relative): relative to the tracking folder `trackingPath`
- * (absolute) when the comparison is a Remote Host one, else as it is.
- */
-export function trackedName(path: string, projectRoot: string | null, trackingPath: string | null): string {
-  if (!projectRoot || !trackingPath) return path;
-  const root = projectRoot.replace(/\/+$/, "");
-  const folder = trackingPath.replace(/\/+$/, "");
-  if (!folder.startsWith(`${root}/`)) return path;
-  const prefix = `${folder.slice(root.length + 1)}/`;
-  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
-}
-
-export type TrackingFolderCheck =
-  | { folder: string }
-  | { problem: "outside" }
-  /** Equal to, inside or containing the tracking folder of `server`. */
-  | { problem: "overlap"; server: string };
-
-/**
- * Checks `path` (absolute) as `server`'s tracking folder: it must be the project root or a folder in
- * it, and must not overlap another server's tracking folder (`folders`, of the servers in `serverIds`).
- */
-export function checkTrackingFolder(
-  path: string,
-  projectRoot: string,
-  server: string,
-  folders: Readonly<Record<string, string>>,
-  serverIds: readonly string[],
-): TrackingFolderCheck {
-  const root = withoutPrivateAlias(projectRoot.replace(/\/+$/, ""));
-  const abs = withoutPrivateAlias(path.replace(/\/+$/, ""));
-  if (abs !== root && !abs.startsWith(`${root}/`)) return { problem: "outside" };
-  const folder = abs.slice(root.length + 1);
-  if (folder.split("/").some((part) => part === "." || part === "..")) return { problem: "outside" };
-  const within = (inner: string, outer: string) => !outer || inner === outer || inner.startsWith(`${outer}/`);
-  for (const [other, raw] of Object.entries(folders)) {
-    if (other === server || !serverIds.includes(other)) continue;
-    const taken = raw.replace(/^\/+|\/+$/g, "");
-    if (within(folder, taken) || within(taken, folder)) return { problem: "overlap", server: other };
-  }
-  return { folder };
-}
-
 /** Steps to send to `deploySync` (skipped rows left out). */
 export function syncSteps(choices: Record<string, SyncChoice>): { path: string; action: SyncAction }[] {
   return Object.entries(choices)

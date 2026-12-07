@@ -7,7 +7,7 @@ use crate::target::{
     DEBUG_PARAM, PROBE_NO_FOLDER, RemoteDebug, RemoteRuns, RemoteStart, SyncFn, debug_interpreter, debugpy_probe,
     remote_command, rewrite_external_classpath, ssh_debug_command, ssh_node_debug_command,
 };
-use ide_core::remote_settings::{AutoUpload, DeploymentMapping, DeploymentServer, DeploymentType, RunTarget};
+use ide_core::remote_settings::{AutoUpload, DeploymentServer, DeploymentType, RunTarget};
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult, SharedSink};
 use ide_run::{OutputChunk, RunConfig, RunInfo};
@@ -55,25 +55,6 @@ pub struct RemoteService {
 }
 
 /// The deployment server `id`, or the default one.
-/// `settings` with `server_id`'s mappings replaced by one: its tracking folder ↔ the server root
-/// (Remote Host sync). Fails when the server has no tracking folder.
-pub fn tracked_settings(settings: &Settings, server_id: &str) -> IdeResult<Settings> {
-    let d = &settings.deployment;
-    let folder = d
-        .tracking_folders
-        .get(server_id)
-        .ok_or_else(|| IdeError::invalid(format!("deployment server {server_id} has no tracking folder")))?;
-    let mut out = settings.clone();
-    let target = out
-        .deployment
-        .servers
-        .iter_mut()
-        .find(|s| s.id == server_id)
-        .ok_or_else(|| IdeError::not_found(format!("no deployment server {server_id}")))?;
-    target.mappings = vec![DeploymentMapping { local: folder.clone(), deployment: String::new(), web: String::new() }];
-    Ok(out)
-}
-
 pub fn server(settings: &Settings, id: Option<&str>) -> IdeResult<DeploymentServer> {
     let d = &settings.deployment;
     let id = id.filter(|s| !s.is_empty()).unwrap_or(&d.default_server);
@@ -958,41 +939,5 @@ mod tests {
         assert_eq!(name, super::bootstrap_name("print(1)\n"));
         assert_ne!(name, super::bootstrap_name("print(2)\n"));
         assert!(name.starts_with("openidea_debug-") && name.ends_with(".py"), "{name}");
-    }
-}
-
-#[cfg(test)]
-mod tracked_settings_tests {
-    use super::*;
-
-    fn settings() -> Settings {
-        let mut s = Settings::default();
-        s.deployment.servers.push(DeploymentServer {
-            id: "staging".into(),
-            mappings: vec![DeploymentMapping { local: "web".into(), deployment: "app".into(), web: "/".into() }],
-            ..Default::default()
-        });
-        s.deployment.servers.push(DeploymentServer { id: "other".into(), ..Default::default() });
-        s
-    }
-
-    #[test]
-    fn the_tracking_folder_mirrors_the_whole_server_root() {
-        let mut s = settings();
-        s.deployment.tracking_folders.insert("staging".into(), "site".into());
-        let tracked = tracked_settings(&s, "staging").unwrap();
-        let staging = tracked.deployment.servers.iter().find(|x| x.id == "staging").unwrap();
-        assert_eq!(staging.mappings, vec![DeploymentMapping { local: "site".into(), ..Default::default() }]);
-        // Other servers and the original settings are untouched.
-        assert_eq!(tracked.deployment.servers[1], s.deployment.servers[1]);
-        assert_eq!(s.deployment.servers[0].mappings[0].local, "web");
-    }
-
-    #[test]
-    fn a_server_without_a_tracking_folder_cannot_sync() {
-        assert!(tracked_settings(&settings(), "staging").is_err());
-        let mut s = settings();
-        s.deployment.tracking_folders.insert("gone".into(), String::new());
-        assert!(tracked_settings(&s, "gone").is_err());
     }
 }

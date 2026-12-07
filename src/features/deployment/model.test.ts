@@ -3,10 +3,6 @@ import type { SyncEntry } from "@/platform/ipc";
 import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
 import {
   defaultSyncAction,
-  hasSyncWork,
-  checkTrackingFolder,
-  trackedName,
-  trackingFolderPath,
   initialSyncChoices,
   joinRemote,
   localPathForRemote,
@@ -234,50 +230,5 @@ describe("remote paths", () => {
     expect(localPathForRemote("/mnt/deploy/a.txt", [])).toBeNull();
     expect(localPathForRemote("/mnt/deploy/../a.txt", mappings)).toBeNull();
     expect(localPathForRemote("/a.txt", [{ local: ROOT, deployment: "/" }])).toBe(`${ROOT}/a.txt`);
-  });
-});
-
-describe("Remote Host sync", () => {
-  it("knows when there is nothing to do", () => {
-    expect(hasSyncWork({})).toBe(false);
-    expect(hasSyncWork({ a: "skip", b: "skip" })).toBe(false);
-    expect(hasSyncWork({ a: "skip", b: "download" })).toBe(true);
-  });
-
-  it("names Remote Host rows relative to the tracking folder", () => {
-    expect(trackedName("site/a/b.txt", "/work/app", "/work/app/site")).toBe("a/b.txt");
-    expect(trackedName("a.txt", "/work/app", "/work/app")).toBe("a.txt");
-    expect(trackedName("site/a.txt", "/work/app", null)).toBe("site/a.txt");
-    expect(trackedName("sites/a.txt", "/work/app", "/work/app/site")).toBe("sites/a.txt");
-  });
-
-  it("resolves tracking folders against the project root", () => {
-    expect(trackingFolderPath("/work/app", "")).toBe("/work/app");
-    expect(trackingFolderPath("/work/app/", "/site/")).toBe("/work/app/site");
-  });
-
-  it("accepts the project root or a folder in it as a tracking folder", () => {
-    const ids = ["a", "b"];
-    expect(checkTrackingFolder("/work/app", "/work/app", "a", {}, ids)).toEqual({ folder: "" });
-    expect(checkTrackingFolder("/work/app/site/", "/work/app", "a", {}, ids)).toEqual({ folder: "site" });
-    expect(checkTrackingFolder("/work/apple", "/work/app", "a", {}, ids)).toEqual({ problem: "outside" });
-    expect(checkTrackingFolder("/elsewhere", "/work/app", "a", {}, ids)).toEqual({ problem: "outside" });
-  });
-
-  it("refuses a tracking folder that overlaps another server's", () => {
-    const ids = ["a", "b"];
-    const check = (path: string, folders: Record<string, string>) =>
-      checkTrackingFolder(path, "/work/app", "a", folders, ids);
-    expect(check("/work/app/site", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
-    expect(check("/work/app/site/inner", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
-    expect(check("/work/app", { b: "site" })).toEqual({ problem: "overlap", server: "b" });
-    expect(check("/work/app/site", { b: "" })).toEqual({ problem: "overlap", server: "b" });
-    expect(check("/work/app/sites", { b: "site" })).toEqual({ folder: "sites" });
-    // macOS: the folder dialog may drop the `/private` of `/private/tmp` and `/private/var`.
-    expect(checkTrackingFolder("/tmp/x/app/site", "/private/tmp/x/app", "a", {}, ids)).toEqual({ folder: "site" });
-    expect(checkTrackingFolder("/private/var/app", "/var/app", "a", {}, ids)).toEqual({ folder: "" });
-    expect(checkTrackingFolder("/private/tmpx/app", "/tmpx/app", "a", {}, ids)).toEqual({ problem: "outside" });
-    // Its own folder, and folders of servers that no longer exist, do not count.
-    expect(check("/work/app/site", { a: "site", gone: "site" })).toEqual({ folder: "site" });
   });
 });

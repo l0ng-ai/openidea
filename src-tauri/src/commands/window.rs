@@ -154,7 +154,7 @@ pub async fn window_open_editor(
 }
 
 /// Opens this window's Sync with Deployed window comparing `paths` with `server` (or hands them
-/// to the open one); `tracked` (Remote Host): the server's tracking folder against its whole root. `background` (`#rrggbb`) paints a new window until its page has loaded.
+/// to the open one). `background` (`#rrggbb`) paints a new window until its page has loaded.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -163,10 +163,9 @@ pub async fn window_open_deployment(
     window: WebviewWindow,
     server: String,
     paths: Vec<PathBuf>,
-    tracked: bool,
     background: Option<String>,
 ) -> IdeResult<()> {
-    windows::open_deployment_window(&app, &window, server, paths, tracked, background)
+    windows::open_deployment_window(&app, &window, server, paths, background)
 }
 
 /// Opens this window's New Project window (or focuses it). `background` (`#rrggbb`) paints a new
