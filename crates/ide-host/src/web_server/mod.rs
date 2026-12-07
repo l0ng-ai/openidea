@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,6 +85,7 @@ impl Default for WebCredentials {
 }
 
 /// Handle to a running web server instance (useful for tests and graceful shutdown).
+#[derive(Debug)]
 pub struct RunningWebServer {
     pub addr: SocketAddr,
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -240,6 +241,16 @@ struct ServerState {
 
 /// Starts the web server bound to `config.host:config.port` and returns a handle immediately.
 pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningWebServer> {
+    // Fail closed: a non-loopback bind would expose the sign-in form to the network,
+    // and a still-default password is publicly documented. A token does not remove the form.
+    if !is_loopback_host(&config.host)
+        && config.credentials.password == ide_core::settings::WebServerSettings::DEFAULT_PASSWORD
+    {
+        return Err(IdeError::invalid(format!(
+            "refusing to bind {} with the default sign-in credentials (user/user): set a password in Settings \u{203a} Tools \u{203a} Web Server or settings.toml [webServer] before listening beyond loopback, or keep the host on 127.0.0.1",
+            config.host
+        )));
+    }
     let (config_dir, data_dir) = (base.join("config"), base.join("data"));
     for dir in [&config_dir, &data_dir] {
         std::fs::create_dir_all(dir)
@@ -449,6 +460,14 @@ pub fn generate_token() -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+/// True when the bind host only accepts local connections (loopback IPs and `localhost`).
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn normalize_base_path(raw: &str) -> Option<String> {
@@ -720,6 +739,12 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
             return text_response(StatusCode::FORBIDDEN, "application/json", r#"{"error":"cross-origin rejected"}"#);
         }
         if matches!(check_auth(&req, state.auth_token.as_deref()), AuthStatus::Unauthorized) {
+            if bearer_token(&req).is_some() || query_param(req.uri().query(), "token").is_some() {
+                state.login_attempts.record_failure();
+                if state.login_attempts.locked() {
+                    return too_many_attempts_response(state.login_attempts.retry_after_secs());
+                }
+            }
             return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"unauthorized"}"#);
         }
         return handle_ws_upgrade(req, state);
@@ -735,7 +760,16 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     // Static assets and the entry page share the same auth gate: without it the
     // whole dist stays downloadable with zero credentials.
     match check_auth(&req, state.auth_token.as_deref()) {
-        AuthStatus::Unauthorized => return login_page_response(),
+        AuthStatus::Unauthorized => {
+            // A wrong token guess counts toward the throttle; a plain navigation does not.
+            if bearer_token(&req).is_some() || query_param(req.uri().query(), "token").is_some() {
+                state.login_attempts.record_failure();
+                if state.login_attempts.locked() {
+                    return too_many_attempts_response(state.login_attempts.retry_after_secs());
+                }
+            }
+            return login_page_response();
+        }
         AuthStatus::QueryTokenValid => {
             if let Some(ref token) = state.auth_token {
                 let rest = strip_query_param(req.uri().query(), "token");
@@ -799,14 +833,7 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
         }
     };
     if state.login_attempts.locked() {
-        let retry_after = state.login_attempts.retry_after_secs();
-        return Response::builder()
-            .status(StatusCode::TOO_MANY_REQUESTS)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::RETRY_AFTER, retry_after.to_string())
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .body(Full::new(Bytes::from_static(br#"{"error":"too many attempts, try again shortly"}"#)))
-            .unwrap();
+        return too_many_attempts_response(state.login_attempts.retry_after_secs());
     }
     let cookie_hdr = auth_cookie_header(&parts.headers, raw_path, expected);
     let json = serde_json::from_slice::<Value>(&body).ok();
@@ -841,6 +868,16 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
         .header(header::SET_COOKIE, cookie_hdr)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Full::new(Bytes::from_static(br#"{"ok":true}"#)))
+        .unwrap()
+}
+
+fn too_many_attempts_response(retry_after: u64) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::TOO_MANY_REQUESTS)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::RETRY_AFTER, retry_after.to_string())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Full::new(Bytes::from_static(br#"{"error":"too many attempts, try again shortly"}"#)))
         .unwrap()
 }
 
@@ -2053,6 +2090,198 @@ mod tests {
 
         ws2.close(None).await.ok();
         ws_other.close(None).await.ok();
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn non_loopback_bind_with_default_credentials_and_no_token_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let err = start(
+            WebServerConfig {
+                host: "0.0.0.0".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: None,
+                credentials: WebCredentials::default(),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("loopback"), "msg={msg}");
+        assert!(msg.contains("default sign-in credentials"), "msg={msg}");
+        // Also the `--no-auth --host 0.0.0.0` CLI invocation: same config, same refusal.
+    }
+
+    #[tokio::test]
+    async fn non_loopback_bind_with_custom_password_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "0.0.0.0".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: None,
+                credentials: WebCredentials { username: "user".into(), password: "real-secret".into() },
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+        assert!(!server.addr.ip().is_loopback());
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn non_loopback_bind_with_explicit_token_and_default_password_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        // A token does not remove the sign-in form, so the default password still blocks the bind.
+        let err = start(
+            WebServerConfig {
+                host: "0.0.0.0".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: Some("tok".into()),
+                credentials: WebCredentials::default(),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("default sign-in credentials"));
+    }
+
+    #[tokio::test]
+    async fn non_loopback_bind_with_custom_username_but_default_password_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        // A custom username is not a secret; the still-default password keeps the guard on.
+        let err = start(
+            WebServerConfig {
+                host: "0.0.0.0".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: None,
+                credentials: WebCredentials { username: "alice".into(), password: "user".into() },
+            },
+            home_dir,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("default sign-in credentials"));
+    }
+
+    #[tokio::test]
+    async fn non_loopback_bind_with_explicit_token_and_custom_password_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "0.0.0.0".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: Some("tok".into()),
+                credentials: WebCredentials { username: "user".into(), password: "real-secret".into() },
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+        assert!(!server.addr.ip().is_loopback());
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_wrong_query_tokens_are_throttled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: Some("server-token".into()),
+                credentials: WebCredentials::default(),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        for _ in 0..(LOGIN_MAX_FAILURES - 1) {
+            let (status, _, _) = http_get(server.addr, "/?token=wrong", &[]).await;
+            assert_eq!(status, 401);
+        }
+        // The final failure trips the lock: the token-carrying GET itself gets 429.
+        let (status, headers, _) = http_get(server.addr, "/?token=wrong", &[]).await;
+        assert_eq!(status, 429);
+        let retry_after = headers.get("retry-after").expect("Retry-After on 429");
+        assert!(retry_after.parse::<u64>().is_ok_and(|v| (1..=60).contains(&v)), "retry-after={retry_after}");
+
+        // While locked, even the correct password is refused for the window.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 429);
+
+        // A further token-carrying GET on a static path is also refused with 429 + Retry-After.
+        let (status, headers, _) = http_get(server.addr, "/assets/app.js?token=wrong", &[]).await;
+        assert_eq!(status, 429);
+        let retry_after = headers.get("retry-after").expect("Retry-After on 429");
+        assert!(retry_after.parse::<u64>().is_ok_and(|v| (1..=60).contains(&v)), "retry-after={retry_after}");
+
+        // A correct token still passes even while locked.
+        let (status, _, _) = http_get(server.addr, "/?token=server-token", &[]).await;
+        assert_eq!(status, 302);
+
+        // Plain navigation without a token never counted and still gets the login page.
+        let (status, _, _) = http_get(server.addr, "/", &[]).await;
+        assert_eq!(status, 401);
+
         server.shutdown().await;
     }
 

@@ -112,8 +112,9 @@ impl DesktopWebServer {
         }
     }
 
-    /// The config for the embedded server: sign-in credentials from settings, no
-    /// auto-generated token (the sign-in form is the only way in when no token is set).
+    /// The config for the embedded server: sign-in credentials from settings, plus a
+    /// token. Both paths (sign-in form and `?token=`/Bearer) authenticate against the
+    /// token; a per-run random token is generated when none is configured.
     fn config(settings: &WebServerSettings, web_dir: PathBuf) -> WebServerConfig {
         WebServerConfig {
             host: settings.host_or_default().into(),
@@ -122,7 +123,11 @@ impl DesktopWebServer {
             web_dir,
             project: None,
             trust_project: false,
-            auth_token: (!settings.token.is_empty()).then(|| settings.token.clone()),
+            auth_token: Some(if settings.token.is_empty() {
+                web_server::generate_token()
+            } else {
+                settings.token.clone()
+            }),
             credentials: WebCredentials {
                 username: settings.username_or_default().into(),
                 password: settings.password_or_default().into(),
@@ -152,7 +157,7 @@ mod tests {
         let config = DesktopWebServer::config(&settings(), PathBuf::from("dist"));
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 8787);
-        assert_eq!(config.auth_token, None);
+        assert!(config.auth_token.is_some());
         assert_eq!(config.credentials.username, "user");
         assert_eq!(config.credentials.password, "user");
         assert_eq!(config.project, None);
@@ -188,6 +193,94 @@ mod tests {
         server.stop().await.unwrap();
         assert!(!server.is_running());
         assert_eq!(server.status(), WebServerStatus::default());
+    }
+
+    #[tokio::test]
+    async fn embedded_path_with_empty_settings_token_requires_auth() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let web_dir = tmp.path().join("dist");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body></body></html>").unwrap();
+
+        let mut s = settings();
+        s.token = String::new();
+        s.username = "alice".into();
+        s.password = "secret".into();
+        s.port = Some(0);
+        let config = DesktopWebServer::config(&s, web_dir.clone());
+        // Task 1: an empty settings token still yields a generated per-run token.
+        assert!(config.auth_token.is_some());
+        assert_ne!(config.auth_token.as_deref(), Some(""));
+
+        let server = web_server::start(config, base).await.unwrap();
+
+        let http = |req: String| {
+            let addr = server.addr;
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await.unwrap();
+                let text = String::from_utf8(buf).unwrap();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+                (status, head.to_owned(), body.to_owned())
+            }
+        };
+
+        // 1. Unauthenticated entry gets the sign-in page, not the asset.
+        let (status, _, body) =
+            http(format!("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr)).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("Sign In"));
+
+        let post = |body: String| {
+            let addr = server.addr;
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let req = format!(
+                    "POST /api/auth HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await.unwrap();
+                let text = String::from_utf8(buf).unwrap();
+                let (head, resp_body) = text.split_once("\r\n\r\n").unwrap();
+                let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+                (status, head.to_owned(), resp_body.to_owned())
+            }
+        };
+
+        // 2. Wrong password is rejected.
+        let (status, _, _) = post(r#"{"username":"alice","password":"nope"}"#.into()).await;
+        assert_eq!(status, 401);
+
+        // 3. Correct credentials issue the session cookie.
+        let (status, head, _) = post(r#"{"username":"alice","password":"secret"}"#.into()).await;
+        assert_eq!(status, 200, "head={head}");
+        let cookie = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_owned())
+            .expect("session cookie on sign-in");
+        let token = cookie.split(';').next().unwrap().trim_start_matches("openidea_token=").to_owned();
+        assert!(!token.is_empty());
+
+        // 4. The cookie authorizes the entry page.
+        let (status, _, body) = http(format!(
+            "GET / HTTP/1.1\r\nHost: {}\r\nCookie: openidea_token={}\r\nConnection: close\r\n\r\n",
+            server.addr, token
+        ))
+        .await;
+        assert_eq!(status, 200);
+        assert!(body.contains("openidea-web"));
+
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -255,8 +348,8 @@ mod tests {
         assert!(status.running);
 
         // The quit path: bounded, synchronous, idempotent when nothing runs.
-        server.stop_within(&runtime.handle(), std::time::Duration::from_secs(3));
+        server.stop_within(runtime.handle(), std::time::Duration::from_secs(3));
         assert!(!server.is_running());
-        server.stop_within(&runtime.handle(), std::time::Duration::from_secs(3));
+        server.stop_within(runtime.handle(), std::time::Duration::from_secs(3));
     }
 }
