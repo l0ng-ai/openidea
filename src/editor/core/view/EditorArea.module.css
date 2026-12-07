@@ -71,6 +71,7 @@
 }
 /* Keep the typeset page on its own layer. Hiding every glyph invalidates WebKit's text layout. */
 .keptText {
+  background: var(--bg-editor, var(--bg-island));
   will-change: transform;
   transform: translateZ(0);
 }

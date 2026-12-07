@@ -6,11 +6,17 @@
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import type { FileIconThemeOptions } from "@/bindings";
+import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
 import { version as appVersion } from "../../../../package.json";
 
 export type Antialiasing = "subpixel" | "greyscale" | "none";
+
+/** IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere. */
+function defaultAntialiasing(): Antialiasing {
+  return usePlatform.getState().os === "windows" ? "subpixel" : "greyscale";
+}
 export type OpenProjectIn = "ask" | "new" | "same" | "tab";
 export type CloseRemoteWindow = "ask" | "keep" | "stop";
 export type NotificationDisplay = "balloon" | "sticky" | "none";
@@ -188,8 +194,8 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   mainMenuStyle: "hamburger",
   mainMenuAlt: true,
   settingsInSeparateWindow: true,
-  ideAntialiasing: "greyscale",
-  editorAntialiasing: "greyscale",
+  ideAntialiasing: defaultAntialiasing(),
+  editorAntialiasing: defaultAntialiasing(),
   showToolWindowBars: true,
   showToolWindowNames: false,
   showToolWindowBadges: true,
@@ -278,8 +284,8 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
     mainMenuAlt: b("mainMenuAlt"),
     settingsInSeparateWindow: b("settingsInSeparateWindow"),
-    ideAntialiasing: oneOf(a.ideAntialiasing, AA, d.ideAntialiasing),
-    editorAntialiasing: oneOf(a.editorAntialiasing, AA, d.editorAntialiasing),
+    ideAntialiasing: oneOf(a.ideAntialiasing, AA, defaultAntialiasing()),
+    editorAntialiasing: oneOf(a.editorAntialiasing, AA, defaultAntialiasing()),
     showToolWindowBars: b("showToolWindowBars"),
     showToolWindowNames: b("showToolWindowNames"),
     showToolWindowBadges: b("showToolWindowBadges"),
