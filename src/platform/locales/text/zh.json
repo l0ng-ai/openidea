@@ -12873,5 +12873,6 @@
   "Session resources": "会话资源",
   "1 other action": "另有 1 项操作",
   "{count} other actions": "另有 {count} 项操作",
-  "Worked {duration}": "工作了 {duration}"
+  "Worked {duration}": "工作了 {duration}",
+  "{done}/{total} steps": "{done}/{total} 步"
 }

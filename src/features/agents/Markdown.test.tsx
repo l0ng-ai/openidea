@@ -504,3 +504,44 @@ describe("symbol links", () => {
     await waitFor(() => expect(code(container, "Config.load").dataset.path).toBe("/repo/three/Config.load"));
   });
 });
+
+describe("inline semantic entities", () => {
+  it("adds a leading file-type icon and hover preview metadata to file links", () => {
+    const { container } = render(<Markdown text={"See [resolve.rs](src/resolve.rs:12)"} cwd="/repo" />);
+    const link = container.querySelector<HTMLAnchorElement>("a[href]");
+    expect(link).not.toBeNull();
+    expect(link!.querySelector("svg")).not.toBeNull();
+    expect(link!.dataset.refPath).toBe("/repo/src/resolve.rs");
+    expect(link!.dataset.refRel).toBe("src/resolve.rs");
+    expect(link!.dataset.refLines).toBe("12");
+  });
+
+  it("renders GitHub PR and Issue URLs as inline status pills with icons", () => {
+    const { container } = render(
+      <Markdown
+        text={
+          "PR: [#5359](https://github.com/l0ng-ai/openidea/pull/5359) · Issue: [#12](https://github.com/l0ng-ai/openidea/issues/12)"
+        }
+        cwd="/repo"
+      />,
+    );
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("a[data-gh-kind]")];
+    expect(links).toHaveLength(2);
+    expect(links[0]!.dataset.ghKind).toBe("pr");
+    expect(links[0]!.dataset.ghNumber).toBe("5359");
+    expect(links[0]!.querySelector("svg")).not.toBeNull();
+    expect(links[1]!.dataset.ghKind).toBe("issue");
+    expect(links[1]!.dataset.ghNumber).toBe("12");
+    expect(links[1]!.querySelector("svg")).not.toBeNull();
+  });
+
+  it("renders commit SHAs as clickable chips with a commit icon", () => {
+    const { container } = render(
+      <Markdown text={"Latest commit: `961301da6` (not `1234567` or `deadbeef`)."} cwd="/repo" />,
+    );
+    const chips = [...container.querySelectorAll<HTMLElement>("code[data-commit-sha]")];
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.dataset.commitSha).toBe("961301da6");
+    expect(chips[0]!.querySelector("svg")).not.toBeNull();
+  });
+});
