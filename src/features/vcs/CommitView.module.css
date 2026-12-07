@@ -130,6 +130,8 @@
 }
 .commitBar {
   flex: none;
+  /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
+  container-type: inline-size;
   min-height: 32px;
   display: flex;
   flex-wrap: wrap;
@@ -512,4 +514,35 @@
 }
 .inspectionFix:hover {
   text-decoration: underline;
+}
+
+/* The included changes at the right of the message toolbar (IDEA's CommitStatusPanel). */
+.legend {
+  display: inline-flex;
+  gap: var(--space-3);
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+.legend-added {
+  color: var(--vcs-added);
+}
+.legend-modified {
+  color: var(--vcs-modified);
+}
+.legend-deleted {
+  color: var(--vcs-deleted);
+}
+.legendCompact {
+  display: none;
+}
+@container (max-width: 300px) {
+  .legend {
+    gap: var(--space-2);
+  }
+  .legendFull {
+    display: none;
+  }
+  .legendCompact {
+    display: inline;
+  }
 }
