@@ -259,6 +259,12 @@ async function perform(p: Prepared, expr: SyntaxNode): Promise<void> {
   else await introduceConstant(p, expr, at.chain, at.self);
 }
 
+/** `right` is the operand of `a && right` (`||`, `??`, `?:`, `and`, `or`): evaluated only sometimes. */
+function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolean {
+  const op = doc.sliceString(rangeToOffsets(doc, parent.range).from, rangeToOffsets(doc, right.range).from);
+  return /(&&|\|\||\?\?|\?:|\band|\bor)\s*$/.test(op);
+}
+
 // ---------------------------------------------------------------------------
 // Variable
 
@@ -274,7 +280,11 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
     const node = chain[i]!;
     const parent = chain[i + 1];
     if (!parent || sameRange(node.range, statement.range)) break;
-    if (CONDITIONAL_FIELDS.has(node.field ?? "") || (node.field === "condition" && LOOP.test(parent.kind))) {
+    if (
+      CONDITIONAL_FIELDS.has(node.field ?? "") ||
+      (node.field === "condition" && LOOP.test(parent.kind)) ||
+      (node.field === "right" && shortCircuits(doc, parent, node))
+    ) {
       return void refuse(p, "the expression is evaluated conditionally or repeatedly by its statement");
     }
     if (i > self && /comprehension|generator_expression/.test(node.kind)) {

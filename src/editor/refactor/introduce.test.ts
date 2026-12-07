@@ -328,6 +328,34 @@ describe("Introduce Variable fallback", () => {
     expect(popup()).toMatchObject({ note: "Based on syntax (the code has errors)" });
   });
 
+  it("refuses the right operand of a short-circuit operator", async () => {
+    const src = "class A {\n  void f() {\n    sink(ready && check());\n  }\n}\n";
+    const at = src.indexOf("check()");
+    const v = editor(src, "java", "/p/A.java", { anchor: at, head: at + "check()".length });
+    tree([
+      ["program", src],
+      ["block", src.slice(src.indexOf("{\n    sink"), src.indexOf("}\n}") + 1)],
+      ["expression_statement", "sink(ready && check());"],
+      ["method_invocation", "sink(ready && check())"],
+      ["argument_list", "(ready && check())", 0, "arguments"],
+      ["binary_expression", "ready && check()"],
+      ["method_invocation", "check()", 0, "right"],
+    ]);
+    const call = syn("method_invocation", 1);
+    expressionAt = () => ({
+      expression: call,
+      exact: true,
+      candidates: [call],
+      statement: syn("expression_statement"),
+      block: syn("block"),
+      functionBoundary: null,
+      hasError: false,
+    });
+    await introduceFallback(v, "variable", "notReady");
+    expect(showHint.mock.calls.at(-1)?.[1]).toMatch(/evaluated conditionally or repeatedly/);
+    expect(v.state.doc.toString()).toBe(src);
+  });
+
   it("refuses selections that are not an expression, lambda bodies and loop conditions", async () => {
     const src = "function f(xs) {\n  const ys = xs.map((x) => x * 2);\n  while (next(xs)) {}\n}\n";
     const v = editor(src, "typescript", "/p/a.ts", { anchor: src.indexOf("x * 2"), head: src.indexOf("x * 2") + 3 });
