@@ -555,6 +555,7 @@ notebook_interrupt                           always             project_host bin
 notebook_open                                always             project_host bindings async
 notebook_redo                                always             project_host bindings async
 notebook_reload                              always             project_host bindings async
+notebook_reload_external                     always             project_host bindings async
 notebook_restart                             trusted            project_host bindings async
 notebook_save                                always             project_host bindings async
 notebook_undo                                always             project_host bindings async

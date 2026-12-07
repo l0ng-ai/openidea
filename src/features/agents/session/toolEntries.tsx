@@ -4,13 +4,14 @@ import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useLayoutEffect } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "../agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
+import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask, useAgents } from "../store";
@@ -86,7 +87,7 @@ export function ThoughtEntry({
         }
       >
         <div className={styles.thoughtBody}>
-          <Markdown text={shown} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
+          <Markdown text={shown} streaming={working} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
         </div>
       </Fold>
     </div>
@@ -251,6 +252,12 @@ export const ToolEntry = memo(function ToolEntry({
   const isCard = isExecuteCard || isEditCard;
   const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
   const liveChanges = useAgents((s) => (isEditCard ? s.changes.get(task.id) : undefined));
+  const quietRef = useRef<HTMLDivElement>(null);
+  const hasQuietLocations = !isCard && entry.locations.length > 0;
+  useEffect(
+    () => (hasQuietLocations && quietRef.current ? referenceHover(quietRef.current) : undefined),
+    [hasQuietLocations],
+  );
   const openLocation = (path: string, line?: number) =>
     openPathLink({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
@@ -378,6 +385,7 @@ export const ToolEntry = memo(function ToolEntry({
         <Icon name="terminal" size={14} className={styles.toolKindIcon} />
         {dir && (
           <span className={styles.toolDir} title={dir}>
+            <Icon name="folder" size={11} className={styles.toolDirIcon} />
             {basename(dir)}
           </span>
         )}
@@ -454,9 +462,30 @@ export const ToolEntry = memo(function ToolEntry({
   const inTitle = named.find((n) => n.span);
   const links = named.filter((n) => !n.span).map((n) => n.path);
   const rowTooltip = took != null ? `${fullTitle} (${formatDuration(took)})` : fullTitle;
+  const resolveAbs = (path: string) => (isAbsolute(path) ? path : `${task.cwd}/${path}`);
+  const resolveRel = (path: string) => {
+    const abs = resolveAbs(path);
+    const normCwd = task.cwd.replace(/[\\/]+$/, "");
+    if (normCwd && (abs.startsWith(`${normCwd}/`) || abs.startsWith(`${normCwd}\\`))) {
+      return abs.slice(normCwd.length + 1);
+    }
+    return basename(path.replace(/[\\/]+$/, "")) || path;
+  };
+  const quietIcon = (() => {
+    const primaryLoc = locations[0];
+    if (
+      primaryLoc &&
+      (entry.kind === "read" || entry.kind === "edit" || entry.kind === "delete" || entry.kind === "move")
+    ) {
+      const isDir = primaryLoc.endsWith("/") || primaryLoc.endsWith("\\");
+      const clean = primaryLoc.replace(/[\\/]+$/, "");
+      return isDir ? "folder" : fileIconName(basename(clean), clean);
+    }
+    return TOOL_ICONS[entry.kind] ?? "run";
+  })();
   const head = (
     <>
-      <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={13} className={styles.toolKindIcon} />
+      <Icon name={quietIcon} size={13} className={styles.toolKindIcon} />
       <span className={styles.toolTitle} title={rowTooltip}>
         {inTitle?.span ? (
           <>
@@ -465,6 +494,8 @@ export const ToolEntry = memo(function ToolEntry({
               type="button"
               className={styles.toolTitlePath}
               title={inTitle.path}
+              data-ref-path={resolveAbs(inTitle.path)}
+              data-ref-rel={resolveRel(inTitle.path)}
               onClick={(e) => {
                 e.preventDefault();
                 openLocation(inTitle.path);
@@ -484,6 +515,8 @@ export const ToolEntry = memo(function ToolEntry({
           type="button"
           className={styles.toolPath}
           title={path}
+          data-ref-path={resolveAbs(path)}
+          data-ref-rel={resolveRel(path)}
           onClick={(e) => {
             e.preventDefault();
             openLocation(path);
@@ -501,7 +534,7 @@ export const ToolEntry = memo(function ToolEntry({
   const className = clsx(styles.process, styles.toolEntry, !isCard && styles.toolQuiet);
   if (!entry.output)
     return (
-      <div className={className}>
+      <div ref={quietRef} className={className}>
         <div className={styles.tool}>
           <span className={styles.toolChevronSpacer} aria-hidden="true" />
           {head}
@@ -509,7 +542,7 @@ export const ToolEntry = memo(function ToolEntry({
       </div>
     );
   return (
-    <div className={className}>
+    <div ref={quietRef} className={className}>
       <Fold
         className={styles.toolDetails}
         open={live || expandToolOutput}
@@ -631,7 +664,13 @@ export function SubagentCard({
           }
         >
           <div className={styles.subagentReply}>
-            <AgentReply text={entry.reply} cwd={task.cwd} task={task} onDiagramDrawn={onDiagramDrawn} />
+            <AgentReply
+              text={entry.reply}
+              streaming={working}
+              cwd={task.cwd}
+              task={task}
+              onDiagramDrawn={onDiagramDrawn}
+            />
           </div>
         </Fold>
       )}

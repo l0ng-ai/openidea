@@ -342,6 +342,27 @@ describe("Composer reference chips", () => {
     expect(textOf(box)).toBe("see @src/a.ts:10-20 and @other.ts ");
   });
 
+  it("selects whole reference and link chips and clears the selected state when the caret collapses", () => {
+    const box = renderComposer();
+    act(() => updateComposer(ID, { files: [{ path: "/p/src/a.ts", rel: "src/a.ts" }] }));
+    const text = "@src/a.ts https://example.com text";
+    typeIn(box, text);
+    const link = box.querySelector("[data-link-url]")!;
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+
+    setCaret(box, 0, text.length);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).toHaveClass(chipStyles.selected!);
+    setCaret(box, "@src/a.ts".length, 0);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    setCaret(box, text.length);
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    expect(textOf(box)).toBe(text);
+  });
+
   it("turns a chip back into its text on Backspace, and folds it again when the caret leaves", async () => {
     const box = renderComposer();
     typeChars(box, "see @agen");

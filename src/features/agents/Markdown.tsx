@@ -18,15 +18,17 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
-import { useProject } from "@/platform/project";
-import { copyText } from "@/ui";
+import { basename, useProject } from "@/platform/project";
+import { copyText, fileIconName } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { fetchGithubMeta, getResolvedMeta, issueIcon, openGithubItem, parseGithubItemUrl, prIcon } from "./ghMeta";
 import { useAgentsHomeDir } from "./home";
 import { loadImages, type MessageImages } from "./markdownImages";
-import { fileExists } from "./ReferenceChip";
+import { fileExists, referenceHover } from "./ReferenceChip";
+import { parseRemoteCoordinates, type IssueAssetState, type PullRequestAssetState } from "./sessionAssetsModel";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
 import styles from "./Session.module.css";
 
@@ -37,9 +39,13 @@ const marked = new Marked({
   gfm: true,
   breaks: true,
   renderer: {
-    code({ text, lang }) {
+    code({ text, lang, raw }) {
       if (lang?.trim().split(/\s+/)[0]?.toLowerCase() !== "mermaid") return false;
-      return `<div data-mermaid=""><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+      // Marked emits a code token even while its closing fence is still arriving.
+      const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+      const closing = /\n {0,3}(`{3,}|~{3,}) *\n?$/.exec(raw)?.[1];
+      const source = `<pre><code class="language-mermaid">${escapeHtml(text)}</code></pre>`;
+      return opening && closing?.startsWith(opening) ? `<div data-mermaid="">${source}</div>\n` : `${source}\n`;
     },
   },
 }).use(mathExtension());
@@ -234,12 +240,66 @@ function mentionedPaths(root: HTMLElement): string[] {
   return [...codePaths, ...linkPaths].filter((path): path is string => !!path);
 }
 
-function markPath(element: HTMLElement, link: PathLink) {
+/** Cached GitHub `owner/repo` per workspace root so PR/Issue clicks know if an item is local. */
+const repoOwnerCache = new Map<string, Promise<string | null>>();
+
+function currentGithubRepo(repoRoot: string | null): Promise<string | null> {
+  if (!isTauri() || typeof commands.vcsRemotes !== "function") return Promise.resolve(null);
+  const key = repoRoot ?? "";
+  let cached = repoOwnerCache.get(key);
+  if (!cached) {
+    cached = call(commands.vcsRemotes(repoRoot))
+      .then((remotes) => {
+        const origin = remotes.find((r) => r.name === "origin");
+        const parsed = parseRemoteCoordinates(origin ? (origin.resolvedUrl ?? origin.url) : null);
+        return parsed?.kind === "github" ? parsed.repo : null;
+      })
+      .catch(() => null);
+    repoOwnerCache.set(key, cached);
+  }
+  return cached;
+}
+
+function relativeDisplay(path: string, cwd: string): string {
+  const normCwd = cwd.replace(/[\\/]+$/, "");
+  if (normCwd && (path.startsWith(`${normCwd}/`) || path.startsWith(`${normCwd}\\`))) {
+    return path.slice(normCwd.length + 1);
+  }
+  return basename(path.replace(/[\\/]+$/, "")) || path;
+}
+
+function setLeadingIcon(el: HTMLElement, icon: string, size: number) {
+  let holder = el.querySelector<HTMLElement>(`:scope > .${styles.inlineEntityIcon}`);
+  if (!holder) {
+    holder = document.createElement("span");
+    holder.className = styles.inlineEntityIcon!;
+    holder.setAttribute("aria-hidden", "true");
+    el.prepend(holder);
+  }
+  holder.replaceChildren(iconNode(icon, size));
+}
+
+function markPath(element: HTMLElement, link: PathLink, cwd = "", showIcon = true) {
   element.classList.add(styles.fileLink!);
   element.dataset.path = link.path;
   if (link.line !== undefined) element.dataset.line = String(link.line);
   if (link.col !== undefined) element.dataset.col = String(link.col);
   element.title = tx`Open ${link.path}`;
+  const isDir = link.path.endsWith("/") || link.path.endsWith("\\");
+  const rel = relativeDisplay(link.path, cwd);
+  element.dataset.refPath = link.path;
+  element.dataset.refRel = isDir && !rel.endsWith("/") ? `${rel}/` : rel;
+  if (link.line !== undefined) element.dataset.refLines = String(link.line + 1);
+  if (showIcon) {
+    const clean = link.path.replace(/[\\/]+$/, "");
+    const icon = isDir ? "folder" : fileIconName(basename(clean), clean);
+    setLeadingIcon(element, icon, 13);
+  }
+}
+
+/** Matches a 7–40 char lowercase hex commit SHA containing both digits and a–f letters. */
+function isCommitSha(text: string): boolean {
+  return /^[0-9a-f]{7,40}$/.test(text) && /[0-9]/.test(text) && /[a-f]/.test(text);
 }
 
 /** Links `spans` of the reply in `root` to their definitions: one index lookup for all their names. */
@@ -264,7 +324,7 @@ async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string)
         return;
       }
       const { path, range } = targets[0]!;
-      markPath(code, { path, line: range.start.line, col: range.start.col });
+      markPath(code, { path, line: range.start.line, col: range.start.col }, cwd, false);
     }),
   );
 }
@@ -301,6 +361,48 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
       link?.line === undefined ? "" : `:${link.line + 1}${link.col === undefined ? "" : `:${link.col + 1}`}`;
     const target = link ? `${link.path}${location}` : href;
     anchor.title = anchor.title && anchor.title !== target ? `${anchor.title}\n${target}` : target;
+    if (link) {
+      const isDir = link.path.endsWith("/") || link.path.endsWith("\\");
+      const clean = link.path.replace(/[\\/]+$/, "");
+      const rel = relativeDisplay(link.path, cwd);
+      anchor.classList.add(styles.fileLink!);
+      anchor.dataset.refPath = link.path;
+      anchor.dataset.refRel = isDir && !rel.endsWith("/") ? `${rel}/` : rel;
+      if (link.line !== undefined) anchor.dataset.refLines = String(link.line + 1);
+      if (!anchor.querySelector("img")) {
+        setLeadingIcon(anchor, isDir ? "folder" : fileIconName(basename(clean), clean), 13);
+      }
+      return;
+    }
+    const gh = parseGithubItemUrl(href);
+    if (gh && !anchor.querySelector("img")) {
+      const cached = getResolvedMeta(gh.cacheKey);
+      const state = cached?.state ?? "open";
+      anchor.classList.add(styles.entityPill!);
+      anchor.dataset.ghKind = gh.kind;
+      anchor.dataset.ghRepo = gh.ownerRepo;
+      anchor.dataset.ghNumber = String(gh.number);
+      anchor.dataset.ghState = state;
+      setLeadingIcon(
+        anchor,
+        gh.kind === "pr" ? prIcon(state as PullRequestAssetState) : issueIcon(state as IssueAssetState),
+        13,
+      );
+      if (cached?.title) anchor.title = `#${gh.number} — ${cached.title}\n${href}`;
+      if (isTauri() && cached === undefined) {
+        void fetchGithubMeta(null, gh.cacheKey, gh.ownerRepo, gh.kind, gh.number).then((meta) => {
+          if (!alive || !anchor.isConnected || !meta) return;
+          const nextState = meta.state ?? "open";
+          anchor.dataset.ghState = nextState;
+          setLeadingIcon(
+            anchor,
+            gh.kind === "pr" ? prIcon(nextState as PullRequestAssetState) : issueIcon(nextState as IssueAssetState),
+            13,
+          );
+          if (meta.title) anchor.title = `#${gh.number} — ${meta.title}\n${href}`;
+        });
+      }
+    }
   });
   const copies: HTMLButtonElement[] = [];
   root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
@@ -316,7 +418,12 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
     const block = pre.parentElement!;
     block.appendChild(copy);
     copies.push(copy);
-    if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
+    if (lang === "mermaid") {
+      const pending = document.createElement("span");
+      pending.className = styles.diagramPending!;
+      pending.textContent = tx("Generating diagram…");
+      block.append(pending);
+    } else if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
   });
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
     if (code.parentElement?.tagName === "PRE" || code.closest("a")) return;
@@ -324,12 +431,21 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
     const ref = symbolRef(text);
     if (ref) symbolRefs.set(code, ref);
     const link = pathLink(text, cwd, home);
-    if (!link) return;
-    const exists = fileExists(link.path);
-    if (ref) fileChecks.set(code, exists);
-    void exists.then((found) => {
-      if (alive && found) markPath(code, link);
-    });
+    if (link) {
+      const exists = fileExists(link.path);
+      if (ref) fileChecks.set(code, exists);
+      void exists.then((found) => {
+        if (alive && found) markPath(code, link, cwd, true);
+      });
+      return;
+    }
+    if (isCommitSha(text.trim())) {
+      const sha = text.trim();
+      code.classList.add(styles.commitChip!);
+      code.dataset.commitSha = sha;
+      code.title = tx("Show Commit in Git Log");
+      setLeadingIcon(code, "commit", 12);
+    }
   });
   return () => {
     alive = false;
@@ -386,10 +502,12 @@ function paintBlocks(
 
 export function Markdown({
   text,
+  streaming = false,
   cwd,
   onDiagramDrawn,
 }: {
   text: string;
+  streaming?: boolean;
   cwd: string;
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
@@ -425,6 +543,7 @@ export function Markdown({
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
   }, []);
+  useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
   /** Symbol spans already looked up (or being looked up). */
   const looked = useRef(new WeakSet<Element>());
   // Symbols: once the text stops changing (a streamed reply changes its last block on every
@@ -476,6 +595,7 @@ export function Markdown({
     <div
       ref={ref}
       className={styles.markdown}
+      data-streaming={streaming || undefined}
       onClick={(e) => {
         const target = e.target as HTMLElement;
         const copy = target.closest<HTMLElement>("button[data-copy]");
@@ -498,10 +618,24 @@ export function Markdown({
           openPathLink({ path: file.dataset.path!, line, col });
           return;
         }
+        const commitEl = target.closest<HTMLElement>("code[data-commit-sha]");
+        if (commitEl && !window.getSelection()?.toString()) {
+          void executeAction("vcs.showCommit", commitEl.dataset.commitSha!);
+          return;
+        }
         const a = target.closest("a");
         if (!a) return;
         e.preventDefault();
         const href = a.getAttribute("href") ?? "";
+        if (a.dataset.ghKind && a.dataset.ghNumber) {
+          const kind = a.dataset.ghKind as "pr" | "issue";
+          const number = Number(a.dataset.ghNumber);
+          const ownerRepo = a.dataset.ghRepo ?? null;
+          void currentGithubRepo(null).then((localRepo) =>
+            openGithubItem({ kind, number, ownerRepo, url: href }, localRepo),
+          );
+          return;
+        }
         if (/^https?:/i.test(href)) void openExternalUrl(href);
         else {
           const link = fileHref(href, cwd, home);

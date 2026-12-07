@@ -549,6 +549,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     }),
     language: "C#",
   },
+  // Rider colours the control-flow keywords (`if`, `return`, `throw`, …) apart from other keywords.
+  {
+    ...syn("csharp.controlFlowKeyword", "Keyword › Control flow keyword", ["C#"], "csharp-control-flow", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
   // IntelliJ's Java › Reassigned local variable / parameter: underlined, otherwise the variable's own style.
   ...(
     [

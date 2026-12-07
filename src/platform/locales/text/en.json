@@ -449,6 +449,7 @@
   "Resize template panes": "Resize template panes",
   "Resize bookmark panes": "Resize bookmark panes",
   "Resize Bookmarks preview": "Resize Bookmarks preview",
+  "Resize {title}": "Resize {title}",
   "Editor Preview": "Editor Preview",
   "Resize branch comparison panes": "Resize branch comparison panes",
   "Resize inspection description": "Resize inspection description",
@@ -2101,6 +2102,7 @@
   "The diff’s project is no longer open": "The diff’s project is no longer open",
   "Full screen": "Full screen",
   "Download image": "Download image",
+  "Generating diagram…": "Generating diagram…",
   "Diagram preview": "Diagram preview",
   "Save diagram": "Save diagram",
   "PNG image": "PNG image",
@@ -5940,6 +5942,7 @@
   "'{title}' failed: {reason}": "'{title}' failed: {reason}",
   "Hidden": "Hidden",
   "Not listed in Search Everywhere or the Keymap": "Not listed in Search Everywhere or the Keymap",
+  "Sync with Local…": "Sync with Local…",
   "Change Limits…": "Change Limits…",
   "Change Limits — {containerName}": "Change Limits — {containerName}",
   "Change Dev Container Limits": "Change Dev Container Limits",
@@ -5994,5 +5997,6 @@
   "Cloning": "Cloning",
   "Checkout failed": "Checkout failed",
   "Clone failed": "Clone failed",
-  "Cloned {name}": "Cloned {name}"
+  "Cloned {name}": "Cloned {name}",
+  "{done}/{total} steps": "{done}/{total} steps"
 }

@@ -5,7 +5,7 @@
  * message below, as IDEA's Commit Changes dialog. Commits through the same pipeline as
  * the Commit tool window.
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
@@ -29,6 +29,26 @@ import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
 
 let open = false;
+
+const SIZE_KEY = "openidea.vcs.commitDialogSize";
+
+/** The Commit dialog's last size, as IDEA remembers a dialog's bounds; null until it is resized. */
+function loadCommitDialogSize(): { w: number; h: number } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
+    return typeof v?.w === "number" && typeof v.h === "number" ? { w: v.w, h: v.h } : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCommitDialogSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // Private mode etc.: the size just isn't remembered.
+  }
+}
 
 /** Opens the Commit dialog (or focuses the message of the one open). */
 export function showCommitDialog() {
@@ -85,12 +105,19 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
+  const [initialSize] = useState(loadCommitDialogSize);
   return (
     <Dialog
       open
       title="Commit Changes"
       onClose={onClose}
       width={diff ? 1040 : 880}
+      // Resizable to the whole window (e.g. to review the diff), and reopened at the last size.
+      resizable="both"
+      minWidth={640}
+      minHeight={420}
+      initialSize={initialSize}
+      onResized={saveCommitDialogSize}
       buttons={[
         {
           label: commitLabel(amend, blocked),

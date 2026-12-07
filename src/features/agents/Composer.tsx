@@ -18,9 +18,10 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
+import type { VirtualElement } from "@floating-ui/react-dom";
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
 import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
+import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCommand,
   AgentCommandChoice,
@@ -390,6 +391,7 @@ export function Composer(props: ComposerProps) {
         doc: composerDraft(id).text,
         extensions: [
           history(),
+          drawSelection(),
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),
@@ -823,6 +825,25 @@ export function Composer(props: ComposerProps) {
       ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
   const open = !!completion && items.some((item) => !isSection(item));
+  // Re-anchor as the caret moves, including wrapping and scrolling within the message.
+  const [completionAnchor, setCompletionAnchor] = useState<VirtualElement | null>(null);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !completion) {
+      setCompletionAnchor(null);
+      return;
+    }
+    setCompletionAnchor({
+      contextElement: view.contentDOM,
+      getBoundingClientRect: () => {
+        const caret = view.state.selection.main;
+        const rect = view.coordsAtPos(caret.head, caret.assoc || -1);
+        return rect
+          ? new DOMRect(rect.left, rect.top, 0, rect.bottom - rect.top)
+          : view.contentDOM.getBoundingClientRect();
+      },
+    });
+  }, [completion]);
   const [popupWidth, setPopupWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
@@ -1716,11 +1737,11 @@ export function Composer(props: ComposerProps) {
         }
       }}
     >
-      {open && (
+      {open && completionAnchor && (
         <Popup
           open
-          anchor={boxRef}
-          placement="top-start"
+          anchor={completionAnchor}
+          placement="bottom-start"
           autoFocus={false}
           restoreFocus={false}
           closeOnOutsideClick={false}

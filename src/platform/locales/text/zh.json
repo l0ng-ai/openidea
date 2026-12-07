@@ -8054,6 +8054,7 @@
   "File Templates": "文件模板",
   "Cannot show {label}": "无法显示 {label}",
   "{title} layout": "{title} 布局",
+  "Resize {title}": "调整{title}大小",
   "Editor and {title}": "编辑器和{title}",
   "{title} Only": "仅{title}",
   "File icon theme": "文件图标主题",
@@ -9000,6 +9001,7 @@
   "The diff’s project is no longer open": "差异所属项目已关闭",
   "Full screen": "全屏",
   "Download image": "下载图片",
+  "Generating diagram…": "正在生成图表…",
   "Diagram preview": "图表预览",
   "Save diagram": "保存图表",
   "PNG image": "PNG 图片",
@@ -10846,6 +10848,7 @@
   "Global function": "全局函数",
   "Literal keyword": "字面量关键字",
   "Predefined type": "预定义类型",
+  "Control flow keyword": "控制流关键字",
   "Predefined function": "预定义函数",
   "Extension function call": "扩展函数调用",
   "Package-level function call": "包级函数调用",
@@ -12825,6 +12828,7 @@
   "'{title}' failed: {reason}": "“{title}”失败：{reason}",
   "Hidden": "已隐藏",
   "Not listed in Search Everywhere or the Keymap": "不在随处搜索和键位映射中列出",
+  "Sync with Local…": "与本地同步…",
   "Change Limits…": "更改限制…",
   "Change Limits — {containerName}": "更改限制 — {containerName}",
   "Change Dev Container Limits": "更改开发容器限制",
@@ -12879,5 +12883,6 @@
   "Cloning": "正在克隆",
   "Checkout failed": "签出失败",
   "Clone failed": "克隆失败",
-  "Cloned {name}": "已克隆 {name}"
+  "Cloned {name}": "已克隆 {name}",
+  "{done}/{total} steps": "{done}/{total} 步"
 }

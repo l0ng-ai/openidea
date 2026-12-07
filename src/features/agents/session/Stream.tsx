@@ -37,7 +37,7 @@ import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
-import { Entry } from "./messages";
+import { Entry, UserMessage } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
 import { useRowTask } from "./shared";
@@ -83,9 +83,13 @@ function useOffscreenRows(
     measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
     unmark();
   }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  const visibleRef = useRef(visible);
+  useLayoutEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
   useEffect(() => {
     const el = ref.current;
-    if (!el || !enabled || !visible) return;
+    if (!el || !enabled) return;
     let frame = 0;
     let timer: number | undefined;
     const unmark = () => {
@@ -94,10 +98,13 @@ function useOffscreenRows(
       }
     };
     const mark = () => {
+      if (!visibleRef.current) return;
       cancelAnimationFrame(frame);
       // The next frame lays the new rows out (and remembers their size); mark them after it.
       frame = requestAnimationFrame(() => {
+        if (!visibleRef.current) return;
         frame = requestAnimationFrame(() => {
+          if (!visibleRef.current) return;
           for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
             row.setAttribute("data-measured", "");
           }
@@ -105,6 +112,7 @@ function useOffscreenRows(
       });
     };
     const remeasure = () => {
+      if (!visibleRef.current) return;
       if (
         measured.current?.width === el.clientWidth &&
         measured.current.fitWindowWidth === fitWindowWidth &&
@@ -123,9 +131,13 @@ function useOffscreenRows(
         ? null
         : new IntersectionObserver(
             (records) => {
+              if (!visibleRef.current) return;
               for (const { target, isIntersecting } of records) {
-                if (isIntersecting) target.setAttribute("data-near", "");
-                else target.removeAttribute("data-near");
+                if (isIntersecting) {
+                  if (!target.hasAttribute("data-near")) target.setAttribute("data-near", "");
+                } else if (target.hasAttribute("data-near")) {
+                  target.removeAttribute("data-near");
+                }
               }
             },
             { root: el, rootMargin: "100% 0px" },
@@ -138,8 +150,9 @@ function useOffscreenRows(
         near.unobserve(row);
         watched.delete(row);
       }
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) {
-        if (watched.has(row)) continue;
+      for (let i = 0; i < el.children.length; i++) {
+        const row = el.children[i]!;
+        if (!row.classList.contains(styles.conversationRow!) || watched.has(row)) continue;
         watched.add(row);
         near.observe(row);
       }
@@ -161,6 +174,7 @@ function useOffscreenRows(
     });
     authors.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-author"] });
     const resize = new ResizeObserver(() => {
+      if (!visibleRef.current) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         remeasure();
@@ -177,7 +191,19 @@ function useOffscreenRows(
       authors.disconnect();
       resize.disconnect();
     };
-  }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, enabled, fitWindowWidth, fontZoom]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !enabled || !visible) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
+          row.setAttribute("data-measured", "");
+        }
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ref, enabled, visible]);
   // Keep independent of `visible`: when a kept-alive tab hides, `data-selection` must stay until
   // the selection leaves and WebKit clears off-screen rows' highlights before skipping again.
   useSelectionVisibility(ref, enabled, `.${styles.conversationRow}`);
@@ -200,12 +226,15 @@ export function revealRowsAt(el: HTMLElement, top: number) {
   if (Math.abs(target - el.scrollTop) <= view) return;
   const origin = el.getBoundingClientRect().top - el.scrollTop;
   const rows = el.querySelectorAll(`:scope > .${styles.conversationRow}`);
+  const toMark: Element[] = [];
   for (let i = rows.length - 1; i >= 0; i--) {
-    const box = rows[i]!.getBoundingClientRect();
+    const row = rows[i]!;
+    const box = row.getBoundingClientRect();
     if (box.top - origin > target + 2 * view) continue;
     if (box.bottom - origin < target - view) break;
-    rows[i]!.setAttribute("data-near", "");
+    if (!row.hasAttribute("data-near")) toMark.push(row);
   }
+  for (const row of toMark) row.setAttribute("data-near", "");
 }
 
 /** The first row the view shows and its box in the view; the rows are laid out in order. */
@@ -330,6 +359,8 @@ export function Stream({
   const positions = useAgents.getState().scrollPositions;
   const position = useRef(positions.get(key) ?? { top: 0, stick: true });
   const restored = useRef(false);
+  const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
+  const previousPending = useRef(pending);
   const previousLength = useRef(entries?.length ?? 0);
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
@@ -567,7 +598,13 @@ export function Stream({
     if (!el || entries === null || !visible) return;
     const truncated = entries.length < previousLength.current;
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
-    const sent = previousLength.current > 0 && entries.slice(previousLength.current).some((e) => e.type === "user");
+    const sent =
+      (pending && pending !== previousPending.current) ||
+      (previousLength.current > 0 &&
+        entries
+          .slice(previousLength.current)
+          .some((e) => e.type === "user" && e.text !== previousPending.current?.text));
+    previousPending.current = pending;
     previousLength.current = entries.length;
     if (sent) {
       scrollingUp.current = false;
@@ -586,7 +623,7 @@ export function Stream({
       positions.set(key, position.current);
       setAway(false);
     }
-  }, [entries, visible, key, positions, setSlack]);
+  }, [entries, pending, visible, key, positions, setSlack]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -649,8 +686,15 @@ export function Stream({
       holdShownRow();
       followGrowth();
     });
+    const observed = new WeakSet<Element>();
     const watch = () => {
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
+      for (let i = 0; i < el.children.length; i++) {
+        const row = el.children[i]!;
+        if (row.classList.contains(styles.conversationRow!) && !observed.has(row)) {
+          observed.add(row);
+          resize.observe(row);
+        }
+      }
     };
     watch();
     const rows = new MutationObserver(watch);
@@ -802,6 +846,32 @@ export function Stream({
     ),
     [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
+  // Latest plan progress for each process row's turn, shown as `done/total steps` on the fold summary.
+  const runPlans = useMemo(() => {
+    const map = new Map<number, { done: number; total: number }>();
+    if (!entries?.length) return map;
+    let latestPlan: { done: number; total: number } | null = null;
+    const pendingRuns: number[] = [];
+    const flushTurn = () => {
+      if (latestPlan) {
+        for (const idx of pendingRuns) map.set(idx, latestPlan);
+      }
+      latestPlan = null;
+      pendingRuns.length = 0;
+    };
+    for (const row of rows) {
+      if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
+        flushTurn();
+      } else if (row.kind === "entry" && row.entry.type === "plan" && row.entry.items.length > 0) {
+        const done = row.entry.items.filter((i) => i.status === "completed").length;
+        latestPlan = { done, total: row.entry.items.length };
+      } else if (row.kind === "process") {
+        pendingRuns.push(row.index);
+      }
+    }
+    flushTurn();
+    return map;
+  }, [entries, rows]);
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
@@ -811,12 +881,13 @@ export function Stream({
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
+          planSteps={runPlans.get(row.index) ?? null}
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
+    [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
@@ -976,7 +1047,9 @@ export function Stream({
               const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
               if (!position.current.stick) holdShownRow();
               trimSlack();
-              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+              // A small downward adjustment near the end still belongs to the reader.
+              // Allow for rounding only when deciding whether to resume following.
+              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
               const stick =
                 (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (position.current.stick && !byUser);
               // Still following: back to the end the offset was moved away from.
@@ -1030,10 +1103,15 @@ export function Stream({
             )}
             {entries === null ? (
               !loadError && <Spinner />
-            ) : entries.length === 0 && !busy && !loadError ? (
+            ) : entries.length === 0 && !busy && !loadError && !pending ? (
               <EmptyState title="No conversation history" />
             ) : (
               renderedRows
+            )}
+            {pending && (
+              <div className={styles.conversationRow} data-message>
+                <UserMessage task={rowTask} entry={pending} turn={null} turnCount={0} pending />
+              </div>
             )}
             <WorkingRow task={task} entries={entries} subagent={subagent} />
           </div>

@@ -63,11 +63,13 @@
   min-height: min(40vh, 280px);
 }
 .field :global(.cm-editor) {
+  --composer-selection-bg: var(--bg-editor-selection-inactive);
   background: transparent;
   color: var(--fg-strong);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 .field :global(.cm-editor.cm-focused) {
+  --composer-selection-bg: var(--bg-editor-selection);
   outline: none;
 }
 .field :global(.cm-scroller) {
@@ -126,8 +128,16 @@
 .field :global(.cm-cursor) {
   border-left-color: var(--fg-strong);
 }
-.field ::selection {
-  background: var(--bg-editor-selection);
+.field :global(.cm-content)::selection {
+  background: transparent;
+}
+.field :global(.cm-selectionBackground),
+.field
+  :global(.cm-editor.cm-focused)
+  > :global(.cm-scroller)
+  > :global(.cm-selectionLayer)
+  :global(.cm-selectionBackground) {
+  background: var(--composer-selection-bg);
 }
 /* A dragged file over the box: what dropping does. */
 .dropOverlay {
@@ -744,7 +754,7 @@
   white-space: nowrap;
 }
 
-/* `@` / `/` completion; aligned to the composer width so it never jitters or overflows narrow panes. */
+/* `@` / `/` completion; capped to the composer width to fit narrow panes. */
 .popup {
   display: flex;
   flex-direction: column;

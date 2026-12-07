@@ -48,7 +48,13 @@ const REPLY = [
   "```",
 ].join("\n");
 
-async function openReply(page: Page, text: string, imageData?: string, theme?: "dark" | "light") {
+async function openReply(
+  page: Page,
+  text: string,
+  imageData?: string,
+  theme?: "dark" | "light",
+  status: "ready" | "running" = "ready",
+) {
   await page.goto("/");
   await page.getByRole("tree", { name: "Project" }).waitFor();
   await page.evaluate(
@@ -88,7 +94,7 @@ async function openReply(page: Page, text: string, imageData?: string, theme?: "
       });
       store.dockTask(task.id);
     },
-    { task: TASK, text, imageData, theme },
+    { task: { ...TASK, status }, text, imageData, theme },
   );
   const reply = page.locator("[class*='_markdown_']").first();
   await reply.locator("h1, p").first().waitFor();
@@ -637,6 +643,38 @@ test("selects through code blocks and tables while keeping copy controls outside
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(tree);
   await copies.last().click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(flow);
+});
+
+test("holds a streaming diagram until its fence closes and reveals interrupted source", async ({ page }) => {
+  const partial = "Request flow\n\n~~~mermaid\nflowchart LR\nA --> B[";
+  const reply = await openReply(page, partial, undefined, undefined, "running");
+  const pending = reply.getByText("Generating diagram…");
+  await expect(pending).toBeVisible();
+  await expect(reply.locator("pre")).toBeHidden();
+  await expect(reply.getByRole("alert")).toHaveCount(0);
+
+  const update = (text: string, status: "ready" | "running") =>
+    page.evaluate(
+      async ({ text, status, id }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const { useAgents } = await import(storePath);
+        const { entries, tasks } = useAgents.getState();
+        useAgents.setState({
+          entries: new Map(entries).set(id, [entries.get(id)[0], { type: "agent", text }]),
+          tasks: new Map(tasks).set(id, { ...tasks.get(id), status }),
+        });
+      },
+      { text, status, id: TASK.id },
+    );
+  await update(partial, "ready");
+  await expect(reply.locator("pre")).toHaveText("flowchart LR\nA --> B[");
+  await expect(reply.locator("pre")).toBeVisible();
+  await expect(pending).toBeHidden();
+
+  await update(partial + "Server]\n~~~\n\nMore text", "running");
+  await expect(reply.locator(".mermaid-output svg")).toBeVisible();
+  await expect(pending).toBeHidden();
+  await expect(reply.getByText("More text")).toBeVisible();
 });
 
 test("keeps mermaid `<style>` rules scoped to the rendered svg after id rewriting", async ({ page }) => {

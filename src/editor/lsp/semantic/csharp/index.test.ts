@@ -33,8 +33,48 @@ describe("C# semantic tokens", () => {
     expect(token("bool", "struct", [])).toEqual(["cm-sem-csharp-predefined-type"]);
   });
 
+  it("colours predefined types csharp-ls 0.28 reports as keyword tokens", () => {
+    expect(token("int", "keyword", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+    expect(token("string", "keyword", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+    expect(token("bool", "keyword", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+  });
+
+  it("leaves other keyword tokens alone", () => {
+    expect(token("static", "keyword", [])).toBeUndefined();
+    expect(token("using", "keyword", [])).toBeUndefined();
+    expect(token("integerQueue", "keyword", [])).toBeUndefined();
+  });
+
   it("leaves type names that merely contain a predefined word alone", () => {
     expect(token("integerQueue", "class", [])).toEqual(["cm-sem-type"]);
     expect(token("Console", "class", ["defaultLibrary"])).toEqual(["cm-sem-type", "cm-sem-builtin"]);
+  });
+
+  it.each([
+    "if",
+    "else",
+    "for",
+    "foreach",
+    "while",
+    "switch",
+    "case",
+    "return",
+    "break",
+    "continue",
+    "throw",
+    "try",
+    "catch",
+    "finally",
+    "yield",
+    "goto",
+  ])("gives the control-flow keyword %s its own colour", (word) => {
+    expect(token(word, "keyword", [])).toEqual(["cm-sem-csharp-control-flow"]);
+  });
+
+  it("leaves other keywords on the Keyword colour", () => {
+    expect(token("public", "keyword", [])).toBeUndefined();
+    expect(token("class", "keyword", [])).toBeUndefined();
+    expect(token("get", "keyword", [])).toBeUndefined();
+    expect(token("integerQueue", "keyword", [])).toBeUndefined();
   });
 });
