@@ -12,7 +12,3 @@ name = "metals"
 command = "metals"
 root-markers = ["build.sbt", "build.sc", "build.mill", "project.scala", "pom.xml", "build.gradle"]
 install-hint = "cs install metals (Coursier: https://get-coursier.io)"
-
-# Read as section `metals`: re-import the build after build-file changes instead of asking each time.
-[language-servers.settings]
-auto-import-builds = "all"
