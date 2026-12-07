@@ -14,11 +14,13 @@ import {
   commands,
   isTauri,
   isCancelled,
+  nextRequestId,
   type DebugCapabilities,
   type DebugEvent,
   type DebugSessionId,
   type JvmBackendState,
   type LaunchConfig,
+  type RequestId,
   type RunId,
   type RunConfig,
   type Scope,
@@ -27,6 +29,7 @@ import {
   type Variable,
 } from "@/platform/ipc";
 import { confirmTerminate } from "@/workbench/confirmTerminate";
+import { openCodeLocation } from "@/editor/api";
 import {
   maybeEditorService,
   notifications,
@@ -101,6 +104,8 @@ export interface DebugSession {
   frames: StackFrame[];
   /** Why the selected thread's frames could not be loaded (Threads & Variables offers a retry). */
   framesError?: string | null;
+  /** Why the selected frame's downloaded (Source Link) source could not be opened. */
+  sourceError?: { frame: number; message: string } | null;
   selectedFrame: number | null;
   /** Breakpoint hits in this session. */
   hits: number;
@@ -1368,15 +1373,50 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   updateExecutionPoint();
   const s = useDebug.getState().sessions[id];
   const frame = s?.frames.find((f) => f.id === frameId);
-  if (reveal && useDebug.getState().active === id && frame?.path) {
-    void maybeEditorService()?.openFile(frame.path, {
-      selection: { line: frame.line, col: frame.column },
-      // Stepping keeps the code still while the execution line is on screen; another frame is centred.
-      scroll: frame === topFrame(s?.frames ?? []) ? "visible" : "center",
-      focus: false,
-    });
-  }
+  if (reveal && useDebug.getState().active === id && frame)
+    // Stepping keeps the code still while the execution line is on screen; another frame is centred.
+    void openFrameSource(id, frame, false, frame === topFrame(s?.frames ?? []) ? "visible" : "center");
   void loadLocals(id, frameId);
+}
+
+let sourceFetch: RequestId | null = null;
+
+/**
+ * Opens a frame's source at its line. A Source Link file (`sourceUrl`) is downloaded first and
+ * opens read-only like library sources; a newer frame cancels a download still running. A frame
+ * without source (`missingSource`) opens nothing: Frames says why.
+ */
+async function openFrameSource(
+  id: DebugSessionId,
+  frame: StackFrame,
+  focus: boolean,
+  scroll: "center" | "visible" = "center",
+) {
+  if (sourceFetch != null) void commands.cancelRequest(sourceFetch).catch(() => {});
+  sourceFetch = null;
+  if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
+  if (!frame.path || frame.missingSource) return;
+  const selection = { line: frame.line, col: frame.column };
+  if (!frame.sourceUrl) {
+    await maybeEditorService()?.openFile(frame.path, { selection, scroll, focus });
+    return;
+  }
+  const request = nextRequestId();
+  sourceFetch = request;
+  let path: string;
+  try {
+    path = await call(commands.debugFetchSource(request, frame.sourceUrl));
+  } catch (e) {
+    if (sourceFetch !== request) return;
+    sourceFetch = null;
+    if (!isCancelled(e))
+      patch(id, { sourceError: { frame: frame.id, message: e instanceof Error ? e.message : String(e) } });
+    return;
+  }
+  // Another frame was opened meanwhile.
+  if (sourceFetch !== request) return;
+  sourceFetch = null;
+  await openCodeLocation(path, selection, { focus, scroll });
 }
 
 /**
@@ -1501,12 +1541,8 @@ export async function showExecutionPoint(id: DebugSessionId) {
 
 /** Opens a frame's source at its line (Jump to Source, F4). */
 export async function revealFrame(frame: StackFrame, focus: boolean, scroll: "center" | "visible" = "center") {
-  if (!frame.path) return;
-  await maybeEditorService()?.openFile(frame.path, {
-    selection: { line: frame.line, col: frame.column },
-    scroll,
-    focus,
-  });
+  const id = useDebug.getState().active;
+  if (id != null) await openFrameSource(id, frame, focus, scroll);
 }
 
 export function updateExecutionPoint() {

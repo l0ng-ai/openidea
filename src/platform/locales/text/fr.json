@@ -1591,7 +1591,6 @@
   "Python Interpreter": "Interpréteur Python",
   "Python Package": "Package Python",
   "Python interpreter": "Interpréteur Python",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python : uniquement votre code (justMyCode). JavaScript : ignore node_modules et les éléments internes de Node.js.",
   "Query Console": "Console de requêtes",
   "Quick Documentation": "Documentation rapide",
   "Re-check installed tools": "Revérifier les outils installés",
