@@ -133,16 +133,47 @@ pub fn is_shims_dir(dir: &Path) -> bool {
     managers().iter().any(|m| m.shims() == dir)
 }
 
+/// Whether `dirs` reach the manager's own executable. A shim is a stub that re-execs it (`mise`
+/// prints "failed to execute mise: program not found" without it), so a `PATH` that doesn't is
+/// worse with the shims on it than without: every tool call in the child fails.
+fn reaches_manager(dirs: &[PathBuf], name: &str, shims: &Path) -> bool {
+    let pathext = std::env::var_os("PATHEXT");
+    let names = crate::process::executable_names(name, cfg!(windows), pathext.as_deref().and_then(OsStr::to_str));
+    dirs.iter().any(|dir| !dir.as_os_str().is_empty() && names.iter().any(|n| dir.join(n).is_file()))
+        || shims_link_to_manager(shims, name)
+}
+
+/// mise's shims on Unix are symlinks to the `mise` binary itself, so they run without it on `PATH`.
+fn shims_link_to_manager(shims: &Path, name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(shims) else { return false };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .take(8)
+        .any(|e| std::fs::canonicalize(e.path()).is_ok_and(|t| t.is_file() && t.file_stem() == Some(OsStr::new(name))))
+}
+
 /// `path` (a `PATH` value) with the shims of a manager it doesn't reach yet: mise's in
 /// front (a mise shim runs the next tool on `PATH` when no version is set), asdf's at the
 /// end (an asdf shim fails then). A `PATH` that has a manager's shims or installs already
-/// (its shell hook ran) is left as it is for that manager.
+/// (its shell hook ran) is left as it is for that manager. One that has the shims but not the
+/// manager itself loses them: a shell that uninstalled `mise` leaves a `PATH` that would
+/// otherwise break every `node`/`npm` it starts.
 pub fn path_with_shims(managers: &[Manager], path: &OsStr) -> OsString {
     let mut dirs: Vec<PathBuf> = if path.is_empty() { Vec::new() } else { std::env::split_paths(path).collect() };
-    let before = dirs.len();
+    let mut changed = false;
     for m in managers {
         let shims = m.shims();
         let installs = m.dir.join("installs");
+        if !reaches_manager(&dirs, m.name, &shims) {
+            let before = dirs.len();
+            dirs.retain(|d| d != &shims);
+            if dirs.len() != before {
+                tracing::warn!(target: "ide_core::version_managers", shims = %shims.display(), manager = m.name, "dropped shims: the manager is not on PATH");
+                changed = true;
+            }
+            continue;
+        }
         if !shims.is_dir() || dirs.iter().any(|d| d == &shims || d.starts_with(&installs)) {
             continue;
         }
@@ -151,8 +182,9 @@ pub fn path_with_shims(managers: &[Manager], path: &OsStr) -> OsString {
         } else {
             dirs.push(shims);
         }
+        changed = true;
     }
-    if dirs.len() == before {
+    if !changed {
         return path.to_owned();
     }
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned())
@@ -220,26 +252,56 @@ mod tests {
         assert_eq!(manager_in(&[mise, asdf], tmp.path()), None);
     }
 
-    #[cfg(unix)]
+    /// A manager's own executable (`mise.exe` on Windows).
+    fn program(dir: &Path, name: &str) {
+        let file = if cfg!(windows) { dir.join(format!("{name}.exe")) } else { dir.join(name) };
+        std::fs::write(file, "").unwrap();
+    }
+
     #[test]
-    fn shims_join_a_path_the_hook_did_not_set() {
+    fn shims_join_only_a_path_that_reaches_the_manager() {
         let tmp = tempfile::tempdir().unwrap();
         let mise = Manager { name: MISE, dir: tmp.path().join("mise") };
         let asdf = Manager { name: ASDF, dir: tmp.path().join("asdf") };
         let managers = [mise.clone(), asdf.clone()];
-        let path = OsString::from("/usr/bin:/bin");
-        assert_eq!(path_with_shims(&managers, &path), path, "no shims installed");
+        let (empty, bin) = (tmp.path().join("empty"), tmp.path().join("bin"));
+        for dir in [&empty, &bin, &mise.shims(), &asdf.shims()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let only_empty = std::env::join_paths([&empty]).unwrap();
+        assert_eq!(path_with_shims(&managers, &only_empty), only_empty, "neither manager is on PATH");
 
-        mkdir(&mise.shims());
-        mkdir(&asdf.shims());
-        let got = path_with_shims(&managers, &path);
-        let want = format!("{}:/usr/bin:/bin:{}", mise.shims().display(), asdf.shims().display());
-        assert_eq!(got, OsString::from(want));
+        // A shim re-execs its manager: with it on PATH, mise's shims lead and asdf's trail.
+        program(&bin, MISE);
+        program(&bin, ASDF);
+        let on_bin = std::env::join_paths([&bin]).unwrap();
+        let got = path_with_shims(&managers, &on_bin);
+        assert_eq!(got, std::env::join_paths([&mise.shims(), &bin, &asdf.shims()]).unwrap());
         assert_eq!(path_with_shims(&managers, &got), got, "applied once");
 
         // `mise activate` put an install on PATH: mise is active, only asdf's shims join.
-        let active = format!("{}:/usr/bin", mise.dir.join("installs/node/22.1.0/bin").display());
-        let got = path_with_shims(&managers, OsStr::new(&active));
-        assert_eq!(got, OsString::from(format!("{active}:{}", asdf.shims().display())));
+        let install = mise.dir.join("installs/node/22.1.0/bin");
+        std::fs::create_dir_all(&install).unwrap();
+        let active = std::env::join_paths([&install, &bin]).unwrap();
+        assert_eq!(path_with_shims(&managers, &active), std::env::join_paths([&install, &bin, &asdf.shims()]).unwrap());
+
+        // A PATH kept from a shell that had mise, with the binary since removed: the shims go,
+        // so a child's `node`/`npm` fall back instead of failing on every call.
+        let stale = std::env::join_paths([&mise.shims(), &empty]).unwrap();
+        assert_eq!(path_with_shims(std::slice::from_ref(&mise), &stale), std::env::join_paths([&empty]).unwrap());
+
+        // Shims that are symlinks to the manager (mise on Unix) run without it on PATH.
+        #[cfg(unix)]
+        {
+            let home = tmp.path().join("home-bin");
+            std::fs::create_dir_all(&home).unwrap();
+            program(&home, MISE);
+            std::os::unix::fs::symlink(home.join(MISE), mise.shims().join("node")).unwrap();
+            assert_eq!(path_with_shims(std::slice::from_ref(&mise), &stale), stale, "linked shims stay");
+            assert_eq!(
+                path_with_shims(std::slice::from_ref(&mise), &only_empty),
+                std::env::join_paths([&mise.shims(), &empty]).unwrap()
+            );
+        }
     }
 }

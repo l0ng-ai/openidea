@@ -230,7 +230,7 @@ export function generateDogfoodIcons(
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   const sourceDir = join(root, "src-tauri", "icons", "source");
-  const svgPath = join(sourceDir, "openidea-dogfood.svg");
+  const svgPath = join(sourceDir, platform === "darwin" ? "openidea-dogfood-macos.svg" : "openidea-dogfood.svg");
   const winSvgPath = join(sourceDir, "openidea-dogfood-windows.svg");
   const iconFiles = ["32x32.png", "128x128.png", "128x128@2x.png", "dogfood.icns", "icon.ico"];
   const stampPath = join(outputDir, ".source-sha256");

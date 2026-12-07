@@ -2315,16 +2315,25 @@ pub async fn vcs_clone(
         return Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"));
     }
     let recurse_submodules = settings.vcs.git.clone_submodules;
-    let cancel = host.begin_request(request);
-    let result = tokio::task::spawn_blocking(move || {
-        ide_vcs::clone(&url, &dest, depth, recurse_submodules, &cancel, &|line| {
-            let _ = on_output.send(line);
-        })
-    })
+    let dest_for_work = dest.clone();
+    crate::clone::run_clone_task(
+        host.clone_tasks.clone(),
+        host.requests.clone(),
+        host.runtime.clone(),
+        request,
+        "Cloning",
+        "git",
+        dest,
+        on_output,
+        move |cancel, report| ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, &cancel, report),
+    )
     .await
-    .map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
-    host.end_request(request);
-    result
+}
+
+/// Moves a running clone/checkout task to the background so closing its dialog does not cancel it.
+#[command(trust = always)]
+pub fn vcs_clone_background(host: &Host, request: RequestId) {
+    host.clone_tasks.background(request);
 }
 
 /// `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
@@ -3924,4 +3933,5 @@ ide_command::domain!(
     vcs_prune_worktrees,
     vcs_write_patch,
     vcs_read_patch,
+    vcs_clone_background,
 );

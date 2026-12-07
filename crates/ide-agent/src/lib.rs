@@ -2687,9 +2687,15 @@ impl AgentManager {
                 .await
                 .map_err(|e| (e.to_string(), false))?
         };
-        let stderr: Arc<Mutex<Vec<String>>> = Arc::default();
+        let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
         let lines = stderr.clone();
-        let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |l| lines.lock().push(l));
+        let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |l| {
+            let mut buf = lines.lock();
+            if buf.len() == STDERR_LINES {
+                buf.pop_front();
+            }
+            buf.push_back(l);
+        });
         let started = (self.shared.connector)(
             &spec,
             &self.shared.paths.project_root,
@@ -2710,16 +2716,28 @@ impl AgentManager {
                     Ok(Err(e)) => {
                         let is_auth =
                             matches!(&e, RpcError::Server { code, message, .. } if acp::auth_required(*code, message));
-                        let msg = match stderr.lock().last() {
-                            Some(line) => format!("{e}: {line}"),
-                            None => e.to_string(),
-                        };
-                        Err((msg, !is_auth))
+                        Err((Self::probe_failure(&e, &spec, &stderr), !is_auth))
                     }
                     Err(_) => Err(("the agent did not answer".into(), true)),
                 }
             }
         }
+    }
+
+    /// Why a probe failed, as the new-task page reads it: the error, the command that ran (a shim
+    /// or a workspace-local toolchain shows up in that path), and every stderr line the process
+    /// wrote. Its first line usually names the problem and the last only points at a site
+    /// (`mise-shim: failed to execute mise …` / `See https://mise.jdx.dev …`), so a tail says more
+    /// than its last line.
+    fn probe_failure(e: &RpcError, spec: &provider::ProviderSpec, stderr: &Mutex<VecDeque<String>>) -> String {
+        let mut text = format!("{e} (`{}`)", spec.command);
+        let buf = stderr.lock();
+        let tail: Vec<&str> = buf.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        if !tail.is_empty() {
+            text.push_str(":\n");
+            text.push_str(&tail.join("\n"));
+        }
+        text
     }
 
     /// Stops the current turn (`session/cancel`); its pending requests are cancelled.
