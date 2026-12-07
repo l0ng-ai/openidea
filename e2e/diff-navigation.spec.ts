@@ -1,7 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import type { Page } from "@playwright/test";
 import type { MemoryBackend } from "../src/editor/core/backend";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 async function openChain(page: Page) {
   await page.evaluate(async () => {
@@ -46,11 +46,30 @@ test("includes and excludes original and working lines in a unified diff selecti
 
   const marker = page.locator(".cm-include-hunk");
   await expect(marker).toBeChecked();
+  const file = page.getByRole("checkbox", { name: "Include file in commit" });
+  await expect(file).toBeChecked();
+  // The block checkbox sits on the block's first row, its first deleted line.
+  const first = page.locator(".cm-deletedLine").filter({ hasText: "old one" });
+  await expect
+    .poll(async () => {
+      const box = await marker.boundingBox();
+      const row = await first.boundingBox();
+      return box && row && Math.abs(box.y + box.height / 2 - row.y - row.height / 2);
+    })
+    .toBeLessThan(2);
+  await marker.uncheck();
+  await expect(file).not.toBeChecked();
+  await marker.check();
+  await expect(file).toBeChecked();
   const old = page.locator(".cm-deletedLine").filter({ hasText: "old two" });
   await old.click({ button: "right", position: { x: 14, y: 8 } });
   const menu = page.getByRole("menu", { name: "Context menu" });
   await menu.getByRole("menuitem", { name: "Exclude Selected Lines from Commit" }).click();
   await expect(marker).toHaveJSProperty("indeterminate", true);
+
+  await expect(file).toHaveJSProperty("indeterminate", true);
+  const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
+  await expect(toolbar).toContainText("6 differences, 5 included");
 
   const start = (await old.boundingBox())!;
   const end = (await page.locator(".cm-line").filter({ hasText: "new one" }).boundingBox())!;
@@ -82,6 +101,22 @@ test("includes and excludes original and working lines in a unified diff selecti
   await menu.getByRole("menuitem", { name: "Include Selected Lines in Commit" }).click();
   await expect(marker).toBeChecked();
   await expect(marker).toHaveJSProperty("indeterminate", false);
+  await file.focus();
+  await page.keyboard.press("Space");
+  await expect(marker).not.toBeChecked();
+  await expect(toolbar).toContainText("1 difference, 0 included");
+  await toolbar.getByRole("button", { name: "Side-by-side Viewer", exact: true }).click();
+  await expect(file).not.toBeChecked();
+  await expect
+    .poll(async () => {
+      const header = (await file.boundingBox())!;
+      const gutter = (await marker.boundingBox())!;
+      return Math.abs(header.x + header.width / 2 - gutter.x - gutter.width / 2);
+    })
+    .toBeLessThan(2);
+  await marker.check();
+  await expect(file).toBeChecked();
+  await expect(toolbar).not.toContainText("0 included");
 });
 
 test("a narrow diff keeps navigation, settings and the difference count visible", async ({ workbench: page }) => {
@@ -413,3 +448,64 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
     }
   });
 }
+
+test("Go to Implementation works in the working-copy pane of a diff, by key and by Option+Command-click", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  const path = "/dev/acme-api/Billing.kt";
+  const target = "/dev/acme-api/settings.gradle.kts";
+  await page.evaluate(
+    async ({ path, target }) => {
+      const after = "val order = service.create(req)\nprintln(order)\n";
+      const handlers = window.__ipc.handlers;
+      handlers.vcs_file_at = () => "val order = service.make(req)\nprintln(order)\n";
+      handlers.vcs_diff_hunks = () => [
+        { kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: "val order = service.make(req)\n" },
+      ];
+      handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+      handlers.lsp_goto_implementation = () => [
+        { path: target, range: { start: { line: 20, col: 12 }, end: { line: 20, col: 17 } }, uri: null },
+      ];
+      const keymap = "/src/platform/keymap.ts";
+      (await import(/* @vite-ignore */ keymap)).applyKeymapSettings("intellij-macos", {});
+      const backendPath = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backendPath);
+      (docBackend() as MemoryBackend).files.set(path, after);
+      const storePath = "/src/features/vcs/store.ts";
+      const { useVcs } = await import(/* @vite-ignore */ storePath);
+      const status = { path, relPath: "Billing.kt", unstaged: "modified", staged: null, renamedFrom: null };
+      useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+      const inputPath = "/src/features/vcs/diffInput.ts";
+      const { openDiff } = await import(/* @vite-ignore */ inputPath);
+      await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+    },
+    { path, target },
+  );
+
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const diffTab = tabs.getByRole("tab", { name: /Billing\.kt/ });
+  const right = page.locator(".cm-merge-b .cm-content");
+  const left = page.locator(".cm-merge-a .cm-content");
+  const targetTab = tabs.getByRole("tab", { name: "settings.gradle.kts", exact: true });
+  const requests = async () => (await ipcCalls(page, "lsp_goto_implementation")) as { doc: number; pos: unknown }[];
+  const symbol = right.locator(".cm-line").first();
+
+  await symbol.click({ position: { x: 90, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+Meta+b");
+  await expect(targetTab).toHaveAttribute("aria-selected", "true");
+  await expect(diffTab).toBeVisible();
+  const [first] = await requests();
+  expect(first).toMatchObject({ pos: { line: 0 } });
+
+  await diffTab.click();
+  await left.click();
+  await expect(left).toBeFocused();
+  await symbol.click({ modifiers: ["Alt", "Meta"], position: { x: 90, y: 8 } });
+  await expect(targetTab).toHaveAttribute("aria-selected", "true");
+  await expect.poll(async () => (await requests()).length).toBe(2);
+  const second = (await requests())[1]!;
+  expect(second.doc).toBe(first!.doc);
+  expect(second.pos).toEqual(first!.pos);
+});

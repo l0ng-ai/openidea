@@ -12,6 +12,7 @@ export * from "./Select";
 export * from "./Tabs";
 export * from "./Toolbar";
 export {
+  CHANGES_DRAG,
   FILES_DRAG,
   REMOTE_FILES_DRAG,
   dragRequiresAlt,

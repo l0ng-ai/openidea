@@ -682,12 +682,16 @@ async fn text_search(call: Call, is_regex: bool) -> IdeResult<Output> {
         };
         // One window per far-apart match: a line is expanded once.
         let mut expanded = std::collections::HashSet::new();
+        // Line starts of the whole file, built once: a file with many matches would
+        // otherwise rescan its whole text for every expanded line.
+        let mut line_starts: Option<Vec<usize>> = None;
         for m in &file.matches {
             if let Some((ranges, text)) = &whole
                 && long(m)
             {
                 if expanded.insert(m.line) {
-                    hits.extend(line_hits(path, text, ranges, m.line));
+                    let starts = line_starts.get_or_insert_with(|| line_start_offsets(text));
+                    hits.extend(line_hits(path, text, starts, ranges, m.line));
                 }
                 continue;
             }
@@ -729,10 +733,14 @@ async fn text_search(call: Call, is_regex: bool) -> IdeResult<Output> {
     Output::json(SearchResult { items, more, next_offset, partial_result_reason })
 }
 
+/// Byte offset of the start of every line in `text`.
+fn line_start_offsets(text: &str) -> Vec<usize> {
+    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect()
+}
+
 /// The matches of `ranges` (byte ranges in `text`) that start on 0-based `line`, with their
 /// real end (on a later line for a match spanning lines).
-fn line_hits(path: &str, text: &str, ranges: &[(usize, usize)], line: u32) -> Vec<TextHit> {
-    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+fn line_hits(path: &str, text: &str, starts: &[usize], ranges: &[(usize, usize)], line: u32) -> Vec<TextHit> {
     let Some(&line_start) = starts.get(line as usize) else { return Vec::new() };
     let line_end = starts.get(line as usize + 1).map_or(text.len(), |s| s - 1);
     let column = |at: usize| -> (u32, u32) {
@@ -939,8 +947,10 @@ impl Walk {
                 continue;
             }
             let Ok(in_base) = entry.path.strip_prefix(base) else { continue };
+            let in_base = in_base.to_string_lossy().replace('\\', "/");
             let mask = self.excludes.iter().find(|(b, _)| b == base).map(|(_, m)| m);
-            if mask.is_some_and(|m| !m.matches(&in_base.to_string_lossy().replace('\\', "/"))) {
+            if mask.is_some_and(|m| !m.matches(&in_base) || (entry.kind == EntryKind::Dir && m.excludes_dir(&in_base)))
+            {
                 continue;
             }
             match entry.kind {
@@ -1097,6 +1107,18 @@ mod tests {
 
     fn scope(root: &Path, p: &[&str]) -> PathScope {
         PathScope::new(root, &[], &p.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn line_hits_take_precomputed_line_starts() {
+        let text = "alpha\nbeta\ngamma\n";
+        let starts = line_start_offsets(text);
+        assert_eq!(starts, [0, 6, 11, 17]);
+        let ranges = [(0, 5), (6, 10), (11, 16)];
+        let hits = line_hits("f.txt", text, &starts, &ranges, 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].line, hits[0].column, hits[0].end_line, hits[0].end_column), (2, 1, 2, 5));
+        assert!(line_hits("f.txt", text, &starts, &ranges, 9).is_empty());
     }
 
     #[test]

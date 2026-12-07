@@ -18,6 +18,13 @@ const DECLARATIONS: Record<string, readonly [string, string]> = {
 };
 
 const isStatic = (decl: SyntaxNode) => decl.getChild("Modifiers")?.getChild("static") != null;
+const isFinal = (decl: SyntaxNode) => decl.getChild("Modifiers")?.getChild("final") != null;
+
+/** IntelliJ's Java › Class Fields kind of a field (jdtls: the `static` and `readonly` modifiers). */
+export function javaFieldClass(isStaticField: boolean, isFinalField: boolean): string {
+  if (isStaticField) return isFinalField ? "cm-sem-java-constant" : "cm-sem-java-static-field";
+  return isFinalField ? "cm-sem-java-instance-final-field" : "cm-sem-java-instance-field";
+}
 
 /**
  * Declaration names coloured from the parse tree while jdtls has not answered (startup, project import,
@@ -31,11 +38,20 @@ export function javaDeclarationRanges(tree: Tree): SemanticRange[] {
       const classes = Object.hasOwn(DECLARATIONS, cursor.name) ? DECLARATIONS[cursor.name] : undefined;
       if (!classes) return;
       const decl = cursor.node;
-      const className = classes[isStatic(decl) ? 1 : 0];
+      const staticDecl = isStatic(decl);
+      // Interface fields are implicitly `static final`.
+      const field =
+        cursor.name === "ConstantDeclaration"
+          ? javaFieldClass(true, true)
+          : cursor.name === "FieldDeclaration"
+            ? javaFieldClass(staticDecl, isFinal(decl))
+            : null;
+      const className = field ? `${classes[staticDecl ? 1 : 0]} ${field}` : classes[staticDecl ? 1 : 0];
       const declarators = decl.getChildren("VariableDeclarator");
       for (const owner of declarators.length ? declarators : [decl]) {
         const name = owner.getChild("Definition");
-        if (name) out.push({ from: name.from, to: name.to, className, source: "fallback" });
+        // A declaration being typed has a zero-width recovery node for its missing name.
+        if (name && name.from < name.to) out.push({ from: name.from, to: name.to, className, source: "fallback" });
       }
     },
   });

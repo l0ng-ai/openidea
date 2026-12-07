@@ -935,6 +935,36 @@ describe("scrolling", () => {
     expect(el.scrollTop).toBe(1000);
   });
 
+  it.each(["wheel", "touch", "End"])("clears fold space when scrolling down again with %s", async (method) => {
+    backend.entries.set("A", [
+      { type: "thought", text: "Weighing it" },
+      { type: "agent", text: "Answer A" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const { el, summary, slack } = foldingStream(60);
+    summary.getBoundingClientRect = () => ({ top: 900 - el.scrollTop }) as DOMRect;
+    fireEvent.click(summary);
+    el.scrollTop = 660;
+    fireEvent.scroll(el);
+    fireEvent.click(summary);
+    expect(slack()).toBe(60);
+    // Space on the fold header activates it; only scroll input should release the spacer.
+    fireEvent.keyDown(summary, { key: " " });
+    expect(slack()).toBe(60);
+
+    if (method === "wheel") fireEvent.wheel(el, { deltaY: 12 });
+    else if (method === "touch") {
+      fireEvent.touchStart(el, { touches: [{ clientY: 100 }] });
+      fireEvent.touchMove(el, { touches: [{ clientY: 88 }] });
+    } else fireEvent.keyDown(el, { key: "End" });
+
+    expect(slack()).toBe(0);
+    expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
+    expect(useAgents.getState().scrollPositions.get("A")?.stick).toBe(true);
+  });
+
   it("scrolls the innermost container under the wheel and never hands it to the conversation", () => {
     const transcript: AgentEntry[] = [tool("live", { status: "running", output: "Tool output" })];
     useAgents.setState({ entries: new Map([["A", transcript]]) });
@@ -957,6 +987,11 @@ describe("scrolling", () => {
     output.scrollTop = 100;
     expect(fireEvent.wheel(output, { deltaY: -4 })).toBe(true);
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+    // A large pixel delta stops at the output boundary in either direction.
+    expect(fireEvent.wheel(output, { deltaY: 150 })).toBe(false);
+    expect(output.scrollTop).toBe(200);
+    expect(fireEvent.wheel(output, { deltaY: -250 })).toBe(false);
+    expect(output.scrollTop).toBe(0);
     // A gesture that started in the conversation stays there when the output slides under it.
     now = 2000;
     expect(fireEvent.wheel(el, { deltaY: -4 })).toBe(true);
@@ -1508,6 +1543,109 @@ describe("an asynchronous Codex question", () => {
     await waitFor(() =>
       expect(backend.questionAnswers).toEqual([["A", "call-1", JSON.stringify({ [answerKey]: ["Yes"] })]]),
     );
+  });
+});
+
+describe("a settled question or form record", () => {
+  it("wraps long choices inline and folds long or multi-question context", async () => {
+    const longQuestion =
+      "When creating a worktree for a nested repository inside an open parent folder, where should new worktrees be placed by default?";
+    const longChoice = "Keep current default location; rely on auto-exclusion (Recommended)";
+    const shortQuestion = "Update existing workspace settings?";
+    const shortChoice = "Yes, migrate open projects automatically on startup";
+    const asyncQuestion = "How should retries handle stale snapshots?";
+    const asyncChoice = "Read latest content from disk and re-verify checksums before retrying";
+
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 21,
+        title: longQuestion,
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "cancel", name: "Cancel", kind: "reject_once" },
+        ],
+        questions: [{ header: "Worktree location", question: longQuestion, multiSelect: false, options: [] }],
+        chosen: longChoice,
+      },
+      {
+        type: "permission",
+        id: 22,
+        title: shortQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "", question: shortQuestion, multiSelect: false, options: [] }],
+        chosen: shortChoice,
+      },
+      {
+        type: "permission",
+        id: 23,
+        title: "Please answer the following questions.",
+        options: [],
+        questions: [
+          { header: "Layout", question: "Which layout should we use?", multiSelect: false, options: [] },
+          { header: "Checks", question: "Which checks should run?", multiSelect: true, options: [] },
+        ],
+        chosen: "Compact table; Verify clean index and validate git version",
+      },
+      {
+        type: "question",
+        id: "async-24",
+        title: asyncQuestion,
+        questions: [{ answerKey: "q1", header: "", question: asyncQuestion, multiSelect: false, options: [] }],
+        chosen: `${asyncQuestion}: ${asyncChoice}`,
+      },
+      {
+        type: "question",
+        id: "async-25",
+        title: "Include optional benchmarks?",
+        questions: [
+          { answerKey: "q2", header: "", question: "Include optional benchmarks?", multiSelect: false, options: [] },
+        ],
+        chosen: "Skipped",
+      },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    // Long single question: choice rendered inline in full, question folded until expanded.
+    const longRegion = await screen.findByRole("region", { name: longQuestion });
+    const longAnswer = within(longRegion).getByText(longChoice);
+    expect(longAnswer).toHaveClass(styles.questionRecordAnswer!);
+    expect(longAnswer).not.toHaveClass(styles.questionRecordDismissed!);
+    const longDetails = longRegion.querySelector("details")!;
+    expect(longDetails).not.toBeNull();
+    expect(longDetails.open).toBe(false);
+    expect(longRegion.querySelector(`.${styles.questionRecordContext}`)).toBeNull();
+    fireEvent.click(longDetails.querySelector("summary")!);
+    expect(longDetails.open).toBe(true);
+    expect(
+      within(longRegion.querySelector<HTMLElement>(`.${styles.questionRecordContext}`)!).getByText(longQuestion),
+    ).toBeInTheDocument();
+
+    // Short single question: question sits inline above choice without a fold.
+    const shortRegion = within(stream()).getByRole("region", { name: shortQuestion });
+    expect(shortRegion.querySelector("details")).toBeNull();
+    expect(within(shortRegion).getByText(shortQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(within(shortRegion).getByText(shortChoice)).toHaveClass(styles.questionRecordAnswer!);
+
+    // Multi-question record: folds all questions under a count + headers summary.
+    const multiRegion = within(stream()).getByRole("region", { name: "Please answer the following questions." });
+    expect(within(multiRegion).getByText("2 questions · Layout, Checks")).toBeInTheDocument();
+    expect(within(multiRegion).getByText("Compact table; Verify clean index and validate git version")).toHaveClass(
+      styles.questionRecordAnswer!,
+    );
+    fireEvent.click(multiRegion.querySelector("summary")!);
+    expect(within(multiRegion).getByText("Which layout should we use?")).toBeInTheDocument();
+    expect(within(multiRegion).getByText("Which checks should run?")).toBeInTheDocument();
+
+    // Async single question: strips the duplicated "${question}: " prefix and wraps the choice.
+    const asyncRegion = within(stream()).getByRole("region", { name: asyncQuestion });
+    expect(within(asyncRegion).getByText(asyncQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(within(asyncRegion).getByText(asyncChoice)).toHaveClass(styles.questionRecordAnswer!);
+
+    // Skipped async question: marked dismissed.
+    const skippedRegion = within(stream()).getByRole("region", { name: "Include optional benchmarks?" });
+    expect(within(skippedRegion).getByText("Skipped")).toHaveClass(styles.questionRecordDismissed!);
   });
 });
 

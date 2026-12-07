@@ -65,3 +65,36 @@ export function parseCsv(text: string, path: string, header?: boolean): CsvTable
   for (const r of rows) while (r.length < width) r.push("");
   return { delimiter, header: named, columns, rows };
 }
+
+/**
+ * The record and field the text offset `at` falls in, counted the way `parseCsv` reads the file
+ * (blank lines skipped, the header row included); null on a blank line.
+ */
+export function csvCellAt(text: string, delimiter: string, at: number): { record: number; col: number } | null {
+  let record = 0;
+  let col = 0;
+  let length = 0;
+  let quoted = false;
+  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (; i < text.length && i < at; i++) {
+    const ch = text[i]!;
+    if (quoted) {
+      if (ch !== '"') length++;
+      else if (text[i + 1] === '"') {
+        length++;
+        i++;
+      } else quoted = false;
+    } else if (ch === '"' && length === 0) quoted = true;
+    else if (ch === delimiter) {
+      col++;
+      length = 0;
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      if (col > 0 || length > 0) record++;
+      col = 0;
+      length = 0;
+    } else length++;
+  }
+  const blank = !quoted && col === 0 && length === 0 && (at >= text.length || text[at] === "\n" || text[at] === "\r");
+  return blank ? null : { record, col };
+}

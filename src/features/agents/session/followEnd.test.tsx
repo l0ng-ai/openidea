@@ -88,7 +88,7 @@ afterEach(() => {
   globalThis.ResizeObserver = OriginalResizeObserver;
 });
 
-it("keeps following the end when a row grows without a render", async () => {
+async function mount() {
   const { container } = render(
     <SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />,
   );
@@ -98,29 +98,63 @@ it("keeps following the end when a row grows without a render", async () => {
     return found[found.length - 1]!;
   });
   const scroller = row.parentElement as HTMLElement;
-  let content = 1000;
-  let top = 0;
+  const size = { content: 1000, top: 0 };
   Object.defineProperty(scroller, "clientHeight", {
     value: 400,
     configurable: true,
   });
   Object.defineProperty(scroller, "scrollHeight", {
-    get: () => content,
+    get: () => size.content,
     configurable: true,
   });
   Object.defineProperty(scroller, "scrollTop", {
-    get: () => top,
+    get: () => size.top,
     set: (next: number) => {
-      top = Math.max(0, Math.min(next, content - 400));
+      size.top = Math.max(0, Math.min(next, size.content - 400));
     },
     configurable: true,
   });
   scroller.scrollTop = 600;
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  const grow = (content: number) => {
+    size.content = content;
+    const rowObserver = observers.find((o) => o.targets.has(row));
+    expect(rowObserver).toBeTruthy();
+    act(() => rowObserver!.callback([], {} as ResizeObserver));
+  };
+  return { scroller, grow };
+}
 
+it("keeps following the end when a row grows without a render", async () => {
+  const { scroller, grow } = await mount();
   // The last row lays out taller after the render that added it.
-  content = 1080;
-  const rowObserver = observers.find((o) => o.targets.has(row));
-  expect(rowObserver).toBeTruthy();
-  act(() => rowObserver!.callback([], {} as ResizeObserver));
+  grow(1080);
   expect(scroller.scrollTop).toBe(680);
+});
+
+it("leaves the offset alone when a row grows after the reader scrolled up", async () => {
+  const { scroller, grow } = await mount();
+  act(() => {
+    scroller.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY: -100,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    scroller.scrollTop = 500;
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  grow(1080);
+  expect(scroller.scrollTop).toBe(500);
+});
+
+it("leaves an offset something else moved to onScroll", async () => {
+  const { scroller, grow } = await mount();
+  // Moved without its scroll event yet (Find centring a match): not pulled back by a resize.
+  scroller.scrollTop = 300;
+  grow(1080);
+  expect(scroller.scrollTop).toBe(300);
 });

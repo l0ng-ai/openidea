@@ -12,6 +12,7 @@ import {
   setFileDecorations,
   type EditorService,
 } from "@/workbench/contributions";
+import { projectViewPaneId, registerProjectViewPane, selectInProjectView } from "@/workbench/projectViewPanes";
 import { activate } from "./index";
 import { setOsClipboardForTests } from "./clipboard";
 import { MemoryFs, setProjectFsForTests } from "./fs";
@@ -21,13 +22,13 @@ import { setRefactorBackendForTests } from "./fileRefactor";
 import { ProjectView, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste } from "./operations";
-import { initProjectTree, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
+import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
 import type { OutlineItem } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
 import { LspPopups } from "@/editor/lsp/Popups";
 import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
 import { clearLineTokens } from "@/editor/lineTokens";
-import { ProjectHeaderActions, useProjectHeaderMenu } from "./HeaderActions";
+import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
@@ -149,6 +150,57 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("uses the native pane menu, icons and file opening for a plugin's Go groups", async () => {
+    const path = `${ROOT}/src/mod_A_1.go`;
+    fs = new MemoryFs({ [path]: "package demo", [`${ROOT}/src/mod_A_2.go`]: "package demo" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme");
+    const id = projectViewPaneId("test.better-go-folder", "groups");
+    const unregister = registerProjectViewPane({
+      id,
+      title: "Better Go Folder",
+      weight: 10,
+      modifyChildren: async (parent, children) =>
+        parent.path === `${ROOT}/src`
+          ? [
+              { kind: "virtualFolder", id: "mod", label: "mod" },
+              { kind: "virtualFolder", id: "A", label: "A", parent: "mod", icon: "unregistered-project-folder-icon" },
+              ...children.map((child) => ({ kind: "existingNode" as const, id: child.id, parent: "A" })),
+            ]
+          : null,
+    });
+    try {
+      const { row, rows } = setup();
+      const title = renderHook(useProjectTitleMenu);
+      const pane = title.result.current.items.find((item) => "id" in item && item.id === id);
+      expect(pane).toMatchObject({ label: "Better Go Folder", checked: false });
+      act(() => {
+        if (pane && "run" in pane) pane.run?.();
+      });
+      expect(title.result.current.label).toBe("Better Go Folder");
+      expect(title.result.current.verbatim).toBe(true);
+      await waitFor(() => expect(row("src")).toBeDefined());
+      fireEvent.doubleClick(row("src"));
+      await waitFor(() => expect(rows()).toContain("mod"));
+      expect(row("mod").querySelector("[data-project-icon]")).toHaveAttribute("data-project-icon", "folder");
+      expect(row("mod").querySelector("[data-project-path]")).toBeNull();
+      fireEvent.doubleClick(row("mod"));
+      expect(row("A").querySelector("[data-project-icon]")).toHaveAttribute("data-project-icon", "folder");
+      fireEvent.doubleClick(row("A"));
+      expect(row("mod_A_1.go").querySelector("[data-project-icon]")).toHaveAttribute("data-project-icon", "file-go");
+      fireEvent.doubleClick(row("mod_A_1.go"));
+      expect(openFile).toHaveBeenLastCalledWith(path, { focus: true, preview: undefined });
+
+      act(() => {
+        expect(selectInProjectView("project", path, false)).toBe(true);
+      });
+      await waitFor(() => expect(row("mod_A_1.go")).toHaveAttribute("aria-selected", "true"));
+      expect(rows()).not.toContain("mod");
+    } finally {
+      act(unregister);
+    }
+  });
+
   describe("Java class names", () => {
     const source = `${ROOT}/src/main/java`;
     const testSource = `${ROOT}/src/test/java`;
@@ -1674,6 +1726,67 @@ it("expands a .NET solution project node to show Dependencies and files (without
 
     fireEvent.doubleClick(row("Program.cs"));
     expect(openFile).toHaveBeenCalledWith("/w/acme/App/Program.cs", expect.objectContaining({ focus: true }));
+  } finally {
+    disposeRoot();
+  }
+});
+
+it("reveals a .NET Dependencies leaf in ProjectView for a csharp: decompiled URI", async () => {
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "x",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    act(() => {
+      expect(revealPath("csharp:/w/acme/App/App.csproj/decompiled/Serilog.Log.cs", true)).toBe(true);
+    });
+    await waitFor(() => {
+      expect(useProjectTree.getState().revealRequest).toBeNull();
+      const lead = useProjectTree.getState().lead;
+      expect(lead).not.toBeNull();
+      expect(selectModel(useProjectTree.getState()).byKey.get(lead!)?.label).toBe("Serilog");
+    });
+    expect(openFile).not.toHaveBeenCalled();
   } finally {
     disposeRoot();
   }

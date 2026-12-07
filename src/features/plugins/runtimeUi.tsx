@@ -6,7 +6,12 @@
  */
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
-import { providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
+import {
+  onProjectViewExpanded,
+  projectViewExpanded,
+  providePluginTestParser,
+  providePluginTestSelector,
+} from "@/workbench/contributions";
 import {
   contentTabData,
   contentTabKey,
@@ -35,7 +40,7 @@ import { useRef, useState } from "react";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
-import { setPluginConsoleRules } from "./consoleRules";
+import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -49,8 +54,16 @@ import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import { notifications, maybeCommitService, maybeEditorService, registerStatusItem } from "@/workbench/contributions";
+import {
+  notifications,
+  maybeAgentsService,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  registerStatusItem,
+} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
+import { openRevisionComparison } from "@/workbench/gitActions";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
@@ -61,7 +74,7 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
-import { bumpView, deliverViewMessage } from "./views/viewStore";
+import { bumpView, clearViewBadges, deliverViewMessage, replaceViewBadges, setViewBadge } from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -77,6 +90,8 @@ export const usePluginStatusItems = create<{ items: Map<ItemKey, { pluginId: str
 
 let statusRevision = 0;
 let statusRequest = 0;
+let viewBadgesRevision = 0;
+let viewBadgesRequest = 0;
 const globalStatus = new Map<ItemKey, { pluginId: string; item: StatusItem }>();
 const windowStatus = new Map<ItemKey, { pluginId: string; item: StatusItem }>();
 
@@ -253,6 +268,7 @@ function projectStatusItems(): () => void {
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
   ];
   refreshStatusItems();
+  refreshViewBadges();
   refreshContextKeys();
   return () => {
     unsubscribe.forEach((u) => u());
@@ -281,6 +297,22 @@ function refreshStatusItems() {
       windowStatus.clear();
       usePluginStatusItems.setState({ items: new Map() });
       items.forEach((i) => setStatusItem(i.pluginId, i.id, i.item, i.window));
+    })
+    .catch(() => {});
+}
+
+function refreshViewBadges() {
+  const request = ++viewBadgesRequest;
+  const revision = viewBadgesRevision;
+  void pluginsBackend()
+    .viewBadges()
+    .then((items) => {
+      if (request !== viewBadgesRequest) return;
+      if (revision !== viewBadgesRevision) {
+        refreshViewBadges();
+        return;
+      }
+      replaceViewBadges(items);
     })
     .catch(() => {});
 }
@@ -427,6 +459,8 @@ export function refreshEventKinds() {
     .then((kinds) => {
       wanted = new Set(kinds);
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
+      // A plugin that just subscribed learns the folders already open.
+      postProjectTreeExpanded(projectViewExpanded());
     })
     .catch(() => {});
 }
@@ -438,6 +472,17 @@ function post(event: WorkbenchEvent) {
     const queued = queue.findIndex((queued) => queued.kind === "caretMoved" && queued.value.path === event.value.path);
     if (queued >= 0) queue.splice(queued, 1);
   }
+  // Project-tree expand notes must appear with the folder, not after the 500ms
+  // workbench batch — flush this event (and anything already queued) immediately.
+  if (event.kind === "projectTreeExpanded") {
+    queue.push(event);
+    if (postTimer) {
+      clearTimeout(postTimer);
+      postTimer = null;
+    }
+    flush();
+    return;
+  }
   queue.push(event);
   const delay = event.kind === "caretMoved" ? CARET_FLUSH_MS : POST_INTERVAL_MS;
   const due = Date.now() + delay;
@@ -448,6 +493,12 @@ function post(event: WorkbenchEvent) {
   }
   postDue = due;
   postTimer = setTimeout(flush, delay);
+}
+
+/** Project view folders whose contents just became visible (absolute paths). */
+function postProjectTreeExpanded(paths: readonly string[]) {
+  if (!wanted.has("project-tree-expanded") || !paths.length) return;
+  post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
@@ -703,6 +754,19 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);
       return true;
+    case "openDatabaseConsole":
+      if (e.sql) void maybeDatabaseService()?.openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
+      else void maybeDatabaseService()?.openConsole(e.sourceId, e.schema ?? undefined);
+      return true;
+    case "openDatabaseTable":
+      maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "openAgentTask":
+      maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);
+      return true;
+    case "consoleLinksChanged":
+      setPluginConsoleLinks(e.pluginId, e.rules);
+      return true;
     case "editorOpen": {
       const r = e.selection;
       void maybeEditorService()?.openFile(e.path, {
@@ -868,6 +932,10 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "revealView":
       if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
       return true;
+    case "viewBadgeChanged":
+      viewBadgesRevision++;
+      setViewBadge(e.pluginId, e.view, e.badge);
+      return true;
     case "openSettings":
       openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
       return true;
@@ -908,11 +976,14 @@ function refreshOnProjectChange(): () => void {
   return useProject.subscribe((s, prev) => {
     if (s.project === prev.project) return;
     statusRevision++;
+    viewBadgesRevision++;
     globalStatus.clear();
     windowStatus.clear();
     usePluginStatusItems.setState({ items: new Map() });
+    clearViewBadges();
     refreshEventKinds();
     refreshStatusItems();
+    refreshViewBadges();
     refreshContextKeys();
   });
 }
@@ -926,12 +997,28 @@ export function startRuntimeUi(): () => void {
     projectStatusItems(),
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
+    onProjectViewExpanded(postProjectTreeExpanded),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }
 
 async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowRequest" }>) {
   const r = e.request;
+  if (r.kind === "revisionComparison") {
+    let answer: CommandAnswer;
+    try {
+      const { project, opening } = useProject.getState();
+      if (opening || r.project !== project?.root) throw new Error(tx("Could not open comparison"));
+      openRevisionComparison(r.comparison);
+      answer = { kind: "value", value: null };
+    } catch (error) {
+      answer = { kind: "failed", value: String(error) };
+    }
+    await pluginsBackend()
+      .answerCommand(e.requestId, answer)
+      .catch((error) => console.warn("cannot answer revision comparison request", error));
+    return;
+  }
   try {
     if (r.kind === "databaseConnect") {
       if (!getAction("db.pluginConnect")) throw new Error(tx("Database service unavailable"));

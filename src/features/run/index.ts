@@ -47,6 +47,7 @@ import {
 import { runWithExecutor } from "./executors";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
+import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
@@ -54,6 +55,7 @@ import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
+import { registerInstallDependencies } from "./installDependencies";
 import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
@@ -94,7 +96,7 @@ import {
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
-import { cmakeConfigureConfigs, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
+import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
@@ -138,6 +140,7 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
 
@@ -203,6 +206,7 @@ async function runSelected() {
 }
 
 async function debugConfig(config: RunConfig, chain: readonly string[] = [], show?: boolean) {
+  if (cmakeDebugUnavailable(config)) return;
   if (config.kind === "compound") {
     if (!(await prepareLaunch(config, chain, show))) return;
     const children = compoundChildren(config, useRun.getState().configs);
@@ -218,6 +222,17 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     config = await withExpandedCwd(config);
   } catch (e) {
     return notifyCwdError(config, e);
+  }
+  try {
+    config = await onDevice(config, "debug");
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: tx`Cannot prepare the device for '${config.name}'`,
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   const originalConfig = config;
@@ -261,6 +276,12 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
   if (config.kind === "xcode" && getAction("debug.attach")) {
     await debugXcodeApp(config, show);
+    return;
+  }
+  // .NET tests: vstest pauses testhost (`VSTEST_HOST_DEBUG=1`) and MTP pauses with `--debug`;
+  // netcoredbg attaches to each test host pid while the test tree stays in the Run tab.
+  if (config.kind === "dotnet-test" && getAction("debug.attach")) {
+    await debugDotnetTest(config, show);
     return;
   }
   // Remote JVM Debug, Go Remote…: the debugger attaches, nothing is launched here.
@@ -440,10 +461,16 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved } = arg as { config: RunConfig; temporary?: boolean; saved?: boolean };
+    const { config, temporary, saved, select } = arg as {
+      config: RunConfig;
+      temporary?: boolean;
+      saved?: boolean;
+      select?: boolean;
+    };
     // `saved`: a rerun launches the configuration as saved now, edited since it started.
     if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
-    return temporary ? adoptTemporary(config) : config;
+    // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
+    return temporary ? adoptTemporary(config, select) : config;
   }
   return arg as RunConfig;
 }
@@ -594,6 +621,7 @@ export function activate(): () => void {
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    registerInstallDependencies(),
     syncClangdDatabase(),
     registerXcodeFiles(),
     registerPubspecCommands(),

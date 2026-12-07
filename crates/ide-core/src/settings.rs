@@ -312,20 +312,7 @@ impl Default for AgentSkillPolicy {
     }
 }
 
-/// How an agent instruction, rule, or memory entry may load (`[agents.memory.entries.<id>] mode = …`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentMemoryMode {
-    /// Load according to its native rules (always for instructions, matching files for path-scoped rules).
-    #[default]
-    Auto,
-    /// Force-load into every session regardless of path scoping.
-    Always,
-    /// Exclude from sessions where the harness supports it.
-    Off,
-}
-
-/// How an agent's automatic cross-session memory runs (`[agents.memory] autoMemory = …`).
+/// How an agent's automatic cross-session memory runs (`[agents.memory.providers.<id>]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AutoMemoryMode {
@@ -338,24 +325,6 @@ pub enum AutoMemoryMode {
     ReadOnly,
     /// Neither read nor record cross-session auto-memories.
     Off,
-}
-
-/// One memory or instruction entry's policy in Settings › Agents › Memory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AgentMemoryEntryPolicy {
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = AgentMemoryMode)]
-    pub mode: AgentMemoryMode,
-    /// Agent provider ids this entry applies to; empty means all agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
-}
-
-impl Default for AgentMemoryEntryPolicy {
-    fn default() -> Self {
-        Self { mode: AgentMemoryMode::Auto, agents: Vec::new() }
-    }
 }
 
 /// Per-provider auto-memory policy (`[agents.memory.providers.<id>]`).
@@ -371,18 +340,10 @@ pub struct AgentProviderMemoryPolicy {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentMemorySettings {
-    /// Default cross-session auto-memory policy across agents.
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = AutoMemoryMode)]
-    pub auto_memory: AutoMemoryMode,
-    /// Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`).
+    /// Per-provider cross-session auto-memory overrides (`[agents.memory.providers.<provider>]`).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentProviderMemoryPolicy>)]
     pub providers: BTreeMap<String, AgentProviderMemoryPolicy>,
-    /// Per-entry modes (`[agents.memory.entries.<id>]`).
-    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
-    #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
-    pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
 }
 
 /// One agent plugin bundle's policy in Settings › Agents › Plugins
@@ -865,19 +826,25 @@ pub enum ToolchainKind {
     /// mingw32-make and gdb from there.
     #[serde(rename = "mingw")]
     MinGw,
+    /// A Visual Studio installation: configure, build and run get the environment its
+    /// `vcvarsall.bat` sets up (Windows only).
+    #[serde(rename = "visualStudio")]
+    VisualStudio,
 }
 
 /// Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
-/// detected: from the MinGW directory, else from `PATH`.
+/// detected from the toolchain installation when it has them, else from `PATH`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Toolchain {
     pub name: String,
     pub kind: ToolchainKind,
-    /// The MinGW directory (the one holding `bin`).
+    /// The MinGW directory (the one holding `bin`), or the Visual Studio installation directory.
     pub path: String,
+    /// `vcvarsall.bat`'s architecture argument (`x64`, `x86`, `x64_arm64` …); empty is the host's.
+    pub arch: String,
     pub cmake: String,
-    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja.
+    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make, nmake or ninja.
     pub build_tool: String,
     pub c_compiler: String,
     pub cxx_compiler: String,
@@ -1087,6 +1054,8 @@ pub struct GeneralSettings {
     pub close_tabs_with_window: bool,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
+    /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
+    pub close_remote_window: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
     pub default_project_directory: String,
     /// Save all files after `idle_seconds` without input.
@@ -1117,6 +1086,7 @@ impl Default for GeneralSettings {
             close_without_welcome: false,
             close_tabs_with_window: false,
             open_project_in: "ask".into(),
+            close_remote_window: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
@@ -1387,6 +1357,11 @@ pub struct MainToolbarSettings {
     pub hidden: Vec<String>,
 }
 
+/// IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere.
+fn default_antialiasing() -> String {
+    if cfg!(target_os = "windows") { "subpixel".into() } else { "greyscale".into() }
+}
+
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
@@ -1419,8 +1394,8 @@ impl Default for AppearanceSettings {
             native_title_bar: false,
             main_menu_alt: true,
             settings_in_separate_window: true,
-            ide_antialiasing: "greyscale".into(),
-            editor_antialiasing: "greyscale".into(),
+            ide_antialiasing: default_antialiasing(),
+            editor_antialiasing: default_antialiasing(),
             show_tool_window_bars: true,
             show_tool_window_names: false,
             show_tool_window_badges: true,
@@ -1473,6 +1448,9 @@ pub struct EditorSettings {
     /// Color Scheme › Language Defaults › Semantic highlighting: local variables and
     /// parameters get a colour derived from their name (IDEA's rainbow identifiers).
     pub semantic_highlighting: bool,
+    /// Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+    /// `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+    pub dim_inactive_code: bool,
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
@@ -1538,6 +1516,7 @@ impl Default for EditorSettings {
             color_overrides: BTreeMap::new(),
             custom_schemes: BTreeMap::new(),
             semantic_highlighting: false,
+            dim_inactive_code: true,
             docstring_format: "rest".into(),
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
@@ -1737,6 +1716,8 @@ pub struct MarkdownSettings {
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
+    /// How single newlines inside a paragraph are rendered in the Markdown preview.
+    pub soft_line_breaks: MarkdownSoftLineBreaks,
     /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
     /// trusted projects, or stay in static safe mode.
     pub mdx_execution: MdxExecutionPolicy,
@@ -1752,11 +1733,22 @@ impl Default for MarkdownSettings {
         Self {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
+            soft_line_breaks: MarkdownSoftLineBreaks::default(),
             mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownSoftLineBreaks {
+    /// Standard Markdown: a single newline collapses into a space.
+    #[default]
+    Standard,
+    /// Render each single newline inside a paragraph as a line break (`<br>`).
+    Break,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1899,8 +1891,9 @@ pub struct PythonSettings {
     /// Default test runner (Settings › Python › Testing): `auto` (pytest when the project uses
     /// it, else unittest), `pytest` or `unittest`.
     pub test_runner: String,
-    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
-    /// is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (yappi when the
+    /// interpreter can import it, else py-spy where it is installed and samples without root, else
+    /// cProfile), `cprofile`, `py-spy` or `yappi`.
     pub profiler: String,
     /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
     /// unless the run sets it); off: matplotlib's own window.
@@ -2584,12 +2577,16 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
+        assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
         let stacked: Settings =
-            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked"}}}"#).unwrap();
+            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked","softLineBreaks":"break"}}}"#)
+                .unwrap();
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
+        assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
+        assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
     }
 
@@ -2707,6 +2704,20 @@ mod tests {
     }
 
     #[test]
+    fn dim_inactive_code_defaults_on_and_round_trips() {
+        let mut settings = Settings::default();
+        assert!(settings.editor.dim_inactive_code);
+        settings.editor.dim_inactive_code = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["dimInactiveCode"], false);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(!restored.editor.dim_inactive_code);
+        // Settings written before the option existed keep clangd's inactive-code grey.
+        let old: Settings = serde_json::from_str(r#"{"editor":{"semanticHighlighting":true}}"#).unwrap();
+        assert!(old.editor.dim_inactive_code);
+    }
+
+    #[test]
     fn tool_window_badges_default_on_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
         assert!(old.appearance.show_tool_window_badges);
@@ -2734,6 +2745,17 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.toggle_tool_windows_on_shortcut, enabled);
         }
+    }
+
+    #[test]
+    fn antialiasing_defaults_match_os_and_round_trip() {
+        let expected = if cfg!(target_os = "windows") { "subpixel" } else { "greyscale" };
+        let defaults = AppearanceSettings::default();
+        assert_eq!(defaults.ide_antialiasing, expected);
+        assert_eq!(defaults.editor_antialiasing, expected);
+        let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert_eq!(old.appearance.ide_antialiasing, expected);
+        assert_eq!(old.appearance.editor_antialiasing, expected);
     }
 
     #[test]

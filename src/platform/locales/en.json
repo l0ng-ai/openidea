@@ -1,5 +1,6 @@
 {
   "vcs.imageDiff.changedPixels": "{count, plural, one {# changed pixel} other {# changed pixels}}",
+  "vcs.svn.updateInfo.view": "View",
   "app.about.build": "Build",
   "app.about.configDir": "Configuration",
   "app.about.copyInfo": "Copy Info",

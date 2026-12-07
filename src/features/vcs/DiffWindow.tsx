@@ -351,7 +351,15 @@ export function DiffWindow() {
           <T>Loading…</T>
         </div>
       ) : (
-        <div className={styles.comparisonWindowBody} inert={closing}>
+        <div
+          className={styles.comparisonWindowBody}
+          inert={closing}
+          // The window's focus target (`installInitialFocus`), also for each next diff: like an editor
+          // tab's host, it hands focus on to the diff's text, so F7 and the other diff keys work at once.
+          data-autofocus=""
+          data-editor-focus=""
+          tabIndex={-1}
+        >
           <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
         </div>
       )}

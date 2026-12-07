@@ -2,12 +2,18 @@
 import { activeEditor, focusedCellEditor } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { call, commands } from "@/platform/ipc";
 import { FILE_COLOR_NAMES } from "@/platform/fileColors";
 import { canRevealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { dirname, useProject } from "@/platform/project";
 import { isUntitledUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { maybeEditorService, menuGroupItems, toolWindowService } from "@/workbench/contributions";
+import {
+  projectViewPanes,
+  selectInProjectView as selectInNamedProjectView,
+  useProjectViewPanes,
+} from "@/workbench/projectViewPanes";
 import { OPTION_LABELS, SORT_LABELS, flipToggle, isToggled } from "./HeaderActions";
 import { canAddAsLibrary, openAddAsLibraryDialog } from "./addLibrary";
 import { compareTarget, isModuleNode, newMenuItems, revealLabel } from "./contextMenu";
@@ -57,6 +63,7 @@ import {
   revealPath,
   setViewMode,
   setViewOption,
+  showIndividualFolders,
   useProjectTree,
 } from "./store";
 import { tx, txPart } from "@/platform/i18n";
@@ -130,7 +137,7 @@ export function selectInProjectView(path?: string | null, focus = true, expand =
  */
 export function selectInTargets(path: string): MenuItem[] {
   const { unity } = useProjectTree.getState();
-  const views = VIEW_MODES.filter(([mode]) => mode !== "unity" || unity).map(([mode, label]) => ({
+  const views: MenuItem[] = VIEW_MODES.filter(([mode]) => mode !== "unity" || unity).map(([mode, label]) => ({
     label,
     disabled: !modeShows(path, mode),
     run: () => {
@@ -138,6 +145,13 @@ export function selectInTargets(path: string): MenuItem[] {
       selectInProjectView(path);
     },
   }));
+  for (const pane of projectViewPanes())
+    views.push({
+      label: pane.title,
+      verbatim: true,
+      disabled: !modeShows(path, pane.id),
+      run: () => void selectInNamedProjectView(pane.id, path),
+    });
   return [
     { kind: "header", label: "Select In", asTitle: true },
     {
@@ -182,6 +196,32 @@ function showSelectIn(path: string) {
   const coords = view && activeEditor()?.ctx.path === path ? view.coordsAtPos(view.state.selection.main.head) : null;
   const at = coords ? { x: coords.left, y: coords.bottom + 2 } : { x: window.innerWidth / 2 - 100, y: 80 };
   showContextMenu(at, selectInTargets(path), { numbers: true });
+}
+
+export function registerPluginPaneActions(): () => void {
+  let removeActions = () => {};
+  const update = () => {
+    removeActions();
+    removeActions = registerActions(
+      projectViewPanes().map((pane) => ({
+        id: `project.viewMode.${pane.id}`,
+        title: tx`Project View: Show ${pane.title}`,
+        category: "View",
+        when: OPEN,
+        keywords: ["project", "pane", "scope", "view as"],
+        run: () => {
+          setViewMode(pane.id);
+          showProjectView(false);
+        },
+      })),
+    );
+  };
+  update();
+  const unsubscribe = useProjectViewPanes.subscribe(update);
+  return () => {
+    unsubscribe();
+    removeActions();
+  };
 }
 
 export function registerProjectActions(): () => void {
@@ -242,7 +282,8 @@ export function registerProjectActions(): () => void {
           if (opts?.revealOutside && !canRevealInProjectTree(path)) return revealInFinder(nodesFrom(path));
           return void selectInProjectView(path, true, !!opts?.expand);
         }
-        const target = maybeEditorService()?.activePath() ?? leadNode()?.path;
+        const lead = leadNode();
+        const target = maybeEditorService()?.activePath() ?? (lead?.virtualFolder ? null : lead?.path);
         if (target) showSelectIn(target);
       },
     },
@@ -417,6 +458,33 @@ export function registerProjectActions(): () => void {
       keyWhen: "!popupOpen",
       keywords: ["remove", "trash"],
       run: ({ arg }) => deleteSelection(nodesFrom(arg)),
+    },
+    {
+      // Delete… of another view's files (Subversion Update Info): the paths given, whatever has the
+      // focus, never the tree's selection. A folder the tree has not listed is still a folder.
+      id: "project.deletePaths",
+      title: "Delete…",
+      category: "Project View",
+      icon: "trash",
+      when: OPEN,
+      hidden: true,
+      run: async ({ arg }) => {
+        if (!Array.isArray(arg) || !arg.length) return;
+        const nodes = await Promise.all(
+          nodesFrom(arg).map(async (n) =>
+            n.dir
+              ? n
+              : {
+                  ...n,
+                  dir: await call(commands.fsEntryKind(n.path)).then(
+                    (k) => k === "dir",
+                    () => false,
+                  ),
+                },
+          ),
+        );
+        await deleteSelection(nodes);
+      },
     },
     {
       // F5 (CopyElement): the Copy dialog for the selection, or for the file in the editor.
@@ -636,6 +704,24 @@ export function registerProjectActions(): () => void {
       keyWhen: FOCUS,
       enabled: () => hasVisibleSelection(),
       run: expandSelected,
+    },
+    {
+      id: "project.showIndividualFolders",
+      title: "Show Individual Folders",
+      category: "Project View",
+      when: OPEN,
+      keyWhen: FOCUS,
+      enabled: ({ arg }) => {
+        const [node, ...others] = nodesFrom(arg);
+        return !!node && !others.length && !node.readOnly && node.chain.length > 1;
+      },
+      run: ({ arg }) => {
+        const [node] = nodesFrom(arg);
+        if (node && node.chain.length > 1) {
+          showIndividualFolders(node);
+          treeHandle.current?.focus();
+        }
+      },
     },
     {
       id: "project.collapseAll",

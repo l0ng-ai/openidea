@@ -25,6 +25,8 @@ type Key = (PathBuf, PathBuf, String);
 #[derive(Default)]
 pub struct AgentCatalogs {
     state: Mutex<State>,
+    /// Orders model requests by when they were made, not when they reach `state`.
+    tickets: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     clock_ms: std::sync::atomic::AtomicU64,
 }
@@ -49,6 +51,8 @@ struct Entry {
     abort: Option<tokio::task::AbortHandle>,
     flight_model: Option<String>,
     requested_model: Option<String>,
+    /// Ticket of the newest model request applied: an older one arriving late can't supersede it.
+    model_ticket: u64,
     model_failures: HashMap<String, ModelFailure>,
     catalog: Option<CatalogData>,
 }
@@ -254,7 +258,16 @@ impl AgentCatalogs {
         }
         let unavailable = || "The agent did not report settings for the selected model".to_owned();
         let spec = shared.spec(provider).ok_or_else(unavailable)?;
-        let (_, flight) = self.request(shared, spec, false, Some(model));
+        // Taken now: the blocking task may run after a newer selection's request.
+        let ticket = self.ticket();
+        let flight = {
+            let catalogs = self.clone();
+            let shared = shared.clone();
+            let model = model.to_owned();
+            tokio::task::spawn_blocking(move || catalogs.request_with(&shared, spec, false, Some(&model), ticket).1)
+                .await
+                .map_err(|e| e.to_string())?
+        };
         if let Some(mut ready) = flight {
             while !*ready.borrow_and_update() {
                 if ready.changed().await.is_err() {
@@ -324,12 +337,49 @@ impl AgentCatalogs {
     }
 
     /// Start or join a lookup. No queued refresh can outlive the request that asked for it.
+    /// The model the running discovery of `provider` looks up, if one is running.
+    #[cfg(test)]
+    pub(crate) fn flight_model(&self, shared: &Shared, provider: &str) -> Option<Option<String>> {
+        let state = self.state.lock();
+        let entry = state.entries.get(&Self::key(shared, provider))?;
+        entry.flight.as_ref().map(|_| entry.flight_model.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_as_of(
+        self: &Arc<Self>,
+        shared: &Arc<Shared>,
+        spec: provider::ProviderSpec,
+        model: &str,
+        ticket: u64,
+    ) -> Option<watch::Receiver<bool>> {
+        self.request_with(shared, spec, false, Some(model), ticket).1
+    }
+
+    pub(crate) fn ticket(&self) -> u64 {
+        self.tickets.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
     pub(crate) fn request(
         self: &Arc<Self>,
         shared: &Arc<Shared>,
         spec: provider::ProviderSpec,
         force: bool,
         model: Option<&str>,
+    ) -> (AgentModelCatalog, Option<watch::Receiver<bool>>) {
+        let ticket = self.ticket();
+        self.request_with(shared, spec, force, model, ticket)
+    }
+
+    /// [`Self::request`] for a request made when `ticket` was taken. A model request older than
+    /// the newest one applied neither changes the requested model nor supersedes its flight.
+    fn request_with(
+        self: &Arc<Self>,
+        shared: &Arc<Shared>,
+        spec: provider::ProviderSpec,
+        force: bool,
+        model: Option<&str>,
+        ticket: u64,
     ) -> (AgentModelCatalog, Option<watch::Receiver<bool>>) {
         let key = Self::key(shared, &spec.id);
         let context = LaunchContext::new(spec.clone(), &shared.paths.project_root);
@@ -381,6 +431,7 @@ impl AgentCatalogs {
                     abort: None,
                     flight_model: None,
                     requested_model: None,
+                    model_ticket: 0,
                     model_failures: HashMap::new(),
                 },
             );
@@ -397,10 +448,15 @@ impl AgentCatalogs {
                     || (!fresh && catalog.model_option().is_none())
             })
             .map(str::to_owned);
-        if model.is_some() && entry.requested_model.as_deref() != model {
-            entry.requested_model = model.map(str::to_owned);
+        let stale = model.is_some() && ticket < entry.model_ticket;
+        if model.is_some() && !stale {
+            entry.model_ticket = ticket;
+            if entry.requested_model.as_deref() != model {
+                entry.requested_model = model.map(str::to_owned);
+            }
         }
-        let superseded = model.is_some()
+        let superseded = !stale
+            && model.is_some()
             && entry.flight.is_some()
             && (entry.flight_model.is_some() || target.is_some())
             && entry.flight_model.as_deref() != target.as_deref();
@@ -444,7 +500,22 @@ impl AgentCatalogs {
             let flight_key = key.clone();
             let task = shared.runtime.clone().spawn(async move {
                 let result = discover(&shared, spec, model.as_deref()).await;
-                coordinator.complete(&shared, flight_key, generation, model, result);
+                let current = {
+                    let shared = shared.clone();
+                    let provider_id = flight_key.2.clone();
+                    tokio::task::spawn_blocking(move || {
+                        shared
+                            .paths
+                            .provider_specs()
+                            .into_iter()
+                            .find(|spec| spec.id == provider_id)
+                            .map(|spec| LaunchContext::new(spec, &shared.paths.project_root))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                };
+                coordinator.complete(&shared, flight_key, generation, model, current, result);
                 let _ = done.send(true);
             });
             // A subscriber can re-enter and change configuration during the start event.
@@ -466,14 +537,9 @@ impl AgentCatalogs {
         key: Key,
         generation: u64,
         model: Option<String>,
+        current: Option<LaunchContext>,
         result: Result<Discovered, String>,
     ) {
-        let current = shared
-            .paths
-            .provider_specs()
-            .into_iter()
-            .find(|spec| spec.id == key.2)
-            .map(|spec| LaunchContext::new(spec, &shared.paths.project_root));
         let mut state = self.state.lock();
         let Some(entry) = state.entries.get_mut(&key).filter(|e| e.generation == generation) else { return };
         // Configuration may have changed without another refresh request arriving.
@@ -680,7 +746,7 @@ async fn discover(
             Ok(Discovered {
                 commands: Some(config::commands_of(
                     &serde_json::json!({ "availableCommands": found.commands }),
-                    &spec.id,
+                    spec.base_id(),
                 )),
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
@@ -704,7 +770,7 @@ async fn discover(
                 Ok(found) => Ok(Discovered {
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
-                        &spec.id,
+                        spec.base_id(),
                     )),
                     config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                     levels: found

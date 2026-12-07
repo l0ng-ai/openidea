@@ -10,18 +10,22 @@ pub struct NavigationFiles {
     pub indexing: bool,
     pub extensions: Vec<String>,
     /// In-scope files matching `extensions`; `paths` holds the first
-    /// `MAX_NAVIGATION_FILES` of them.
+    /// `MAX_NAVIGATION_FILES` of them by path.
     pub total: u32,
     pub truncated: bool,
 }
 
 /// Discovery offers at most this many files; larger projects get navigation
-/// on the first ones instead of none.
-const MAX_NAVIGATION_FILES: usize = 20_000;
+/// on the first ones instead of none. As many as one graph covers, so the
+/// "covers N of M files" notice stays true.
+const MAX_NAVIGATION_FILES: usize = super::navigation::MAX_FILES;
+const MAX_INDEX_BATCH: usize = 128;
 
-/// The first `limit` files `in_scope` accepts, and how many it accepts in all.
+/// The first `limit` files by path that `in_scope` accepts, and how many it accepts in all.
+/// Sorting keeps the covered files the same across index rebuilds.
 fn first_in_scope(files: Vec<PathBuf>, in_scope: impl Fn(&PathBuf) -> bool, limit: usize) -> (Vec<PathBuf>, usize) {
     let mut files: Vec<_> = files.into_iter().filter(in_scope).collect();
+    files.sort_unstable();
     let total = files.len();
     files.truncate(limit);
     (files, total)
@@ -78,6 +82,15 @@ pub fn plugin_navigation_invalidate(
     Ok(())
 }
 
+struct LoadedNavigationDoc {
+    path: PathBuf,
+    document: Option<ide_core::DocId>,
+    version: Option<u32>,
+    text: String,
+    symbols: Vec<ide_language::SymbolTag>,
+    scope: String,
+}
+
 #[command(trust = trusted)]
 pub async fn plugin_navigation_index(
     host: &crate::Host,
@@ -86,8 +99,8 @@ pub async fn plugin_navigation_index(
     paths: Vec<PathBuf>,
     request: ide_core::RequestId,
 ) -> IdeResult<()> {
-    if paths.len() > 16 {
-        return Err(IdeError::invalid("navigation batches are limited to 16 files"));
+    if paths.len() > MAX_INDEX_BATCH {
+        return Err(IdeError::invalid("navigation batches are limited to 128 files"));
     }
     let plugins = plugins.clone();
     let project = host.project(window)?;
@@ -97,33 +110,45 @@ pub async fn plugin_navigation_index(
         if !project.is_trusted() {
             return Err(IdeError::unavailable("project is not trusted"));
         }
+        let extensions = plugins.navigation_extensions(&project.root);
+        let project_roots = project.roots();
         // A project window group's members are project scope.
         let mut roots = vec![project.root.clone()];
         roots.extend(crate::project::workspace_member_roots(&project.root));
-        for path in paths {
+
+        let mut loaded_docs = Vec::with_capacity(paths.len());
+        let mut evict_paths = Vec::new();
+        for raw_path in paths {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
-            let Ok(path) = ide_plugin::resolve_in_roots(&roots, &path.to_string_lossy()) else {
+            let Ok(path) = ide_plugin::resolve_in_roots(&roots, &raw_path.to_string_lossy()) else {
+                evict_paths.push(raw_path);
                 continue;
             };
-            let extensions = plugins.navigation_extensions(&project.root);
             if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.iter().any(|x| x == e)) {
+                evict_paths.push(path);
                 continue;
             }
             let document = project.documents.by_path(&path);
             let (text, version, language) = if let Some(id) = document {
-                let snapshot = project.documents.text_snapshot(id)?;
+                let Ok(snapshot) = project.documents.text_snapshot(id) else {
+                    evict_paths.push(path);
+                    continue;
+                };
                 if snapshot.large {
+                    evict_paths.push(path);
                     continue;
                 }
                 (snapshot.text, Some(snapshot.version), snapshot.language)
             } else {
                 let Ok(loaded) = project.documents.load_file_bounded(&path, super::navigation::MAX_DOCUMENT_BYTES)
                 else {
+                    evict_paths.push(path);
                     continue;
                 };
                 if loaded.binary || loaded.large {
+                    evict_paths.push(path);
                     continue;
                 }
                 let text = loaded.text;
@@ -131,23 +156,42 @@ pub async fn plugin_navigation_index(
                 (text, None, language)
             };
             if text.len() > crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+                evict_paths.push(path);
                 continue;
             }
             let symbols = project
                 .index
                 .symbols_for_text(&path, &text)
                 .unwrap_or_else(|| project.syntax.syntax().tags(&language, &text));
-            let roots = project.roots();
-            let scope = roots
+            let scope = project_roots
                 .roots
                 .iter()
                 .filter(|r| path.starts_with(project.root.join(&r.path)))
                 .max_by_key(|r| r.path.len())
                 .and_then(|r| r.detected_from.as_deref())
-                .unwrap_or("");
-            plugins.index_navigation(
+                .unwrap_or("")
+                .to_owned();
+            loaded_docs.push(LoadedNavigationDoc { path, document, version, text, symbols, scope });
+        }
+
+        if !evict_paths.is_empty() {
+            plugins.invalidate_client_navigation(&project.root, Some(&client), Some(&evict_paths));
+        }
+
+        if !loaded_docs.is_empty() {
+            let snapshots: Vec<_> = loaded_docs
+                .iter()
+                .map(|doc| crate::plugins::navigation::Snapshot {
+                    path: &doc.path,
+                    version: doc.version,
+                    text: &doc.text,
+                    symbols: &doc.symbols,
+                    scope: &doc.scope,
+                })
+                .collect();
+            if let Err(err) = plugins.index_navigation_batch(
                 &project.root,
-                crate::plugins::navigation::Snapshot { path: &path, version, text: &text, symbols: &symbols, scope },
+                &snapshots,
                 Invocation {
                     command_chain: Vec::new(),
                     client: Some(client.clone()),
@@ -155,11 +199,35 @@ pub async fn plugin_navigation_index(
                     editor: None,
                     selected_paths: Vec::new(),
                     global_settings: false,
+                    git_action: None,
                 },
-            )?;
+                Some(&cancel),
+            ) {
+                let remaining_paths: Vec<PathBuf> = loaded_docs
+                    .into_iter()
+                    .filter(|doc| {
+                        cancel.is_cancelled()
+                            || doc.document.is_some_and(|id| project.documents.version(id).ok() != doc.version)
+                    })
+                    .map(|doc| doc.path)
+                    .collect();
+                if !remaining_paths.is_empty() {
+                    plugins.invalidate_client_navigation(&project.root, Some(&client), Some(&remaining_paths));
+                }
+                return Err(err);
+            }
+
             // A document edit while WASM was executing must not publish stale ranges.
-            if cancel.is_cancelled() || document.is_some_and(|id| project.documents.version(id).ok() != version) {
-                plugins.invalidate_client_navigation(&project.root, Some(&client), Some(&[path]));
+            let stale_paths: Vec<PathBuf> = loaded_docs
+                .into_iter()
+                .filter(|doc| {
+                    cancel.is_cancelled()
+                        || doc.document.is_some_and(|id| project.documents.version(id).ok() != doc.version)
+                })
+                .map(|doc| doc.path)
+                .collect();
+            if !stale_paths.is_empty() {
+                plugins.invalidate_client_navigation(&project.root, Some(&client), Some(&stale_paths));
             }
         }
         Ok(())
@@ -239,7 +307,7 @@ mod tests {
 
     #[test]
     fn discovery_keeps_the_first_in_scope_files_and_counts_them_all() {
-        let files: Vec<PathBuf> = (0..7).map(|i| PathBuf::from(format!("/p/{}/f{i}.xml", i % 2))).collect();
+        let files: Vec<PathBuf> = (0..7).rev().map(|i| PathBuf::from(format!("/p/{}/f{i}.xml", i % 2))).collect();
         let (kept, total) = first_in_scope(files, |p| p.starts_with("/p/0"), 3);
         // Out-of-scope files neither take a slot nor count toward the total.
         assert_eq!(total, 4);

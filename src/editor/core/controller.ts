@@ -331,6 +331,8 @@ export class EditorController implements SlotHost {
   readonly nav = new NavigationHistory();
   readonly edits = new EditHistory();
   private navSuppress = 0;
+  /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
+  private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
@@ -495,6 +497,7 @@ export class EditorController implements SlotHost {
           this.closeCommitted = false;
           this.preparedDocuments.clear();
           this.nav.clear();
+          this.pinnedNavCaret = null;
           this.edits.clear();
           this.restoredTabs.clear();
           this.restoredViews.clear();
@@ -565,6 +568,7 @@ export class EditorController implements SlotHost {
     this.closeSession = null;
     this.closeCommitted = false;
     this.preparedDocuments.clear();
+    this.pinnedNavCaret = null;
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
     clearBreadcrumbOverrides();
@@ -897,6 +901,7 @@ export class EditorController implements SlotHost {
 
   private setActiveSlot(slot: EditorSlot | null, nonTextTab: Tab | null = null) {
     const changed = slot !== this.activeSlot;
+    if (changed) this.pinnedNavCaret = null;
     this.activeSlot = slot;
     _setActiveEditor(slot?.handle ?? null);
     if (changed) {
@@ -948,7 +953,8 @@ export class EditorController implements SlotHost {
       // The place left behind is where the caret was right before the navigation.
       const paneId = this.locateTab(slot.tabId)?.paneId;
       this.nav.update({ path: slot.model.path, ...navigatedFrom, ...(paneId ? { paneId } : {}) });
-      this.recordNav(slot, true);
+      this.pinnedNavCaret = { slot, line: slot.caret().line };
+      this.recordNav(slot, true, true);
     }
     // The status bar reflects the view state synchronously (programmatic and
     // synthetic selection changes included); events / history are throttled.
@@ -1225,19 +1231,28 @@ export class EditorController implements SlotHost {
 
   // --- navigation history --------------------------------------------------------------
 
-  private slotLocation(slot: EditorSlot): Omit<NavigationLocation, "time"> {
+  private slotLocation(slot: EditorSlot, preferCaret = false): Omit<NavigationLocation, "time"> {
     const c = slot.caret();
-    // A view standing in for the editor (Markdown Preview only) is where the reader is.
-    const shown = shownLine(slot.model.path);
+    const pinned = this.pinnedNavCaret?.slot === slot && this.pinnedNavCaret.line === c.line;
+    // A view standing in for the editor (Markdown Preview only) is where the reader is,
+    // unless the user explicitly clicked/navigated the caret to a specific line.
+    const shown = preferCaret || pinned ? null : shownLine(slot.model.path);
     const loc = shown === null || shown === c.line ? { line: c.line, col: c.col } : { line: shown, col: 0 };
     const paneId = this.locateTab(slot.tabId)?.paneId;
     return { path: slot.model.path, ...loc, ...(paneId ? { paneId } : {}) };
   }
 
-  /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
-  private recordNav(slot: EditorSlot, navigation = false) {
+  /** Records a click position in `slot` without moving its caret or focus (Markdown preview cross-file links). */
+  recordClickedLine(slot: EditorSlot, line: number) {
     if (this.navSuppress > 0 || slot.disposed) return;
-    this.nav.update(this.slotLocation(slot), navigation);
+    const paneId = this.locateTab(slot.tabId)?.paneId;
+    this.nav.update({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
+  }
+
+  /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
+  private recordNav(slot: EditorSlot, navigation = false, preferCaret = false) {
+    if (this.navSuppress > 0 || slot.disposed) return;
+    this.nav.update(this.slotLocation(slot, preferCaret), navigation);
   }
 
   private recordInput(input: EditorInput, paneId: string | undefined, navigation = true) {
@@ -1250,10 +1265,10 @@ export class EditorController implements SlotHost {
     );
   }
 
-  private recordActiveEditor(navigation = true) {
+  private recordActiveEditor(navigation = true, preferCaret = false) {
     if (this.navSuppress > 0) return;
     if (this.activeSlot && !this.activeSlot.disposed) {
-      this.recordNav(this.activeSlot, navigation);
+      this.recordNav(this.activeSlot, navigation, preferCaret);
       return;
     }
     const input = this.activeInput();
@@ -1327,7 +1342,10 @@ export class EditorController implements SlotHost {
         });
     } finally {
       this.navSuppress--;
-      if (gen === this.navGeneration && this.activeSlot) this.recordNav(this.activeSlot);
+      if (gen === this.navGeneration && this.activeSlot) {
+        this.pinnedNavCaret = loc.input ? null : { slot: this.activeSlot, line: this.activeSlot.caret().line };
+        this.recordNav(this.activeSlot, false, !loc.input);
+      }
     }
   }
 
@@ -1718,7 +1736,7 @@ export class EditorController implements SlotHost {
         const head =
           o.selection.endLine !== undefined ? toOffset(o.selection.endLine, o.selection.endCol ?? 0) : anchor;
         // Selection runs anchor→head; place the caret at the start like IDEA's navigation.
-        slot.reveal({ anchor: head, head: anchor, center: true });
+        slot.reveal({ anchor: head, head: anchor, center: o.scroll === "visible" ? "ifHidden" : true });
       }
       if (o.focus !== false && canFocus()) {
         if (restored) {
@@ -1730,7 +1748,10 @@ export class EditorController implements SlotHost {
       }
     } finally {
       this.navSuppress--;
-      if (this.navSuppress === 0 && this.isCurrentOpening(generation)) this.recordActiveEditor(true);
+      if (this.navSuppress === 0 && this.isCurrentOpening(generation)) {
+        this.pinnedNavCaret = null;
+        this.recordActiveEditor(true, Boolean(o.selection));
+      }
     }
   }
 
@@ -2477,14 +2498,20 @@ export class EditorController implements SlotHost {
     const kinds = useContributions.getState().editorKinds;
     const out = new Map<string, OpenEditorTab>();
     for (const id of paneIds(s))
-      for (const t of s.panes[id]?.tabs ?? [])
-        if (!out.has(t.input.key))
-          out.set(t.input.key, {
-            input: t.input,
-            title: tabTitle(t.input, kinds),
-            icon: tabIcon(t.input, kinds),
-            lastActive: this.lastActive.get(t.input.key) ?? 0,
-          });
+      for (const t of s.panes[id]?.tabs ?? []) {
+        const seen = out.get(t.input.key);
+        if (seen) {
+          if (t.pinned) seen.pinned = true;
+          continue;
+        }
+        out.set(t.input.key, {
+          input: t.input,
+          title: tabTitle(t.input, kinds),
+          icon: tabIcon(t.input, kinds),
+          lastActive: this.lastActive.get(t.input.key) ?? 0,
+          pinned: !!t.pinned,
+        });
+      }
     return [...out.values()].sort((a, b) => b.lastActive - a.lastActive);
   }
 

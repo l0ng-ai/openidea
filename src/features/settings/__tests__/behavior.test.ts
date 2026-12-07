@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatPattern, formatTimestamp } from "@/platform/dateFormat";
+import { usePlatform } from "@/platform/platformInfo";
 import { resolveThemeId } from "@/workbench/theme";
 import { useCompactMode } from "@/ui/density";
 import { applyAppearanceOptions, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
@@ -277,6 +278,36 @@ it("clamps projectColorStrength to 10–70% and scales the header wash only when
 
   applyAppearanceOptions(validateSettings({}), root);
   expect(root.style.getPropertyValue("--project-gradient-strength")).toBe("");
+});
+
+it("defaults antialiasing to subpixel on Windows and greyscale elsewhere while honouring explicit overrides", () => {
+  const prevOs = usePlatform.getState().os;
+  try {
+    usePlatform.setState({ os: "windows" });
+    expect(validateAppearanceExtras({})).toMatchObject({
+      ideAntialiasing: "subpixel",
+      editorAntialiasing: "subpixel",
+    });
+    expect(validateAppearanceExtras({ ideAntialiasing: "greyscale", editorAntialiasing: "none" })).toMatchObject({
+      ideAntialiasing: "greyscale",
+      editorAntialiasing: "none",
+    });
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(root.dataset.aaIde).toBe("subpixel");
+    expect(root.dataset.aaEditor).toBe("subpixel");
+
+    usePlatform.setState({ os: "macos" });
+    expect(validateAppearanceExtras({})).toMatchObject({
+      ideAntialiasing: "greyscale",
+      editorAntialiasing: "greyscale",
+    });
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(root.dataset.aaIde).toBe("greyscale");
+    expect(root.dataset.aaEditor).toBe("greyscale");
+  } finally {
+    usePlatform.setState({ os: prevOs });
+  }
 });
 
 describe("update channel", () => {

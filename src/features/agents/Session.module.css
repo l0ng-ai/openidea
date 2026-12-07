@@ -48,7 +48,7 @@
   gap: var(--space-2);
   min-width: 0;
   height: var(--h-row);
-  padding: 0 6px;
+  padding: 0 12px;
   overflow: hidden;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
@@ -155,6 +155,29 @@
   color: var(--fg-subtle);
 }
 
+/* Unified priority-ordered notice stack attached above the composer: consecutive rows join edge-to-edge. */
+.bannerStack {
+  display: flex;
+  flex-direction: column;
+}
+.bannerStack:empty {
+  display: none;
+}
+.bannerStack > * {
+  border-radius: 0;
+}
+.bannerStack > :not(:first-child) {
+  margin-top: -1px;
+}
+.bannerStack > :first-child {
+  border-top-left-radius: var(--island-radius);
+  border-top-right-radius: var(--island-radius);
+}
+.bannerStack > :last-child {
+  border-bottom-left-radius: var(--island-radius);
+  border-bottom-right-radius: var(--island-radius);
+}
+
 /* Inset session notices share the composer and permission card geometry. */
 .banner {
   flex: none;
@@ -163,10 +186,10 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
   min-height: calc(var(--h-control) + var(--space-2) * 2);
-  padding: var(--space-1-5) var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
   background: var(--bg-feedback-warning);
   border: 1px solid var(--border-feedback-warning);
-  border-radius: var(--radius-control);
+  border-radius: var(--island-radius);
   color: var(--fg-strong);
 }
 .bannerNeutral {
@@ -238,6 +261,7 @@
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: none;
   overflow-anchor: none;
   padding: var(--space-3);
   display: flex;
@@ -538,87 +562,10 @@
   overflow-wrap: anywhere;
 }
 
-/* In-place bubble editor: matches the Islands composer frame and keeps the text origin fixed. */
+/* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
 .editCard {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-tab);
-  background: var(--bg-elev);
-  box-shadow: inset 0 0 0 1px var(--border-popup);
-  cursor: text;
-  transition:
-    background var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-.editCard:focus-within {
-  background: var(--bg-field, var(--bg-button));
-  box-shadow:
-    inset 0 0 0 1px var(--focus-ring),
-    0 0 0 1px var(--focus-ring);
-}
-@media (prefers-reduced-motion: reduce) {
-  .editCard {
-    transition: none;
-  }
-}
-
-.editField {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
-  max-height: 280px;
-}
-
-.editMirror,
-.editMessage {
-  grid-area: 1 / 1;
-  min-width: 0;
-  margin: 0;
-  padding: 6px 10px 4px;
-  border: 0;
-  font: inherit;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  box-sizing: border-box;
-}
-
-.editMirror {
-  visibility: hidden;
-  pointer-events: none;
-  max-height: 280px;
-  overflow: hidden;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.editMessage {
   width: 100%;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-  resize: none;
-  background: transparent;
-  color: var(--fg-strong);
-  caret-color: var(--fg-strong);
-  outline: none;
-}
-
-.editImages {
-  padding: 0 10px 4px;
-}
-.editImages .images {
-  margin-top: 0;
-}
-
-.editFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 2px 6px 6px 10px;
-  cursor: default;
+  min-width: 0;
 }
 
 .editHint {
@@ -894,11 +841,14 @@
   border-top: 1px solid var(--border);
 }
 .markdown :global(img) {
-  max-width: calc(100% * var(--markdown-zoom-scale, 1));
+  --image-preview-height: min(360px, 50vh);
+  max-width: min(100%, var(--image-fit-width, 100%));
+  max-height: var(--image-preview-height);
+  height: auto;
+  object-fit: contain;
 }
 .markdown :global(img[data-natural-width]) {
-  width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
+  width: calc(var(--image-width) * var(--markdown-zoom-scale, 1));
 }
 .loadImage {
   padding: 2px 8px;
@@ -1142,7 +1092,7 @@
 }
 .permissionLine > svg {
   flex: none;
-  margin-top: calc(var(--space-2) / 4);
+  margin-top: calc((1.4em - 14px) / 2);
 }
 .permissionAsking > svg {
   color: var(--warning);
@@ -1157,6 +1107,8 @@
 .permissionTitle {
   color: var(--fg-strong);
   font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .permissionCommand {
   min-width: 0;
@@ -1226,6 +1178,114 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.questionRecord > svg {
+  margin-top: calc(var(--space-0-5) + (1.4em - 14px) / 2);
+}
+.questionRecordBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.questionRecordInlinePrompt {
+  padding-block: var(--space-0-5);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordFold {
+  min-width: 0;
+}
+.questionRecordSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  margin-left: calc(var(--space-1) * -1);
+  padding: var(--space-0-5) var(--space-1);
+  border-radius: var(--radius-row);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  cursor: default;
+  list-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.questionRecordSummary::-webkit-details-marker {
+  display: none;
+}
+.questionRecordSummary:hover {
+  background: var(--bg-tree-hover);
+  color: var(--fg);
+}
+.questionRecordSummary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.questionRecordChevron {
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .questionRecordChevron {
+    transition: none;
+  }
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordChevron {
+  transform: rotate(90deg);
+}
+.questionRecordPreview,
+.questionRecordOpenLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.questionRecordOpenLabel {
+  display: none;
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordPreview {
+  display: none;
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordOpenLabel {
+  display: inline;
+}
+.questionRecordContext {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 var(--space-1) var(--space-1-5);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+  color: var(--fg-secondary);
+  line-height: 1.4;
+}
+.questionRecordContextItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.questionRecordContextHeader {
+  color: var(--fg-muted);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.questionRecordPrompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordAnswer {
+  color: var(--fg);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordDismissed {
+  color: var(--fg-muted);
+}
 
 .error {
   display: flex;
@@ -1294,30 +1354,81 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
 }
 .queued {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1-5);
   min-height: var(--h-field);
-  padding: 0 4px 0 8px;
+  padding: 4px 4px 4px 8px;
   border-radius: var(--radius-row);
   background: var(--bg-elev);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
+.queuedIcon {
+  flex: none;
+  margin-top: 4px;
+}
+.queuedBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
 .queuedText {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.queuedAttachments {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
+}
+.queuedActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+.queuedEditBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: calc(var(--h-control) + var(--space-1) * 2);
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--island-radius);
+  background: var(--bg-elev);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+.queuedEditLabel {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.queuedEditHint {
+  color: var(--fg-muted);
+}
 
 /* Meters that don't fit wrap onto a hidden second row instead of being cut in half. */
 .meters {
   flex: 0 1 auto;
   min-width: 0;
-  height: 22px;
+  height: var(--h-control);
   overflow: hidden;
   display: inline-flex;
   flex-wrap: wrap;
@@ -2022,6 +2133,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
   padding: 2px var(--space-2) 4px calc(var(--space-2) * 2);
   font-size: var(--fs-small);
 }
@@ -2157,12 +2270,13 @@
 }
 .meterButton {
   composes: meter;
+  height: var(--h-control);
   color: inherit;
   font: inherit;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-toolbar-button);
   background: transparent;
-  padding: 0 5px;
+  padding: 0 6px;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);

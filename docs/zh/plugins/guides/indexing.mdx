@@ -130,10 +130,10 @@ tooltip = "Usages of this class"     # 1–256 字节，显示在目标列表上
 - 重新加载、禁用或插件出错会丢弃其关联图。永远不会用比编辑器更旧的文档版本来回答。
 
 限制：每个文档 2 MiB，每张图 20,000 个文件，每个文档 4,096 个定义和引用、4,096 个标记，256 个别名，每张图 200,000 个条目，
-16 张项目/窗口图，每次查找 256 个候选。超过限制的文档不会被索引；编辑永远不会被阻塞。
+16 张项目/窗口图，每次查找 256 个候选。超过限制的文档不会被索引；编辑永远不会被阻塞。项目更大时，关联图按路径顺序覆盖前 20,000 个匹配文件，其余文件会被跳过。
 
 想试用测试插件，可以用 `plugins/build.sh crates/ide-plugin/tests/fixtures/indexer` 构建，然后在包含 `.idx`
-文件的受信任项目中把该目录作为开发插件加载，具体步骤见其 README。`cargo test -p ide-host --test plugin_indexing`
+文件的受信任项目中把该目录作为开发插件加载，具体步骤见其 README。`cargo test -p ide-host --test integration plugin_indexing::`
 会运行真实组件的契约测试。
 
 ## 项目 HTTP 端点（API 1.3）

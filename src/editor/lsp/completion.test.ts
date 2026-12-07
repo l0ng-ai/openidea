@@ -22,6 +22,7 @@ import {
   explicitCompletion,
   makeCompletion,
   matchRanges,
+  mergeResults,
   completionValidFor,
   pruneItems,
   positionCompletionInfo,
@@ -34,6 +35,7 @@ import {
   currentCompletions,
   snippet,
   startCompletion,
+  type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { useProject } from "@/platform/project";
@@ -856,6 +858,95 @@ describe("applying completions", () => {
     });
   }
 
+  it.each(['return render(request, "shop/pro|", context)', '{% include "shop/pro|" %}'])(
+    "keeps the full path range ahead of word templates in %s",
+    async (doc) => {
+      const { view, pos } = setup(doc);
+      const word: CompletionSource = () => ({
+        from: pos - 3,
+        options: [{ label: "todo" }, { label: "date" }],
+        validFor: /^\w*$/,
+      });
+      const path: CompletionSource = () => ({
+        from: pos - "shop/pro".length,
+        options: [{ label: "shop/product_list.html", type: "file" }],
+        validFor: /^[^"'\n]*$/,
+      });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          completionExtension(),
+          EditorState.languageData.of(() => [{ openideaCompletion: word }, { openideaCompletion: path }]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() =>
+        expect(currentCompletions(view.state).map((option) => option.label)).toEqual(["shop/product_list.html"]),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(doc.replace("shop/pro|", "shop/product_list.html"));
+    },
+  );
+
+  it("preserves filter: false and extra metadata when a single longest-prefix source wins", () => {
+    const shorter: CompletionResult = {
+      from: 8,
+      options: [{ label: "todo" }],
+      validFor: /^\w*$/,
+    };
+    const validFor = () => true;
+    const getMatch = () => [0, 2];
+    const update = () => null;
+    const longest: CompletionResult = {
+      from: 5,
+      to: 10,
+      options: [{ label: "^4.19.0" }],
+      filter: false,
+      validFor,
+      getMatch,
+      update,
+      commitCharacters: ["."],
+    };
+    const merged = mergeResults([shorter, longest]);
+    expect(merged).toBe(longest);
+    expect(merged?.filter).toBe(false);
+    expect(merged?.validFor).toBe(validFor);
+    expect(merged?.getMatch).toBe(getMatch);
+    expect(merged?.update).toBe(update);
+    expect(merged?.commitCharacters).toEqual(["."]);
+  });
+
+  it("merges equal-prefix winners in registration order and drops shorter prefixes", () => {
+    const first: CompletionResult = {
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }],
+      validFor: /^\w*$/,
+    };
+    const shorter: CompletionResult = {
+      from: 7,
+      options: [{ label: "shorter" }],
+      validFor: /^\w*$/,
+    };
+    const second: CompletionResult = {
+      from: 4,
+      to: 10,
+      options: [{ label: "second-a" }],
+      validFor: /^\w*$/,
+    };
+    const merged = mergeResults([first, shorter, second]);
+    expect(merged).toEqual({
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }, { label: "second-a" }],
+      validFor: /^\w*$/,
+    });
+
+    const differentValidFor = mergeResults([first, { ...second, validFor: /^[\w-]*$/ }]);
+    expect(differentValidFor?.options.map((o) => o.label)).toEqual(["first-a", "first-b", "second-a"]);
+    expect(differentValidFor?.validFor).toBeUndefined();
+  });
+
   it("applies additional edits (imports) in the same change", () => {
     const { view, req } = setup("\nfoo.ba|");
     const c = makeCompletion(
@@ -1015,6 +1106,21 @@ describe("explicit completion", () => {
       }
     },
   );
+
+  it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
+    const view = editor(["println", "print"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(false);
+      expect(completionStatus(view.state)).toBe("active");
+      expect(view.state.doc.toString()).toBe("pri");
+    } finally {
+      now.mockRestore();
+      view.destroy();
+    }
+  });
 
   it("keeps a sole candidate in the list when auto-insert is off", async () => {
     useProject.setState({ settings: { editor: { completion: { autoInsertSingle: false } } } as unknown as Settings });

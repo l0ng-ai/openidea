@@ -16,11 +16,13 @@ import {
   mavenGoalConfig,
   mavenRoots,
   mavenPomAtPath,
+  nextProfileChoice,
   nodeIcon,
   nodeLabel,
   parseGoalLine,
   parseTaskLine,
   profilesArg,
+  profileState,
   splitArgs,
   taskCompletions,
   withGradleOptions,
@@ -44,6 +46,7 @@ function project(over: Partial<MavenProject>): MavenProject {
     dependencies: [],
     profiles: [],
     javaVersion: 21,
+    sourceEncoding: null,
     command: "/p/mvnw",
     options: [],
     env: { JAVA_HOME: "/jdk21" },
@@ -222,6 +225,21 @@ describe("Maven runs", () => {
   it("passes goals, offline, skip tests and changed profiles", () => {
     expect(profilesArg(maven.profiles, {})).toBeNull();
     expect(profilesArg(maven.profiles, { ci: true, dev: false })).toBe("!dev,ci");
+    expect(profilesArg(maven.profiles, { dev: true, ci: true })).toBe("dev,ci");
+    expect(profilesArg(maven.profiles, { dev: true })).toBe("dev");
+
+    const def = { id: "test3", activeByDefault: true };
+    const opt = { id: "ci", activeByDefault: false };
+    expect(profileState(def, {})).toBe("default");
+    expect(nextProfileChoice(def, {})).toBe(false);
+    expect(profileState(def, { test3: false })).toBe("disabled");
+    expect(nextProfileChoice(def, { test3: false })).toBe(true);
+    expect(profileState(def, { test3: true })).toBe("enabled");
+    expect(nextProfileChoice(def, { test3: true })).toBeUndefined();
+    expect(profileState(opt, {})).toBe("unchecked");
+    expect(nextProfileChoice(opt, {})).toBe(true);
+    expect(nextProfileChoice(opt, { ci: true })).toBeUndefined();
+
     const config = mavenGoalConfig(core, ["clean", "test"], maven, {
       offline: true,
       skipTests: false,

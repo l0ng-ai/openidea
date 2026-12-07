@@ -259,6 +259,22 @@ fn paths(edit: &WorkspaceEdit) -> IdeResult<Vec<PathBuf>> {
     Ok(roots)
 }
 
+/// On a case-insensitive file system a case-only rename's two roots name one directory entry.
+/// Only the spelling on disk keeps a snapshot, so a restore recreates the entry with that name.
+/// `keys` are the lowercased roots, to skip the identity check for unrelated paths.
+fn spelled_elsewhere(index: usize, roots: &[PathBuf], keys: &[String]) -> bool {
+    let on_disk = |path: &Path| {
+        path.parent().zip(path.file_name()).is_some_and(|(dir, name)| {
+            fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name))
+        })
+    };
+    let path = &roots[index];
+    let mut aliases = roots.iter().zip(keys).enumerate().filter(|&(other, (alias, key))| {
+        other != index && *key == keys[index] && ide_vfs::same_file(path, alias).unwrap_or(false)
+    });
+    aliases.any(|(_, (alias, _))| on_disk(alias)) && !on_disk(path)
+}
+
 fn hash_bytes(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_le_bytes());
     hash.update(bytes);
@@ -421,6 +437,15 @@ impl Documents {
         self.apply_workspace_edit_as(edit, true, true, &mut |_| Ok(()))
     }
 
+    /// [`Self::apply_workspace_edit`] for an edit a language server sends (`workspace/applyEdit`).
+    /// It comes without a preview, so it is checked against what its files hold when it arrives:
+    /// a server versions files the editor never opened too (gopls with `0`). An open document
+    /// must still be at the version the server names.
+    pub fn apply_server_edit(&self, mut edit: WorkspaceEdit) -> IdeResult<()> {
+        self.prepare_workspace_edit(&mut edit)?;
+        self.apply_workspace_edit(&edit)
+    }
+
     /// File moves already own a combined move/reference undo record.
     pub fn apply_file_move_edits(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
         self.apply_workspace_edit_inner(edit, false, &mut |_| Ok(()))
@@ -476,7 +501,7 @@ impl Documents {
                 if !state.dirty
                     && roots.iter().any(|root| text_path(&state.path).is_ok_and(|path| path.starts_with(root)))
                 {
-                    let loaded = ide_vfs::load_text_as(&state.path, &state.encoding)?;
+                    let loaded = Self::load_as(&state.path, &state.encoding, state.native_to_ascii)?;
                     if ide_text::normalize_line_endings(&loaded.text) != state.doc.text() {
                         return Err(stale(&state.path));
                     }
@@ -555,8 +580,10 @@ impl Documents {
             .persist_noclobber(directory.path().join("owner.lock"))
             .map_err(|error| IdeError::from(error.error))?;
         let mut paths = Vec::new();
+        let keys: Vec<String> = roots.iter().map(|path| path.to_string_lossy().to_lowercase()).collect();
         for (index, path) in roots.iter().enumerate() {
             let backup = match fs::symlink_metadata(path) {
+                Ok(_) if spelled_elsewhere(index, roots, &keys) => None,
                 Ok(_) => {
                     let backup = directory.path().join(format!("before-{index}"));
                     copy_snapshot(path, &backup)?;
@@ -647,7 +674,9 @@ impl Documents {
             for key in &keys {
                 registry.by_key.insert(key.clone(), *id);
             }
-            registry.docs.insert(*id, RegEntry { slot: Arc::new(Mutex::new(state)), refs: 1, keys });
+            let syncable_path = (state.uri.is_none() && !state.binary && !ide_vfs::is_archive_path(&state.path))
+                .then(|| state.path.clone());
+            registry.docs.insert(*id, RegEntry { slot: Arc::new(Mutex::new(state)), refs: 1, keys, syncable_path });
         }
         let files = edit
             .files
@@ -773,7 +802,10 @@ impl Documents {
     fn restore(&self, record: &Record) -> IdeResult<()> {
         let mut errors = Vec::new();
         let mut failed_paths = Vec::new();
-        for saved in &record.paths {
+        // Two roots may name one entry (`spelled_elsewhere`): clear the spelling without a
+        // snapshot first, so recreating the other one is not deleted again.
+        let (absent, kept): (Vec<_>, Vec<_>) = record.paths.iter().partition(|saved| saved.backup.is_none());
+        for saved in absent.into_iter().chain(kept) {
             let result = (|| {
                 match fs::symlink_metadata(&saved.path) {
                     Ok(_) => ide_vfs::delete_permanently(&saved.path)?,
@@ -1269,5 +1301,54 @@ mod tests {
         assert_eq!(after.text, "old\n");
         assert!(after.dirty, "a buffer whose disk restoration failed must not look saved");
         fs::remove_dir_all(recovery).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_case_only_rename_restores_the_original_case() {
+        for (old, new) in [("Old", "old"), ("old", "Old")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let from = tmp.path().join(format!("{old}.java"));
+            let to = tmp.path().join(format!("{new}.java"));
+            fs::write(&from, format!("class {old} {{}}\n")).unwrap();
+            if fs::symlink_metadata(&to).is_err() {
+                return; // Case-sensitive file system: the two names are different files.
+            }
+            let names = || -> Vec<String> {
+                fs::read_dir(tmp.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            };
+            let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+            docs.apply_workspace_edit(&WorkspaceEdit {
+                files: vec![
+                    FileEdit::Rename { from: from.clone().into(), to: to.clone().into() },
+                    // Language servers rename the type in the moved file too.
+                    FileEdit::Edit {
+                        path: to.clone().into(),
+                        version: None,
+                        edits: vec![TextEdit {
+                            range: Range::new(Pos::new(0, 6), Pos::new(0, 9)),
+                            new_text: new.into(),
+                        }],
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+            let id = docs.workspace_edits.lock().next;
+            for (step, name) in [(None, new), (Some(false), old), (Some(true), new), (Some(false), old)] {
+                match step {
+                    Some(false) => docs.undo_workspace_edit(id).unwrap(),
+                    Some(true) => docs.redo_workspace_edit(id).unwrap(),
+                    None => {}
+                }
+                assert_eq!(names(), [format!("{name}.java")], "{old} -> {new}, step {step:?}");
+                assert_eq!(
+                    fs::read_to_string(tmp.path().join(format!("{name}.java"))).unwrap(),
+                    format!("class {name} {{}}\n")
+                );
+            }
+        }
     }
 }

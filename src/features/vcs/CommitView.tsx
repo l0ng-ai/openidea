@@ -18,6 +18,8 @@ import {
 } from "react";
 import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
+import { EditorSelection } from "@codemirror/state";
+import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { executeAction } from "@/platform/actions";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
@@ -32,6 +34,7 @@ import {
 } from "@/platform/projectRoots";
 import {
   Button,
+  CHANGES_DRAG,
   Checkbox,
   EmptyState,
   Icon,
@@ -86,7 +89,7 @@ import { useChangeModules } from "./changeModules";
 import { commitChanges, deleteFiles } from "./changeOps";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
-import { DEFAULT_LIST_NAME, useChangelists, withListDefaults } from "./changelists";
+import { DEFAULT_LIST_NAME, dialogListChecks, inDialogList, useChangelists, withListDefaults } from "./changelists";
 import {
   bulkStagePaths,
   inclusionChecks,
@@ -115,6 +118,7 @@ import {
   pendingFixup,
   setAmend,
   setCommitDiffPreview,
+  setDialogDiffPreview,
   setDiffPreview,
   setGroupByDir,
   setGroupByModule,
@@ -162,8 +166,6 @@ import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import styles from "./CommitView.module.css";
 
-/** MIME type of files dragged onto a change list (absolute paths, newline-separated). */
-const CHANGES_MIME = "application/x-openidea-changes";
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
 /** Shown text of a node: group names are translated, except the names of user change lists. */
@@ -706,20 +708,29 @@ function useCommitChecks() {
   const status = useVcs((s) => s.status);
   const root = useVcs((s) => s.root) ?? "";
   const userChecks = useCommit((s) => s.checks);
+  const dialogList = useCommit((s) => s.dialogList);
   const lists = useChangelists((s) => s.state);
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
   const kinds = useVcs((s) => s.kinds);
   return useMemo(
-    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+    () =>
+      dialogList
+        ? dialogListChecks(status, root, lists, userChecks, dialogList)
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds, dialogList],
   );
 }
 
 /** Number of changes the commit would include. */
 export function useIncludedCount(): number {
+  return useIncludedFiles().length;
+}
+
+/** The changes the commit would include. */
+export function useIncludedFiles(): readonly FileStatus[] {
   const status = useVcs((s) => s.status);
   const roots = useVcs((s) => s.roots);
   const scope = useStagedRepositoryScope();
@@ -727,7 +738,7 @@ export function useIncludedCount(): number {
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   return useMemo(
-    () => planCommit(statusForCommit(status, roots, scope, excluded), checks, includeByDefault).included.length,
+    () => planCommit(statusForCommit(status, roots, scope, excluded), checks, includeByDefault).included,
     [status, roots, scope, excluded, checks, includeByDefault],
   );
 }
@@ -808,6 +819,19 @@ function ChangesPanel() {
   );
 }
 
+/** The Commit dialog's diff of the selected file, below the changes and the message. */
+export function DialogDiffPreview() {
+  const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
+  const preview = usePreviewDiff("dialog", path);
+  return preview.data ? (
+    <DiffEditor input={diffInput(preview.data)} onNeighbour={preview.onNeighbour} />
+  ) : (
+    <EmptyState>
+      <T>Select a file to preview its changes</T>
+    </EmptyState>
+  );
+}
+
 /**
  * The Git window's Local Changes tab: a diff preview beside the tree when
  * bottom-docked, below it when side-docked (off via View Options › Show Diff Preview).
@@ -867,10 +891,20 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const groupByModule = useCommit((s) => s.groupByModule);
   const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
   const diffPreview = useCommit((s) => s.diffPreview);
-  const commitDiffPreview = useCommit((s) => s.commitDiffPreview);
+  const commitDiffPreview = useCommit((s) => (mode === "dialog" ? s.dialogDiffPreview : s.commitDiffPreview));
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
   const changelists = useChangelists((s) => s.state);
-  const lists = staging ? undefined : changelists;
+  // The Commit Changes dialog shows the changelist chosen above it, and the unversioned files.
+  const dialogList = useCommit((s) => (mode === "dialog" ? s.dialogList : null));
+  const chosen = dialogList ? changelists.lists.find((l) => l.id === dialogList) : undefined;
+  const lists = useMemo(
+    () => (staging ? undefined : chosen ? { ...changelists, lists: [chosen], active: chosen.id } : changelists),
+    [staging, chosen, changelists],
+  );
+  const shown = useMemo(
+    () => (chosen ? status.filter((f) => inDialogList(f, root, changelists, chosen.id)) : status),
+    [chosen, status, root, changelists],
+  );
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
@@ -903,7 +937,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const buildPresentation = useProjectPresentation();
   const roots = useMemo(() => {
     const changes = buildChangeTree(
-      status,
+      shown,
       root,
       groupByDir,
       lists,
@@ -919,7 +953,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     );
     return amended ? [amended, ...changes] : changes;
   }, [
-    status,
+    shown,
     root,
     groupByDir,
     lists,
@@ -959,17 +993,16 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   );
 
   // The embedded diff preview walks this tree's files and asks it to select the one it moved to.
-  const previewTree = dialogMode ? null : mode;
+  const previewTree: PreviewTree = mode;
   const previewFiles = useMemo(
     () => [...new Set(changeFileNodes(roots).flatMap((n) => (n.historicalDiff || !n.path ? [] : [n.path])))],
     [roots],
   );
   useEffect(() => {
-    if (previewTree) publishPreviewFiles(previewTree, previewFiles);
+    publishPreviewFiles(previewTree, previewFiles);
   }, [previewTree, previewFiles]);
-  useEffect(() => () => void (previewTree && publishPreviewFiles(previewTree, undefined)), [previewTree]);
+  useEffect(() => () => publishPreviewFiles(previewTree, undefined), [previewTree]);
   useEffect(() => {
-    if (!previewTree) return;
     return useChangesPreview.subscribe(({ moved }, prev) => {
       if (!moved || moved === prev.moved || moved.tree !== previewTree) return;
       const node = [...byKey.values()].find((n) => n.type === "file" && n.path === moved.path && !n.historicalDiff);
@@ -1137,13 +1170,15 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             }
           />
           {/* WebStorm's Preview Diff: an embedded diff of the selection beside the changes (#1599). */}
-          {mode === "commit" && (
+          {mode !== "local" && (
             <IconButton
               icon="editor-preview"
               title="Preview Diff"
               size="small"
               pressed={commitDiffPreview}
-              onClick={() => setCommitDiffPreview(!commitDiffPreview)}
+              onClick={() =>
+                mode === "dialog" ? setDialogDiffPreview(!commitDiffPreview) : setCommitDiffPreview(!commitDiffPreview)
+              }
             />
           )}
         </div>
@@ -1304,7 +1339,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                   styles.label,
                   n.type === "group" && styles.groupLabel,
                   staging && n.type === "group" && styles.stageGroupLabel,
-                  n.type === "group" && n.changelist && !n.active && styles.inactiveList,
+                  n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
                 {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
@@ -1319,14 +1354,14 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             // changelist takes dropped files into it. Dragging a change-list
             // header moves all its files, and dragging the Unversioned Files
             // header adds all of them to Git and into the list, as in PyCharm's
-            // Commit view.
+            // Commit view. Dropped on an agent composer, the files are `@` references.
             const list = n.changelist;
             const dnd = {
               ...(list !== undefined && {
                 ref: (el: HTMLSpanElement | null) =>
                   el
                     ? registerDropTarget(el, {
-                        accepts: (type) => type === CHANGES_MIME,
+                        accepts: (type) => type === CHANGES_DRAG,
                         over: () => setDropTarget(list),
                         leave: () => setDropTarget(null),
                         drop: (data) => {
@@ -1345,7 +1380,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                         ? filesOf(selectedNodes().filter((node) => node.group !== "ignored")).map((f) => f.path)
                         : n.files.map((f) => f.path);
                     startPointerDrag(e, e.currentTarget, {
-                      type: CHANGES_MIME,
+                      type: CHANGES_DRAG,
                       payload: paths.map(stripSlash).join("\n"),
                     });
                   },
@@ -1357,6 +1392,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
+                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark
@@ -1530,16 +1566,21 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  focusOnRequest,
 }: {
   runner: CommitRunner;
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
+  focusOnRequest?: boolean;
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const messageFocus = useCommit((s) => s.messageFocus);
+  const field = useRef<TextFieldHandle>(null);
+  const fieldAnchor = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyTick = useCommit((s) => s.historyTick);
   const { emptyError } = runner;
@@ -1547,7 +1588,7 @@ export function CommitMessageField({
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
 
   useEffect(() => {
-    if (focusTick) ref.current?.focus();
+    if (focusTick) field.current?.focus();
   }, [focusTick]);
   // Show Commit Message History (⌃M) asks through the store.
   const [seenHistoryTick, setSeenHistoryTick] = useState(historyTick);
@@ -1590,7 +1631,7 @@ export function CommitMessageField({
         <Popup
           open={historyOpen}
           onClose={() => setHistoryOpen(false)}
-          anchor={ref}
+          anchor={fieldAnchor}
           placement="top-start"
           offset={3}
           role="presentation"
@@ -1608,7 +1649,7 @@ export function CommitMessageField({
               verbatim: true,
               run: () => {
                 useCommit.setState({ message: m });
-                ref.current?.focus();
+                field.current?.focus();
               },
             }))}
           />
@@ -1621,11 +1662,12 @@ export function CommitMessageField({
           </span>
         )}
       </div>
-      <textarea
-        ref={ref}
-        data-autofocus
+      <TextField
+        ref={field}
+        hostRef={fieldAnchor}
+        path="openidea://commit-message"
         className={clsx(styles.message, !showMargin && styles.noMargin, emptyError && styles.messageError)}
-        aria-invalid={emptyError || undefined}
+        invalid={emptyError}
         style={{
           ["--guide" as string]: `${margin}ch`,
           ...messageFont,
@@ -1633,23 +1675,34 @@ export function CommitMessageField({
         }}
         value={message}
         placeholder={tx("Commit Message")}
-        aria-label={tx("Commit message")}
+        ariaLabel={tx("Commit message")}
         spellCheck
-        onChange={(e) => {
-          const el = e.target;
+        autoFocus={!focusOnRequest || messageFocus || false}
+        onBlur={() => {
+          if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
+        }}
+        wrap
+        onChange={(text, view) => {
           const wrapped =
-            cfg.limitBody && cfg.wrapAtMargin ? wrapAtMargin(el.value, el.selectionStart, cfg.bodyLimit) : null;
-          useCommit.setState({ message: wrapped?.text ?? el.value });
+            cfg.limitBody && cfg.wrapAtMargin
+              ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
+              : null;
+          useCommit.setState({ message: wrapped?.text ?? text });
           runner.clearEmptyError();
-          if (wrapped) requestAnimationFrame(() => el.setSelectionRange(wrapped.caret, wrapped.caret));
+          if (wrapped)
+            view.dispatch({
+              changes: { from: 0, to: view.state.doc.length, insert: wrapped.text },
+              selection: EditorSelection.cursor(wrapped.caret),
+              annotations: fieldEcho.of(true),
+            });
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             if (runner.canCommit) void runner.run(e.altKey);
-          } else if (e.key === "Escape") {
-            e.currentTarget.blur();
+            return true;
           }
+          return false;
         }}
       />
       {emptyError && (
@@ -1668,12 +1721,14 @@ export function CommitMessageField({
                   type="button"
                   className={styles.inspectionFix}
                   onClick={() => {
-                    const el = ref.current;
-                    const caret = el ? el.selectionStart + (el.selectionStart > first.length ? 1 : 0) : 0;
+                    const view = field.current?.view();
+                    const head = view?.state.selection.main.head ?? 0;
+                    const caret = head + (head > first.length ? 1 : 0);
                     useCommit.setState({ message: addBlankLineAfterSubject(message) });
                     requestAnimationFrame(() => {
-                      el?.focus();
-                      el?.setSelectionRange(caret, caret);
+                      field.current?.focus();
+                      const editor = field.current?.view();
+                      editor?.dispatch({ selection: EditorSelection.cursor(Math.min(caret, editor.state.doc.length)) });
                     });
                   }}
                 >
@@ -1769,7 +1824,7 @@ function CommitPanel({ included }: { included: number }) {
 
   return (
     <div className={styles.commit}>
-      <CommitMessageField runner={runner} chooseAmendTarget />
+      <CommitMessageField runner={runner} chooseAmendTarget focusOnRequest />
       {(author || authorDate) && (
         <div className={styles.commitAuthor}>
           {author && (

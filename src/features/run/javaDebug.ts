@@ -23,11 +23,12 @@ import { parsePluginJavaDebug } from "@/workbench/contributions";
 import { startRun, useRun, type RunSession } from "./store";
 import { isJunitRunner } from "./application";
 import { DELEGATED_ATTACH_LISTENER, DELEGATED_DEBUG, DELEGATED_MAIN } from "./gradleRun";
+import { isGradleTestTask } from "./gradleModuleTests";
 import { isWindows } from "./jvmTypes";
 
 const isMavenTestGoal = (a: string) =>
   /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(a);
-const isGradleJvmTask = (a: string) => /(^|:)(test|bootRun|run|integrationTest|check)$/.test(a);
+const isGradleJvmTask = (a: string) => isGradleTestTask(a) || /(^|:)(bootRun|run|integrationTest|check)$/.test(a);
 /** A plugin goal that runs the application in Maven's own JVM (`tomcat7:run`, `jetty:run-war`, `exec:java`). */
 const isMavenInProcessGoal = (a: string) => /^[\w.-]+(:[\w.-]+)*:(run|run-war|run-exploded|java)$/.test(a);
 const JVM_ADAPTERS = ["java-debug", "kotlin-debug-adapter"];
@@ -106,7 +107,7 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
       return missing.length ? { ...config, args: [...args, ...missing] } : config;
     }
     // Gradle Test forks test workers: the init script gives them a dynamic JDWP port.
-    if (config.isTest || args.some((a) => /(^|:)(test|integrationTest)$/.test(a)))
+    if (config.isTest || args.some((a) => isGradleTestTask(a) || /(^|:)integrationTest$/.test(a)))
       return args.includes(DELEGATED_DEBUG) ? config : { ...config, args: [...args, DELEGATED_DEBUG] };
     // BootRun's init script gives the forked application JVM a dynamic port.
     if (args.some((a) => /(^|:)bootRun$/.test(a)))

@@ -53,6 +53,8 @@ export interface ChangeNode {
   module?: string;
   /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
   detail?: string;
+  /** A file's path relative to its root, shown when its row is cut off. */
+  relPath?: string;
   /** Icon before the detail: a repository's branch, or its HEAD commit when detached. */
   detailIcon?: "branch" | "commit";
   /** Change list id (change list groups and their descendants). */
@@ -145,6 +147,7 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     files: [fs],
     kind,
     path,
+    relPath: rel,
     detail: !fs.renamedFrom
       ? flat
         ? dir
@@ -417,7 +420,13 @@ export function buildChangeTree(
         const id = groupOf(f) === "unversioned" ? lists.active : lists.files?.[relTo(root, stripSlash(f.path))];
         byList.get(id && byList.has(id) ? id : lists.active)?.push(f);
       }
-      for (const l of lists.lists) {
+      // The active list first, the others by name, as IDEA sorts them (ChangesBrowserChangeListNode).
+      const ordered = [...lists.lists].sort(
+        (a, b) =>
+          Number(b.id === lists.active) - Number(a.id === lists.active) ||
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+      );
+      for (const l of ordered) {
         const own = byList.get(l.id) ?? [];
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;
@@ -552,9 +561,16 @@ export function commitRepos(
 /** Absolute path of the source of a staged rename (`renamedFrom` is repository-relative). */
 export function renamedFromPath(fs: FileStatus): string | null {
   if (!fs.renamedFrom) return null;
-  const path = stripSlash(fs.path);
-  const root = path.endsWith(fs.relPath) ? path.slice(0, path.length - fs.relPath.length) : null;
-  return root === null ? null : `${root}${fs.renamedFrom}`;
+  // `path` spells names like the disk, which can differ from Git's `relPath` in letter case or
+  // Unicode composition, so the root is found by segment count.
+  const segments = stripSlash(fs.path).split("/");
+  const depth = stripSlash(fs.relPath).split("/").length;
+  return segments.length > depth ? `${segments.slice(0, -depth).join("/")}/${fs.renamedFrom}` : null;
+}
+
+/** The path HEAD has the file at `path` under: the source of its staged rename, else `path`. */
+export function committedPath(fs: FileStatus | undefined, path: string): string {
+  return (fs?.staged === "renamed" && renamedFromPath(fs)) || path;
 }
 
 /** What the commit takes beyond the index, and what staged changes it leaves out. */

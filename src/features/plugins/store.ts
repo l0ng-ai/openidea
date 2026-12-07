@@ -15,6 +15,7 @@ import type {
 import { notifications } from "@/workbench/contributions";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
+import type { GitActionContext } from "@/workbench/gitActions";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
 import { translatorOf, usePluginCatalogs } from "./pluginText";
 
@@ -33,6 +34,8 @@ interface PluginsState {
   /** Plugin ids with an operation in flight. */
   busy: Readonly<Record<string, boolean>>;
   installing: boolean;
+  /** Marketplace plugin ids being downloaded or installed: several download at once. */
+  downloading: Readonly<Record<string, boolean>>;
   /** Locally available packages (Marketplace tab); `null` until loaded. */
   catalog: CatalogPlugin[] | null;
   catalogError: string | null;
@@ -52,6 +55,7 @@ export const usePlugins = create<PluginsState>(() => ({
   error: null,
   busy: {},
   installing: false,
+  downloading: {},
   catalog: null,
   catalogError: null,
   marketUrl: null,
@@ -282,25 +286,46 @@ export function isUpdate(entry: MarketPlugin): boolean {
   return entry.compatible && !!entry.installed && compareVersions(entry.version, entry.installed) > 0;
 }
 
-/** Downloads (and checks) a marketplace plugin, then the install page as from disk. */
+const setDownloading = (id: string, on: boolean) =>
+  usePlugins.setState((s) => {
+    const { [id]: _, ...rest } = s.downloading;
+    return { downloading: on ? { ...rest, [id]: true } : rest };
+  });
+
+/** Install pages of finished downloads, one after another. */
+let installQueue: Promise<unknown> = Promise.resolve();
+function nextInstall<T>(install: () => Promise<T>): Promise<T> {
+  const run = installQueue.then(install, install);
+  installQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Downloads (and checks) a marketplace plugin, then the install page as from disk. Several
+ * plugins download at once; their install pages follow one another.
+ */
 export async function installFromMarket(id: string, options: InstallOptions = {}): Promise<string | null> {
-  usePlugins.setState({ installing: true });
-  let dir: string;
+  if (usePlugins.getState().downloading[id]) return null;
+  setDownloading(id, true);
   try {
-    dir = await pluginsBackend().marketDownload(id);
-  } catch (e) {
-    usePlugins.setState({ installing: false });
-    notifications().notify({
-      group: "plugins",
-      level: "error",
-      title: "Could not download plugin",
-      body: errorText(e),
-    });
-    return null;
+    let dir: string;
+    try {
+      dir = await pluginsBackend().marketDownload(id);
+    } catch (e) {
+      notifications().notify({
+        group: "plugins",
+        level: "error",
+        title: "Could not download plugin",
+        body: errorText(e),
+      });
+      return null;
+    }
+    const installed = await nextInstall(() => installFromDisk(dir, false, options));
+    void refreshMarket(false);
+    return installed;
+  } finally {
+    setDownloading(id, false);
   }
-  const installed = await installFromDisk(dir, false, options);
-  void refreshMarket(false);
-  return installed;
 }
 
 /** `plugins.installFromMarket`: the id or ids in `ids`, one install page after another. */
@@ -464,9 +489,11 @@ export async function runPluginCommand(
   commandId: string,
   arg: string | null = null,
   paths: string[] = [],
+  gitAction?: GitActionContext,
 ) {
   const title = commandTitle(pluginId, commandId);
   try {
+    if (gitAction) return await pluginsBackend().runGitCommand(pluginId, commandId, gitAction, editorContext());
     return await pluginsBackend().runCommand(pluginId, commandId, arg, editorContext(), paths);
   } catch (e) {
     await refreshPlugins();

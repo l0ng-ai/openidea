@@ -8,7 +8,7 @@
 /// `fs` and `workspace`, and everything else goes through the imports below,
 /// gated by the capabilities granted in `plugin.toml` (a missing one returns
 /// `error::denied`).
-package openidea:plugin@1.20.0;
+package openidea:plugin@1.21.0;
 
 world plugin {
     import log;
@@ -34,6 +34,8 @@ world plugin {
     import command-runner;
     import language-servers;
     import views;
+    import project-view-types;
+    import project-view;
     import run;
     import run-targets;
     import database;
@@ -235,5 +237,10 @@ world search { export search-provider; }
 
 /// A plugin that paints theme-token foreground marks from a syntax snapshot (API 1.20).
 world plugin-syntax-decorations { include plugin; export syntax-decorations-provider; }
+
+/// A native Project tool window pane (API 1.21).
+world plugin-project-view { include plugin; export project-view-provider; }
+
+world project-view-exports { export project-view-provider; }
 /// Export-only syntax decorations, composed with the base plugin world.
 world syntax-decorations { export syntax-decorations-provider; }

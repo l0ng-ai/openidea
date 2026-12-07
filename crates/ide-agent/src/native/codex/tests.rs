@@ -131,6 +131,7 @@ for line in sys.stdin:
         env: Vec::new(),
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
+        base: None,
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     let models: Vec<_> = found
@@ -2226,8 +2227,7 @@ fn workspace_roots_join_the_thread_roots() {
                     "skills": { "codexOff": [["noisy", "/repo/.agents/skills/noisy/SKILL.md"]] },
                     "memory": {
                         "codexUseMemories": true,
-                        "codexGenerateMemories": false,
-                        "codexDeveloperInstructions": "## Memory (style)\nUse targeted selectors."
+                        "codexGenerateMemories": false
                     }
                 }
             }
@@ -2235,8 +2235,27 @@ fn workspace_roots_join_the_thread_roots() {
         &mut mem_req,
     );
     assert_eq!(mem_req["config"]["memories"], json!({ "use_memories": true, "generate_memories": false }));
-    assert_eq!(mem_req["config"]["developer_instructions"], "## Memory (style)\nUse targeted selectors.");
+    assert_eq!(mem_req["config"]["features"]["memories"], true);
     assert_eq!(mem_req["config"]["skills"]["config"][0]["enabled"], false);
+
+    let mut off_req = json!({});
+    apply_thread_config(
+        &json!({
+            "cwd": "/w/api",
+            "mcpServers": [],
+            "_meta": {
+                "openidea": {
+                    "memory": {
+                        "codexUseMemories": false,
+                        "codexGenerateMemories": false
+                    }
+                }
+            }
+        }),
+        &mut off_req,
+    );
+    assert_eq!(off_req["config"]["memories"], json!({ "use_memories": false, "generate_memories": false }));
+    assert!(off_req["config"].get("features").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

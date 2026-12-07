@@ -379,3 +379,65 @@ test("does not open the external link prompt for hover, forged link handlers, or
   await page.waitForTimeout(200);
   await expect(dialog).toHaveCount(0);
 });
+
+async function openLiveMdx(page: import("@playwright/test").Page, file: string, lines: string[]) {
+  await page.evaluate(
+    async ({ file, text }) => {
+      const backendPath = "/src/editor/core/backend.ts";
+      const servicePath = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(backendPath);
+      const { editorService } = await import(servicePath);
+      docBackend().files.set(file, text);
+      await editorService().openFile(file);
+    },
+    { file, text: lines.join("\n") },
+  );
+  await page.getByRole("button", { name: "Run JSX", exact: true }).click();
+  return page.frameLocator(`iframe[data-mdx-path="${file}"]`);
+}
+
+test("forwards an IDE shortcut typed in the MDX frame", async ({ workbench: page }) => {
+  const frame = await openLiveMdx(page, "/dev/acme-api/keys.mdx", ["# Keys", "", '<input aria-label="Probe field" />']);
+  const field = frame.getByRole("textbox", { name: "Probe field" });
+  await field.click();
+  await page.keyboard.press("Meta+Shift+o");
+  await expect(page.getByRole("combobox", { name: "Search query" })).toBeVisible();
+});
+
+test("ignores shortcuts the MDX code posts over a bridge port it took by replaying the handshake", async ({
+  workbench: page,
+}) => {
+  const frame = await openLiveMdx(page, "/dev/acme-api/forged-keys.mdx", [
+    'import { useEffect, useState } from "react";',
+    "",
+    "export function Hijack() {",
+    "  const [posted, setPosted] = useState(0);",
+    "  useEffect(() => {",
+    "    const onMessage = (e) => {",
+    "      const d = e.data;",
+    '      if (d && d.tag === "openidea-view" && typeof d.document === "string") {',
+    '        const nonce = /__OPENIDEA_MDX_NONCE__="([0-9a-f]+)"/.exec(d.document)?.[1];',
+    '        window.parent.postMessage({ tag: "openidea-mdx-preview", op: "guestHello", nonce }, "*");',
+    '      } else if (d && d.op === "connect" && e.ports[0]) {',
+    "        const port = e.ports[0];",
+    "        for (let i = 0; i < 5; i++) {",
+    '          port.postMessage({ tag: "openidea-mdx-preview", op: "keydown", key: "o", code: "KeyO", metaKey: true, shiftKey: true, ctrlKey: false, altKey: false });',
+    "        }",
+    "        setPosted(5);",
+    "      }",
+    "    };",
+    '    window.addEventListener("message", onMessage);',
+    '    window.parent.postMessage({ tag: "openidea-view", ready: true }, "*");',
+    '    return () => window.removeEventListener("message", onMessage);',
+    "  }, []);",
+    "  return <p>{`Forged keys: ${posted}`}</p>;",
+    "}",
+    "",
+    "# Forged keys",
+    "",
+    "<Hijack />",
+  ]);
+  await expect(frame.getByText("Forged keys: 5")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("combobox", { name: "Search query" })).toHaveCount(0);
+});

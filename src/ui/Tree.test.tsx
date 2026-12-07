@@ -775,3 +775,12 @@ describe("Tree double-click", () => {
     expect(labels(tree)).toEqual(["src", "main", "util.ts", "README.md"]);
   });
 });
+
+describe("Tree autoFocus", () => {
+  it("marks the tree as its window's focus target only when asked", () => {
+    const { tree, unmount } = setup({ autoFocus: true });
+    expect(tree.hasAttribute("data-autofocus")).toBe(true);
+    unmount();
+    expect(setup().tree.hasAttribute("data-autofocus")).toBe(false);
+  });
+});

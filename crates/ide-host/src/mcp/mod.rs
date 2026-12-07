@@ -2,6 +2,7 @@
 mod automations;
 mod background;
 mod check;
+mod database;
 mod debug;
 mod devcontainer;
 mod edit;
@@ -55,6 +56,7 @@ fn tools(local_desktop: bool) -> Vec<tool::Tool> {
     tools.extend(run::tools());
     tools.extend(vcs::tools());
     tools.extend(http::tools());
+    tools.extend(database::tools());
     if local_desktop {
         tools.extend(devcontainer::tools());
     }

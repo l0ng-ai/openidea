@@ -173,7 +173,7 @@ export function ComparisonWindow() {
   }, [full]);
   return (
     <main className={clsx(styles.comparisonWindow, edge && styles.comparisonWindowEdge)}>
-      {ownTitleBar && <TitleBar minimal dialog title={title} />}
+      {ownTitleBar && <TitleBar minimal dialog maximize title={title} />}
       {error ? (
         <div className={styles.error} role="alert">
           {error}

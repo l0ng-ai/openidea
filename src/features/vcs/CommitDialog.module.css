@@ -8,13 +8,65 @@
   border-radius: var(--radius-small);
   overflow: hidden;
 }
+/* With the diff below, the dialog is taller, as IDEA's with its Diff details shown. */
+.withDiff {
+  height: min(860px, 82vh);
+}
 .split {
   flex: 1;
   min-height: 0;
+}
+.diff {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
 }
 .options {
   height: 100%;
   overflow: auto;
   padding: 4px 16px 12px;
   border-left: 1px solid var(--border);
+}
+/* The changes column: Changelist chooser, the tree, the included counts (IDEA's legend). */
+.changes {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.chooser {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.chooserSelect {
+  min-width: 0;
+  max-width: 260px;
+  flex: 0 1 auto;
+}
+.tree {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+}
+.added {
+  color: var(--vcs-added);
+}
+.modified {
+  color: var(--vcs-modified);
+}
+.deleted {
+  color: var(--vcs-deleted);
 }

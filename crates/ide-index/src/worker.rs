@@ -907,13 +907,16 @@ impl Shared {
         let mut known: HashMap<&Path, HashSet<PathBuf>> = HashMap::new();
         {
             let d = self.data.read();
+            // Match each path against the reported folders on its ancestor chain: a watcher
+            // burst reporting many folders no longer multiplies against every indexed path.
+            let reported: HashSet<&Path> = dirs.iter().map(PathBuf::as_path).collect();
             for path in d.paths() {
-                for dir in dirs {
+                for ancestor in path.ancestors().skip(1) {
+                    let Some(&dir) = reported.get(ancestor) else { continue };
                     let Ok(rest) = path.strip_prefix(dir) else { continue };
-                    let subdirs = known.entry(dir.as_path()).or_default();
                     let mut parts = rest.components();
                     if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
-                        subdirs.insert(dir.join(first));
+                        known.entry(dir).or_default().insert(dir.join(first));
                     }
                 }
             }

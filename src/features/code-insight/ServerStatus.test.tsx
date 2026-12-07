@@ -61,6 +61,27 @@ describe("Language server status popup", () => {
     ).toBeVisible();
   });
 
+  it("shows one file icon with the status dot when several servers serve the file (#8234)", async () => {
+    useProject.setState({ project: { root: "/work" } as never });
+    useEditorRegistry.setState({ active: { ctx: { doc: 10, path: "/work/main.py", language: "python" } } as never });
+    useServers.setState({
+      servers: new Map(
+        (["pyright", "ruff", "ty"] as const).map((name, i) => [
+          (i + 1) as never,
+          { ...server("ready", null), id: (i + 1) as never, name, languages: ["Python"] },
+        ]),
+      ),
+    });
+    documentServers.mockImplementation(async () => ({ status: "ok", data: [1, 2, 3] }));
+    render(<ServerStatus />);
+
+    const button = await screen.findByRole("button", { name: "Language servers: pyright +2" });
+    const icons = button.querySelectorAll("svg");
+    expect(icons).toHaveLength(1);
+    expect(icons[0]!.parentElement?.lastElementChild?.className).toMatch(/indicator/);
+    expect(button).toHaveTextContent(/^$/);
+  });
+
   it("marks a server with a newer version and updates it from its row (#7365)", () => {
     const install = vi.fn();
     const off = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });

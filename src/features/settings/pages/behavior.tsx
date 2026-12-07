@@ -28,6 +28,7 @@ import {
   type BackgroundImageFill,
   type BackgroundImageValid,
   type ConcreteTheme,
+  DEFAULT_APPEARANCE_EXTRAS,
   type DateFormatValid,
   type NotificationDisplay,
   type NotificationGroupValid,
@@ -275,7 +276,13 @@ function CustomFontRow() {
       <span className={styles.fontCheck}>
         <Checkbox checked={on} onChange={setOn} label={<SearchLabel text="Use custom font:" />} />
       </span>
-      <FontPicker label="UI font" disabled={!on} value={family} onChange={setFamily} />
+      <FontPicker
+        label="UI font"
+        disabled={!on}
+        value={family}
+        onChange={setFamily}
+        defaultFamily={DEFAULT_APPEARANCE_EXTRAS.uiFontFamily}
+      />
       <div className={clsx(styles.fontSize, !on && styles.disabled)}>
         <label htmlFor={`${id}-size`}>
           <SearchLabel text="Size:" />

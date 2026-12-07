@@ -9,6 +9,31 @@ export type CsvMode = "text" | "data";
 export const useCsvModes = create<Record<string, CsvMode | undefined>>(() => ({}));
 export const useCsvSourceHidden = (tabId: string) => useCsvModes((s) => s[tabId] === "data");
 
+const LAST_MODE_KEY = "openidea.csv.lastMode.v1";
+
+/** The view a newly opened CSV editor starts in: the one last chosen in any CSV editor, else Text. */
+export function initialCsvMode(): CsvMode {
+  try {
+    return localStorage.getItem(LAST_MODE_KEY) === "data" ? "data" : "text";
+  } catch {
+    return "text";
+  }
+}
+
+/** Switches one CSV editor's view; later CSV editors open in it too. */
+export function selectCsvMode(tabId: string, mode: CsvMode): void {
+  useCsvModes.setState({ [tabId]: mode });
+  try {
+    localStorage.setItem(LAST_MODE_KEY, mode);
+  } catch {
+    // The choice still holds for this editor.
+  }
+}
+
+/** The last caret a navigation placed in each CSV file's text (Find in Files, Go to Line…). */
+export const useCsvReveals = create<Record<string, { offset: number; seq: number } | undefined>>(() => ({}));
+let revealSeq = 0;
+
 /** Bumped when a CSV file's text changes. */
 export const useCsvVersions = create<Record<string, number | undefined>>(() => ({}));
 const bump = (path: string) => useCsvVersions.setState((s) => ({ [path]: (s[path] ?? 0) + 1 }));
@@ -27,6 +52,8 @@ export function registerCsvLiveSource(): () => void {
                   bump(ctx.path);
                 }
                 update(u: ViewUpdate) {
+                  if (u.transactions.some((tr) => tr.isUserEvent("select.reveal")))
+                    useCsvReveals.setState({ [ctx.path]: { offset: u.state.selection.main.head, seq: ++revealSeq } });
                   if (!u.docChanged) return;
                   clearTimeout(this.timer);
                   this.timer = setTimeout(() => bump(ctx.path), TEXT_DELAY);

@@ -79,6 +79,12 @@ pub fn login_launch_without_project(
         .ok_or_else(|| IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", spec.name)))
 }
 
+/// The built-in agent `id` is an instance of, or `id` itself, outside a project.
+pub fn base_provider_id_without_project(custom_agents_dir: Option<&Path>, id: &str) -> String {
+    let specs = provider::load(custom_agents_dir, None);
+    specs.iter().find(|p| p.id == id).map_or(id, |p| p.base_id()).to_owned()
+}
+
 /// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
 pub async fn copilot_auth_status_with(
     custom_agents_dir: Option<&Path>,
@@ -181,8 +187,14 @@ const STDERR_LINES: usize = 20;
 /// (`session/load`): the next message starts it again where it left off.
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 /// Updates of a session's state rather than its conversation.
-const SESSION_STATE: [&str; 5] =
-    ["session_info_update", "config_option_update", "current_mode_update", "available_commands_update", "usage_update"];
+const SESSION_STATE: [&str; 6] = [
+    "session_info_update",
+    "config_option_update",
+    "current_mode_update",
+    "available_commands_update",
+    "usage_update",
+    "prompt_suggestions_update",
+];
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -231,11 +243,13 @@ impl AgentPaths {
     fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
-            if spec.source == AgentSource::Builtin
-                && let Some(pkg) = cli_update::package(&spec.id)
-                && let Some(builtin) = provider::builtin_spec(&spec.id)
+            // An instance launching its base's command shares the base's managed install.
+            let base = spec.base_id().to_owned();
+            if (spec.source == AgentSource::Builtin || spec.base.is_some())
+                && let Some(pkg) = cli_update::package(&base)
+                && let Some(builtin) = provider::builtin_spec(&base)
                 && spec.command == builtin.command
-                && let Some(link) = cli_update::managed_cli(&self.cli_dir.join(&spec.id), pkg, &spec.command)
+                && let Some(link) = cli_update::managed_cli(&self.cli_dir.join(&base), pkg, &spec.command)
                 && !provider::installed_with_env(&spec.command, &spec.env)
             {
                 spec.managed_cli = link.to_str().map(str::to_owned);
@@ -397,6 +411,11 @@ impl Shared {
         self.providers.read().iter().find(|p| p.id == id).cloned()
     }
 
+    /// The built-in id agent `id` is an instance of, or else `id` itself.
+    fn base_id(&self, id: &str) -> String {
+        self.providers.read().iter().find(|p| p.id == id).map_or(id, |p| p.base_id()).to_owned()
+    }
+
     fn env_secrets(&self) -> Option<&dyn EnvSecrets> {
         self.paths.env_secrets.as_deref()
     }
@@ -420,7 +439,7 @@ impl Shared {
 
     async fn probe_network(&self, provider: &str) -> bool {
         let hook = self.network_probe_hook.read().clone();
-        let provider = provider.to_owned();
+        let provider = self.base_id(provider);
         tokio::task::spawn_blocking(move || match hook {
             Some(hook) => hook(&provider),
             None => default_network_probe(&provider),
@@ -511,7 +530,7 @@ impl Shared {
     fn config_for_new_task(&self, mut config: Vec<AgentConfigOption>, provider: &str) -> Vec<AgentConfigOption> {
         // Model-specific options are offered separately, never as provider-wide defaults.
         config.retain(|o| !config::is_per_model_option(o));
-        config::add_client_options(provider, &mut config);
+        config::add_client_options(&self.base_id(provider), &mut config);
         let hook = self.new_task_approvals.read().clone();
         if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
             config::ask_for_approvals(&mut config);
@@ -526,8 +545,9 @@ impl Shared {
         mut levels: BTreeMap<String, Vec<AgentConfigOption>>,
         provider: &str,
     ) -> BTreeMap<String, Vec<AgentConfigOption>> {
+        let base = self.base_id(provider);
         for options in levels.values_mut() {
-            config::apply_model_defaults(provider, options);
+            config::apply_model_defaults(&base, options);
         }
         levels
     }
@@ -1021,8 +1041,8 @@ struct Task {
     connecting: tokio::sync::Mutex<()>,
     /// Serializes replies from multiple windows to the same async question.
     answering_questions: tokio::sync::Mutex<()>,
-    /// Unanswered permission requests: where to send the chosen option id.
-    permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<Option<String>>>>,
+    /// Unanswered permission requests and forms, by the `id` of their `AgentEntry::Permission`.
+    permissions: Mutex<HashMap<u32, PendingRequest>>,
     next_permission: AtomicU32,
     /// Set while `session/load` replays the session's history.
     replaying: AtomicBool,
@@ -1075,6 +1095,16 @@ struct Task {
     save_scheduled: AtomicBool,
     /// Held while the file is written, so saves land in order and none follows a delete.
     file: Mutex<SavedFile>,
+}
+
+/// A request of the agent that waits for the user.
+struct PendingRequest {
+    /// The session it was asked for: the task's own (`None`) or a subagent's.
+    session: Session,
+    /// Its JSON-RPC id, which the agent names to withdraw it.
+    rpc_id: Option<Value>,
+    /// Where to send the chosen option id; `None` cancels the request.
+    reply: std::sync::mpsc::Sender<Option<String>>,
 }
 
 /// What the task's file on disk holds.
@@ -1306,10 +1336,20 @@ impl AgentManager {
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
     pub fn providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
+        {
+            let mut prev = self.shared.providers.write();
+            let mut probes = self.shared.probes.lock();
+            probes.retain(|id, _| {
+                let old = prev.iter().find(|p| &p.id == id);
+                let new = specs.iter().find(|p| &p.id == id);
+                matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
+            });
+            *prev = specs.clone();
+        }
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let terminal_auth = self.shared.terminal_auth_args.read();
-        let list = specs
+        specs
             .iter()
             .filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id))
             .map(|p| {
@@ -1329,19 +1369,12 @@ impl AgentManager {
                 info.commands = self.shared.known_commands(&p.id);
                 info
             })
-            .collect();
-        drop(terminal_auth);
-        let mut prev = self.shared.providers.write();
-        let mut probes = self.shared.probes.lock();
-        probes.retain(|id, _| {
-            let old = prev.iter().find(|p| &p.id == id);
-            let new = specs.iter().find(|p| &p.id == id);
-            matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
-        });
-        *prev = specs.clone();
-        drop(probes);
-        drop(prev);
-        list
+            .collect()
+    }
+
+    /// The built-in id agent `id` is an instance of, or else `id` itself.
+    pub fn base_provider_id(&self, id: &str) -> String {
+        self.shared.base_id(id)
     }
 
     /// Resolves the interactive sign-in command for agent `id`.
@@ -1386,7 +1419,7 @@ impl AgentManager {
         provider::set_builtin_additional_args(dir, self.shared.env_secrets(), id, args)
     }
 
-    /// Sets the environment variables built-in `id` starts with; empty clears them.
+    /// Sets the environment variables built-in `id` (or an instance of one) starts with; empty clears them.
     pub fn set_builtin_env(&self, id: &str, env: std::collections::BTreeMap<String, String>) -> IdeResult<()> {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
@@ -1396,12 +1429,14 @@ impl AgentManager {
         Ok(())
     }
 
-    /// Saves a new custom ACP agent through its agent file.
+    /// Saves a new custom ACP agent, or an instance of a built-in agent, through its agent file.
     pub fn save_custom_agent(&self, input: CustomAgentInput) -> IdeResult<()> {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::save_custom(&dir, self.shared.env_secrets(), &input)
+        provider::save_custom(&dir, self.shared.env_secrets(), &input)?;
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        Ok(())
     }
 
     /// Removes a custom agent's file (registry installs go through `registry_remove`).
@@ -1409,7 +1444,10 @@ impl AgentManager {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::remove_custom(&dir, self.shared.env_secrets(), id)
+        provider::remove_custom(&dir, self.shared.env_secrets(), id)?;
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
+        Ok(())
     }
 
     /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
@@ -1477,10 +1515,18 @@ impl AgentManager {
         // Commands the agent implements itself and never lists (its CLI builtins):
         // merged without duplicating what `availableCommands` or the disk offer.
         let mut offered = offered;
-        if task.is_none()
-            && let Some(spec) = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == provider)
-        {
-            let (_, flight) = self.shared.paths.catalogs.request(&self.shared, spec, false, None);
+        if task.is_none() {
+            let shared = self.shared.clone();
+            let provider_id = provider.clone();
+            let flight = blocking(move || {
+                Ok(shared
+                    .paths
+                    .provider_specs()
+                    .into_iter()
+                    .find(|spec| spec.id == provider_id)
+                    .and_then(|spec| shared.paths.catalogs.request(&shared, spec, false, None).1))
+            })
+            .await?;
             if let Some(mut ready) = flight {
                 while !*ready.borrow_and_update() {
                     if ready.changed().await.is_err() {
@@ -1490,23 +1536,26 @@ impl AgentManager {
             }
             offered = self.shared.known_commands(&provider);
         }
-        for command in builtin_commands(&provider) {
+        let base_id = self.shared.base_id(&provider);
+        for command in builtin_commands(&base_id) {
             if !offered.iter().any(|c| c.name == command.name) {
                 offered.push(command);
             }
         }
         let home = self.shared.paths.home_dir.clone();
-        if provider == "hermes" || provider.starts_with("hermes-") {
+        if base_id == "hermes" || provider.starts_with("hermes-") {
             let hermes_home = home.clone();
             let hermes_provider = provider.clone();
+            let hermes_base = base_id.clone();
             let found = blocking(move || {
-                let profile =
-                    hermes::root(hermes_home.as_deref()).and_then(|root| hermes::profile_home(&root, &hermes_provider));
+                let profile = hermes::root(hermes_home.as_deref()).and_then(|root| {
+                    hermes::profile_home(&root, &hermes_provider).or_else(|| hermes::profile_home(&root, &hermes_base))
+                });
                 Ok(profile.map(|p| skills::hermes(&p)).unwrap_or_default())
             })
             .await?;
             offered = skills::merge(offered, found);
-        } else if provider == "claude" || provider == "claude-acp" {
+        } else if base_id == "claude" || base_id == "claude-acp" {
             let claude_cwd = cwd.clone();
             let found = blocking(move || Ok(skills::discover(&claude_cwd, home.as_deref()))).await?;
             offered = skills::merge(offered, found);
@@ -1527,7 +1576,7 @@ impl AgentManager {
                 let plugin_dirs = policy.plugin_dirs;
                 let indexed_skill_files = policy.indexed_skill_files;
                 let home = self.shared.paths.home_dir.clone();
-                let cmd_provider = provider.clone();
+                let cmd_provider = base_id.clone();
                 blocking(move || {
                     let mut p_pol = plug_policy;
                     if p_pol.workspace_roots.is_empty() {
@@ -1661,6 +1710,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            prompt_suggestions: Box::default(),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1758,6 +1808,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            prompt_suggestions: Box::default(),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1846,10 +1897,21 @@ impl AgentManager {
                     )));
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
-                let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
-                let c = vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
+                    let (c, before) = vcs(&self.shared, move || {
+                        let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
+                        let before = worktree::snapshot(&c.cwd).unwrap_or_default();
+                        Ok((c, before))
+                    })
                     .await?;
-                (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before)
+                } else {
+                    let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
+                    let c =
+                        vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                            .await?;
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                }
             }
             Isolation::Local => {
                 let r = root.clone();
@@ -1896,7 +1958,7 @@ impl AgentManager {
                 .map(|h| h())
                 .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
             let mode = Some(meta.permissions.unwrap_or_default());
-            config::clamp_automation_permissions(&spec.id, mode, interactive, &mut config, &mut wanted);
+            config::clamp_automation_permissions(spec.base_id(), mode, interactive, &mut config, &mut wanted);
         }
         let now = now_ms();
         // Copies of the files the user had changed already, for rolling back the task's changes to them.
@@ -1944,6 +2006,7 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
+            prompt_suggestions: Box::default(),
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2048,6 +2111,7 @@ impl AgentManager {
             } else {
                 let epoch = self.shared.shutdown_epoch();
                 s.busy = true;
+                s.task.prompt_suggestions.clear();
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = scheduled.clone();
                 // A run watcher reads the status before the spawned turn shows its prompt, and
@@ -2329,10 +2393,16 @@ impl AgentManager {
         let epoch = self.shared.shutdown_epoch();
         // A Codex fork must be opened by its own task: the creating app-server owns its writer.
         // It can also fork a recorded thread whose writer is held by another process.
-        let codex_source = {
+        let (source_provider, source_session) = {
             let s = source.state.lock();
-            (s.task.provider == "codex").then(|| s.session_id.clone()).flatten()
+            (s.task.provider.clone(), s.session_id.clone())
         };
+        let codex_source = source
+            .shared
+            .spec(&source_provider)
+            .is_some_and(|spec| spec.driver == provider::Driver::Codex)
+            .then_some(source_session)
+            .flatten();
         let live = if codex_source.is_none() {
             Some(source.ensure_session(epoch).await.map_err(IdeError::internal)?)
         } else {
@@ -2354,10 +2424,11 @@ impl AgentManager {
                 let t = &s.task;
                 (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
             };
-            let mcp_servers = source.shared.mcp_servers_for_session(&provider_id, &live.init, &mcp_overrides, None);
+            let base_id = source.shared.base_id(&provider_id);
+            let mcp_servers = source.shared.mcp_servers_for_session(&base_id, &live.init, &mcp_overrides, None);
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
-            let memory_delivery = source.stage_memory(&provider_id, &cwd).await;
+            let memory_delivery = source.memory_delivery(live.driver, &base_id);
             let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
             let reply: Value = live
                 .peer
@@ -2410,6 +2481,7 @@ impl AgentManager {
                 interrupted: None,
                 unread: false,
                 automation: None,
+                prompt_suggestions: Box::default(),
                 ..s.task.clone()
             };
             let (session, cut) = match session {
@@ -2493,6 +2565,7 @@ impl AgentManager {
                 s.history.conversation = Conversation::default();
                 // The fresh session reports its own usage; nothing carries over.
                 s.task.usage = None;
+                s.task.prompt_suggestions.clear();
                 s.pending_rollback = 0;
                 s.task.updated_ms = now_ms();
                 Self::finish_rewind(&mut s, 0, restamped);
@@ -2525,6 +2598,7 @@ impl AgentManager {
                 _ => None,
             };
             s.history.conversation.truncate(cut);
+            s.task.prompt_suggestions.clear();
             s.task.updated_ms = now_ms();
             Self::finish_rewind(&mut s, turns as usize, restamped);
             (first, task.turn_dir(), s.history.turns.clone())
@@ -2606,11 +2680,18 @@ impl AgentManager {
     }
 
     async fn probe_once(&self, spec: &provider::ProviderSpec) -> Result<Value, (String, bool)> {
+        let spec = {
+            let spec = spec.clone();
+            let cwd = self.shared.paths.project_root.clone();
+            tokio::task::spawn_blocking(move || spec.resolve_for_launch(&cwd))
+                .await
+                .map_err(|e| (e.to_string(), false))?
+        };
         let stderr: Arc<Mutex<Vec<String>>> = Arc::default();
         let lines = stderr.clone();
         let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |l| lines.lock().push(l));
         let started = (self.shared.connector)(
-            spec,
+            &spec,
             &self.shared.paths.project_root,
             Arc::new(ide_jsonrpc::NoopHandler),
             on_stderr,
@@ -2641,7 +2722,7 @@ impl AgentManager {
         }
     }
 
-    /// Stops the current turn (`session/cancel`); pending permission requests are cancelled.
+    /// Stops the current turn (`session/cancel`); its pending requests are cancelled.
     /// Queued messages stay queued. With `subagent`, stops only that subagent's work.
     pub fn cancel(&self, id: &str, subagent: Option<String>) -> IdeResult<()> {
         let task = self.task(id)?;
@@ -2651,6 +2732,7 @@ impl AgentManager {
                 if let Some(live) = task.live.lock().clone() {
                     let _ = live.peer.notify("session/cancel", json!({ "sessionId": sub }));
                 }
+                task.cancel_requests_of(&Some(sub));
             }
         }
         Ok(())
@@ -2988,8 +3070,8 @@ impl AgentManager {
         let task = self.task(id)?;
         let pending = task.permissions.lock().remove(&permission);
         match pending {
-            Some(reply) => {
-                let _ = reply.send(option);
+            Some(request) => {
+                let _ = request.reply.send(option);
                 Ok(())
             }
             None => Err(IdeError::not_found("the request was already answered")),
@@ -3244,7 +3326,12 @@ impl AgentManager {
         if isolation != Isolation::Worktree || busy || !cwd.exists() {
             return Ok(false);
         }
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         if shared {
             return Ok(false);
         }
@@ -3280,6 +3367,139 @@ impl AgentManager {
         Ok(true)
     }
 
+    /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
+    /// Rejects archived tasks, untrusted local repos, or checkouts where this task or any sibling
+    /// sharing the same worktree/repo is busy. Holds `BusyGuard` across the checkout to prevent
+    /// concurrent turns/checkouts, and updates `task.branch` (plus `base`/`base_commit` when
+    /// switching to an existing branch) for all worktree tasks sharing the checkout.
+    pub async fn checkout_branch(&self, id: &str, branch: &str, create: bool) -> IdeResult<ide_vcs::CheckoutOutcome> {
+        if !git_enabled(&self.shared) {
+            return Err(IdeError::invalid("Git is disabled for this project"));
+        }
+        let task = self.task(id)?;
+        let (isolation, raw_cwd) = {
+            let s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("cannot switch branches on an archived task"));
+            }
+            if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+            {
+                return Err(IdeError::invalid("stop the current turn before switching branches"));
+            }
+            (s.task.isolation, s.task.cwd.0.clone())
+        };
+        let cwd = if isolation == Isolation::Worktree {
+            task.verify_worktree_cwd_confined()?
+        } else {
+            if let Some(repo) = Repo::discover(&raw_cwd)? {
+                let canon_repo = dunce::canonicalize(repo.root())?;
+                if let Some(check) = self.shared.repo_trust.read().clone()
+                    && !check(&canon_repo)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "Git repository {} is not trusted: trust the repository root before switching branches",
+                        canon_repo.display()
+                    )));
+                }
+            }
+            raw_cwd
+        };
+        let local_repo_key = if isolation == Isolation::Local {
+            Repo::discover(&cwd)?.and_then(|r| dunce::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
+        } else {
+            None
+        };
+        let wt_root_key = if isolation == Isolation::Worktree {
+            Some(worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd))
+        } else {
+            None
+        };
+        // Collect all tasks sharing this checkout in deterministic BTreeMap ID order and acquire
+        // BusyGuard on every one so concurrent turns, rollbacks, or checkouts cannot race.
+        let (group, guards) = {
+            let tasks = self.tasks.read();
+            let mut group = Vec::new();
+            let mut guards = Vec::new();
+            for other in tasks.values() {
+                let matches = if other.id == id {
+                    true
+                } else {
+                    let (other_iso, other_cwd) = {
+                        let s = other.state.lock();
+                        (s.task.isolation, s.task.cwd.0.clone())
+                    };
+                    if let Some(ref target_wt) = wt_root_key {
+                        worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &other_cwd) == *target_wt
+                    } else if other_iso == Isolation::Local
+                        && let Some(ref target_repo) = local_repo_key
+                    {
+                        Repo::discover(&other_cwd)
+                            .ok()
+                            .flatten()
+                            .and_then(|r| dunce::canonicalize(r.root()).ok())
+                            .map(worktree::normalize_path_key)
+                            .as_ref()
+                            == Some(target_repo)
+                    } else {
+                        false
+                    }
+                };
+                if !matches {
+                    continue;
+                }
+                let mut s = other.state.lock();
+                if other.id == id && s.task.status == AgentStatus::Archived {
+                    return Err(IdeError::invalid("cannot switch branches on an archived task"));
+                }
+                if s.busy
+                    || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+                {
+                    return Err(IdeError::invalid(if other.id == id {
+                        "stop the current turn before switching branches"
+                    } else {
+                        "another task sharing this checkout is currently running"
+                    }));
+                }
+                s.busy = true;
+                guards.push(BusyGuard(other.clone()));
+                group.push(other.clone());
+            }
+            (group, guards)
+        };
+        let branch = branch.to_owned();
+        let (current, head_commit, outcome) =
+            vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
+        let switched = matches!(
+            outcome,
+            ide_vcs::CheckoutOutcome::Done
+                | ide_vcs::CheckoutOutcome::Conflicts { .. }
+                | ide_vcs::CheckoutOutcome::RestoreFailed { .. }
+        );
+        let mut updated = Vec::new();
+        if switched && isolation == Isolation::Worktree {
+            for member in &group {
+                let mut s = member.state.lock();
+                if s.task.isolation != Isolation::Worktree {
+                    continue;
+                }
+                s.task.branch = Some(current.clone());
+                if !create {
+                    s.task.base = Some(current.clone());
+                    if let Some(ref commit) = head_commit {
+                        s.task.base_commit = Some(commit.clone());
+                    }
+                }
+                updated.push(member.clone());
+            }
+        }
+        drop(guards);
+        for member in updated {
+            member.persist();
+            member.emit_task();
+        }
+        Ok(outcome)
+    }
+
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
     pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
         let task = self.task(id)?;
@@ -3292,14 +3512,19 @@ impl AgentManager {
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
             )
         };
-        // A copy of the task (a fork) may work in the same worktree.
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
+        // work in the same physical worktree checkout root.
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
         let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));
         let _ = std::fs::remove_dir_all(task.turn_dir());
         skills::remove_farm(&self.shared.paths.store_dir, id);
-        memory::remove_farm(&self.shared.paths.store_dir, id);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
@@ -3683,17 +3908,11 @@ impl AgentManager {
         Ok(out)
     }
 
-    /// Sets the session's memory overrides (auto-memory mode and per-entry modes); like MCP
-    /// and skill overrides, an idle resumable session recycles so the next turn starts with
-    /// the updated delivery.
+    /// Sets the session's auto-memory override; like MCP and skill overrides, an idle resumable
+    /// session recycles so the next turn starts with the updated delivery.
     pub fn set_memory_overrides(&self, id: &str, overrides: AgentMemoryOverrides) -> IdeResult<AgentTask> {
         let task = self.task(id)?;
-        let cleaned_entries: BTreeMap<String, AgentMemoryMode> = overrides
-            .entries
-            .into_iter()
-            .filter_map(|(k, v)| (!k.trim().is_empty()).then(|| (k.trim().to_owned(), v)))
-            .collect();
-        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory, entries: cleaned_entries };
+        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory };
         let next_boxed = (!cleaned.is_empty()).then(|| Box::new(cleaned));
         let (changed, busy, has_bg, out) = {
             let mut s = task.state.lock();
@@ -3837,42 +4056,17 @@ impl Task {
         }
     }
 
-    /// Resolves and stages the session's memory delivery (`_meta.openidea.memory`).
-    async fn stage_memory(&self, provider: &str, cwd: &Path) -> Option<memory::Delivery> {
-        let (policy, overrides, home, roots) = {
-            let shared = &self.shared;
-            let mut policy = shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-            let (overrides, task_root) = {
-                let s = self.state.lock();
-                (s.task.memory_overrides.as_deref().cloned(), s.task.project_root.as_ref().map(|p| p.0.clone()))
-            };
-            let mut roots = Vec::new();
-            if let Some(tr) = task_root {
-                roots.push(tr);
-            }
-            roots.extend(policy.workspace_roots.iter().cloned());
-            roots.push(shared.paths.project_root.clone());
-            policy.workspace_roots = roots.clone();
-            (policy, overrides, shared.paths.home_dir.clone(), roots)
-        };
-        let farm = memory::farm_dir(&self.shared.paths.store_dir, &self.id);
-        let out_cwd = cwd.to_path_buf();
-        let provider = provider.to_owned();
-        match blocking(move || {
-            let entries = memory::discover_memories(&roots, home.as_deref());
-            let states = memory::resolve_entries(entries, overrides.as_ref(), &policy);
-            let (auto_mode, _) = memory::resolve_provider_auto_memory(&provider, overrides.as_ref(), &policy);
-            memory::stage(&farm, &provider, &states, auto_mode, &out_cwd, home.as_deref())
-                .map_err(|e| IdeError::internal(e.to_string()))
-        })
-        .await
-        {
-            Ok(delivery) => Some(delivery),
-            Err(e) => {
-                tracing::warn!("agent task {}: staging its memory failed: {e}", self.id);
-                None
-            }
+    /// Resolves the session's auto-memory delivery (`_meta.openidea.memory`) for native drivers
+    /// that enforce it (`claude`, `codex`).
+    fn memory_delivery(&self, driver: provider::Driver, provider: &str) -> Option<memory::Delivery> {
+        let driver_key = stage_key(driver);
+        if !matches!(driver_key, "claude" | "codex") {
+            return None;
         }
+        let policy = self.shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let overrides = self.state.lock().task.memory_overrides.as_deref().cloned();
+        let (auto_mode, _) = memory::resolve_provider_auto_memory(provider, overrides.as_ref(), &policy);
+        memory::build_delivery(driver_key, auto_mode)
     }
 
     /// A task whose conversation is at hand (a new task, a copy).
@@ -3897,7 +4091,8 @@ impl Task {
     /// The task from the parts of `file` other than its history, which `history` holds.
     fn assemble(file: TaskFile, history: StoredHistory, adopt: bool, shared: Arc<Shared>) -> Arc<Self> {
         let mut task = file.task;
-        config::add_client_options(&task.provider, &mut task.config);
+        task.prompt_suggestions.clear();
+        config::add_client_options(&shared.base_id(&task.provider), &mut task.config);
         let mut wanted = file.wanted;
         let mut pending_model = file.pending_switch.or_else(|| {
             let id = file.pending_model?;
@@ -4500,7 +4695,11 @@ impl Task {
             .as_ref()
             .map(|h| h())
             .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
-        let (provider, mut non_approval_choices) = {
+        let base = {
+            let provider = self.state.lock().task.provider.clone();
+            self.shared.base_id(&provider)
+        };
+        let mut non_approval_choices = {
             let mut s = self.state.lock();
             let model_opt_id =
                 s.task.config.iter().find(|o| o.category.as_deref() == Some("model")).map(|o| o.id.clone());
@@ -4521,10 +4720,9 @@ impl Task {
                     s.wanted.push(choice.clone());
                 }
             }
-            let provider = s.task.provider.clone();
             let mut target_config = s.task.config.clone();
             let mut target_wanted = s.wanted.clone();
-            config::clamp_automation_permissions(&provider, mode, interactive, &mut target_config, &mut target_wanted);
+            config::clamp_automation_permissions(&base, mode, interactive, &mut target_config, &mut target_wanted);
             s.wanted = target_wanted;
             let non_approval: Vec<AgentConfigChoice> = extra_choices
                 .iter()
@@ -4535,7 +4733,7 @@ impl Task {
                 })
                 .cloned()
                 .collect();
-            (provider, non_approval)
+            non_approval
         };
         self.persist();
 
@@ -4608,13 +4806,7 @@ impl Task {
                 let mut s = self.state.lock();
                 let mut target_config = s.task.config.clone();
                 let mut target_wanted = s.wanted.clone();
-                config::clamp_automation_permissions(
-                    &provider,
-                    mode,
-                    interactive,
-                    &mut target_config,
-                    &mut target_wanted,
-                );
+                config::clamp_automation_permissions(&base, mode, interactive, &mut target_config, &mut target_wanted);
                 let mut diffs = Vec::new();
                 for next_opt in &target_config {
                     let prev_cur =
@@ -4655,7 +4847,7 @@ impl Task {
                 }
             }
             let current_cfg = self.state.lock().task.config.clone();
-            config::verify_automation_ceiling(&provider, mode, interactive, &current_cfg).map_err(IdeError::invalid)?;
+            config::verify_automation_ceiling(&base, mode, interactive, &current_cfg).map_err(IdeError::invalid)?;
             self.approve_pending();
             self.persist();
             self.emit_task();
@@ -4755,7 +4947,7 @@ impl Task {
                 } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
                     capacity_retries += 1;
                     if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
-                        let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                        let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                         self.mark_dirty(changed);
                         recovery = Some(InterruptionReason::CursorCapacity);
                         prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
@@ -4788,6 +4980,7 @@ impl Task {
                     // Kill any broken child session before waiting for network to return.
                     if let Some(live) = self.live.lock().take() {
                         live.peer.kill();
+                        self.cancel_permissions();
                     }
                     match self.wait_for_network(&failure.message, now_ms(), epoch).await {
                         NetworkWaitOutcome::ShutDown => return,
@@ -4800,7 +4993,7 @@ impl Task {
                         }
                         NetworkWaitOutcome::Recovered { forced } => {
                             if forced || self.record_auto_resume_attempt(now_ms()) {
-                                let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                                let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                                 self.mark_dirty(changed);
                                 network_resumes_this_turn += 1;
                                 prompt = continuation_prompt_for(InterruptionReason::NetworkTimeout);
@@ -4820,7 +5013,7 @@ impl Task {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
-                let changed = s.history.conversation.end_turn(Some(now_ms()));
+                let changed = self.end_turn(&mut s, Some(now_ms()));
                 let archived = s.task.status == AgentStatus::Archived;
                 let go_on = !archived
                     && match &result {
@@ -4839,13 +5032,21 @@ impl Task {
                 self.persist_for_epoch(epoch);
                 return;
             }
-            if let Ok(stop) = &result
-                && stop == "refusal"
-            {
+            let stopped_early = match &result {
+                Ok(stop) if stop == "refusal" => Some("The agent declined to continue."),
+                Ok(stop) if stop == "max_tokens" => {
+                    Some("The reply was cut off: the agent reached its output token limit.")
+                }
+                Ok(stop) if stop == "max_turn_requests" => {
+                    Some("The turn stopped: the agent reached its limit of model requests per turn.")
+                }
+                _ => None,
+            };
+            if let Some(message) = stopped_early {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
-                self.push_entry(AgentEntry::Error { message: "The agent declined to continue.".into() });
+                self.push_entry(AgentEntry::Error { message: message.into() });
             }
             match (next, result) {
                 (Some(queued), _) => {
@@ -4982,10 +5183,11 @@ impl Task {
     }
 
     fn cursor_at_capacity(&self, result: &Result<String, Failure>) -> bool {
-        let s = self.state.lock();
-        if s.task.provider != "cursor" {
+        let provider = self.state.lock().task.provider.clone();
+        if self.shared.base_id(&provider) != "cursor" {
             return false;
         }
+        let s = self.state.lock();
         matches!(result, Ok(stop) if stop == "end_turn")
             && matches!(
                 s.history.conversation.main.entries.last(),
@@ -5070,6 +5272,8 @@ impl Task {
     /// Drops an idle resumable live session so the next turn reloads it.
     fn recycle_resumable_session(&self) {
         self.mcp_reload_pending.store(false, Ordering::Release);
+        self.skills_reload_pending.store(false, Ordering::Release);
+        self.memory_reload_pending.store(false, Ordering::Release);
         let live = {
             let mut live = self.live.lock();
             if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
@@ -5077,6 +5281,7 @@ impl Task {
         if let Some(live) = live {
             tracing::debug!("agent task {}: recycling idle resumable session", self.id);
             live.peer.kill();
+            self.cancel_permissions();
             self.clear_shown_background();
         }
     }
@@ -5307,11 +5512,13 @@ impl Task {
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
+        let provider = self.state.lock().task.provider.clone();
+        let cursor = self.shared.base_id(&provider) == "cursor";
         let running = {
             let s = self.state.lock();
             // During Cursor backoff the ACP turn has already ended. Send Now must
             // cancel the wait and dispatch the new prompt as a turn of its own.
-            s.busy && s.task.status == AgentStatus::Running && !(s.task.provider == "cursor" && s.task.retry.is_some())
+            s.busy && s.task.status == AgentStatus::Running && !(cursor && s.task.retry.is_some())
         };
         let Some((live, method)) = live
             .filter(|l| running && (prompt.images.is_empty() || l.capabilities.images))
@@ -5424,6 +5631,7 @@ impl Task {
             content
         };
         let mut content = with_shell(self.content(&live, prompt).await);
+        self.state.lock().history.conversation.main.seal();
         let mut result: Result<Value, RpcError> =
             live.peer.request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None).await;
         if live.driver == provider::Driver::Copilot
@@ -5563,11 +5771,13 @@ impl Task {
         if self.recorded_load_started.load(Ordering::Acquire) || !self.adopts_replay() || self.live.lock().is_some() {
             return false;
         }
+        let provider = self.state.lock().task.provider.clone();
+        let base = self.shared.base_id(&provider);
         let s = self.state.lock();
         !s.busy
             && s.session_id.is_some()
             && s.pending_native_fork.is_none()
-            && RECORDED_SESSION_AGENTS.contains(&s.task.provider.as_str())
+            && RECORDED_SESSION_AGENTS.contains(&base.as_str())
     }
 
     /// Opens the recorded session in the background, once per run: its replay shows the history
@@ -5669,6 +5879,7 @@ impl Task {
             .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?;
         let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
+        let base_id = spec.base_id().to_owned();
         let mut spec = tokio::task::spawn_blocking(move || {
             spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())
         })
@@ -5678,24 +5889,12 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
         }
-        let memory_delivery = self.stage_memory(provider_id, cwd).await;
-        if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(provider_id) {
+        let memory_delivery = self.memory_delivery(spec.driver, &base_id);
+        if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
             let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
-            for name in self.shared.mcp_servers_off_for_session(provider_id, &mcp_overrides) {
+            for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
-            }
-            if let Some(mem) = memory_delivery.as_ref() {
-                if mem.copilot_enable_memory == Some(true) {
-                    spec.args.push("--enable-memory".into());
-                }
-                if mem.copilot_exclude_store_memory {
-                    spec.args.push("--excluded-tools".into());
-                    spec.args.push("store_memory".into());
-                }
-                if mem.copilot_disable_custom_instructions {
-                    spec.args.push("--no-custom-instructions".into());
-                }
             }
         }
         self.stderr.lock().clear();
@@ -5757,7 +5956,7 @@ impl Task {
             })
         };
         let mcp_servers = self.shared.mcp_servers_for_session(
-            provider_id,
+            &base_id,
             &init,
             &mcp_overrides,
             mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
@@ -5837,7 +6036,7 @@ impl Task {
                 if let Some(shown) = shown {
                     if loaded.is_ok() {
                         self.adopting_replay.store(false, Ordering::Release);
-                        let changed = self.state.lock().history.conversation.end_turn(None);
+                        let changed = self.end_turn(&mut self.state.lock(), None);
                         self.mark_dirty(changed);
                     } else {
                         // A failed load may still have replayed part of it.
@@ -5959,7 +6158,7 @@ impl Task {
             let effective_perm_mode = sched_perm.unwrap_or(auto_perm);
             (options, wanted, ceiling_active, effective_perm_mode)
         };
-        config::add_client_options(provider_id, &mut options);
+        config::add_client_options(&base_id, &mut options);
         let interactive = self
             .shared
             .new_task_approvals
@@ -5971,13 +6170,7 @@ impl Task {
             // Compute clamped choices on a scratch copy of `options` so `options[i].current` still
             // reflects what the CLI reported and the `wanted` loop below sends any needed downgrade!
             let mut scratch = options.clone();
-            config::clamp_automation_permissions(
-                provider_id,
-                effective_perm_mode,
-                interactive,
-                &mut scratch,
-                &mut wanted,
-            );
+            config::clamp_automation_permissions(&base_id, effective_perm_mode, interactive, &mut scratch, &mut wanted);
         }
         // Changing model can replace the effort / context-tier choices; validate those only afterwards.
         wanted.sort_by_key(|c| {
@@ -6094,7 +6287,7 @@ impl Task {
             }
         }
         if ceiling_active {
-            config::verify_automation_ceiling(provider_id, effective_perm_mode, interactive, &options)
+            config::verify_automation_ceiling(&base_id, effective_perm_mode, interactive, &options)
                 .map_err(|message| SessionOpenError { message, allow_acp_fallback: false })?;
         }
         if self.shared.shut_down_since(epoch) {
@@ -6327,6 +6520,7 @@ impl Task {
         }
         // Session state (also while `session/load` replays history).
         let provider = self.state.lock().task.provider.clone();
+        let base = self.shared.base_id(&provider);
         let task_changed = {
             let mut s = self.state.lock();
             match kind {
@@ -6344,7 +6538,7 @@ impl Task {
                     true
                 }
                 "available_commands_update" => {
-                    s.task.commands = config::commands_of(update, &provider);
+                    s.task.commands = config::commands_of(update, &base);
                     true
                 }
                 "usage_update" => {
@@ -6359,10 +6553,24 @@ impl Task {
                         .or(s.task.usage.take());
                     true
                 }
+                "prompt_suggestions_update" => {
+                    if self.replaying.load(Ordering::Acquire) {
+                        false
+                    } else {
+                        let next = prompt_suggestions_of(update);
+                        let changed = *s.task.prompt_suggestions != next;
+                        *s.task.prompt_suggestions = next;
+                        changed
+                    }
+                }
                 _ => false,
             }
         };
         if task_changed {
+            if kind == "prompt_suggestions_update" {
+                self.emit_task();
+                return;
+            }
             let (config, commands, model) = {
                 let s = self.state.lock();
                 (
@@ -6445,14 +6653,22 @@ impl Task {
         self.set_retry(None);
         let applied = self.state.lock().history.conversation.apply(session, update, now_ms());
         self.mark_dirty(applied);
+        // A subagent that stopped working no longer waits for what it asked.
+        if kind == "subagent_update"
+            && update.pointer("/state/state").and_then(Value::as_str) == Some("idle")
+            && let Some(child) = update.get("sessionId").and_then(Value::as_str)
+        {
+            self.cancel_requests_of(&Some(child.to_owned()));
+        }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
         if matches!(kind, "subagent_update" | "user_question") {
             self.persist_soon_for_epoch(epoch);
         }
     }
 
-    /// Blocks the calling (blocking-pool) thread until the user answers.
-    fn ask_permission(self: &Arc<Self>, params: &Value, epoch: u64) -> Value {
+    /// Blocks the calling (blocking-pool) thread until the user answers. `rpc_id` is the
+    /// request's JSON-RPC id.
+    fn ask_permission(self: &Arc<Self>, params: &Value, rpc_id: Option<Value>, epoch: u64) -> Value {
         if self.shared.shut_down_since(epoch) {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
@@ -6545,7 +6761,8 @@ impl Task {
                     form: None,
                     chosen: None,
                 });
-                self.permissions.lock().insert(id, tx);
+                let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -6624,7 +6841,13 @@ impl Task {
 
     /// An agent's form (`elicitation/create`): asked in the conversation like a permission
     /// request, and answered with its values, declined or cancelled. Blocks like `ask_permission`.
-    fn elicit(self: &Arc<Self>, params: &Value, raw: Option<&[u8]>, epoch: u64) -> Result<Value, String> {
+    fn elicit(
+        self: &Arc<Self>,
+        params: &Value,
+        raw: Option<&[u8]>,
+        rpc_id: Option<Value>,
+        epoch: u64,
+    ) -> Result<Value, String> {
         let mut form = elicitation::form_of(params)?;
         if let Some(raw) = raw {
             elicitation::in_schema_order(&mut form, raw);
@@ -6653,7 +6876,8 @@ impl Task {
                     form: if questions.is_some() { None } else { Some(form.clone()) },
                     chosen: None,
                 });
-                self.permissions.lock().insert(id, tx);
+                let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -6692,7 +6916,9 @@ impl Task {
             }
             let resumed = s.task.status == AgentStatus::NeedsInput && self.permissions.lock().is_empty();
             if resumed {
-                s.change_status(AgentStatus::Running, None);
+                // A subagent can still ask after the turn that started it ended.
+                let status = if s.busy { AgentStatus::Running } else { AgentStatus::Ready };
+                s.change_status(status, None);
             }
             resumed
         };
@@ -6717,17 +6943,43 @@ impl Task {
             if let AgentEntry::Permission { id, options, questions, chosen: None, .. } = entry
                 && questions.is_empty()
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
-                && let Some(reply) = pending.remove(id)
+                && let Some(request) = pending.remove(id)
             {
-                let _ = reply.send(Some(option.id.clone()));
+                let _ = request.reply.send(Some(option.id.clone()));
             }
         }
     }
 
     fn cancel_permissions(&self) {
-        for (_, reply) in self.permissions.lock().drain() {
-            let _ = reply.send(None);
+        for (_, request) in self.permissions.lock().drain() {
+            let _ = request.reply.send(None);
         }
+    }
+
+    /// Answers the open requests of session `session` as cancelled: its work was stopped or ended.
+    fn cancel_requests_of(&self, session: &Session) {
+        for (_, request) in self.permissions.lock().extract_if(|_, r| &r.session == session) {
+            let _ = request.reply.send(None);
+        }
+    }
+
+    /// Answers the open request the agent sent with JSON-RPC id `rpc_id` as cancelled: the agent withdrew it.
+    fn withdraw(&self, rpc_id: &Value) {
+        for (_, request) in self.permissions.lock().extract_if(|_, r| r.rpc_id.as_ref() == Some(rpc_id)) {
+            let _ = request.reply.send(None);
+        }
+    }
+
+    /// Settles what the task's ended turn left open (see [`Conversation::end_turn`]). Its own
+    /// requests are answered as cancelled; a subagent's stay open while the subagent works.
+    fn end_turn(&self, s: &mut TaskState, done: Option<f64>) -> Vec<(Session, usize)> {
+        let mut pending = self.permissions.lock();
+        for (_, request) in pending.extract_if(|_, r| r.session.is_none()) {
+            let _ = request.reply.send(None);
+        }
+        let open: HashSet<u32> = pending.keys().copied().collect();
+        drop(pending);
+        s.history.conversation.end_turn(done, &open)
     }
 
     fn cancel_explicit(&self) {
@@ -6743,7 +6995,8 @@ impl Task {
             self.cancel_pending.store(true, Ordering::Release);
         }
         self.network_poke.notify_waiters();
-        self.cancel_permissions();
+        // A subagent that works on keeps its requests until it stops.
+        self.cancel_requests_of(&None);
         if let Some(live) = self.live.lock().clone() {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
         }
@@ -6803,6 +7056,19 @@ impl Handler for Client {
             }
             return;
         }
+        // The agent took a request back: ACP's `$/cancel_request`, or `$/cancelRequest` as a
+        // `Peer` sends it (the native drivers' side of their connection).
+        let withdrawn = match method {
+            "$/cancel_request" => params.get("requestId"),
+            "$/cancelRequest" => params.get("id"),
+            _ => None,
+        };
+        if let Some(rpc_id) = withdrawn {
+            if let Some(task) = self.task.upgrade() {
+                task.withdraw(rpc_id);
+            }
+            return;
+        }
         if method == "session/update"
             && let (Some(task), Some(update)) = (self.task.upgrade(), params.get("update"))
         {
@@ -6824,19 +7090,34 @@ impl Handler for Client {
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
         let task = self.task.upgrade().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned()))?;
         match method {
-            "session/request_permission" => Ok(task.ask_permission(&params, self.epoch)),
-            "elicitation/create" => task.elicit(&params, None, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e)),
+            "session/request_permission" => Ok(task.ask_permission(&params, None, self.epoch)),
+            "elicitation/create" => {
+                task.elicit(&params, None, None, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e))
+            }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {method}"))),
         }
     }
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
-        if method != "elicitation/create" {
+        if !matches!(method, "session/request_permission" | "elicitation/create") {
             return self.on_request_with_data(method, params);
         }
         let task = self.task.upgrade().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned(), None))?;
-        task.elicit(&params, Some(raw), self.epoch).map_err(|e| (codes::INVALID_PARAMS, e, None))
+        let rpc_id = request_id(raw);
+        if method == "session/request_permission" {
+            return Ok(task.ask_permission(&params, rpc_id, self.epoch));
+        }
+        task.elicit(&params, Some(raw), rpc_id, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e, None))
     }
+}
+
+/// The JSON-RPC id of request `raw`, as the agent sent it.
+fn request_id(raw: &[u8]) -> Option<Value> {
+    #[derive(Deserialize)]
+    struct Request {
+        id: Value,
+    }
+    serde_json::from_slice::<Request>(raw).ok().map(|request| request.id)
 }
 
 /// The prompt trimmed, or `None` when there is nothing to send.
@@ -7751,5 +8032,79 @@ fn sync_usage_context_size(task: &mut AgentTask) {
         .filter(|&n| n > 0)
     {
         usage.size = tokens;
+    }
+}
+
+const MAX_PROMPT_SUGGESTIONS: usize = 5;
+
+/// Extracts plain-text prompt suggestions from an ACP `prompt_suggestions_update` payload.
+fn prompt_suggestions_of(update: &Value) -> Vec<String> {
+    let Some(items) = update.get("suggestions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(blocks) = item.get("prompt").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut text = String::new();
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(s) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(s);
+                    }
+                }
+                Some("resource_link") => {
+                    let label = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| block.get("uri").and_then(Value::as_str).and_then(|u| u.rsplit('/').next()));
+                    if let Some(label) = label {
+                        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                            text.push(' ');
+                        }
+                        text.push('@');
+                        text.push_str(label.trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+            if out.len() >= MAX_PROMPT_SUGGESTIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod prompt_suggestion_tests {
+    use super::prompt_suggestions_of;
+    use serde_json::json;
+
+    #[test]
+    fn parses_text_and_resource_link_prompt_suggestions() {
+        let update = json!({
+            "sessionUpdate": "prompt_suggestions_update",
+            "suggestions": [
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] },
+                {
+                    "prompt": [
+                        { "type": "text", "text": "Explain " },
+                        { "type": "resource_link", "uri": "file:///repo/src/lib.rs", "name": "src/lib.rs" }
+                    ]
+                },
+                { "prompt": [{ "type": "text", "text": "   " }] },
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] }
+            ]
+        });
+        assert_eq!(prompt_suggestions_of(&update), vec!["Run the unit tests", "Explain @src/lib.rs"]);
+        assert!(prompt_suggestions_of(&json!({ "suggestions": [] })).is_empty());
     }
 }

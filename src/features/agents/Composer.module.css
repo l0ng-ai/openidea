@@ -5,7 +5,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-toolbar-button);
+  border-radius: var(--island-radius);
   background: var(--bg-elev);
   box-shadow: inset 0 0 0 1px var(--border-popup);
   cursor: text;
@@ -13,24 +13,54 @@
     background var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease);
 }
+.composer:hover:not(:focus-within) {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
 .composer:focus-within {
   background: var(--bg-field, var(--bg-button));
   box-shadow:
     inset 0 0 0 1px var(--focus-ring),
     0 0 0 1px var(--focus-ring);
 }
-/* A file or folder dragged over it from the Project view or the OS. */
+/* A file or folder dragged over it from the Project view, the Commit tool window or the OS. */
 .fileOver {
   box-shadow:
     inset 0 0 0 1px var(--focus-ring),
     0 0 0 1px var(--focus-ring);
 }
 /* The CodeMirror text field: the UI font, wrapping, growing with the text up to a limit. */
+.fieldWrap {
+  position: relative;
+  min-width: 0;
+}
 .field {
   position: relative;
   min-width: 0;
   /* Keep top breathing room outside the scroller so scrolled content never clips against the frame. */
-  padding-top: 7px;
+  padding-top: 10px;
+}
+.expandButton {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  opacity: 0.45;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.composer:hover .expandButton,
+.composer:focus-within .expandButton,
+.expanded .expandButton,
+.expandButton:focus-visible {
+  opacity: 1;
+}
+.hasExpand .field :global(.cm-content) {
+  padding-right: 34px;
+}
+.expanded .field :global(.cm-scroller) {
+  max-height: min(65vh, 560px);
+}
+.expanded .field :global(.cm-content) {
+  min-height: min(40vh, 280px);
 }
 .field :global(.cm-editor) {
   background: transparent;
@@ -52,8 +82,8 @@
    must land in the editable text, or they focus the bare scroller and no caret appears.
    A host sets --composer-min-height rather than overriding the rule, so stylesheet order can't undo it. */
 .field :global(.cm-content) {
-  min-height: calc(var(--composer-min-height, 38px) - 7px);
-  padding: 2px 12px 4px;
+  min-height: calc(var(--composer-min-height, 44px) - 10px);
+  padding: 2px 12px 6px;
   caret-color: var(--fg-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -68,6 +98,30 @@
 }
 .field :global(.cm-placeholder) {
   color: var(--fg-faint);
+}
+.ghostWrap {
+  display: inline;
+  color: var(--fg-faint);
+}
+.ghostKey {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 4px;
+  height: 16px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-keys, inherit);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1;
+  vertical-align: 1px;
+}
+.ghostCount {
+  margin-left: 4px;
+  color: var(--fg-faint);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
 }
 .field :global(.cm-cursor) {
   border-left-color: var(--fg-strong);
@@ -94,8 +148,100 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-1);
-  padding: 4px 6px 6px;
+  padding: 4px 8px 8px;
   cursor: default;
+}
+.leading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+.leadingDivider {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border);
+}
+.stashButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  height: var(--h-control);
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-toolbar-button);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.stashButton:hover,
+.stashButton[aria-expanded="true"] {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.stashCount {
+  line-height: 1;
+}
+.stashPopup {
+  width: min(360px, calc(100vw - 24px));
+  padding: 6px 0;
+}
+.stashHeader {
+  padding: 2px 12px 6px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.stashList {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.stashRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0 6px;
+  padding: 4px 4px 4px 8px;
+  border-radius: var(--radius-row);
+}
+.stashRow:hover {
+  background: var(--bg-list-selected);
+}
+.stashRestore {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-strong);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stashPreview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.stashMeta {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
 }
 .toolbar {
   display: flex;
@@ -113,9 +259,18 @@
 }
 .actions {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: var(--space-1);
+}
+.actions > button {
+  flex: none;
+}
+@container agent-composer (max-width: 420px) {
+  .actions [data-composer-meters] {
+    display: none;
+  }
 }
 /* Attach/reference buttons share the send button's 24px footprint and chrome. */
 /* Plain toolbar icons, framed only on hover like the rest of the IDE's toolbars. */
@@ -138,6 +293,25 @@
 .modelControl > .chip {
   flex: 0 1 auto;
   min-width: 0;
+}
+.modelPrimary {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.modelPrimarySplit {
+  padding-right: 4px;
+}
+.modelDot {
+  flex: none;
+  color: var(--fg-faint);
+  font-size: var(--fs-small);
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+.modelSettingsChip {
+  padding-left: 4px;
+  color: var(--fg-muted);
 }
 .configPicker > button {
   min-width: 0;
@@ -224,6 +398,12 @@
 .chip[aria-expanded="true"] {
   background: var(--bg-toolbar-hover);
   color: var(--fg-strong);
+}
+/* Active non-default collaboration / plan mode emphasis. */
+.chipActive,
+.chipActive:hover,
+.chipActive[aria-expanded="true"] {
+  color: var(--accent);
 }
 .chipValue {
   min-width: 0;
@@ -401,7 +581,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
-  padding: 8px 10px 0;
+  padding: 10px 12px 0;
   cursor: default;
 }
 .image {
@@ -528,12 +708,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.selectionLines {
+  flex: none;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
-/* `@` / `/` completion; Popup keeps the list within the viewport. */
+/* `@` / `/` completion; aligned to the composer width so it never jitters or overflows narrow panes. */
 .popup {
   display: flex;
   flex-direction: column;
-  width: min(560px, calc(100vw - 12px));
+  width: min(560px, var(--composer-popup-width, 560px), calc(100vw - 12px));
   border-radius: var(--radius-popup);
   cursor: default;
 }

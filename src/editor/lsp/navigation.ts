@@ -58,6 +58,7 @@ import {
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
 import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
@@ -226,6 +227,8 @@ function tailPath(path: string, keep = 2): string {
 /** The `path:line` after a chooser row's name: project-relative, or a `…`-tail outside the project. */
 function chooserWhere(root: string, path: string, line: number): string {
   if (isVirtualUri(path)) return `${virtualContainer(path)}:${line}`;
+  const container = materializedLibraryContainer(path);
+  if (container) return `${container}:${line}`;
   const p = relativePath(root, path);
   return `${p === path ? tailPath(p) : p}:${line}`;
 }
@@ -1503,17 +1506,15 @@ const linkPlugin = ViewPlugin.fromClass(
         if (isAddCaretGesture(e)) return false;
         const rectangle = isRectangularSelectionGesture(e);
         let middleDeclaration = false;
+        // The action is enabled only once this pane has focus, so the click focuses it first.
+        if (e.button === 0 && !rectangle && !view.hasFocus && isNavigationHoverGesture(e)) placeCaretAndFocus(view, e);
         if (
           dispatchMouseShortcut(e, (id) => {
             if (e.button === 1 && id === "navigate.declaration") {
               middleDeclaration = true;
               return false;
             }
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
-            if (pos == null) return false;
-            view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
-            view.focus();
-            return true;
+            return placeCaretAndFocus(view, e) != null;
           })
         ) {
           e.preventDefault();
@@ -1535,12 +1536,19 @@ const linkPlugin = ViewPlugin.fromClass(
 
 /** Puts the caret under the pointer and goes to the declaration there, like a ⌘/Ctrl-click. */
 function navigateFromPointer(view: EditorView, e: MouseEvent): boolean {
-  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  const pos = placeCaretAndFocus(view, e);
   if (pos == null) return false;
-  view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
-  view.focus();
   void gotoTargets(view, "definition", pos);
   return true;
+}
+
+/** Caret first, then focus (WebKit may scroll to the old selection on focus). */
+function placeCaretAndFocus(view: EditorView, e: MouseEvent): number | null {
+  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  if (pos == null) return null;
+  view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
+  view.focus();
+  return pos;
 }
 
 // ---------------------------------------------------------------------------

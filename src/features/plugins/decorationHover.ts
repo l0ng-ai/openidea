@@ -1,11 +1,60 @@
 import { Direction, repositionTooltips, type EditorView, type Rect, type TooltipView } from "@codemirror/view";
+import type { CardAction } from "@/bindings";
 import { hoverCard } from "@/editor/lsp/hover";
 import { tx } from "@/platform/i18n";
+import { gutterIconMarkup, isIconName } from "@/ui/icons";
 import { lockDragCursor } from "@/ui/dragCursor";
+import { markerIcon } from "./lineMarkerGutter";
+import { resolveMarkerIcon } from "./markerIcons";
 import styles from "./decorationHover.module.css";
 
 type Edge = "n" | "e" | "s" | "w" | "se";
 type Bounds = Pick<DOMRect, "left" | "top" | "width" | "height">;
+
+/**
+ * The item's hover-card actions (API 1.21): a right-aligned row of real buttons above the
+ * Markdown. `run` dispatches the plugin's declared command (the Find Action path) and closes
+ * the card; a stale action is refused there, not here.
+ */
+export function cardActionRow(
+  plugin: string,
+  actions: CardAction[],
+  run: (action: CardAction) => void,
+): HTMLElement | null {
+  if (!actions.length) return null;
+  const row = document.createElement("div");
+  row.className = styles.actionRow!;
+  for (const action of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `${styles.action} cm-plugin-card-action`;
+    button.title = action.tooltip ?? action.label;
+    button.setAttribute("aria-label", action.label || action.tooltip || tx("Card action"));
+    const icon = action.icon ? gutterIconMarkup(markerIcon(action.icon)) : null;
+    if (icon) button.innerHTML = icon;
+    else {
+      const label = document.createElement("span");
+      label.className = styles.actionLabel ?? "";
+      label.textContent = action.label;
+      button.appendChild(label);
+    }
+    // A declared manifest SVG path resolves through the plugin icon registry (languageVisuals).
+    if (action.icon && !isIconName(action.icon)) {
+      void resolveMarkerIcon(plugin, action.icon).then((resolved) => {
+        const markup = resolved && isIconName(resolved) ? gutterIconMarkup(resolved) : null;
+        if (markup && button.isConnected) button.innerHTML = markup;
+      });
+    }
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      run(action);
+    });
+    row.appendChild(button);
+  }
+  return row;
+}
 
 /** Keep sizing local to plugin cards; CodeMirror still owns placement and dismissal. */
 export function resizableDecorationHover(
@@ -16,6 +65,8 @@ export function resizableDecorationHover(
     position: number;
     close: () => void;
     containsSource: (event: MouseEvent) => boolean;
+    /** The item's action row (cardActionRow), drawn above the Markdown. */
+    actions?: HTMLElement;
   },
 ): TooltipView & { content: HTMLElement } {
   const content = document.createElement("div");
@@ -23,6 +74,7 @@ export function resizableDecorationHover(
   content.tabIndex = 0;
   content.setAttribute("role", "region");
   content.setAttribute("aria-label", tx("Hover card"));
+  if (options.actions) content.append(options.actions);
   content.append(markdown);
   const dom = hoverCard([content]);
   dom.classList.add(styles.card!);

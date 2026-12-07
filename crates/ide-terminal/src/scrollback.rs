@@ -257,22 +257,37 @@ fn parse_file_url_path(url: &str) -> Option<String> {
     let slash = rest.find('/')?;
     let raw_path = &rest[slash..];
     let decoded = percent_decode(raw_path)?;
+    let decoded = windows_drive_path(&decoded).map_or(decoded.clone(), str::to_owned);
     (!decoded.is_empty()).then_some(decoded)
 }
 
+/// `C:/dir` for a file URL's `/C:/dir` path (a Windows shell's directory).
+fn windows_drive_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix('/')?;
+    let bytes = rest.as_bytes();
+    (bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes.get(2), None | Some(b'/')))
+    .then_some(rest)
+}
+
+/// `%XX` escapes decoded; any other `%` is kept, for shells and tools that print the path raw.
 fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
+    let hex = |i: usize| bytes.get(i).and_then(|&b| (b as char).to_digit(16));
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
         }
     }
     String::from_utf8(out).ok()
@@ -281,6 +296,41 @@ fn percent_decode(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_directories_lose_the_url_slash() {
+        let mut sb = Scrollback::new("/initial".into());
+        sb.push("\x1b]7;file://host/C:/Users/me/my%20repo\x07");
+        assert_eq!(sb.cwd, "C:/Users/me/my repo");
+        sb.push("\x1b]7;file://host/D:\x07");
+        assert_eq!(sb.cwd, "D:");
+        // Not a drive: kept as the shell sent it.
+        sb.push("\x1b]7;file://host/CD:/x\x07");
+        assert_eq!(sb.cwd, "/CD:/x");
+    }
+
+    #[test]
+    fn directory_names_keep_url_characters() {
+        let mut sb = Scrollback::new("/initial".into());
+        for (url, cwd) in [
+            // As the shell integration prints them.
+            ("file://host/code/C%23/Demo", "/code/C#/Demo"),
+            ("file://host/code/100%25%20done", "/code/100% done"),
+            ("file://host/code/caf%C3%A9%20%E4%B8%AD%E6%96%87", "/code/caf\u{e9} \u{4e2d}\u{6587}"),
+            // As shells and tools that don't encode print them.
+            ("file://host/code/C#/Demo", "/code/C#/Demo"),
+            ("file://host/code/what?", "/code/what?"),
+            ("file://host/code/100% done", "/code/100% done"),
+            ("file://host/code/50%", "/code/50%"),
+            ("file://host/code/caf\u{e9}", "/code/caf\u{e9}"),
+        ] {
+            sb.push(&format!("\x1b]7;{url}\x07"));
+            assert_eq!(sb.cwd, cwd, "{url}");
+        }
+        // Bytes that are no UTF-8 text leave the directory as it was.
+        sb.push("\x1b]7;file://host/code/%FF\x07");
+        assert_eq!(sb.cwd, "/code/caf\u{e9}");
+    }
 
     #[test]
     fn tracks_osc_cwd_title_and_command_across_split_chunks() {

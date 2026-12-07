@@ -7,9 +7,11 @@ import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
 import { configIcon } from "./configs";
+import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
 import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
 import { IosSimulatorChooser } from "./IosSimulatorChooser";
+import { DeviceChooser } from "./DeviceChooser";
 import { useRemoteLabel } from "./remote";
 import { CURRENT_FILE, useRun, isLive } from "./store";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
@@ -27,6 +29,8 @@ export function RunWidget() {
   const sessions = useRun((s) => s.sessions);
   const chooserOpen = useRun((s) => s.chooserOpen);
   const selected = configs.find((c) => c.id === selectedId);
+  const selectedName = selected ? cmakeConfigName(selected, tx) : "";
+  const debugUnavailable = !!selected && cmakeDebugUnavailable(selected);
   const currentFile = selectedId === CURRENT_FILE;
   // Remote JVM Debug and the like: only Debug applies, as in IDEA.
   const debugOnly = !!selected && isDebugOnly(selected);
@@ -92,10 +96,13 @@ export function RunWidget() {
           </span>
         )}
         <span className={styles.widgetName} data-toolbar-label="">
-          {selected ? label(selected) : tx(currentFile ? "Current File" : "Select Configuration")}
+          {selected
+            ? label({ name: selectedName, target: selected.target })
+            : tx(currentFile ? "Current File" : "Select Configuration")}
         </span>
         <Icon name="chevron-down" size={16} className={styles.widgetChevron} />
       </BarButton>
+      <DeviceChooser config={selected} />
       <span className={styles.widgetButtons}>
         {showLoading ? (
           <>
@@ -112,7 +119,7 @@ export function RunWidget() {
             <span className={clsx(styles.widgetButton, styles.widgetLoading)}>
               <Spinner variant="spokes" size={iconSize - 2} label={tx("Starting…")} />
             </span>
-            {!debugging && (
+            {!debugging && !debugUnavailable && (
               <IconButton
                 icon="debug"
                 size="large"
@@ -158,7 +165,7 @@ export function RunWidget() {
                 selected
                   ? debugOnly
                     ? tx`'${selected.name}' can only be debugged`
-                    : tx`Run '${selected.name}'`
+                    : tx`Run '${selectedName}'`
                   : currentFile
                     ? "Run Current File"
                     : "Run"
@@ -172,9 +179,9 @@ export function RunWidget() {
               size="large"
               iconSize={iconSize}
               className={styles.widgetButton}
-              title={selected ? tx`Debug '${selected.name}'` : currentFile ? "Debug Current File" : "Debug"}
+              title={selected ? tx`Debug '${selectedName}'` : currentFile ? "Debug Current File" : "Debug"}
               shortcut={shortcutLabel("run.debug")}
-              disabled={!selected && !currentFile}
+              disabled={(!selected && !currentFile) || debugUnavailable}
               onClick={() => void launch("run.debug")}
             />
           </>

@@ -1,16 +1,18 @@
-import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AgentChange, AgentCommit, AgentTask, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { call, commands } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import clsx from "clsx";
 import { Icon, IconButton, showContextMenu, T } from "@/ui";
+import { notifications } from "@/workbench/contributions";
+import { AgentBranchPicker } from "../AgentBranchPicker";
 import styles from "../Session.module.css";
-import { ContextMeter } from "./ContextMeter";
 import { formatSentAt } from "../conversation";
-import { branchLabel, hasTaskTerminal, isBusy, providerIcon, statusLabel } from "../model";
-import { useAgents } from "../store";
+import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
+import { agentIcon, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
-import { providerName, useNow } from "./shared";
 
 /** The task's terminal, at the end of its status line. */
 function StatusActions({ task }: { task: AgentTask }) {
@@ -39,7 +41,6 @@ export function SessionStatus({
   commits,
   effortAnnouncement,
   onOpenChanges,
-  onOpenMemory,
 }: {
   task: AgentTask;
   head: string | null;
@@ -47,14 +48,39 @@ export function SessionStatus({
   commits: readonly AgentCommit[];
   effortAnnouncement: string | null;
   onOpenChanges: () => void;
-  onOpenMemory?: () => void;
 }) {
   const tx = useTx();
+  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
+  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   const project = useProject((s) => s.project);
   const projectRoot = task.projectRoot ?? project?.root ?? null;
   const projectName = project?.workspace && projectRoot ? basename(projectRoot) : project?.name;
   const local = task.isolation !== "worktree";
-  const branch = local ? head : branchLabel(task.branch) || null;
+  const busy = isBusy(task.status);
+  const rawBranch = local ? head : branchLabel(task.branch) || null;
+  const [checkedOut, setCheckedOut] = useState<{ taskId: string; raw: string | null; branch: string } | null>(null);
+  const branch =
+    checkedOut && checkedOut.taskId === task.id && checkedOut.raw === rawBranch ? checkedOut.branch : rawBranch;
+  const [branchesState, setBranchesState] = useState<{ repo: string | null; list: Branch[] }>({
+    repo: project?.workspace ? projectRoot : null,
+    list: [],
+  });
+  const loadBranchesSeq = useRef(0);
+  const currentRepo = project?.workspace ? projectRoot : null;
+  useEffect(() => {
+    loadBranchesSeq.current += 1;
+  }, [currentRepo]);
+  const branches = branchesState.repo === currentRepo ? branchesState.list : [];
+  const loadBranches = useCallback(() => {
+    if (typeof commands.vcsBranches !== "function") return;
+    const seq = ++loadBranchesSeq.current;
+    const repo = currentRepo;
+    void call(commands.vcsBranches(repo))
+      .then((list) => {
+        if (loadBranchesSeq.current === seq) setBranchesState({ repo, list });
+      })
+      .catch(() => undefined);
+  }, [currentRepo]);
   const pickedModel = task.status !== "archived" && task.config.some((o) => o.category === "model");
   const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
@@ -76,9 +102,9 @@ export function SessionStatus({
       {/* Where the task works, in one quiet line like the new-task page: project (in a workspace), branch, worktree. */}
       <span className={styles.where} title={task.cwd}>
         {/* Which agent runs the task: with several tasks side by side, this tells their answers apart. */}
-        <span className={styles.fact} title={providerName(task.provider)}>
-          <Icon name={providerIcon(task.provider)} size={13} />
-          <span className={clsx(styles.factText, styles.providerName)}>{providerName(task.provider)}</span>
+        <span className={styles.fact} title={agentName}>
+          <Icon name={icon} size={13} />
+          <span className={clsx(styles.factText, styles.providerName)}>{agentName}</span>
         </span>
         {project?.workspace && projectName && (
           <span className={styles.fact}>
@@ -87,16 +113,39 @@ export function SessionStatus({
           </span>
         )}
         {branch && (
-          // A local task's branch is the project's, which the branch widget shows.
-          <span className={clsx(styles.fact, local && styles.shownElsewhere)} title={branch}>
-            <Icon name="branch" size={13} />
-            <span className={styles.factText}>{branch}</span>
+          // A local task's branch is the project's; both local and worktree sessions can switch branches when idle.
+          <span className={clsx(styles.fact, local && styles.shownElsewhere)}>
+            <AgentBranchPicker
+              mode="checkout"
+              branches={branches}
+              value={branch}
+              repo={local ? (project?.workspace ? projectRoot : null) : null}
+              taskId={local ? undefined : task.id}
+              disabled={busy || task.status === "archived"}
+              title={
+                busy
+                  ? tx("Stop the current turn to switch branches")
+                  : local
+                    ? tx`Branch: ${branch}`
+                    : tx`Worktree branch: ${branch}`
+              }
+              onOpen={loadBranches}
+              onCheckedOut={(next) => setCheckedOut({ taskId: task.id, raw: rawBranch, branch: next })}
+            />
           </span>
         )}
         {!local && (
-          <span className={styles.fact}>
+          <button
+            type="button"
+            className={styles.statusChip}
+            title={tx`Worktree: ${task.cwd} (click to copy path)`}
+            onClick={() => {
+              void navigator.clipboard?.writeText(task.cwd);
+              notifications().notify({ level: "info", title: tx("Copied worktree path"), body: task.cwd });
+            }}
+          >
             <T>Worktree</T>
-          </span>
+          </button>
         )}
         {task.model && !pickedModel && <span className={styles.fact}>{task.model}</span>}
         {!!task.stats?.compressions && (
@@ -143,43 +192,12 @@ export function SessionStatus({
             )}
           </span>
         )}
-        <span className={styles.statusMeters}>
-          <Meters task={task} onOpenMemory={onOpenMemory} />
-          {hasTaskTerminal(task, projectRoot) && <StatusActions task={task} />}
-        </span>
+        {hasTaskTerminal(task, projectRoot) && (
+          <span className={styles.statusMeters}>
+            <StatusActions task={task} />
+          </span>
+        )}
       </span>
     </div>
-  );
-}
-
-/**
- * Compact context-window meter in the status bar; clicking it opens the unified
- * Session Info popover with cost, context breakdown, last-turn tokens and usage limits.
- */
-function Meters({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => void }) {
-  const show = useProject((s) => s.settings?.agents);
-  const busy = isBusy(task.status);
-  const now = useNow(60_000);
-  const usage = show?.showContextUsage !== false ? task.usage : null;
-  const reported = useAgents((s) => s.limits.get(task.provider));
-  const limits = show?.showUsageLimits !== false ? (reported ?? []) : [];
-  const cost = show?.showCost === true ? (task.usage?.cost ?? null) : null;
-  const turnTokens = show?.showContextUsage !== false && !busy ? (task.stats?.tokens ?? null) : null;
-
-  if (!usage && limits.length === 0 && !cost && !turnTokens) return null;
-
-  return (
-    <span className={styles.meters}>
-      <ContextMeter
-        key={task.id}
-        task={task}
-        usage={usage}
-        limits={limits}
-        cost={cost}
-        turnTokens={turnTokens}
-        now={now}
-        onOpenMemory={onOpenMemory}
-      />
-    </span>
   );
 }

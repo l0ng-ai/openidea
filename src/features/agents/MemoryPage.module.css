@@ -6,10 +6,10 @@
 .policyStrip {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
 }
 
-.policyTop {
+.policyHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -29,55 +29,63 @@
   font-size: var(--fs-ui);
 }
 
-.providerChips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1-5);
-}
-
-.providerChip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--radius-toolbar-button);
-  background: var(--bg-control);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: var(--fs-tiny);
-  color: var(--fg-secondary);
-}
-
-.resetInline {
-  padding: 0 2px;
-  border: 0;
-  background: none;
-  color: var(--link);
-  font: inherit;
-  cursor: default;
-}
-
-.resetInline:hover {
-  text-decoration: underline;
-}
-
-.nativeHint {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+.policyHint {
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
 
-.modeSelect {
-  min-width: 112px;
+.providerRows {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-control);
+  background: var(--bg-control);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.providerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 5px 10px;
+}
+
+.providerRow + .providerRow {
+  border-top: 1px solid var(--border);
+}
+
+.providerRowInfo {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
+}
+
+.providerMeta {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.providerRowControls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex: none;
+}
+
+.providerSelect {
+  width: 128px;
 }
 
 .dialogBody {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
   padding: 12px 16px;
   min-width: min(480px, 84vw);
 }
@@ -143,7 +151,7 @@
   color: var(--danger);
 }
 
-/* Auto-memory rows of the memory picker (MemoryPicker.tsx). */
+/* Auto-memory row of the memory picker (MemoryPicker.tsx). */
 .autoRow {
   display: flex;
   align-items: center;

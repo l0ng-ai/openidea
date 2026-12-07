@@ -78,6 +78,7 @@ const TEXT_KEYS: Record<string, readonly string[]> = {
   searchCategories: ["title"],
   menus: ["submenu"],
   views: ["title"],
+  projectViewPanes: ["title"],
   markerIcons: ["tooltip"],
   customEditors: ["title"],
   dialogs: ["title"],
@@ -90,6 +91,7 @@ const TEXT_KEYS: Record<string, readonly string[]> = {
   iconThemes: ["label"],
   themes: ["name"],
   secrets: ["label", "description"],
+  cloneSources: ["label"],
 };
 
 function localizeDecl(decl: unknown, keys: readonly string[], t: PluginTranslate): unknown {

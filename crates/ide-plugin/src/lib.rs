@@ -28,6 +28,7 @@ pub use sandbox::{
 };
 pub use types::*;
 pub use wasmtime::component::Component;
+pub use wit_host::normalize_view_badge;
 
 mod execution;
 pub use execution::*;

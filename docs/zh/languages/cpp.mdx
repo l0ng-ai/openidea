@@ -135,7 +135,9 @@ IDE 支持 `include`、`inherits` 和各种条件（`equals`、`inList`、`match
 
 #### 工具链
 
-**设置 › 构建、执行、部署 › 工具链** 列出所有项目共用的工具链，第一个为默认工具链。工具链分为 **System**（使用指定路径中的工具，否则使用 `PATH` 中的工具）和 **MinGW**（MinGW 或 MSYS2 目录：其 `bin` 放在 `PATH` 最前面，`gcc`、`g++`、`mingw32-make` 和 `gdb` 都取自该目录；除非构建工具是 Ninja，否则使用 `MinGW Makefiles` 生成器）。**检测 MinGW** 会添加在常见位置找到的 MSYS2 环境和 MinGW 安装。
+**设置 › 构建、执行、部署 › 工具链** 列出所有项目共用的工具链，第一个为默认工具链。工具链分为 **System**（使用指定路径中的工具，否则使用 `PATH` 中的工具）、**MinGW**（MinGW 或 MSYS2 目录：其 `bin` 放在 `PATH` 最前面，`gcc`、`g++`、`mingw32-make` 和 `gdb` 都取自该目录；除非构建工具是 Ninja，否则使用 `MinGW Makefiles` 生成器）和 **Visual Studio**（Windows：带 C++ 工具的 Visual Studio 或 Build Tools 安装）。**检测工具链**会添加在常见位置找到的 MSYS2 环境、MinGW 安装和 Visual Studio 安装。
+
+Visual Studio 工具链指定安装位置，以及传给它 `vcvarsall.bat` 的**架构**（`x64`、`x86`、`arm64`，或交叉编译用的 `宿主_目标`，例如 `x64_arm64`；留空表示本机架构）。配置、构建、CTest 和运行会使用得到的环境；Ninja 等生成器需要这个环境才能找到 `cl.exe` 以及系统头文件和库。每个安装和架构的环境只获取一次，配置自己的环境变量优先。已配置的构建目录切换工具链或架构后，请删除其中的 `CMakeCache.txt`，让 CMake 重新选择编译器。调试会话暂不使用工具链的环境。
 
 每个工具都可以单独设置：**CMake**（用于配置、构建，以及同目录下的 `ctest`）、**构建工具**（`CMAKE_MAKE_PROGRAM`）、**C 编译器**和 **C++ 编译器**（`CMAKE_C_COMPILER`、`CMAKE_CXX_COMPILER`），以及**调试器**（该配置的运行配置会优先使用它，而不是 lldb-dap）。页面会在每个工具下方显示解析到的可执行文件及其版本。工具链不会覆盖配置自身设置的内容：其 CMake 选项或预设 `cacheVariables` 中的变量；配置指定了工具链文件时的编译器和构建工具；以及生成器无法使用该构建工具时的构建工具（Visual Studio、Xcode，或 Ninja 搭配 make）。
 

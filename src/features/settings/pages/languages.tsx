@@ -49,6 +49,7 @@ const FlutterPage = lazyPage("languages.flutter", () =>
 const JsonSchemasEditor = lazyPage("languages.jsonSchemas", () =>
   import("./JsonSchemasBody").then((m) => m.JsonSchemasEditor),
 );
+const DotnetPage = lazyPage("languages.dotnet", () => import("../languages/DotnetPage").then((m) => m.DotnetPage));
 const ZigPage = lazyPage("languages.zig", () => import("../languages/LanguagePages").then((m) => m.ZigPage));
 const SwiftPage = lazyPage("languages.swift", () => import("../languages/LanguagePages").then((m) => m.SwiftPage));
 
@@ -114,6 +115,14 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "uv",
     ],
     component: PythonInterpretersPage,
+  },
+  {
+    id: "languages.dotnet",
+    title: ".NET",
+    group: LANGUAGES_GROUP,
+    order: 388,
+    keywords: ["dotnet", "c#", "csharp", ".net sdk", "global.json", "rollForward"],
+    component: DotnetPage,
   },
   {
     id: "languages.flutter",
@@ -202,6 +211,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "markdown",
       "preview layout",
       "stacked",
+      "soft line breaks",
+      "line breaks",
+      "newline",
       "font size",
       "jupyter",
       "notebook",
@@ -305,7 +317,7 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "Profiler",
     group: LANGUAGES_GROUP,
     order: 403.27,
-    keywords: ["profiler", "profile", "cprofile", "py-spy", "performance"],
+    keywords: ["profiler", "profile", "cprofile", "py-spy", "yappi", "performance"],
     component: PythonProfilerPage,
   },
   {
