@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
-import { isTauri, type DevContainerResourceStatus, type HostMetrics, type HostProcess } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isTauri,
+  type DevContainerResourceStatus,
+  type HostMetrics,
+  type HostProcess,
+} from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { BarButton, Button, Dialog, IconButton, Popup, showContextMenu, T } from "@/ui";
@@ -12,11 +19,13 @@ import { startPolling } from "@/features/perf/poll";
 import {
   formatCpuLimit,
   formatMemoryLimit,
+  formatPendingLimitRemoval,
   limitSourceLabel,
   openDevContainerConfig,
   resolveDevContainerLimits,
   type DevContainerLimitAction,
 } from "@/workbench/devcontainerResources";
+import { openChangeLimitsDialog } from "./ChangeLimitsDialog";
 import { remoteBadge } from "./RemoteStatus";
 import {
   canMonitorRemoteHost,
@@ -123,6 +132,37 @@ export function RemoteResources() {
   const tooltip = resourceTooltip(metrics, rttMs, devStatus);
   const compact = compactResourceText(metrics, devStatus);
 
+  const openRemoteLimitsDialog = async () => {
+    if (session.target.kind !== "devContainer") return;
+    useRemoteResources.setState({ popupOpen: false });
+    let current = devStatus;
+    if (!current && typeof commands.remoteDevcontainerResources === "function") {
+      current = await call(commands.remoteDevcontainerResources()).catch(() => null);
+    }
+    if (!current) return;
+    const updated = await openChangeLimitsDialog({
+      containerName: current.container?.name ?? remoteBadge(session),
+      status: current,
+      currentMemoryUsageBytes: metrics?.memoryUsedBytes ?? null,
+      onApply: (cpus, memoryBytes) => call(commands.remoteDevcontainerSetLimits(cpus, memoryBytes)),
+    });
+    if (updated) {
+      useRemoteResources.setState({ devContainerResources: updated, error: null });
+      void refreshRemoteResources(true);
+    }
+  };
+
+  const devLimitActions: DevContainerLimitAction[] | undefined =
+    session.target.kind === "devContainer" && (devStatus?.container?.running ?? true)
+      ? [
+          {
+            id: "changeLimits",
+            label: tx("Change Limits…"),
+            run: openRemoteLimitsDialog,
+          },
+        ]
+      : undefined;
+
   return (
     <>
       <BarButton
@@ -142,6 +182,14 @@ export function RemoteResources() {
           e.preventDefault();
           showContextMenu(e, [
             { kind: "action", action: "remote.showResources" },
+            ...(session.target.kind === "devContainer"
+              ? [
+                  {
+                    label: tx("Change Limits…"),
+                    run: () => void openRemoteLimitsDialog(),
+                  },
+                ]
+              : []),
             ...(devLimits?.configPath
               ? [
                   {
@@ -196,6 +244,7 @@ export function RemoteResources() {
           metrics={metrics}
           devContainerResources={devStatus}
           localFolder={devFolder}
+          extraLimitActions={devLimitActions}
           rttMs={rttMs}
           history={history}
         />
@@ -279,6 +328,7 @@ export function RemoteResourcesDashboard({
   const devVmCpu = formatCpuLimit(devLimits?.dockerVmCpus);
   const devVmMem = formatMemoryLimit(devLimits?.dockerVmMemoryBytes);
   const devSource = devLimits ? limitSourceLabel(devLimits.source, devLimits.configPath) : null;
+  const pendingRemovalText = formatPendingLimitRemoval(devLimits?.pendingLimitRemoval);
 
   const loadText =
     m?.loadAverage && m.loadAverage.every((v) => v != null)
@@ -484,6 +534,7 @@ export function RemoteResourcesDashboard({
                   : tx("Memory: Unlimited")}
               {devSource ? ` · ${devSource}` : ""}
             </span>
+            {pendingRemovalText && <span>{pendingRemovalText}</span>}
           </div>
           <div className={styles.limitsActions}>
             {devLimits.configPath && (

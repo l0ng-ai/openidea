@@ -322,6 +322,7 @@ docker_container_op                          trusted            project_host bin
 docker_container_stats                       trusted            project_host bindings async
 docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
+docker_devcontainer_set_limits               trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
 docker_events                                trusted            project_host bindings async
@@ -691,6 +692,7 @@ remote_current                               always             desktop      bin
 remote_delete                                trusted            project_host bindings async
 remote_devcontainer_check_requirements       always             desktop      bindings async
 remote_devcontainer_resources                always             desktop      bindings async
+remote_devcontainer_set_limits               trusted            desktop      bindings async
 remote_disconnect                            always             desktop      bindings sync
 remote_download_into                         trusted            project_host bindings async
 remote_download_local                        trusted            desktop      bindings async
