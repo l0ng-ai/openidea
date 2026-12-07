@@ -1551,6 +1551,37 @@ test("the Commit changes toolbar fits a narrow side pane", async ({ workbench: p
   await expect(panel.getByRole("checkbox", { name: "Include build.gradle.kts in commit" })).toBeHidden();
 });
 
+test("the commit message frame and caret follow the theme when focus changes", async ({ workbench: page }) => {
+  await stubRepository(page);
+  await page.keyboard.press("Meta+k");
+  const panel = page.getByRole("region", { name: "Commit", exact: true });
+  const message = panel.getByRole("textbox", { name: "Commit message" });
+  const editor = panel.locator(".cm-editor", { has: page.getByRole("textbox", { name: "Commit message" }) });
+  const frame = editor.locator("..");
+  for (const theme of ["dark", "light"] as const) {
+    const colors = await page.evaluate(async (theme) => {
+      const path = "/src/workbench/theme.ts";
+      (await import(/* @vite-ignore */ path)).previewTheme(theme);
+      const probe = document.createElement("span");
+      probe.style.cssText = "color:var(--focus-ring); border-color:var(--border-button); caret-color:var(--caret)";
+      document.body.append(probe);
+      const style = getComputedStyle(probe);
+      const colors = { focus: style.color, border: style.borderTopColor, caret: style.caretColor };
+      probe.remove();
+      return colors;
+    }, theme);
+    await message.focus();
+    await expect(message).toHaveCSS("caret-color", colors.caret);
+    await expect(editor).toHaveCSS("outline-style", "none");
+    await expect(frame).toHaveCSS(
+      "box-shadow",
+      `${colors.focus} 0px 0px 0px 1px inset, ${colors.focus} 0px 0px 0px 1px`,
+    );
+    await panel.getByRole("checkbox", { name: "Amend", exact: true }).focus();
+    await expect(frame).toHaveCSS("box-shadow", `${colors.border} 0px 0px 0px 1px inset`);
+  }
+});
+
 test("the commit message uses the configured editor typography", async ({ workbench: page }) => {
   await stubRepository(page);
   await page.keyboard.press("Meta+k");

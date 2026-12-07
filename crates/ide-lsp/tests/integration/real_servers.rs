@@ -59,6 +59,7 @@ fn lang(id: &str, ext: &str, server: LanguageServerConfig) -> LanguageConfig {
         formatter: None,
         scratch_template: None,
         rainbow_brackets: Default::default(),
+        editing: Default::default(),
         tree_sitter: None,
         language_servers: vec![server],
         debugger: None,

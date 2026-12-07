@@ -426,9 +426,10 @@ function ProjectSection() {
 // ---------------------------------------------------------------------------
 // 2. Modules Section (Sources, Paths, Dependencies)
 
-function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
+function ModuleSourcesTab({ moduleKey, externalKeys }: { moduleKey: string; externalKeys: readonly string[] }) {
   const root = useProject((s) => s.project?.root ?? null);
   const name = useProject((s) => s.project?.name ?? "");
+  const members = useProject((s) => s.project?.workspace?.projects);
   const [ps, setPs] = useStructure();
   const detected = useDetectedRoots();
   const roots = useMemo(() => effectiveRoots(detected, ps), [detected, ps]);
@@ -512,21 +513,24 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
       </div>
     );
 
+  // A module of this project's build outside its folder (a linked Maven or Gradle project) is
+  // marked here by absolute path, the form its detected roots have.
+  const external = isAbsolutePath(moduleKey) && !members?.some((m) => m !== root && inside(m, moduleKey));
   const markable = [...selected]
     // Folders of an attached project are marked in that project, not in this one.
-    .filter((path) => inside(rootNode.path, path) && inside(root, path))
-    .map((path) => (path === root ? "" : relativePath(root, path)));
-  const moduleDetected =
-    moduleKey === "."
-      ? detected
-      : detected.filter((folder) => folder.path === moduleKey || folder.path.startsWith(moduleKey + "/"));
+    .filter((path) => inside(rootNode.path, path) && (inside(root, path) || external))
+    .map((path) => (path === root ? "" : inside(root, path) ? relativePath(root, path) : path));
+  // Roots of a module outside the project folder are keyed by its absolute path without the leading `/`.
+  const rootsKey = isAbsolutePath(moduleKey) ? normalizeFolder(moduleKey) : moduleKey;
+  const under = (path: string, key: string) => path === key || path.startsWith(key + "/");
+  const inModule = (path: string) =>
+    moduleKey === "." ? !externalKeys.some((key) => under(path, key)) : under(path, rootsKey);
+  const moduleDetected = detected.filter((folder) => inModule(folder.path));
   const unmarkedDetected = unmarkedRoots(moduleDetected, ps);
   const restore = () => setPs(restoreDetected(ps, moduleDetected));
 
   const markedFolders = ROLES.map((r) => {
-    const list = roots.filter(
-      (x) => x.kind === r.role && (moduleKey === "." || x.path === moduleKey || x.path.startsWith(moduleKey + "/")),
-    );
+    const list = roots.filter((x) => x.kind === r.role && inModule(x.path));
     if (!list.length) return null;
     return (
       <div key={r.role} className={styles.rootGroup}>
@@ -535,10 +539,11 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
           {tx(r.title)}
         </div>
         {list.map((x) => {
-          const shown = x.path || name || ".";
+          const shown = (rootsKey !== moduleKey && x.path.slice(rootsKey.length + 1)) || x.path || name || ".";
+          const full = rootsKey !== moduleKey ? `${moduleKey}${x.path.slice(rootsKey.length)}` : x.path || root;
           return (
             <div key={x.path} className={styles.rootItem}>
-              <span className={styles.rootPath} {...tooltipAttrs(x.path || root || undefined, undefined, true)}>
+              <span className={styles.rootPath} {...tooltipAttrs(full || undefined, undefined, true)}>
                 {shown}
                 {x.detectedFrom && <span className={styles.rootHint}> {tx`detected from ${x.detectedFrom}`}</span>}
               </span>
@@ -604,9 +609,10 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
               selected={selected}
               onSelectionChange={setSelected}
               getIcon={(n) => {
-                if (n.rel === null) return n.contentRoot ? "module" : folderIconName("plain");
-                const r = rootRole(roots, n.rel);
-                if (!n.rel && !r) return "module";
+                if (n.rel === null && (!external || n.path === rootNode.path))
+                  return n.contentRoot || n.path === rootNode.path ? "module" : folderIconName("plain");
+                const r = rootRole(roots, n.rel ?? n.path);
+                if (n.rel === "" && !r) return "module";
                 return folderIconName(r ? ROLES.find((x) => x.role === r)!.kind : "plain");
               }}
               getDetail={(n) => (n.rel === "" ? (root ?? undefined) : n.contentRoot ? n.path : undefined)}
@@ -895,6 +901,10 @@ function ModulesSection() {
     }
     return list;
   }, [projectName, model, modulesMap]);
+  const externalKeys = useMemo(
+    () => modules.flatMap((m) => (isAbsolutePath(m.key) ? [normalizeFolder(m.key)] : [])),
+    [modules],
+  );
 
   // Open Module Settings: the innermost module holding the target path. The target stays
   // until the user picks a module, so Maven / Gradle modules found later still win.
@@ -1037,7 +1047,9 @@ function ModulesSection() {
             </button>
           </div>
 
-          {subTab === "sources" && <ModuleSourcesTab key={activeKey} moduleKey={activeKey} />}
+          {subTab === "sources" && (
+            <ModuleSourcesTab key={activeKey} moduleKey={activeKey} externalKeys={externalKeys} />
+          )}
 
           {subTab === "paths" && (
             <Section title="Module SDK & Compiler Output">

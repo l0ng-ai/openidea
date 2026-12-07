@@ -235,6 +235,7 @@ html[data-os="windows"] {
   --border-indent-guide: #323438;
   --border-indent-guide-active: #4e5157;
   --border-right-margin: #323438;
+  --border-doc-comment-guide: #394d3f;
   --bg-editor-selection: #214283;
   --bg-editor-selection-inactive: #1d3460;
   --fg-editor-selection: inherit;
@@ -754,6 +755,7 @@ html[data-os="windows"] {
   --border-indent-guide: #ebecf0;
   --border-indent-guide-active: #aeb3c2;
   --border-right-margin: #ebecf0;
+  --border-doc-comment-guide: #e8e8e8;
   --bg-editor-selection: #a6d2ff;
   --bg-editor-selection-inactive: #c9e3ff;
   --fg-editor-selection: inherit;
@@ -1063,6 +1065,7 @@ html[data-os="windows"] {
   --border-indent-guide: #45474d;
   --border-indent-guide-active: #8b8e95;
   --border-right-margin: #45474d;
+  --border-doc-comment-guide: #45474d;
   --bg-editor-selection: #2a5bb8;
   --bg-editor-selection-inactive: #1f3f7a;
   --bg-text-search-result: #146a7d;
@@ -1261,6 +1264,7 @@ html[data-os="windows"] {
   --border-gutter: var(--palette-border);
   --border-indent-guide: var(--palette-border);
   --border-right-margin: var(--palette-border);
+  --border-doc-comment-guide: var(--palette-border);
   --border-editor-tabs: var(--palette-border);
   --border-tab-selected-inactive: var(--palette-border);
   --border-button: var(--palette-border);

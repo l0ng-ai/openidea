@@ -619,7 +619,7 @@ pub struct PluginSecretState {
     pub set: bool,
 }
 
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginSecretState>> {
@@ -632,7 +632,7 @@ pub async fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> Id
 
 /// Stores a plugin secret (`None` or empty deletes it). The value never goes back to the UI or the plugin.
 /// The keychain call takes up to hundreds of milliseconds, so it runs on the blocking pool.
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_set_secret(

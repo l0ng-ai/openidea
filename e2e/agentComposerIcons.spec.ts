@@ -22,7 +22,7 @@ const task: AgentTask = {
 };
 
 for (const theme of ["light", "dark"] as const) {
-  test(`${theme}: Skills uses the same icon colour and size as peer composer actions`, async ({
+  test(`${theme}: Memory is distinct from Schedule and matches peer composer icon styling`, async ({
     workbench: page,
   }, testInfo) => {
     await page.evaluate(
@@ -48,17 +48,23 @@ for (const theme of ["light", "dark"] as const) {
     const menu = page.getByRole("menu", { name: "Add Context" });
     const skills = menu.getByRole("menuitem", { name: "Skills…" });
     const memory = menu.getByRole("menuitem", { name: "Memory…" });
-    const peerColour = await memory.locator("svg circle").evaluate((el) => getComputedStyle(el).stroke);
+    const schedule = menu.getByRole("menuitem", { name: "Schedule or Loop Message" });
+    const scheduleIcon = schedule.locator("svg").first();
+    const peerColour = await scheduleIcon.locator("circle").evaluate((el) => getComputedStyle(el).stroke);
+    await expect(memory.locator("svg path")).toHaveCSS("stroke", peerColour);
     await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
-    const peerSize = await memory.locator("svg").evaluate((el) => {
+    const peerSize = await scheduleIcon.evaluate((el) => {
       const { width, height } = getComputedStyle(el);
       return { width, height };
     });
     await expect(skills.locator("svg")).toHaveCSS("width", peerSize.width);
     await expect(skills.locator("svg")).toHaveCSS("height", peerSize.height);
+    await expect(memory.locator("svg")).toHaveCSS("width", peerSize.width);
+    await expect(memory.locator("svg")).toHaveCSS("height", peerSize.height);
     await skills.hover();
     await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
     await menu.screenshot({ path: testInfo.outputPath("add-context.png"), animations: "disabled" });
+    expect(await memory.locator("svg").innerHTML()).not.toBe(await scheduleIcon.innerHTML());
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
   });

@@ -163,3 +163,29 @@ test("⌘F in another pane still opens that editor's Find bar", async ({ workben
   await expect(panes.last().getByRole("search", { name: "Find in file" })).toBeVisible();
   await expect(page.getByRole("search", { name: "Search in results" })).toHaveCount(0);
 });
+
+test("each CSV file keeps its table search across tab switches, and a new one starts from the last query", async ({
+  workbench: page,
+}) => {
+  await openFile(page, "/dev/acme-api/people.csv", PEOPLE);
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  const table = page.getByRole("grid", { name: "Table view of the file" });
+  await table.getByText("Shanghai", { exact: true }).click();
+  await page.keyboard.press("Meta+f");
+  const field = page.getByRole("textbox", { name: "Search in results" });
+  await field.fill("Li Na");
+  await expect(page.getByRole("search", { name: "Search in results" }).locator("[aria-live]")).toHaveText("1/1");
+
+  await openFile(page, "/dev/acme-api/cities.csv", "city,country\nShanghai,China\nLi Na Town,Nowhere\n");
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  // The bar belongs to people.csv: cities.csv has none until ⌘F, which starts from the last query.
+  await expect(field).toHaveCount(0);
+  await page.getByRole("grid", { name: "Table view of the file" }).getByText("China", { exact: true }).click();
+  await page.keyboard.press("Meta+f");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Li Na");
+
+  await page.getByRole("tab", { name: /^people\.csv/ }).click();
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("Li Na");
+});
