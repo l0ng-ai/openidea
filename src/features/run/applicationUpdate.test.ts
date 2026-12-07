@@ -137,6 +137,14 @@ describe("Tomcat application updates", () => {
     await updateTomcat(session, "classes");
     expect(mocks.update).toHaveBeenLastCalledWith(session.config, "redeploy");
   });
+  it("never redeploys from a frame deactivation when HotSwap can't apply the classes", async () => {
+    mocks.sync.mockResolvedValue(true);
+    mocks.action.mockResolvedValue(false);
+    await updateTomcat(session, "classes", { automatic: true });
+    expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", { configId: "tomcat:one" });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.build).not.toHaveBeenCalled();
+  });
   // The redeploy explodes the WAR again; the copied outputs are newer than the WAR the
   // deployment came from, so redeploying that WAR would drop the change (and a new class).
   it("rebuilds the WAR before redeploying after a copied update HotSwap could not apply", async () => {

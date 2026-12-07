@@ -87,7 +87,17 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
   });
 }
 
-export async function updateApplication(session: UpdateSession, mode: string): Promise<void> {
+/**
+ * `automatic`: started by a frame deactivation, not by the user. Such an update never falls back
+ * to a redeploy when HotSwap can't apply the classes: redeploying on every switch to another
+ * application restarts the webapp under the user (and right after a start, while the browser it
+ * opened takes focus).
+ */
+export async function updateApplication(
+  session: UpdateSession,
+  mode: string,
+  { automatic = false }: { automatic?: boolean } = {},
+): Promise<void> {
   if (!updateAllowed(session.config, mode) || updatingConfigs.has(session.config.id)) return;
   updatingConfigs.add(session.config.id);
   // The update saves and then compiles its modules: a save-triggered HotSwap prompt would
@@ -133,7 +143,7 @@ export async function updateApplication(session: UpdateSession, mode: string): P
           (await executeAction("debug.reloadChangedClasses", { configId: session.config.id }));
         // A redeploy explodes the WAR into the deployment again: after a sync that WAR predates
         // the change (a class added since would be removed), so it is rebuilt first.
-        if (!swapped) {
+        if (!swapped && !automatic) {
           if (!built) await buildTomcatArtifact(session.config, { fullWar: true });
           await call(commands.runTomcatUpdate(session.config, "redeploy"));
         }
@@ -186,7 +196,7 @@ export function showApplicationUpdate(sessionId?: string): void {
 export function updateOnDeactivation(): void {
   for (const session of updatableSessions()) {
     const mode = params(session)?.onDeactivation;
-    if (mode === "resources" || mode === "classes") void updateApplication(session, mode);
+    if (mode === "resources" || mode === "classes") void updateApplication(session, mode, { automatic: true });
   }
 }
 

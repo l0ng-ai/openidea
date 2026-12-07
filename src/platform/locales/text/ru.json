@@ -2892,7 +2892,6 @@
   "Python Interpreter": "Интерпретатор Python",
   "Python Package": "Пакет Python",
   "Python interpreter": "Интерпретатор Python",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python: только ваш код (justMyCode). JavaScript: пропускает node_modules и внутренние модули Node.js.",
   "Query Console": "Консоль запросов",
   "New Query Console": "Новая консоль запросов",
   "Query Consoles": "Консоли запросов",

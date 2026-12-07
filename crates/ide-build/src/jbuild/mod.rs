@@ -167,10 +167,14 @@ impl JavaBuildService {
         }
         // Aggregating processors: any file they wrote without an origin (a generated source, a
         // class, or a resource such as `META-INF/services` or configuration metadata, which they
-        // rewrite from the sources of the compilation alone) can't be followed class by class.
+        // rewrite from the sources of the compilation alone) can't be followed class by class,
+        // unless the processor merges its previous output itself.
         let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
-        let unattributed = previous.generated.iter().any(|g| !previous.generated_origins.contains_key(g))
-            || !previous.unowned.is_empty();
+        let unattributed = previous
+            .generated
+            .iter()
+            .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g))
+            || previous.unowned.iter().any(|path| !merges_previous_output(path));
         let from_scratch = from_scratch || (unattributed && has_changes);
 
         let mut state = SetState {
@@ -826,6 +830,14 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
 }
 
 /// The source javac must compile for `source`: itself when it is a source of the set, or the
+/// Outputs whose processor reads its previous version back and keeps the entries of sources the
+/// compilation doesn't include, so an incremental compilation updates them correctly. Spring
+/// Boot's configuration processor does this for its metadata (`MetadataStore` reads the file from
+/// the class output; `MetadataCollector` keeps the items of types that weren't recompiled).
+fn merges_previous_output(path: &Path) -> bool {
+    path.ends_with("META-INF/spring-configuration-metadata.json")
+}
+
 /// source javac named as the origin of a generated source, following chained processors.
 fn compile_source(
     source: PathBuf,

@@ -4326,7 +4326,6 @@
   "Python Interpreter": "Python Yorumlayıcısı",
   "Python Package": "Python Paketi",
   "Python interpreter": "Python yorumlayıcısı",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python: yalnızca kendi kodunuz (justMyCode). JavaScript: node_modules ve Node.js iç bileşenlerini atlar.",
   "Query Console": "Sorgu Konsolu",
   "Quick Documentation": "Hızlı Belgelendirme",
   "Re-check installed tools": "Yüklü araçları yeniden denetle",
