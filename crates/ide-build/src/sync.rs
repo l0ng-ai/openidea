@@ -601,6 +601,9 @@ pub fn sync_sbt(
     let build_root = root.join(&build.dir);
     let cache_dir = crate::sbt::cache_dir(cache_dir, &build.dir);
     std::fs::create_dir_all(&cache_dir)?;
+    // One import at a time per build, across windows and processes: they share the plugin
+    // file, and the first to finish would remove it under the other's sbt.
+    let _lock = lock_sbt_build(&build_root, cancel, progress)?;
     let report = build_root.join(crate::sbt::REPORT_FILE);
     if let Some(dir) = report.parent() {
         std::fs::create_dir_all(dir)?;
@@ -643,6 +646,38 @@ pub fn sync_sbt(
     let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
+}
+
+/// An exclusive OS lock on a file in the temp folder named after the canonical build
+/// folder, released when the returned file is dropped (or its process dies).
+fn lock_sbt_build(
+    build_root: &Path,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(SyncProgress),
+) -> IdeResult<std::fs::File> {
+    let canonical = dunce::canonicalize(build_root).unwrap_or_else(|_| build_root.to_path_buf());
+    let key = canonical
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    let path = std::env::temp_dir().join(format!("openidea-sbt-import-{key:016x}.lock"));
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+    let mut told = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !told {
+            progress(SyncProgress { message: "Waiting for another sbt import of this build".into(), fraction: None });
+            told = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 #[cfg(test)]
@@ -1432,5 +1467,72 @@ mod tests {
         std::fs::write(root.join(crate::sbt::REPORT_FILE), "// the user's own file").unwrap();
         assert!(sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).is_err());
         assert_eq!(std::fs::read_to_string(root.join(crate::sbt::REPORT_FILE)).unwrap(), "// the user's own file");
+    }
+
+    /// Two windows reloading one build: the first import's sbt is still running when the
+    /// second starts, and both must see the report plugin until their own sbt exits.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_sbt_syncs_of_one_build_both_get_the_report() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        let report = serde_json::json!({
+            "id": "core", "base": root.join("core"),
+            "mainSrc": [root.join("core/src/main/scala")], "testSrc": [],
+            "mainRes": [], "testRes": [], "target": root.join("core/target"),
+        });
+        // The first launcher (it wins the `mkdir`) stays open until the second import has
+        // started: its sbt running (`second-started`) or it waiting for this build
+        // (`second-waiting`). Every launcher prints the report only if the plugin file is
+        // still there after a pause, as sbt reads it while loading the build.
+        let launcher = root.join("sbt");
+        std::fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\n\
+                 if mkdir first 2>/dev/null; then\n\
+                   i=0; while [ ! -e second-started ] && [ ! -e second-waiting ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n\
+                 else\n\
+                   touch second-started\n\
+                 fi\n\
+                 sleep 0.5\n\
+                 test -f project/openidea-report.scala || exit 0\n\
+                 echo run >> reported\n\
+                 printf '@openidea-model\\t{report}\\n'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let build = crate::sbt::load(&root).remove(0);
+        let sync = |cache: PathBuf, waiting: Option<PathBuf>| {
+            let (root, build) = (root.clone(), build.clone());
+            std::thread::spawn(move || {
+                let progress = move |p: SyncProgress| {
+                    if let Some(w) = &waiting
+                        && p.message.starts_with("Waiting")
+                    {
+                        std::fs::write(w, "").unwrap();
+                    }
+                };
+                sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &progress).unwrap()
+            })
+        };
+        let first = sync(root.join("cache-a"), None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !root.join("first").exists() {
+            assert!(std::time::Instant::now() < deadline, "the first launcher never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let second = sync(root.join("cache-b"), Some(root.join("second-waiting")));
+        assert_eq!(first.join().unwrap(), None);
+        assert_eq!(second.join().unwrap(), None);
+        assert_eq!(std::fs::read_to_string(root.join("reported")).unwrap(), "run\nrun\n");
+        for cache in ["cache-a", "cache-b"] {
+            let projects = reported_sbt_projects(&crate::sbt::cache_dir(&root.join(cache), ""));
+            assert_eq!(projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["core"], "{cache}");
+        }
+        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
     }
 }
