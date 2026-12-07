@@ -752,8 +752,9 @@ pub trait HostApi: Send + Sync {
         directory: Option<String>,
     ) -> Result<(), HostError>;
     fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError>;
-    /// A message for the script of the `html` body of `view`.
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError>;
+    /// A message for the script of the `html` body of `view`, delivered to
+    /// `client`'s window (a broadcast without one).
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError>;
     /// Opens a terminal in `client`'s window running the approved file of
     /// `process:<program>` in `cwd`.
     fn open_terminal(
