@@ -6,6 +6,7 @@
 import {
   Fragment,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -316,15 +317,17 @@ export function MenuList({
   };
 
   // Track movement across the gap too; submenu portals are outside this level's DOM.
+  const onDocumentPointerMove = useEffectEvent((e: PointerEvent) => {
+    if (submenuRef.current?.parentElement?.contains(e.target as Node)) enterSubmenu();
+    else pointerMove({ x: e.clientX, y: e.clientY });
+  });
+  const submenuOpen = openSub !== null;
   useEffect(() => {
-    if (openSub === null) return;
-    const onMove = (e: PointerEvent) => {
-      if (submenuRef.current?.parentElement?.contains(e.target as Node)) enterSubmenu();
-      else pointerMove({ x: e.clientX, y: e.clientY });
-    };
+    if (!submenuOpen) return;
+    const onMove = (e: PointerEvent) => onDocumentPointerMove(e);
     document.addEventListener("pointermove", onMove);
     return () => document.removeEventListener("pointermove", onMove);
-  });
+  }, [submenuOpen]);
 
   const hover = (i: number, point: MenuPointer) => {
     const item = resolved[i];
