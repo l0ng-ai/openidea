@@ -191,6 +191,8 @@ interface views {
     refresh: func(view: string);
     /// Brings one of the plugin's own views to the front in the window the
     /// current command or event came from; `invalid` outside one.
+    /// A dialog declared `modeless = true` can also be revealed from a background
+    /// event. The desktop delivers it to one window when available (API 1.22).
     reveal: func(view: string) -> result<_, error>;
     /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
     set-badge: func(view: string, badge: option<string>) -> result<_, error>;

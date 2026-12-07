@@ -2890,17 +2890,19 @@ impl HostApi for PluginApi {
     }
 
     fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError> {
-        let client = from_window(client, "reveal a view")?;
-        // A tool window comes to the front; a dialog (API 1.18) opens.
-        let declared = [super::ui_points::VIEWS, super::ui_points::DIALOGS]
-            .into_iter()
-            .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
+        let dialog =
+            self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
+        let declared = dialog.is_some()
+            || self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
         if !declared {
             return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
         }
+        if client.is_none() && !dialog.is_some_and(|d| d.decl["modeless"] == true) {
+            from_window(client, "reveal a view")?;
+        }
         self.shared
             .sink
-            .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
         Ok(())
     }
 

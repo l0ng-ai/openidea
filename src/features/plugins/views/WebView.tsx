@@ -179,6 +179,7 @@ export const RUN_CONFIG_QUERY = "openidea=run-config";
 /** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
 export interface FrameDialog {
   close(): void;
+  takesFocus?: boolean;
 }
 
 /** A custom run configuration form's frame (`openidea.runConfig`). */
@@ -648,7 +649,7 @@ export function WebView({
   const framed = page !== null && "url" in page;
   useEffect(() => {
     const f = frame.current;
-    if (!pluginDialog || !framed || !f) return;
+    if (!pluginDialog || pluginDialog.takesFocus === false || !framed || !f) return;
     const body = f.closest<HTMLElement>("[data-dialog-body]");
     if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
   }, [pluginDialog, framed]);

@@ -455,6 +455,13 @@ matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
   `[[contributes.menus]]`, `[[contributes.keymaps]]`, `prepareCommand` and
   `host::execute_command`. Use it for plumbing commands that need an argument.
 
+- **Desktop startup event.** Declare `activation = ["on-event:ide-started"]`
+  to receive `startupEpochSecond` once after the desktop loads its initially
+  enabled plugins, including when the IDE opens on the welcome screen.
+- **Modeless plugin dialogs.** Declare `modeless = true` to keep the workbench
+  interactive and reveal the dialog from a background event. The desktop
+  delivers the reveal to one window, waiting for a window when necessary.
+
 ### API 1.21
 
 API 1.21.0 shipped with OpenIDEA 0.1.58. Use `engines.openidea = "^1.21"` and the
@@ -3095,8 +3102,11 @@ it or switching to another window closes it as well (with the same `closed`
 event). Leave it off for a dialog that holds input the user shouldn't lose to a
 stray click.
 
-For something that stays open beside the editor without taking the keyboard,
-use an [overlay](#overlays) or a tool window.
+With API 1.22, `modeless = true` declares a persistent dialog that keeps the
+workbench interactive and does not take keyboard focus when it opens. A background
+command or event may reveal it without a window. The desktop delivers that request
+to one available window, including the welcome screen, or retains it until a window
+subscribes. `modeless` and `popup` are mutually exclusive.
 
 #### Custom run configuration forms
 
