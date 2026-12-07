@@ -337,7 +337,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
-                  { id: "memory", label: "Memory…", icon: "history", run: openMemory },
+                  { id: "memory", label: "Memory…", icon: "memory", run: openMemory },
                 ]
               : []),
             { kind: "separator" },
