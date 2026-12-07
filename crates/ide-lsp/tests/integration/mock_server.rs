@@ -342,6 +342,7 @@ fn harness_languages_in(
             formatter: None,
             scratch_template: None,
             rainbow_brackets: Default::default(),
+            editing: Default::default(),
             tree_sitter: None,
             language_servers: servers
                 .iter()

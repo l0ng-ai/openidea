@@ -94,7 +94,7 @@ jdtls imports Maven and Gradle projects (including the Gradle wrapper) automatic
 
 The IDE passes its proxy settings to jdtls, so dependency resolution works behind a proxy. See [Build tools](/en/guide/build-tools) for the tool windows.
 
-The IDE's own Java build (without Maven delegation) is incremental even in modules with annotation processors: when javac names the originating source of a generated source (JDK 18+), the generated files are recompiled together with that source. A processor that writes output without naming an originating source (an aggregating processor) makes that module rebuild from scratch, as others do after a compiler option or classpath change.
+The IDE's own Java build (without Maven delegation) is incremental even in modules with annotation processors: when javac names the originating source of a generated source (JDK 18+), the generated files are recompiled together with that source. A processor that writes output without naming an originating source (an aggregating processor) makes that module rebuild from scratch, as others do after a compiler option or classpath change. Spring Boot's configuration processor is the exception: it merges its metadata with the previous build's, so its modules stay incremental.
 
 ### Kotlin in Maven projects
 

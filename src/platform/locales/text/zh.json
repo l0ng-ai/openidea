@@ -3242,7 +3242,6 @@
   "Python Interpreter": "Python 解释器",
   "Python Package": "Python 软件包",
   "Python interpreter": "Python 解释器",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python：仅您的代码 (justMyCode)。JavaScript：跳过 node_modules 和 Node.js 内部代码。",
   "Query Console": "查询控制台",
   "New Query Console": "新建查询控制台",
   "Query Consoles": "查询控制台",
@@ -4284,7 +4283,7 @@
   "new table definition": "新表定义",
   "new view definition": "新视图定义",
   "no file is open in the editor": "编辑器中没有打开的文件",
-  "no symbols": "没有符号",
+  "no symbols": "无符号",
   "not found": "未找到",
   "not installed in this project": "此项目中未安装",
   "or click a line number to set a breakpoint.": "或点击行号设置断点。",
@@ -12820,6 +12819,15 @@
   "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
   "Other files ({count})": "其他文件 ({count})",
+  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals. .NET: Just My Code; turned off, symbols for NuGet packages and the framework are downloaded from the Microsoft and NuGet symbol servers.": "Python：仅您的代码 (justMyCode)。JavaScript：跳过 node_modules 和 Node.js 内部代码。.NET：仅我的代码；关闭后会从 Microsoft 和 NuGet 符号服务器下载 NuGet 包和框架的符号。",
+  "no source": "无源代码",
+  "this module": "此模块",
+  "Could not download the source: {error}": "无法下载源代码：{error}",
+  "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.": "未加载 {module} 的符号。关闭“不要步入库脚本”即可从符号服务器下载。",
+  "No symbols loaded for {module}. The Console shows what the symbol download found.": "未加载 {module} 的符号。控制台中有符号下载的结果。",
+  "No source for {0}: its symbols don't say where to download it.": "{0} 没有源代码：其符号未说明下载地址。",
   "Plugin actions are updating for the edited text": "插件操作正在根据编辑后的文本更新",
-  "'{title}' failed: {reason}": "“{title}”失败：{reason}"
+  "'{title}' failed: {reason}": "“{title}”失败：{reason}",
+  "Hidden": "已隐藏",
+  "Not listed in Search Everywhere or the Keymap": "不在随处搜索和键位映射中列出"
 }
