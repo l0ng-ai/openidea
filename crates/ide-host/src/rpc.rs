@@ -309,7 +309,8 @@ where
     P: PeerHandle,
 {
     let slot: Arc<dyn PeerHandle> = peer;
-    let handler = Arc::new(ServerHandler { host: host.clone(), dispatcher, peer: slot.clone(), daemon: None });
+    let handler =
+        Arc::new(ServerHandler { host: host.clone(), dispatcher, peer: slot.clone(), daemon: None, auth: None });
     let p = Peer::connect(reader, writer, handler);
     let (generation, previous) = slot.install(p.clone());
     if let Some(old) = previous {

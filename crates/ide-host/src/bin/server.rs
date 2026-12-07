@@ -580,7 +580,7 @@ async fn run_listen(base: PathBuf, addr: String) -> i32 {
     if let Some(plugins) = &plugins {
         plugins.register(&mut dispatcher);
     }
-    dispatcher.add(SYNC_COMMAND, move |c| {
+    dispatcher.add(SYNC_COMMAND, TrustClass::Trusted, move |c| {
         let remote = plugin_languages.clone();
         async move {
             let report = remote.sync(c.arg("languages")?);
