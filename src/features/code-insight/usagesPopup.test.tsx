@@ -126,7 +126,7 @@ describe("Show Usages popup", () => {
     }
   });
 
-  it("does not cap a wider popup to a previously saved narrow width", () => {
+  it("does not clip the code column to a previously saved narrow width", () => {
     localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 360, h: 160 }));
     try {
       render(<UsagesPopup />);
@@ -148,6 +148,10 @@ describe("Show Usages popup", () => {
         }),
       );
       const popup = screen.getByRole("dialog", { name: "Usages" });
+      // AbstractPopup restores the old size on show, then setPopupSize replaces
+      // it with the natural width: the last (code) column keeps its measurement.
+      const content = popup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+      expect(parseFloat(content.style.getPropertyValue("--usages-code-width"))).toBeGreaterThan(360);
       expect(parseFloat(popup.style.getPropertyValue("--usages-width"))).toBeGreaterThan(360);
     } finally {
       localStorage.removeItem("openidea.usages.popupSize.v1");
