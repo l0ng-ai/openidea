@@ -186,7 +186,7 @@ export function ThreePaneDiff({
           extensions: [
             staged?.extension() ?? [],
             staged ? embeddedEditorExtensions(path) : [],
-            viewerBase({ readOnly: attached?.readOnly ?? !staged }),
+            viewerBase({ readOnly: attached?.readOnly ?? !staged, path }),
             language ?? [],
             EditorView.contentAttributes.of({ "aria-label": labels[i] }),
             presentation[i].of([]),

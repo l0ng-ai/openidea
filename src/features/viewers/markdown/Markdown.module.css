@@ -405,6 +405,28 @@
   color: var(--fg-search-match, inherit);
 }
 
+@keyframes navPulse {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 18%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+.navPulse {
+  border-radius: var(--radius-small);
+  animation: navPulse 900ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navPulse {
+    animation: none;
+  }
+}
+
 /* Static MDX documentation tags rendered safely through DOMPurify */
 .preview :global(aside[data-mdx-callout]) {
   margin: 0 0 1em;

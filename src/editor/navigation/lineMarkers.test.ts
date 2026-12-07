@@ -417,6 +417,34 @@ describe("markers from server answers", () => {
     expect(calls.supertypes).toBeGreaterThan(0);
   });
 
+  it("caches no super method marker from a walk with a cancelled level, and asks it again", async () => {
+    // Circle → Left, Right (neither declares the methods); Left's supertypes are cancelled, Right's are Base.
+    const supertypes: Record<string, HierarchyItem[]> = {
+      "/p/Circle.java": [hier("Left", "class", "/p/Left.java"), hier("Right", "class", "/p/Right.java")],
+      "/p/Right.java": [hier("Base", "class", "/p/Base.java")],
+    };
+    let cancelled = true;
+    const deps: MarkerDeps = {
+      implementations: async (positions) => positions.map(() => []),
+      supers: {
+        supertypes: async (p) => {
+          if (p === "/p/Left.java" && cancelled) throw new IpcError({ kind: "cancelled", message: "cancelled" });
+          return supertypes[p] ?? [];
+        },
+        outline: async (p) => (p === "/p/Base.java" ? BASE_OUTLINE : []),
+      },
+      readFiles: async () => new Map(),
+    };
+    const candidates = markerCandidates(CIRCLE_OUTLINE, lines(CIRCLE));
+    const cache = emptyCache();
+    // A server-side cancellation (ContentModified) leaves the rest of the batch alone.
+    await fillMarkers("/p/Circle.java", candidates, ALL, deps, cache);
+    expect([...cache.entries.values()].filter((e) => e.supers)).toEqual([]);
+    cancelled = false;
+    await fillMarkers("/p/Circle.java", candidates, ALL, deps, cache);
+    expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind])).toEqual([[4, "overriding"]]);
+  });
+
   it("asks once per document version and only for enabled groups", async () => {
     const { deps, calls } = server(shapeImpls, {});
     const candidates = markerCandidates(SHAPE_OUTLINE, lines(SHAPE));
@@ -699,6 +727,39 @@ describe("inheritance gutter", () => {
       }
     },
   );
+
+  it("cancels the type hierarchy requests of a pass that an edit made stale", async () => {
+    vi.useFakeTimers();
+    const asked: number[] = [];
+    const cancelled: number[] = [];
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_outline") return SHAPE_OUTLINE;
+      // The subtypes search of a large interface: still running when the user types.
+      if (command === "lsp_type_hierarchy") {
+        asked.push((args as { request: number }).request);
+        return new Promise(() => {});
+      }
+      if (command === "cancel_request") cancelled.push((args as { id: number }).id);
+      return null;
+    });
+    const ctx = { doc: 13, path: SHAPE_PATH, language: "java", uiMode: null, readOnly: false };
+    const view = new EditorView({
+      doc: Text.of(SHAPE),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(asked).toHaveLength(1);
+      view.dispatch({ changes: { from: 0, insert: "// edited\n" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cancelled).toContain(asked[0]);
+    } finally {
+      view.destroy();
+      setInvokeRoute(null);
+      vi.useRealTimers();
+    }
+  });
 
   describe("Rust passes on an edited document", () => {
     const RUST_SRC = ["trait Shape {}", "impl Shape for Circle {}"];
@@ -1036,6 +1097,34 @@ describe("python inheritance fallback", () => {
     ]);
     // The graph is asked once per cache, not once per candidate.
     expect(calls.inheritance).toBe(1);
+  });
+
+  it("keeps the graph's overriding marker when the server cancels the supertypes walk", async () => {
+    const { deps } = pythonServer(graph, { "/p/a.py": outline });
+    const d = deps();
+    d.supers.supertypes = async () => {
+      throw new IpcError({ kind: "cancelled", message: "content modified" });
+    };
+    const candidates = markerCandidates(outline, () => "");
+    const cache = emptyCache();
+    await fillMarkers("/p/a.py", candidates, ALL, d, cache);
+    expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)?.kind).toBe("overriding");
+  });
+
+  it("caches nothing for a supertypes walk its stale pass cancelled, and asks it again", async () => {
+    const { deps } = pythonServer(graph, { "/p/a.py": outline });
+    const stale = deps();
+    stale.supers.supertypes = async () => {
+      throw new IpcError({ kind: "cancelled", message: "cancelled" });
+    };
+    stale.wanted = () => false;
+    const candidates = markerCandidates(outline, () => "");
+    const cache = emptyCache();
+    await fillMarkers("/p/a.py", candidates, ALL, stale, cache);
+    // A graph-only marker here would keep the server's other targets out for good.
+    expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)).toBeUndefined();
+    await fillMarkers("/p/a.py", candidates, ALL, deps(), cache);
+    expect(cachedMarkers(candidates, ALL, cache).find((m) => m.line === 4)?.kind).toBe("overriding");
   });
 
   it("survives an unavailable implementation provider (the fallback keeps its candidates)", async () => {

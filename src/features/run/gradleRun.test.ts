@@ -296,7 +296,7 @@ describe("Build and run using: Gradle", () => {
     const run = delegatedGradleConfig(app, module, { ...ctx, configurationCache: false })!;
     expect(run.args).toContain(`-Dopenidea.run.project=${project}`);
     expect(run.args.at(-1)).toBe(task);
-    // The init script compares each project's identity path with it inside `allprojects`.
+    // The init script compares each project's identity path with it.
     expect(RUN_SCRIPT).toContain("if (id() != System.getProperty('openidea.run.project')) return");
   });
 

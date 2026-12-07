@@ -94,8 +94,42 @@
   border-left: 1px solid var(--border);
 }
 /* Side by side, the right label starts at the right pane (`--diff-b-start`, set by the viewer). */
-.labels > .label:first-child:not(:only-child) {
+.labels:not(.unifiedTitles) > .label:first-child:not(:only-child) {
   flex: 0 0 var(--diff-b-start, 50%);
+}
+.unifiedTitles {
+  flex-direction: column;
+  height: auto;
+}
+.unifiedTitles > .label {
+  flex: none;
+  height: var(--h-control-small);
+  border-left: 0;
+}
+.inclusionLabel {
+  position: relative;
+  padding-inline-start: calc(var(--diff-icon-start, 0px) + var(--h-control-small) + var(--space-1));
+}
+.fileInclusion {
+  position: absolute;
+  inset-inline-start: var(--diff-icon-start, 0px);
+  display: grid;
+  place-items: center;
+  width: var(--h-control-small);
+  height: 100%;
+  color: var(--fg-icon);
+}
+.fileInclusion input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+}
+.fileInclusion:has(:focus-visible) {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 .labelFile {
   min-width: 0;
@@ -257,6 +291,22 @@
   background: transparent;
   color: var(--fg-secondary);
 }
+.unifiedRevert .hunkButtons {
+  height: var(--openidea-editor-line-height, var(--lh-code));
+  color: var(--fg-icon);
+}
+.unifiedRevert .hunkButtons > button {
+  width: var(--h-control-small);
+  color: inherit;
+}
+.unifiedControls {
+  display: inline-flex;
+  vertical-align: top;
+}
+.unifiedSlot {
+  display: inline-flex;
+  width: var(--h-control-small);
+}
 .hunkButtons > button:hover,
 .hunkButtons > button:focus-visible {
   background: var(--bg-hover);
@@ -362,7 +412,8 @@
   flex: none;
   width: 30px;
   overflow: hidden;
-  background: var(--bg-app);
+  /* Between the two panes: their surface, which a colour scheme changes. */
+  background: var(--bg-editor, var(--bg-app));
   border-left: 1px solid var(--border);
   border-right: 1px solid var(--border);
   cursor: col-resize;
@@ -524,5 +575,42 @@
   overflow-y: visible;
 }
 .fit .host :global(.cm-mergeViewEditors) {
+  min-height: 0;
+}
+
+/* IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"). */
+.filesCounter {
+  border: 0;
+  padding: 0 var(--space-1);
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--fs-small);
+  border-radius: var(--radius-small);
+  cursor: pointer;
+}
+.filesCounter:hover,
+.filesCounter[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.filesCounter:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.filesPopup {
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  height: 320px;
+}
+.filesPopupToolbar {
+  display: flex;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+.filesPopupTree {
+  flex: 1 1 auto;
   min-height: 0;
 }

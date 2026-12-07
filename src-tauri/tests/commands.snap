@@ -17,6 +17,7 @@ agent_automation_snapshot                    always             project_host bin
 agent_base_text                              trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
+agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
@@ -55,7 +56,6 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
-agent_memory_set_mode                        always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async
@@ -227,6 +227,7 @@ debug_disassemble                            trusted            project_host bin
 debug_evaluate                               trusted            project_host bindings async
 debug_evaluate_in                            trusted            project_host bindings async
 debug_exception_filters                      trusted            project_host bindings sync
+debug_fetch_source                           trusted            project_host bindings async
 debug_force_step_over                        trusted            project_host bindings async
 debug_free_port                              trusted            project_host bindings async
 debug_heap_capture                           trusted            project_host bindings async
@@ -481,6 +482,8 @@ lsp_java_source_types                        trusted            project_host bin
 lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
+lsp_move_edit                                trusted            project_host bindings async
+lsp_move_info                                trusted            project_host bindings async
 lsp_move_to_file_targets                     trusted            project_host bindings async
 lsp_open_typescript_file                     trusted            project_host bindings async
 lsp_prepare_rename                           trusted            project_host bindings async
@@ -502,6 +505,8 @@ lsp_snapshot_completion                      trusted            project_host bin
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
 lsp_source_definition                        trusted            project_host bindings async
+lsp_spring_aop_advised                       trusted            project_host bindings async
+lsp_spring_aop_markers                       trusted            project_host bindings async
 lsp_spring_bean_markers                      trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async
 lsp_switch_source_header                     trusted            project_host bindings async
@@ -587,9 +592,11 @@ plugin_finish_operation                      trusted            project_host bin
 plugin_forget_net_setting                    outside_restricted desktop      bindings async
 plugin_formatters                            trusted            project_host bindings sync
 plugin_grant                                 outside_restricted desktop      bindings async
+plugin_gutter_actions                        trusted            project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted            project_host bindings async
+plugin_line_marker_languages                 trusted            project_host bindings async
 plugin_line_markers                          trusted            project_host bindings async
 plugin_link                                  trusted            desktop      bindings async
 plugin_list                                  always             desktop      bindings async
@@ -608,6 +615,7 @@ plugin_post_events                           trusted            project_host bin
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
 plugin_program                               outside_restricted project_host bindings async
+plugin_project_view_modify                   trusted            project_host bindings async
 plugin_read_intellij_theme                   always             desktop      bindings async
 plugin_reload                                outside_restricted desktop      bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
@@ -616,10 +624,11 @@ plugin_run_anything_run                      trusted            project_host bin
 plugin_run_anything_suggest                  trusted            project_host bindings async
 plugin_run_command                           trusted            project_host bindings async
 plugin_run_configuration_complete            trusted            project_host bindings async
+plugin_run_git_command                       trusted            project_host bindings async
 plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
 plugin_search                                trusted            project_host bindings async
-plugin_secrets                               trusted            desktop      bindings async
+plugin_secrets                               outside_restricted desktop      bindings async
 plugin_select_tests                          trusted            project_host bindings async
 plugin_service_detail                        trusted            project_host bindings async
 plugin_service_log                           trusted            project_host bindings async
@@ -627,7 +636,7 @@ plugin_set_active_file                       always             project_host bin
 plugin_set_capability                        outside_restricted desktop      bindings async
 plugin_set_enabled                           outside_restricted desktop      bindings async
 plugin_set_market_url                        always             desktop      bindings sync
-plugin_set_secret                            trusted            desktop      bindings async
+plugin_set_secret                            outside_restricted desktop      bindings async
 plugin_set_theme                             always             desktop      bindings sync
 plugin_set_theme_frame                       always             desktop      bindings sync
 plugin_set_ui_locale                         always             project_host bindings async
@@ -641,6 +650,7 @@ plugin_terminal_session_spawn                trusted            project_host bin
 plugin_uninstall                             outside_restricted desktop      bindings async
 plugin_unlink                                trusted            desktop      bindings async
 plugin_unpack_package                        always             desktop      bindings async
+plugin_view_badges                           trusted            project_host bindings sync
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
 plugin_web_page                              outside_restricted desktop      bindings sync
@@ -820,6 +830,7 @@ svn_eligible_revisions                       trusted            project_host bin
 svn_export                                   outside_restricted project_host bindings async
 svn_ignore_pattern                           trusted            project_host bindings async
 svn_incoming                                 trusted            project_host bindings async
+svn_incoming_revisions                       trusted            project_host bindings async
 svn_item_url                                 trusted            project_host bindings async
 svn_list_url                                 outside_restricted project_host bindings async
 svn_lock                                     trusted            project_host bindings async
@@ -835,11 +846,13 @@ svn_remote_mkdir                             trusted            project_host bin
 svn_repository_file_at                       trusted            project_host bindings async
 svn_repository_info                          trusted            project_host bindings async
 svn_revert_revision                          trusted            project_host bindings async
+svn_revisions_between                        trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
+svn_upgrade                                  trusted            project_host bindings async
 svn_version                                  always             project_host bindings async
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async

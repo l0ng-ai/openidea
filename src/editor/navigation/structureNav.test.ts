@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { HierarchyItem, OutlineItem, SymbolKind } from "@/platform/ipc";
-import { memberAt, methodStop, methodStops, superMethods, topLevelTypeAt } from "./structureNav";
+import { IpcError, type HierarchyItem, type OutlineItem, type SymbolKind } from "@/platform/ipc";
+import { memberAt, methodStop, methodStops, superMethods, topLevelTypeAt, withdrawnLevelsEmpty } from "./structureNav";
 
 const r = (l1: number, l2: number) => ({ start: { line: l1, col: 0 }, end: { line: l2, col: 1 } });
 function item(name: string, kind: SymbolKind, from: number, to: number, children: OutlineItem[] = []): OutlineItem {
@@ -74,6 +74,33 @@ describe("Super Method", () => {
     expect(await superMethods("/Foo.java", { line: 0, col: 4 }, "missing", deps)).toEqual([]);
     // jdtls names methods with their parameters.
     expect(await superMethods("/Foo.java", { line: 0, col: 4 }, "a() : void", deps)).toHaveLength(1);
+  });
+
+  it("still finds a super method when the server withdraws another supertype's level", async () => {
+    const at = (name: string, path: string): HierarchyItem => ({
+      name,
+      kind: "class",
+      detail: null,
+      path,
+      range: r(0, 10),
+      selectionRange: { start: { line: 0, col: 4 }, end: { line: 0, col: 4 + name.length } },
+      fromRanges: [],
+    });
+    // Foo → Left, Right (neither declares `a`); Left's level is withdrawn (ContentModified), Right's is Root.
+    const supers: Record<string, HierarchyItem[]> = {
+      "/Foo.java": [at("Left", "/Left.java"), at("Right", "/Right.java")],
+      "/Right.java": [at("Root", "/Root.java")],
+    };
+    const deps = {
+      supertypes: async (path: string) => {
+        if (path === "/Left.java") throw new IpcError({ kind: "cancelled", message: "content modified" });
+        return supers[path] ?? [];
+      },
+      outline: async (path: string) =>
+        path === "/Root.java" ? [item("Root", "interface", 0, 10, [item("a", "method", 4, 4)])] : [],
+    };
+    const found = await superMethods("/Foo.java", { line: 0, col: 4 }, "a", withdrawnLevelsEmpty(deps));
+    expect(found.map((l) => l.path)).toEqual(["/Root.java"]);
   });
 
   it("prefers the overload with the same signature", async () => {

@@ -1,44 +1,22 @@
 /**
- * Subversion Panels & Dialogs:
- * - Incoming Changes tab (`SvnIncomingPanel`)
- * - Working Copies Information tab (`SvnWorkingCopiesPanel`)
+ * Subversion dialogs, and the tool window's tabs re-exported (`svnIncoming.tsx`, `svnWorkingCopies.tsx`):
  * - Configure Branches dialog (`SvnConfigureBranchesDialog`)
  * - Compare with Branch dialog (`SvnCompareWithBranchDialog`)
  * - Switch to URL dialog (`SvnSwitchUrlDialog`)
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type {
-  SvnBranchCompareEntry,
-  SvnBranchLayout,
-  SvnDepth,
-  SvnIncomingChange,
-  SvnWorkingCopyInfo,
-} from "@/bindings";
+import { useEffect, useMemo, useState } from "react";
+import type { SvnBranchCompareEntry, SvnBranchLayout, SvnDepth, SvnWorkingCopyInfo } from "@/bindings";
 import clsx from "clsx";
-import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { useWorkflowSettings, workflowSettings, type SvnBranchConfigValid } from "@/platform/workflowSettings";
-import { Button, Checkbox, Dialog, Icon, IconButton, Input, Select, Spinner, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, Dialog, IconButton, Input, Select, T, type SelectOption } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { openDialog } from "./dialogs";
-import { selectGitTab, setLogFilters } from "./logStore";
-import { formatTime } from "./model";
 import { errorMessage, logConsole } from "./ops";
 import { saveVcsSettingOrThrow } from "./settingsUi";
-import {
-  notifySvnProjectUpdated,
-  notifySvnWorkingCopiesChanged,
-  otherSystemLines,
-  refreshNow,
-  repoName,
-  repoOf,
-  rootOfKind,
-  useSvnPanelRefresh,
-  useVcs,
-} from "./store";
-import { svnCleanup, svnRelocate } from "./svn";
+import { notifySvnProjectUpdated, otherSystemLines, refreshNow, repoName, repoOf, rootOfKind } from "./store";
 import commonStyles from "./common.module.css";
 import styles from "./svn.module.css";
 
@@ -193,282 +171,11 @@ export function openSvnSwitchUrlDialog(repo?: string | null, initialUrl?: string
 // ---------------------------------------------------------------------------
 // Incoming Panel
 
-export function SvnIncomingPanel() {
-  const roots = useVcs((s) => s.roots);
-  const kinds = useVcs((s) => s.kinds);
-  const selectedRepo = useVcs((s) => s.repo);
-  const incomingVersion = useSvnPanelRefresh((s) => s.incomingVersion);
-  const svnRoots = useMemo(() => roots.filter((r) => kinds[r] === "subversion"), [roots, kinds]);
-  const defaultRepo =
-    (selectedRepo && kinds[selectedRepo] === "subversion" ? selectedRepo : null) ?? svnRoots[0] ?? null;
+// Incoming: `svnIncoming.tsx`.
+export { SvnIncomingPanel } from "./svnIncoming";
 
-  const [pickedRepo, setPickedRepo] = useState<string | null>(null);
-  const repo = pickedRepo && svnRoots.includes(pickedRepo) ? pickedRepo : defaultRepo;
-
-  const [tick, setTick] = useState(0);
-  const [state, setState] = useState<{ key: string; changes: SvnIncomingChange[]; error: string | null }>({
-    key: "",
-    changes: [],
-    error: null,
-  });
-
-  const fetchKey = repo ? `${repo}::${tick}::${incomingVersion}` : "";
-  const loading = !!fetchKey && state.key !== fetchKey;
-  const changes = useMemo(() => (state.key === fetchKey ? state.changes : []), [state, fetchKey]);
-  const error = state.key === fetchKey ? state.error : null;
-
-  useEffect(() => {
-    if (!repo || !fetchKey) return;
-    let alive = true;
-    logConsole("cmd", `svn status -u --xml ${repo}`);
-    void call(commands.svnIncoming(nextRequestId(), repo))
-      .then((res) => {
-        if (alive) setState({ key: fetchKey, changes: res, error: null });
-      })
-      .catch((e) => {
-        if (alive) setState({ key: fetchKey, changes: [], error: errorMessage(e) });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [repo, fetchKey]);
-
-  const reload = useCallback(() => setTick((t) => t + 1), []);
-
-  if (!svnRoots.length) {
-    return (
-      <div className={styles.panelEmpty}>
-        <T>No Subversion working copies detected in the project</T>
-      </div>
-    );
-  }
-
-  return (
-    <div className={styles.panelWrap}>
-      <div className={styles.panelToolbar}>
-        {svnRoots.length > 1 && (
-          <Select
-            aria-label={tx("Working copy")}
-            value={repo ?? ""}
-            onChange={(v) => setPickedRepo(v || null)}
-            options={svnRoots.map((r) => ({ value: r, label: repoName(r) }))}
-          />
-        )}
-        <Button onClick={reload} disabled={loading || !repo}>
-          <Icon name="refresh" />
-          <T>Refresh</T>
-        </Button>
-        <Button onClick={() => void executeAction("vcs.update")} disabled={!repo}>
-          <T>Update Project…</T>
-        </Button>
-        <span className={styles.toolbarCount}>
-          {loading ? tx("Checking remote changes…") : tx`${changes.length} incoming change(s)`}
-        </span>
-      </div>
-
-      {error && <div className={commonStyles.error}>{error}</div>}
-
-      {loading && changes.length === 0 ? (
-        <div className={styles.panelEmpty}>
-          <Spinner />
-        </div>
-      ) : !error && changes.length === 0 ? (
-        <div className={styles.panelEmpty}>
-          <T>No incoming changes</T>
-        </div>
-      ) : (
-        <div className={styles.panelList}>
-          {changes.map((c) => {
-            const badge = statusBadge(c.item, c.props);
-            return (
-              <div key={c.path} className={styles.panelRow}>
-                <span className={compareKindClass(c.item) ?? styles.statusBadge}>{badge}</span>
-                <span className={styles.path} title={c.path}>
-                  {c.relPath}
-                </span>
-                {c.hasLocalChange && (
-                  <span className={styles.conflictTag}>
-                    <T>Local edits</T>
-                  </span>
-                )}
-                {c.lockedBy && (
-                  <span className={styles.metaCell} title={c.lockedBy}>
-                    {tx`Locked by ${c.lockedBy}`}
-                  </span>
-                )}
-                {c.revision !== null && <span className={styles.revBadge}>r{c.revision}</span>}
-                {c.author && <span className={styles.metaCell}>{c.author}</span>}
-                {(c.timeMs ?? 0) > 0 && <span className={styles.metaCell}>{formatTime(c.timeMs)}</span>}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Working Copies Information Panel
-
-export function SvnWorkingCopiesPanel() {
-  const roots = useVcs((s) => s.roots);
-  const kinds = useVcs((s) => s.kinds);
-  const heads = useVcs((s) => s.heads);
-  const wcInfoVersion = useSvnPanelRefresh((s) => s.wcInfoVersion);
-  const svnRoots = useMemo(() => roots.filter((r) => kinds[r] === "subversion"), [roots, kinds]);
-  const headSignature = useMemo(
-    () => svnRoots.map((r) => `${r}=${heads[r]?.head ?? ""}@${heads[r]?.headCommit ?? ""}`).join("\0"),
-    [svnRoots, heads],
-  );
-  const [tick, setTick] = useState(0);
-  const [state, setState] = useState<{ key: string; infos: SvnWorkingCopyInfo[]; error: string | null }>({
-    key: "",
-    infos: [],
-    error: null,
-  });
-
-  const fetchKey = svnRoots.length ? `${svnRoots.join("\0")}::${headSignature}::${tick}::${wcInfoVersion}` : "";
-  const loading = !!fetchKey && state.key !== fetchKey;
-  const infos = state.key === fetchKey ? state.infos : [];
-  const error = state.key === fetchKey ? state.error : null;
-
-  useEffect(() => {
-    if (!fetchKey) return;
-    let alive = true;
-    void call(commands.svnWorkingCopyInfo(null))
-      .then((res) => {
-        if (alive) setState({ key: fetchKey, infos: res, error: null });
-      })
-      .catch((e) => {
-        if (alive) setState({ key: fetchKey, infos: [], error: errorMessage(e) });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [fetchKey]);
-
-  const reload = useCallback(() => setTick((t) => t + 1), []);
-
-  if (!svnRoots.length) {
-    return (
-      <div className={styles.panelEmpty}>
-        <T>No Subversion working copies detected in the project</T>
-      </div>
-    );
-  }
-
-  return (
-    <div className={styles.panelWrap}>
-      <div className={styles.panelToolbar}>
-        <Button onClick={reload} disabled={loading}>
-          <Icon name="refresh" />
-          <T>Refresh</T>
-        </Button>
-        <Button onClick={() => openSvnConfigureBranchesDialog(svnRoots[0])}>
-          <T>Configure Branches…</T>
-        </Button>
-      </div>
-
-      {error && <div className={commonStyles.error}>{error}</div>}
-
-      {loading && infos.length === 0 ? (
-        <div className={styles.panelEmpty}>
-          <Spinner />
-        </div>
-      ) : (
-        <div className={styles.panelList}>
-          {infos.map((info) => (
-            <div key={info.root} className={styles.wcCard}>
-              <div className={styles.wcHeader}>
-                <span className={styles.wcTitle}>{repoName(info.root)}</span>
-                <span className={styles.branchesPaneUrl} title={info.root}>
-                  {info.root}
-                </span>
-                {info.revision !== null && <span className={styles.revBadge}>r{info.revision}</span>}
-                {info.format && <span className={styles.metaCell}>{tx`Format ${info.format}`}</span>}
-                {info.depth && <span className={styles.metaCell}>{tx`Depth: ${info.depth}`}</span>}
-                {info.isSwitched && (
-                  <span className={styles.conflictTag}>
-                    <T>Switched</T>
-                  </span>
-                )}
-              </div>
-              <div className={styles.wcMetaLine}>
-                <span className={styles.metaLabel}>
-                  <T>URL:</T>
-                </span>
-                <span className={styles.branchesPaneUrl} title={info.url}>
-                  {info.url}
-                </span>
-              </div>
-              <div className={styles.wcActions}>
-                <button
-                  type="button"
-                  className={commonStyles.linkButton}
-                  onClick={() => {
-                    setLogFilters({ repositories: [resolveSvnRepo(info.root) ?? info.root] });
-                    selectGitTab("log");
-                  }}
-                >
-                  <T>Show Log</T>
-                </button>
-                <button
-                  type="button"
-                  className={commonStyles.linkButton}
-                  onClick={() => void executeAction("vcs.update", { repo: resolveSvnRepo(info.root) ?? info.root })}
-                >
-                  <T>Update Project…</T>
-                </button>
-                <button type="button" className={commonStyles.linkButton} onClick={() => svnCleanup(info.root)}>
-                  <T>Cleanup</T>
-                </button>
-                <button
-                  type="button"
-                  className={commonStyles.linkButton}
-                  onClick={() =>
-                    void svnRelocate(info.root).then(() => {
-                      reload();
-                      notifySvnWorkingCopiesChanged();
-                    })
-                  }
-                >
-                  <T>Relocate…</T>
-                </button>
-                <button
-                  type="button"
-                  className={commonStyles.linkButton}
-                  onClick={() => openSvnSwitchUrlDialog(info.root, info.url)}
-                >
-                  <T>Switch to URL…</T>
-                </button>
-                <button
-                  type="button"
-                  className={commonStyles.linkButton}
-                  onClick={() =>
-                    openSvnCompareWithBranchDialog(
-                      resolveSvnRepo(info.root) ?? info.root,
-                      info.isSwitched ? info.root : null,
-                    )
-                  }
-                >
-                  <T>Compare with Branch…</T>
-                </button>
-                <button
-                  type="button"
-                  className={commonStyles.linkButton}
-                  onClick={() => openSvnConfigureBranchesDialog(resolveSvnRepo(info.root) ?? info.root)}
-                >
-                  <T>Configure Branches…</T>
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
+// Working Copies Information: `svnWorkingCopies.tsx`.
+export { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 
 // ---------------------------------------------------------------------------
 // Configure Branches Dialog
@@ -482,7 +189,7 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
 
   useEffect(() => {
     let alive = true;
-    void call(commands.svnWorkingCopyInfo(repo))
+    void call(commands.svnWorkingCopyInfo(nextRequestId(), repo))
       .then((list) => {
         if (alive) setInfoState({ key: repo, info: list[0] ?? null });
       })

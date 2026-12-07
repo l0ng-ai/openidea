@@ -556,6 +556,13 @@ impl WindowsState {
         self.pending(label).is_some_and(|l| l.project.is_some() || l.remote.is_some())
     }
 
+    /// Whether `label` has a pending or in-flight launch that has not completed yet.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn is_opening(&self, label: &str) -> bool {
+        self.pending(label)
+            .is_some_and(|l| l.project.is_some() || l.remote.is_some() || !l.files.is_empty() || l.diff.is_some())
+    }
+
     pub fn take_launch(&self, label: &str) -> Option<Launch> {
         let mut launches = self.launches.lock();
         // Lightweight windows need their launch again when their webview reloads.
@@ -3955,15 +3962,24 @@ mod tests {
     #[test]
     fn completing_a_launch_keeps_later_requests_and_forgetting_clears_both() {
         let st = WindowsState::default();
+        assert!(!st.is_opening("main"));
         st.set_launch("main", path_launch_of(Some(p("/project")), vec![]));
+        assert!(st.is_opening("main"));
         st.take_launch("main").unwrap();
+        assert!(st.is_opening("main"));
         st.add_files_at("main", vec![p("/project/late.cs")], &[]);
         assert_eq!(pending_holds(st.pending("main").as_ref()), Holds::Project(p("/project")));
         st.complete_launch("main");
+        assert!(st.is_opening("main"));
         let late = st.take_launch("main").unwrap();
         assert_eq!(late.files, [ide_core::IpcPath::from(p("/project/late.cs"))]);
+        assert!(st.is_opening("main"));
+        st.complete_launch("main");
+        assert!(!st.is_opening("main"));
         st.add_files_at("main", vec![p("/project/later.cs")], &[]);
+        assert!(st.is_opening("main"));
         st.forget("main");
+        assert!(!st.is_opening("main"));
         assert!(st.pending("main").is_none());
         assert!(st.take_launch("main").is_none());
     }

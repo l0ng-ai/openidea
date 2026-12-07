@@ -8,12 +8,13 @@ async function showRemoteHost(page: Page) {
     const settingsModule = "/src/platform/remoteSettings.ts";
     const routeModule = "/src/platform/tauriCore.ts";
     const actionsModule = "/src/platform/actions.ts";
-    const [{ useProject }, { DEFAULT_DEPLOYMENT_SERVER }, { setInvokeRoute }, { executeAction }] = await Promise.all([
-      import(/* @vite-ignore */ projectModule),
-      import(/* @vite-ignore */ settingsModule),
-      import(/* @vite-ignore */ routeModule),
-      import(/* @vite-ignore */ actionsModule),
-    ]);
+    const [{ useProject }, { DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG }, { setInvokeRoute }, { executeAction }] =
+      await Promise.all([
+        import(/* @vite-ignore */ projectModule),
+        import(/* @vite-ignore */ settingsModule),
+        import(/* @vite-ignore */ routeModule),
+        import(/* @vite-ignore */ actionsModule),
+      ]);
     const entry = (path: string, isDir: boolean) => ({
       path,
       name: path.split("/").at(-1)!,
@@ -52,6 +53,7 @@ async function showRemoteHost(page: Page) {
     useProject.setState({
       settings: {
         ...useProject.getState().settings,
+        ssh: { configs: [{ ...DEFAULT_SSH_CONFIG, id: "demo", name: "Demo", host: "demo.example" }] },
         deployment: {
           servers: [
             {
@@ -179,4 +181,32 @@ test("Upload Folder… opens a directory picker and cancellation leaves the serv
   await page.getByRole("menuitem", { name: "Upload Folder…", exact: true }).click();
   await expect.poll(async () => (await ipcCalls(page, "plugin:dialog|open")).length).toBe(2);
   expect(await uploads(page)).toHaveLength(1);
+});
+
+test("Start SSH Session in Directory opens a shell in the folder, a file's folder or the root", async ({
+  workbench: page,
+}) => {
+  await showRemoteHost(page);
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers["ssh_open_terminal"] = () => {
+      throw new Error("connection refused");
+    };
+  });
+  const remote = page.getByRole("tree", { name: "Remote files" });
+  const item = page.getByRole("menuitem", { name: "Start SSH Session in Directory", exact: true });
+  await remote.getByRole("treeitem", { name: "assets", exact: true }).click({ button: "right" });
+  await item.click();
+  await remote.getByRole("treeitem", { name: "index.html", exact: true }).click({ button: "right" });
+  await item.click();
+  const box = (await remote.boundingBox())!;
+  await page.mouse.click(box.x + 70, box.y + box.height - 10, { button: "right" });
+  await item.click();
+  const sessions = async () => (await ipcCalls(page, "ssh_open_terminal")).map(({ id, cwd }) => ({ id, cwd }));
+  await expect.poll(async () => (await sessions()).length).toBe(3);
+  expect(await sessions()).toEqual([
+    { id: "demo", cwd: "/srv/demo/assets" },
+    { id: "demo", cwd: "/srv/demo" },
+    { id: "demo", cwd: "/srv/demo" },
+  ]);
 });

@@ -32,6 +32,7 @@ import { lineRangeSelection } from "./gutterDrag";
 import { matchBraceTarget } from "./caretCommands";
 import { overwriteField, toggleOverwrite } from "./overwrite";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { commentTokens } from "./languages";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -71,8 +72,11 @@ function show(view: EditorView): string {
 
 const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
 const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
+const java = await languages.find((l) => l.name === "Java")!.load();
+const rust = await languages.find((l) => l.name === "Rust")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
 const goLang = await languages.find((l) => l.name === "Go")!.load();
+const json = await languages.find((l) => l.name === "JSON")!.load();
 
 describe("Move Statement", () => {
   it("moves a multi-line statement as a whole, never one of its lines", () => {
@@ -150,10 +154,148 @@ describe("Move Statement", () => {
     expect(show(v)).toBe(first);
   });
 
+  it("moves a method down past the next one together with its Javadoc", () => {
+    const v = make(
+      "class A {\n  void |a() {\n    x();\n  }\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n}",
+      java,
+    );
+    moveStatementDown(v);
+    moveStatementDown(v);
+    expect(show(v)).toBe(
+      "class A {\n\n  /**\n   * Doc.\n   */\n  @Override\n  void b() {\n    y();\n  }\n  void |a() {\n    x();\n  }\n}",
+    );
+  });
+
+  it("brings a method back up past one with a multi-line Javadoc", () => {
+    const text = "class A {\n  void |a() {}\n  /**\n   * Doc B.\n   */\n  void b() {}\n}";
+    const v = make(text, java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void b() {}\n  void |a() {}\n}");
+    moveStatementUp(v);
+    expect(show(v)).toBe(text);
+  });
+
+  it("moves a method with a multi-line Javadoc up as a whole", () => {
+    const v = make("class A {\n  void a() {}\n  /**\n   * Doc B.\n   */\n  void |b() {}\n}", java);
+    moveStatementUp(v);
+    expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void |b() {}\n  void a() {}\n}");
+  });
+
+  it("moves up past a method whose Javadoc shares its line with another comment", () => {
+    const v = make("class A {\n  /** Doc B. */ // note\n  void b() {}\n  void |a() {}\n}", java);
+    moveStatementUp(v);
+    expect(show(v)).toBe("class A {\n  void |a() {}\n  /** Doc B. */ // note\n  void b() {}\n}");
+  });
+
+  it("moves down past a Javadoc split from its method by a blank line as a step of its own", () => {
+    const v = make("class A {\n  void |a() {}\n  /** Doc B. */\n\n  void b() {}\n}", java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /** Doc B. */\n  void |a() {}\n\n  void b() {}\n}");
+  });
+
+  it("moves a method down past one with a Java `/***` Javadoc", () => {
+    const v = make("class A {\n  void |a() {}\n  /*** Doc B. */\n  void b() {}\n}", java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /*** Doc B. */\n  void b() {}\n  void |a() {}\n}");
+  });
+
+  it("leaves a Rust `/*! */` crate doc at the top when moving the first function down", () => {
+    const v = make("/*!\n * Crate docs.\n */\nfn |a() {}\nfn b() {}", rust);
+    moveStatementDown(v);
+    expect(show(v)).toBe("/*!\n * Crate docs.\n */\nfn b() {}\nfn |a() {}");
+  });
+
+  it("moves a method down past one whose multi-line Javadoc ends with a `//` comment", () => {
+    const v = make(
+      "class A {\n  void |a() {}\n  /**\n   * Doc B.\n\n   * More.\n   */ // note\n  void b() {}\n}",
+      java,
+    );
+    moveStatementDown(v);
+    expect(show(v)).toBe(
+      "class A {\n  /**\n   * Doc B.\n\n   * More.\n   */ // note\n  void b() {}\n  void |a() {}\n}",
+    );
+  });
+
+  it("moves down past a Rust `/***` comment as a step of its own", () => {
+    const v = make("fn |a() {}\n/*** Section ***/\nfn b() {}", rust);
+    moveStatementDown(v);
+    expect(show(v)).toBe("/*** Section ***/\nfn |a() {}\nfn b() {}");
+  });
+
+  it("moves down past a `//` comment above the next method as a step of its own", () => {
+    const v = make("class E {\n  |a() {\n    x();\n  }\n  // b\n  /** Doc. */\n  b() {\n    y();\n  }\n}", typescript);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class E {\n  // b\n  |a() {\n    x();\n  }\n  /** Doc. */\n  b() {\n    y();\n  }\n}");
+  });
+
   it("still moves up into an `if` whose condition holds a function", () => {
     const v = make("if (xs.some((x) => x)) {\n  a();\n}\n|b();", javascript);
     moveStatementUp(v);
     expect(show(v)).toBe("if (xs.some((x) => x)) {\n  a();\n  |b();\n}");
+  });
+});
+
+describe("Move Statement in JSON", () => {
+  /** `|` marks the caret; brackets are the document's own here. */
+  const at = (text: string, ext: Extension = json) => {
+    const v = make("", ext);
+    v.dispatch({ changes: { from: 0, insert: text.replace("|", "") }, selection: { anchor: text.indexOf("|") } });
+    return v;
+  };
+
+  it("keeps a comma after every member but the last", () => {
+    const v = at('{\n  "a": 1,\n  |"b": 2\n}');
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  |"b": 2,\n  "a": 1\n}');
+    moveStatementDown(v);
+    expect(show(v)).toBe('{\n  "a": 1,\n  |"b": 2\n}');
+  });
+
+  it("keeps the commas of array elements and of a member spanning several lines", () => {
+    const v = at("[\n  1,\n  |2\n]");
+    moveStatementUp(v);
+    expect(show(v)).toBe("[\n  |2,\n  1\n]");
+    const w = at('{\n  "a": 1,\n  |"b": {\n    "x": [1, 2]\n  }\n}');
+    moveStatementUp(w);
+    expect(show(w)).toBe('{\n  |"b": {\n    "x": [1, 2]\n  },\n  "a": 1\n}');
+  });
+
+  it("moves into a nested object and out of it again, with the commas of both", () => {
+    const v = at('{\n  "a": {\n    "x": 1\n  },\n  |"b": 2\n}');
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  "a": {\n    "x": 1,\n    |"b": 2\n  }\n}');
+    moveStatementDown(v);
+    expect(show(v)).toBe('{\n  "a": {\n    "x": 1\n  },\n  |"b": 2\n}');
+  });
+
+  it("never moves anything out of the top-level value", () => {
+    for (const [text, up] of [
+      ['{\n  |"a": 1,\n  "b": 2\n}', true],
+      ['{\n  "a": 1,\n  |"b": 2\n}', false],
+      ['|{\n  "a": 1\n}', false],
+    ] as const) {
+      const v = at(text);
+      (up ? moveStatementUp : moveStatementDown)(v);
+      expect(show(v)).toBe(text);
+    }
+  });
+
+  it("puts the comma before a trailing comment", () => {
+    const jsonc = [
+      json,
+      commentTokens({
+        id: "jsonc",
+        name: "JSON with Comments",
+        extensions: ["jsonc"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      }),
+    ];
+    const v = at('{\n  "a": 1, // one\n  |"b": 2 // two\n}', jsonc);
+    moveStatementUp(v);
+    expect(show(v)).toBe('{\n  |"b": 2, // two\n  "a": 1 // one\n}');
   });
 });
 

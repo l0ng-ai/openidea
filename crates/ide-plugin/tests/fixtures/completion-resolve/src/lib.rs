@@ -1,4 +1,4 @@
-use openidea_plugin::providers::{CompletionItem, CompletionKind, Document};
+use openidea_plugin::providers::{CompletionItem, CompletionKind, Document, Providers};
 use openidea_plugin::{
     CompletionResolveProvider, Error, Invocation, Plugin, Position, Range, ResolvableCompletionItem,
     ResolvableCompletionList, TextEdit, host, register_plugin,
@@ -12,6 +12,8 @@ impl Plugin for Fixture {
         Err(Error::NotFound(id.into()))
     }
 }
+
+impl Providers for Fixture {}
 
 impl CompletionResolveProvider for Fixture {
     fn completion(&mut self, _: &Document, _: Position, _: Option<&str>) -> ResolvableCompletionList {
@@ -36,4 +38,4 @@ impl CompletionResolveProvider for Fixture {
     }
 }
 
-register_plugin!(Fixture, completion_resolve);
+register_plugin!(Fixture, providers, completion_resolve);

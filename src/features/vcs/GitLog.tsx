@@ -22,6 +22,13 @@ import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./C
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
 import { SvnIncomingPanel, SvnWorkingCopiesPanel } from "./svnPanels";
+import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
+
+/** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */
+function closeSvnUpdateTab(id: string) {
+  if (useGitLog.getState().tab === id) selectGitTab("log");
+  closeSvnUpdate(id);
+}
 import { gitTabs, shownTab } from "./gitTabs";
 import { BranchesPanel } from "./log/BranchesPanel";
 import { CommitDetails, useDiffLocation } from "./log/CommitDetails";
@@ -60,7 +67,18 @@ function useGitTabs() {
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit, workingCopies: hasSvn, hasSvn });
+  const svnUpdates = useSvnUpdates((s) => s.updates);
+  const tabs = gitTabs({
+    modal,
+    combine,
+    tab,
+    logTabs,
+    ...counts,
+    noGit: !anyGit,
+    workingCopies: hasSvn,
+    hasSvn,
+    svnUpdates,
+  });
   return { tabs, shown: shownTab(tab, tabs, combine) };
 }
 
@@ -69,6 +87,7 @@ export function GitTabs() {
   const available = useVcs((s) => s.available);
   const external = useGitLog((s) => s.logTabs.some((t) => t.id === s.tab && t.readOnly));
   const { tabs, shown } = useGitTabs();
+  const system = useConsoleSystem();
   if (!available && !external) return null;
   return (
     <Tabs
@@ -76,8 +95,8 @@ export function GitTabs() {
       className={styles.headerTabs}
       activeId={shown}
       onSelect={selectGitTab}
-      onClose={closeLogTab}
-      aria-label="Git"
+      onClose={(id) => (isSvnUpdateTab(id) ? closeSvnUpdateTab(id) : closeLogTab(id))}
+      aria-label={system === "git" ? "Git" : system === "subversion" ? "Subversion" : tx("Version Control")}
       panelIdPrefix="openidea-git"
       items={tabItems(tabs)}
     />
@@ -127,6 +146,8 @@ export function GitToolWindow() {
         <WorktreesPanel className={styles.worktrees} listClassName={styles.worktreeList} />
       ) : shown === "svnInfo" ? (
         <SvnWorkingCopiesPanel />
+      ) : isSvnUpdateTab(shown) ? (
+        <SvnUpdateInfo key={shown} id={shown} />
       ) : null}
       {keptLog && (
         <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>
@@ -148,6 +169,7 @@ export function LogView() {
   const shown = useGitLog((s) => s.shownLog);
   const active = !scope || scope === shown;
   const version = useVcs((s) => s.version);
+  const refsVersion = useVcs((s) => s.refsVersion);
   const commits = useGitLog((s) => s.commits);
   const selection = useGitLog((s) => s.selection);
   const root = useVcs((s) => s.root);
@@ -205,7 +227,7 @@ export function LogView() {
     return () => {
       live = false;
     };
-  }, [repo, version, readOnly, scope]);
+  }, [repo, refsVersion, readOnly, scope]);
   useEffect(() => {
     if (!readOnly) return;
     let live = true;
@@ -389,8 +411,18 @@ export function LogView() {
 // ---------------------------------------------------------------------------
 // Console
 
+/** The systems whose commands the console shows: the project's roots' (IntelliJ's console names none). */
+function useConsoleSystem(): "git" | "subversion" | "mixed" {
+  return useVcs((s) => {
+    const kinds = new Set(s.roots.map((root) => s.kinds[root] ?? "git"));
+    if (kinds.size > 1) return "mixed";
+    return kinds.has("subversion") ? "subversion" : kinds.has("git") || !kinds.size ? "git" : "mixed";
+  });
+}
+
 function ConsoleView() {
   const lines = useVcsConsole((s) => s.lines);
+  const system = useConsoleSystem();
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useLayoutEffect(() => {
@@ -408,7 +440,13 @@ function ConsoleView() {
         tabIndex={0}
         role="log"
         onKeyDown={copySelectionOnKeyDown}
-        aria-label={tx("Git console")}
+        aria-label={
+          system === "git"
+            ? tx("Git console")
+            : system === "subversion"
+              ? tx("Subversion console")
+              : tx("Version control console")
+        }
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
@@ -416,7 +454,13 @@ function ConsoleView() {
       >
         {!lines.length && (
           <div className={styles.muted}>
-            <T>Git commands run by the IDE appear here.</T>
+            {system === "git" ? (
+              <T>Git commands run by the IDE appear here.</T>
+            ) : system === "subversion" ? (
+              <T>Subversion commands run by the IDE appear here.</T>
+            ) : (
+              <T>Version control commands run by the IDE appear here.</T>
+            )}
           </div>
         )}
         {lines.map((l) => (

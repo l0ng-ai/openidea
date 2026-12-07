@@ -2,15 +2,16 @@
  * The Services tool window hosts the service views features contribute
  * (Docker here, HTTP requests, database consoles…), one header tab each.
  */
-import { useShallow } from "zustand/react/shallow";
+import { useMemo } from "react";
 import { Tabs } from "@/ui";
 import { useActiveServiceView, useContributions, type ServiceViewContribution } from "@/workbench/contributions";
 import styles from "./Services.module.css";
 
 function useServiceViews(): ServiceViewContribution[] {
-  return useContributions(
-    useShallow((s) => [...s.serviceViews.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))),
-  );
+  // Select the map, not a freshly sorted array: the sort then runs only when the views change,
+  // not on every store update (snapshot polling, events).
+  const views = useContributions((s) => s.serviceViews);
+  return useMemo(() => [...views.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), [views]);
 }
 
 function useVisibleViews(): ServiceViewContribution[] {

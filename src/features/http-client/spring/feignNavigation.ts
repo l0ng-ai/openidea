@@ -29,7 +29,7 @@ import {
   type MappedMethod,
 } from "./feign";
 import { restCalls, type RestCall } from "./restCalls";
-import { clearRouteIndex, controllerIndex, feignClientIndex, isRouteSource } from "./routeIndex";
+import { clearRouteIndex, controllerIndex, feignClientIndex, isRouteSource, routeSourceTouched } from "./routeIndex";
 import { isServiceConfiguration, loadServiceName, sourceModule } from "./serviceIdentity";
 import styles from "../HttpClient.module.css";
 
@@ -206,10 +206,10 @@ export function registerFeignNavigation(): () => void {
     return rest ? { from: rest.from, to: rest.to, targets: await restTargets(doc.path, rest) } : null;
   });
   const filesystem = onIdeEvent("fsChanged", (event) => {
-    if (
-      [...event.created, ...event.modified, ...event.removed].some((p) => isRouteSource(p) || isServiceConfiguration(p))
-    )
-      invalidate();
+    const paths = [...event.created, ...event.modified, ...event.removed];
+    // The route index reads changed sources again itself.
+    if (paths.some(isServiceConfiguration)) invalidate();
+    else if (paths.some(isRouteSource)) refresh();
   });
   const editors = onEditorEvent((event) => {
     if (
@@ -225,7 +225,8 @@ export function registerFeignNavigation(): () => void {
       return;
     }
     changedSources.delete(event.path);
-    invalidate();
+    refresh();
+    routeSourceTouched(event.path);
   });
   const projects = useProject.subscribe((state, previous) => {
     if (projectKey(state.project) === projectKey(previous.project)) return;

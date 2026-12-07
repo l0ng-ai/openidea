@@ -182,6 +182,27 @@ beforeEach(() => {
 });
 
 describe("editable result grid", () => {
+  it("logs a binary key and value as the bytes the submit writes", async () => {
+    backend.driver = "mysql";
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["0x0102", "0xCAFE"]]);
+    tab.outcome.result!.columns = [
+      { name: "id", typeName: "VARBINARY" },
+      { name: "name", typeName: "BLOB" },
+    ];
+    await act(async () => render(<ResultsView />));
+    fireEvent.doubleClick(await screen.findByRole("gridcell", { name: "0xCAFE" }));
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value: "0xCAFF" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      { kind: "update", key: [{ column: "id", value: "0x0102" }], values: [{ column: "name", value: "0xCAFF" }] },
+    ]);
+    expect(useDatabase.getState().output.map((line) => line.text)).toContain(
+      "UPDATE public.users SET name = X'CAFF' WHERE id = X'0102'",
+    );
+  });
+
   it("keeps every cell of a pasted row in the submitted edits", async () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
@@ -644,6 +665,76 @@ describe("unsubmitted edits of a result", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(backend.execute).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("counting the rows of a result", () => {
+  /** The server's error for each rejected count query, else 1600 rows. */
+  const rejected = new Map<string, string>();
+  beforeEach(() => {
+    rejected.clear();
+    backend.execute.mockImplementation((_r: unknown, _id: unknown, statements: Array<{ text: string }>) => {
+      const st = statements[0]!;
+      const error = rejected.get(st.text) ?? null;
+      const counted = { ...result([{ name: "" }], [["1600"]]), statement: st.text };
+      return Promise.resolve({ status: "ok", data: [{ statement: st, result: error ? null : counted, error }] });
+    });
+  });
+
+  // Each count query was run on SQL Server (Azure SQL Edge), which gave these errors for the plain wrapper.
+  const orderBy =
+    "[1033] The ORDER BY clause is invalid in views, inline functions, derived tables, subqueries, and common table expressions, unless TOP, OFFSET or FOR XML is also specified.";
+  it.each([
+    ["SELECT a FROM t ORDER BY a", "select count(*) from (\nSELECT a FROM t\n) q", orderBy],
+    [
+      "SELECT a FROM t UNION SELECT a FROM u ORDER BY 1 DESC",
+      "select count(*) from (\nSELECT a FROM t UNION SELECT a FROM u\n) q",
+      orderBy,
+    ],
+    [
+      "WITH x AS (SELECT a FROM t), y (n) AS (SELECT 1)\nSELECT a FROM x CROSS JOIN y ORDER BY a",
+      "WITH x AS (SELECT a FROM t), y (n) AS (SELECT 1)\nselect count(*) from (\nSELECT a FROM x CROSS JOIN y\n) q",
+      "[156] Incorrect syntax near the keyword 'WITH'.",
+    ],
+    [
+      "SELECT a FROM t ORDER BY a OPTION (MAXDOP 1)",
+      "select count(*) from (\nSELECT a FROM t\n) q OPTION (MAXDOP 1)",
+      "[156] Incorrect syntax near the keyword 'OPTION'.",
+    ],
+    // TOP and OFFSET … FETCH keep the ORDER BY that picks their rows; one in parentheses is a subquery's.
+    [
+      "SELECT TOP 2 a FROM t ORDER BY a DESC",
+      "select count(*) from (\nSELECT TOP 2 a FROM t ORDER BY a DESC\n) q",
+      null,
+    ],
+    [
+      "SELECT a FROM t ORDER BY a OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY",
+      "select count(*) from (\nSELECT a FROM t ORDER BY a OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY\n) q",
+      null,
+    ],
+    [
+      "SELECT a FROM t WHERE a IN (SELECT TOP 1 a FROM u ORDER BY a)",
+      "select count(*) from (\nSELECT a FROM t WHERE a IN (SELECT TOP 1 a FROM u ORDER BY a)\n) q",
+      null,
+    ],
+  ])("counts SQL Server's %s", async (text, sent, error) => {
+    backend.driver = "sqlServer";
+    if (error) rejected.set(`select count(*) from (\n${text}\n) q`, error);
+    const tab = show(text, [{ name: "a" }], [["1"]]);
+    expect(await countResult(tab.id)).toBe(1600);
+    expect(useDatabase.getState().results[0]?.total).toBe(1600);
+    expect(backend.execute.mock.lastCall?.[2]).toEqual([{ from: 0, to: sent.length, text: sent }]);
+  });
+
+  it.each(["postgres", "mysql", "sqlite", "oracle", "snowflake", "clickhouse", "jdbc"] as const)(
+    "counts %s's query as it is written",
+    async (driver) => {
+      backend.driver = driver;
+      const text = "WITH x AS (SELECT a FROM t) SELECT a FROM x ORDER BY a";
+      const tab = show(text, [{ name: "a" }], [["1"]]);
+      expect(await countResult(tab.id)).toBe(1600);
+      expect(backend.execute.mock.lastCall?.[2]?.[0]?.text).toBe(`select count(*) from (\n${text}\n) q`);
+    },
+  );
 });
 
 describe("read-only results with a reason", () => {

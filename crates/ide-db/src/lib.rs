@@ -404,11 +404,21 @@ pub struct ConsoleId<'a> {
     pub window: &'a str,
     pub path: &'a str,
     expected_manual: Option<bool>,
+    /// Keeps its connection from the first statement on, not from the first that needs one.
+    script: bool,
 }
 
 impl<'a> ConsoleId<'a> {
     pub const fn new(window: &'a str, path: &'a str) -> Self {
-        Self { window, path, expected_manual: None }
+        Self { window, path, expected_manual: None, script: false }
+    }
+
+    /// A run of statements outside any console, `run` naming it uniquely in `window`. It runs on one
+    /// connection, as each database's own client runs a script, and releasing it with
+    /// [`DbManager::release_target_console`] closes that connection instead of returning it to the
+    /// pool with the session state the script left.
+    pub const fn script(window: &'a str, run: &'a str) -> Self {
+        Self { window, path: run, expected_manual: None, script: true }
     }
 
     pub fn expecting_manual(mut self, manual: Option<bool>) -> Self {
@@ -1982,6 +1992,27 @@ impl DbManager {
         self.execute_from(id, statement, 0, max_rows, cancel, None).await
     }
 
+    /// Runs `statement` in a driver-enforced read-only session (see [`Pool::execute_read_only`]).
+    /// Exactly one statement is required: SQL that splits into several is refused at the
+    /// connection layer, so a direct caller cannot smuggle in a second one. Not recorded in the
+    /// query history: it runs outside the console, only after the caller confirmed the exact
+    /// statement. `id` is one data source id; callers that expose this to agents must also require
+    /// one unqualified id and a source that is not plugin-owned.
+    pub async fn execute_read_only_query(
+        &self,
+        id: &str,
+        statement: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        // Refuse a driver without a read-only session before opening (and connecting) its pool.
+        let source = self.source(id)?;
+        if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
+            return Err(conn::read_only_unsupported(source.driver));
+        }
+        self.pool(id).await?.execute_read_only(statement, max_rows, cancel).await
+    }
+
     /// Refuses transaction control anywhere in a guarded console script before running its first statement.
     pub async fn validate_script(&self, id: &str, statements: &[split::SqlStatement]) -> IdeResult<()> {
         self.validate_console_script(id, statements, None).await
@@ -2226,7 +2257,8 @@ impl DbManager {
             return p.execute_in_console(statement, skip, max_rows, cancel, console).await;
         }
         let editor = console.filter(|_| !matches!(&*pool, Pool::Snowflake(_)) && !pool.transaction_read_only());
-        let console = console.filter(|_| matches!(&*pool, Pool::Postgres(_)));
+        // A script has no console transaction: it runs in the data source's manual transaction, if any.
+        let console = console.filter(|c| !c.script && matches!(&*pool, Pool::Postgres(_)));
         let session = match console {
             Some(console) => connection.console_transactions.session(console),
             None => self.sessions.lock().get(id).cloned(),
@@ -2450,15 +2482,46 @@ impl DbManager {
         }
         let pool = self.pool(id).await?;
         let driver = pool.driver();
+        let binary = binary_columns(&pool, driver, schema, table, edits).await?;
         let statements = edits
             .iter()
             .map(|e| {
-                let sql = sql::edit_statement(driver, schema, table, e).map_err(IdeError::invalid)?;
+                let sql = sql::edit_statement(driver, schema, table, e, &binary).map_err(IdeError::invalid)?;
                 Ok((sql, !matches!(e, DbRowEdit::Insert { .. })))
             })
             .collect::<IdeResult<Vec<_>>>()?;
         pool.transaction(&statements).await
     }
+}
+
+/// The columns of `table` whose bytes the grid shows as `0x…` hex, looked up only when an edit
+/// carries such a value.
+async fn binary_columns(
+    pool: &Pool,
+    driver: DbDriver,
+    schema: &str,
+    table: &str,
+    edits: &[DbRowEdit],
+) -> IdeResult<Vec<String>> {
+    let hex =
+        |c: &CellValue| c.value.as_deref().is_some_and(|v| v.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("0x")));
+    let carries_hex = edits.iter().any(|edit| match edit {
+        DbRowEdit::Update { key, values } => key.iter().chain(values).any(hex),
+        DbRowEdit::Insert { values: cells } | DbRowEdit::Delete { key: cells } => cells.iter().any(hex),
+    });
+    // The dialects `sql::binary_column` knows binary types of.
+    if !carries_hex || !matches!(driver, DbDriver::Sqlite | DbDriver::Mysql | DbDriver::SqlServer) {
+        return Ok(Vec::new());
+    }
+    let rows = pool.rows(&sql::columns(driver, schema, table), MAX_META_ROWS).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let mut it = r.into_iter();
+            let name = it.next().flatten()?;
+            it.next().flatten().is_some_and(|t| sql::binary_column(driver, &t)).then_some(name)
+        })
+        .collect())
 }
 
 #[cfg(test)]

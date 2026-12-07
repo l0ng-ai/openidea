@@ -262,6 +262,16 @@ mod tests {
         }
     }
 
+    /// A plugin's settings page shows whether its secrets are stored in a window with no
+    /// project too (the welcome and clone windows). Reading the flag and storing a value
+    /// touch no project, so they are allowed there and still gated once a project is open.
+    #[test]
+    fn plugin_secrets_are_reachable_without_a_project() {
+        for name in ["plugin_secrets", "plugin_set_secret"] {
+            assert_eq!(super::trust_of(name), Some(super::TrustClass::OutsideRestricted), "{name}");
+        }
+    }
+
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the
     /// desktop declares, with the same trust class, so a browser window is gated like a desktop one.
     #[test]

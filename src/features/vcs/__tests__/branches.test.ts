@@ -6,12 +6,15 @@ import {
   buildBranchRows,
   buildBranchTree,
   buildMergedBranchTree,
+  buildRepositoryBranchTree,
   mergedRefTooltip,
   filterBranchTree,
   isFavoriteBranch,
   preferredBranchRow,
   pushRecent,
+  resolveRefName,
   scopedExpansion,
+  shortRefName,
   type BranchRow,
   type BranchTreeNode,
 } from "../branches";
@@ -253,6 +256,41 @@ describe("buildBranchTree", () => {
       ...outline(n.children ?? [], depth + 1),
     ]);
 
+  const leaves = (nodes: readonly BranchTreeNode[]): BranchTreeNode[] =>
+    nodes.flatMap((node) => (node.branch ? [node] : leaves(node.children ?? [])));
+
+  const sharedName = "origin/release";
+  const local = b(sharedName, { remote: false });
+  const remote = b(sharedName);
+
+  it("keeps distinct local and remote rows when their short names collide", () => {
+    const branches = [local, remote, b("origin/feature"), b("main")];
+    expect(leaves(buildBranchTree(branches, null)).map((node) => [node.key, node.ref, node.branch?.remote])).toEqual([
+      ["b:main", "main", false],
+      ["b:origin/release", sharedName, false],
+      ["b:origin/feature", "origin/feature", true],
+      ["b-remote:origin/release", sharedName, true],
+    ]);
+
+    const grouped = buildRepositoryBranchTree([{ root: "/repo", name: "repo", branches, tags: [] }], () => null);
+    expect(leaves(grouped).map((node) => node.key)).toContain("/repo:b-remote:origin/release");
+  });
+
+  it("distinguishes short-name collisions in the merged tree while keeping the repos of each ref", () => {
+    const tree = buildMergedBranchTree(
+      [
+        { root: "/a", name: "a", branches: [local], tags: [] },
+        { root: "/b", name: "b", branches: [remote], tags: [] },
+      ],
+      null,
+      "/a",
+    );
+    expect(leaves(tree).map((node) => [node.key, node.ref, node.repos])).toEqual([
+      ["b:origin/release", sharedName, ["/a"]],
+      ["b-remote:origin/release", sharedName, ["/b"]],
+    ]);
+  });
+
   it("groups names into folders with favorites first", () => {
     const tree = buildBranchTree(
       [
@@ -423,5 +461,53 @@ describe("scopedExpansion", () => {
     expect([...scopedExpansion(all, "/r/beta\u0000")]).toEqual([["group:local", false]]);
     expect([...scopedExpansion(all, "/r/gamma\u0000")]).toEqual([]);
     expect([...scopedExpansion(all, "")]).toEqual([["group:remote", false]]);
+  });
+});
+
+describe("git's short ref names", () => {
+  // `git rev-parse --abbrev-ref=strict` in a repository with these refs.
+  const refs = new Set([
+    "refs/heads/main",
+    "refs/heads/release",
+    "refs/tags/release",
+    "refs/heads/heads/release",
+    "refs/heads/tags/x",
+    "refs/tags/x",
+    "refs/remotes/origin/main",
+  ]);
+
+  it("shortens each ref as git does", () => {
+    expect(Object.fromEntries([...refs].map((full) => [full, shortRefName(full, refs)]))).toEqual({
+      "refs/heads/main": "main",
+      "refs/heads/release": "refs/heads/release",
+      "refs/tags/release": "tags/release",
+      "refs/heads/heads/release": "heads/heads/release",
+      "refs/heads/tags/x": "heads/tags/x",
+      "refs/tags/x": "x",
+      "refs/remotes/origin/main": "origin/main",
+    });
+  });
+
+  it("resolves short names in git's order, the tag before the branch", () => {
+    expect(resolveRefName("release", refs)).toBe("refs/tags/release");
+    expect(resolveRefName("heads/release", refs)).toBe("refs/heads/release");
+    expect(resolveRefName("tags/x", refs)).toBe("refs/tags/x");
+    expect(resolveRefName("origin/main", refs)).toBe("refs/remotes/origin/main");
+    expect(resolveRefName("nope", refs)).toBeUndefined();
+  });
+
+  it("resolves every short name back to its own ref", () => {
+    const names = ["x", "heads/x", "tags/x", "remotes/x", "heads/heads/x", "tags/heads/x", "o/x", "refs/heads/x"];
+    const kinds = ["refs/heads/", "refs/tags/", "refs/remotes/"];
+    const all = names.flatMap((n) => kinds.map((k) => k + n));
+    // Every subset of up to four of these refs.
+    for (let a = 0; a < all.length; a++)
+      for (let b = a; b < all.length; b++)
+        for (let c = b; c < all.length; c++)
+          for (let d = c; d < all.length; d++) {
+            const set = new Set([all[a]!, all[b]!, all[c]!, all[d]!]);
+            for (const full of set)
+              expect(resolveRefName(shortRefName(full, set), set), `${full} in ${[...set]}`).toBe(full);
+          }
   });
 });

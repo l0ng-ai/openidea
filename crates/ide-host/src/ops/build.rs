@@ -136,8 +136,33 @@ fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     )
 }
 
+/// Report directories are searched only in the projects of the launched build, not
+/// every nested build under the opened project. Maven's reactor may include siblings.
+pub(super) fn junit_report_modules(scope: &workspace::Scope, cwd: &Path, tool: BuildTool) -> Vec<PathBuf> {
+    let cwd = ide_core::project_roots::resolve(&scope.root, cwd);
+    match tool {
+        BuildTool::Maven => {
+            let activation = ide_build::maven::ProfileActivation::new(
+                &scope.root,
+                &scope.settings.languages.java.maven,
+                &ide_build::maven_profiles(&scope.cache),
+                maven_jdk_version(&scope.root, &scope.settings),
+            );
+            ide_build::maven::reactor_member_dirs(&cwd, &activation)
+        }
+        BuildTool::Gradle => {
+            let model = load_synced(&scope.root, &scope.cache, &scope.settings);
+            model
+                .gradle_for_module(&scope.root, &cwd)
+                .into_iter()
+                .flat_map(|build| build.projects.iter().map(|p| scope.root.join(&p.dir)))
+                .collect()
+        }
+    }
+}
+
 /// The JDK `<activation><jdk>` profiles are matched against.
-fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
+pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
     ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major)
 }
 
@@ -169,7 +194,8 @@ fn sync_options(
 /// POM navigation follows the same profile choices as the last Maven sync and
 /// resolves JDK-activated profiles with the project's selected Maven runtime.
 fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigationOptions {
-    let mut profiles = settings.languages.java.maven.profiles(&[]);
+    let maven = &settings.languages.java.maven;
+    let mut profiles = ide_build::maven::ProfileActivation::new(&project.root, maven, &[], None).profiles;
     for profile in ide_build::maven_profiles(&project.build_cache_dir()) {
         if !profiles.contains(&profile) {
             profiles.push(profile);
@@ -1748,6 +1774,128 @@ async fn run_dotnet_plan(
     .await;
     host.end_request(request);
     result
+}
+
+#[cfg(test)]
+mod junit_report_module_tests {
+    use super::*;
+
+    #[test]
+    fn maven_reports_use_the_declared_reactor_not_every_nested_pom() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings: Settings::default() };
+        let write = |dir: &Path, contents: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("pom.xml"), format!("<project><artifactId>demo</artifactId>{contents}</project>"))
+                .unwrap();
+        };
+        let module = root.join("module");
+        let nested = module.join("nested");
+        let sibling = base.join("sibling");
+        let profile = root.join("profile");
+        write(
+            &root,
+            "<modules><module>module</module><module>../sibling</module></modules>
+            <profiles><profile><id>extra</id><modules><module>profile</module></modules></profile></profiles>",
+        );
+        write(&module, "<modules><module>nested</module></modules>");
+        for dir in [&nested, &sibling, &profile, &root.join("unrelated")] {
+            write(dir, "");
+        }
+        let modules = |dir: &Path| {
+            let mut modules = junit_report_modules(&scope, dir, BuildTool::Maven);
+            modules.sort();
+            modules
+        };
+        assert_eq!(modules(&root), [sibling.clone(), root.clone(), module.clone(), nested.clone()]);
+        assert_eq!(modules(&module), [module.clone(), nested.clone()]);
+        ide_build::save_maven_profiles(&scope.cache, &["extra".into()]).unwrap();
+        assert_eq!(modules(&root), [sibling, root, module, nested, profile]);
+    }
+
+    #[test]
+    fn maven_reports_cover_the_modules_of_profiles_maven_turns_on_by_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let jdk = base.join("jdk-21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }), "").unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.4\"\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.maven.runner_jre = jdk.to_string_lossy().into_owned();
+        settings.languages.java.maven.user_settings = base.join("settings.xml").to_string_lossy().into_owned();
+        let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings };
+        let family = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "unix"
+        };
+        let profile = |id: &str, activation: &str| {
+            format!("<profile><id>{id}</id>{activation}<modules><module>{id}</module></modules></profile>")
+        };
+        let profiles = [
+            profile("extras", "<activation><property><name>!quick</name></property></activation>"),
+            profile("native", &format!("<activation><os><family>{family}</family></os></activation>")),
+            profile("docs", "<activation><file><exists>${basedir}/docs-src</exists></file></activation>"),
+            profile("modern", "<activation><jdk>[17,)</jdk></activation>"),
+            profile("it", ""),
+        ];
+        std::fs::create_dir_all(root.join("docs-src")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            format!(
+                "<project><artifactId>root</artifactId><modules><module>core</module></modules><profiles>{}</profiles></project>",
+                profiles.concat()
+            ),
+        )
+        .unwrap();
+        for module in ["core", "extras", "native", "docs", "modern", "it"] {
+            std::fs::create_dir_all(root.join(module)).unwrap();
+            std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pit\n").unwrap();
+
+        let mut modules = junit_report_modules(&scope, &root, BuildTool::Maven);
+        modules.sort();
+        let mut expected: Vec<PathBuf> =
+            ["core", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
+        expected.push(root);
+        expected.sort();
+        assert_eq!(modules, expected);
+    }
+
+    #[test]
+    fn gradle_reports_use_the_owning_build_not_independent_linked_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let independent = root.join("independent");
+        let child = root.join("child");
+        let nested = child.join("nested");
+        for dir in [&root, &independent, &child, &nested] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("build.gradle"), "").unwrap();
+        }
+        std::fs::write(root.join("settings.gradle"), "include ':child', ':child:nested'").unwrap();
+        std::fs::write(independent.join("settings.gradle"), "rootProject.name = 'other'").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.gradle.linked_projects =
+            Some(vec![root.to_string_lossy().into_owned(), independent.to_string_lossy().into_owned()]);
+        let scope = workspace::Scope { root: root.clone(), cache: root.join("cache"), settings };
+        let modules = |dir: &Path| {
+            let mut modules = junit_report_modules(&scope, dir, BuildTool::Gradle);
+            modules.sort();
+            modules
+        };
+        assert_eq!(modules(&root), [root.clone(), child.clone(), nested.clone()]);
+        assert_eq!(modules(&child), [root, child, nested]);
+        assert_eq!(modules(&independent), [independent]);
+    }
 }
 
 #[cfg(test)]

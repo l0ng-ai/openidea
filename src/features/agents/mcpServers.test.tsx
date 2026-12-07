@@ -321,6 +321,11 @@ class FakeMcpBackend implements McpBackend {
         name: "dengliu_kubernetes__get_pod_logs",
         description: "Fetch pod logs (plugin: Kubernetes [dengliu.kubernetes])",
       },
+      { name: "list_database_connections", description: "Lists the configured database data sources" },
+      { name: "list_database_schemas", description: "Lists the schemas visible to a data source" },
+      { name: "list_schema_objects", description: "Lists tables, views, routines and sequences" },
+      { name: "get_database_object_description", description: "Describes a table's columns, keys and indexes" },
+      { name: "execute_sql_query", description: "Runs one SELECT, WITH or EXPLAIN statement after confirmation" },
     ],
   }));
 
@@ -449,6 +454,24 @@ describe("McpServersPage & IdeMcpServerPage (Agents › MCP)", () => {
     expect(await screen.findByTestId("mcp-ide-server-page")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Inspect Tools" }));
     expect(await screen.findByText("check_files")).toBeInTheDocument();
+  });
+
+  it("lists the database tools under Exposed IDE Tools", async () => {
+    const backend = new FakeMcpBackend();
+    render(<IdeMcpServerPage backend={backend} />);
+
+    expect(await screen.findByTestId("mcp-ide-server-page")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Tools" }));
+
+    expect(await screen.findByText("list_database_connections")).toBeInTheDocument();
+    for (const name of [
+      "list_database_schemas",
+      "list_schema_objects",
+      "get_database_object_description",
+      "execute_sql_query",
+    ]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
   });
 
   it("labels MCP servers contributed by a plugin", async () => {

@@ -3,14 +3,17 @@
  * as a read-only table with the result grid's sort, local filter and search. Large files are
  * parsed in a worker; the table re-reads the text after edits only while it is shown.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { useTabs } from "@/editor/core/controller";
+import { useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
+import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, Tabs, T } from "@/ui";
 import { csvCellAt, type CsvTable } from "./csv";
-import { useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
-import { DataView, type DataPanel } from "./DataView";
+import { initialCsvMode, selectCsvMode, useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
+import { DataView, type DataPanel, type DataViewProps } from "./DataView";
 import styles from "./Database.module.css";
 
 const DELIMITER_NAMES: Record<string, string> = { ",": "Comma", ";": "Semicolon", "\t": "Tab", "|": "Pipe" };
@@ -22,6 +25,34 @@ function CsvData({ path }: { path: string }) {
   const [failed, setFailed] = useState(false);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [findRequest, setFindRequest] = useState<DataViewProps["findRequest"]>(null);
+  const root = useRef<HTMLDivElement>(null);
+  // Find searches the table, as in IDEA's CSV table editor, instead of the hidden text's Find bar.
+  useEffect(
+    () =>
+      registerKeyClaim((e, stroke) => {
+        const el = root.current;
+        const keys = useContextKeys.getState();
+        if (!el || failed || el.closest("[inert]") || keys.popupOpen || keys.dbJsonValueFocus) return false;
+        const target = e.target;
+        // Next / Previous only from the table, so a Find bar left open on the text keeps them.
+        const action = findAction(stroke, searchOpen && target instanceof Node && el.contains(target));
+        const pane = el.closest("[data-pane-id]");
+        if (
+          !action ||
+          !pane ||
+          pane.getAttribute("data-pane-id") !== useTabs.getState().activePane ||
+          !(target instanceof Node) ||
+          (target !== document.body && !pane.contains(target))
+        )
+          return false;
+        e.preventDefault();
+        e.stopPropagation();
+        setFindRequest({ action });
+        return true;
+      }),
+    [searchOpen, failed],
+  );
   // A navigation into the text while the table is shown (Find in Files, Go to Line) selects its cell.
   const reveal = useCsvReveals((s) => s[path]);
   const [shownFrom] = useState(() => useCsvReveals.getState()[path]?.seq ?? 0);
@@ -56,11 +87,17 @@ function CsvData({ path }: { path: string }) {
     return (r: number, c: number) => rows[r]?.[c] ?? "";
   }, [table]);
 
-  if (!table) return <div className={styles.csvStatus}>{failed ? <T>Cannot read the file as a table</T> : null}</div>;
+  // While the table loads, Find is still claimed: the table opens its search once it is shown.
+  if (!table)
+    return (
+      <div ref={root} className={styles.csvStatus}>
+        {failed ? <T>Cannot read the file as a table</T> : null}
+      </div>
+    );
   const delimiter = tx(DELIMITER_NAMES[table.delimiter] ?? "Comma");
   const count = table.rows.length;
   return (
-    <div className={styles.csvData}>
+    <div ref={root} className={styles.csvData}>
       <div className={styles.toolbar}>
         <Checkbox label="First row is header" checked={table.header} onChange={setHeader} />
         <span className={styles.spacer} />
@@ -77,6 +114,7 @@ function CsvData({ path }: { path: string }) {
           onPanelChange={setPanel}
           searchOpen={searchOpen}
           onSearchOpenChange={setSearchOpen}
+          findRequest={findRequest}
           revealCell={revealCell}
           aria-label={tx("Table view of the file")}
         />
@@ -85,8 +123,19 @@ function CsvData({ path }: { path: string }) {
   );
 }
 
+function findAction(stroke: string, stepping: boolean) {
+  // PreviewFind's order: Next and Previous win over Find when they share a stroke.
+  const ids = stepping ? (["find.next", "find.previous", "find.inFile"] as const) : (["find.inFile"] as const);
+  return ids.find((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke));
+}
+
 export function CsvEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {
-  const mode = useCsvModes((s) => s[tabId] ?? "text");
+  const [initial] = useState(initialCsvMode);
+  const mode = useCsvModes((s) => s[tabId]) ?? initial;
+  // Fixed once the editor opens: a view chosen in another CSV editor later doesn't switch this one.
+  useEffect(() => {
+    if (useCsvModes.getState()[tabId] === undefined) useCsvModes.setState({ [tabId]: initial });
+  }, [tabId, initial]);
   return (
     <div className={styles.csvEditor}>
       <div className={clsx(styles.csvSource, mode === "data" && styles.csvHidden)}>{children}</div>
@@ -99,7 +148,7 @@ export function CsvEditor({ path, tabId, children }: { path: string; tabId: stri
           { id: "data", label: "Data" },
         ]}
         activeId={mode}
-        onSelect={(id) => useCsvModes.setState({ [tabId]: id as CsvMode })}
+        onSelect={(id) => selectCsvMode(tabId, id as CsvMode)}
         aria-label={tx("CSV editor view")}
       />
     </div>

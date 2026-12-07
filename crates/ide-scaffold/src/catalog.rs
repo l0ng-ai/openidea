@@ -36,6 +36,8 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "nestjs",
     "express",
     "fastify",
+    "hono",
+    "elysia",
     "vue",
     "expo",
     "electron",

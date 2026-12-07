@@ -3,7 +3,14 @@
  * Method (⌘U). The outline is the language server's document symbols, or
  * tree-sitter's without a server (`doc_outline`).
  */
-import type { HierarchyItem, Location, OutlineItem, Pos, SymbolKind } from "@/platform/ipc";
+import {
+  isCancelled,
+  type HierarchyItem,
+  type Location,
+  type OutlineItem,
+  type Pos,
+  type SymbolKind,
+} from "@/platform/ipc";
 
 const METHODS = new Set<SymbolKind>(["function", "method", "constructor"]);
 const TYPES = new Set<SymbolKind>(["class", "interface", "struct", "enum", "trait", "module", "namespace"]);
@@ -148,7 +155,13 @@ export async function superMethodTargets(
     const found: SuperMethod[] = [];
     // oxlint-disable-next-line no-await-in-loop -- levels are sequential; supertypes within a level are parallel
     const allSupers = await Promise.all(
-      level.map((t) => deps.supertypes(t.path, t.pos).catch(() => [] as HierarchyItem[])),
+      level.map((t) =>
+        deps.supertypes(t.path, t.pos).catch((e) => {
+          // A cancelled level is not "no supertypes": a partial answer must not be cached.
+          if (isCancelled(e)) throw e;
+          return [] as HierarchyItem[];
+        }),
+      ),
     );
     const pending: HierarchyItem[] = [];
     for (const supers of allSupers) {
@@ -173,6 +186,15 @@ export async function superMethodTargets(
   }
   return [];
 }
+
+/**
+ * Super Method's deps: nothing is cached there, so a level the server withdrew (`ContentModified`,
+ * which arrives as a cancellation) counts as no supertypes and the other levels still answer.
+ */
+export const withdrawnLevelsEmpty = (deps: SuperDeps): SuperDeps => ({
+  ...deps,
+  supertypes: (path, pos) => deps.supertypes(path, pos).catch(() => []),
+});
 
 /** Super methods of `method` (a member of the type at `typePos`), searching up to `depth` levels of supertypes. */
 export async function superMethods(

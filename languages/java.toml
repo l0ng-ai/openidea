@@ -29,8 +29,22 @@ install-hint = "Install Microsoft java-debug (Settings › Languages & Framework
 # Its lazy values are toString() of objects whose class overrides it.
 resolve-lazy-variables = true
 
+# java-analyzer: a native Java server that imports Maven / Gradle builds itself and
+# also serves debugging (`java-analyzer dap`) and the run classpath without jdtls.
+[[language-servers]]
+name = "java-analyzer"
+command = "java-analyzer"
+root-markers = ["java-analyzer.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.xml", ".project"]
+install-hint = "Install java-analyzer in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/java-analyzer)"
+
+[language-servers.initialization-options]
+# OpenIDEA owns New Java Class templates. Do not race the editor by inserting
+# a second package and class through workspace/applyEdit when it opens an empty file.
+newFileTemplate = false
+
 [[language-servers]]
 name = "jdtls"
+fallback = true
 command = "jdtls"
 root-markers = ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.xml", ".project"]
 install-hint = "Install Eclipse JDT Language Server (brew install jdtls, or https://github.com/eclipse-jdtls/eclipse.jdt.ls); runs on a JDK new enough for the installed release, chosen or downloaded automatically"
@@ -71,20 +85,6 @@ generatesMetadataFilesAtProjectRoot = false
 exclusions = ["**/node_modules/**", "**/.metadata/**", "**/archetype-resources/**", "**/META-INF/maven/**"]
 maven = { enabled = true }
 gradle = { enabled = true, wrapper = { enabled = true } }
-
-# java-analyzer: a native Java server that imports Maven / Gradle builds itself and
-# also serves debugging (`java-analyzer dap`) and the run classpath without jdtls.
-[[language-servers]]
-name = "java-analyzer"
-fallback = true
-command = "java-analyzer"
-root-markers = ["java-analyzer.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.xml", ".project"]
-install-hint = "Install java-analyzer in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/java-analyzer)"
-
-[language-servers.initialization-options]
-# OpenIDEA owns New Java Class templates. Do not race the editor by inserting
-# a second package and class through workspace/applyEdit when it opens an empty file.
-newFileTemplate = false
 
 [[language-servers]]
 name = "kmp-lsp"

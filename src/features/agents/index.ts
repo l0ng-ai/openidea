@@ -15,6 +15,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
   maybeEditorService,
+  provideAgentsService,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
@@ -62,6 +63,7 @@ import {
   connect,
   disconnect,
   openHome,
+  openTaskWithPrompt,
   refreshModels,
   refreshProviders,
   refreshTaskModels,
@@ -510,7 +512,9 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideAgentsService({ openTaskWithPrompt });
   return () => {
+    provideAgentsService(undefined);
     disposers.reverse().forEach((d) => d());
     disconnect();
   };
