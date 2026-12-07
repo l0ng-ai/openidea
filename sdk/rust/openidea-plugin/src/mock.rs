@@ -26,6 +26,14 @@ pub struct ActionNotification {
     pub actions: Vec<NotificationAction>,
 }
 
+/// A popup shown with [`crate::host::show_popup`], recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Popup {
+    pub title: String,
+    pub line: u32,
+    pub items: Vec<PopupItem>,
+}
+
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
@@ -122,6 +130,7 @@ struct State {
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
+    popups: Vec<Popup>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
     window_status: BTreeMap<String, StatusItem>,
@@ -171,6 +180,8 @@ struct State {
     commands: BTreeMap<String, Rc<CommandHandler>>,
     command_depth: usize,
     owned_commands: BTreeSet<String>,
+    /// Command ids the plugin declares in its manifest, which popup items may name.
+    declared_commands: BTreeSet<String>,
     search: Option<SearchHandler>,
     commits: Vec<CommitInfo>,
     build_graph: Vec<DependencyNode>,
@@ -358,7 +369,15 @@ impl MockHost {
     pub fn on_own_command(&self, id: &str, handler: impl Fn(Option<&str>) -> Result<Option<String>, Error> + 'static) {
         let stable = format!("plugin.mock.{id}");
         self.on_command(&stable, handler);
-        self.state.borrow_mut().owned_commands.insert(stable);
+        let mut s = self.state.borrow_mut();
+        s.owned_commands.insert(stable);
+        s.declared_commands.insert(id.to_owned());
+    }
+
+    /// Sets the command ids the plugin declares in its manifest, which popup
+    /// items may name. With no ids set, every popup item names an undeclared command.
+    pub fn set_declared_commands(&self, ids: &[&str]) {
+        self.state.borrow_mut().declared_commands = ids.iter().map(|s| (*s).to_owned()).collect();
     }
 
     /// Supplies metadata of an already connected table, without any credentials or row data.
@@ -591,6 +610,11 @@ impl MockHost {
     /// Notifications sent to a project (`Project::notify`), with its root, in publication order.
     pub fn project_notifications(&self) -> Vec<(String, ActionNotification)> {
         self.state.borrow().project_notifications.clone()
+    }
+
+    /// Popups shown with [`crate::host::show_popup`], in order.
+    pub fn popups(&self) -> Vec<Popup> {
+        self.state.borrow().popups.clone()
     }
 
     pub fn logs(&self) -> Vec<(LogLevel, String)> {
@@ -1306,6 +1330,36 @@ pub mod current {
             s.action_notifications.push(ActionNotification { notification, actions: actions.to_vec() });
         });
         Ok(())
+    }
+
+    /// Shows a popup, with the host's count/byte limits and declared-command
+    /// checks; unattended (no invoking window) is `Denied`. A successful call
+    /// only emits the popup: showing it is best effort on the host.
+    pub fn show_popup(title: &str, line: u32, items: &[PopupItem]) -> Result<(), Error> {
+        with(|s| {
+            if s.unattended {
+                return Err(Error::Denied("show-popup needs an interactive call".into()));
+            }
+            if items.len() > 100 {
+                return Err(Error::Invalid("a popup has at most 100 items".into()));
+            }
+            for (i, item) in items.iter().enumerate() {
+                if item.label.trim().is_empty() || item.label.len() > 256 || item.label.chars().any(char::is_control) {
+                    return Err(Error::Invalid(format!("popup item {i}: invalid label {:?}", item.label)));
+                }
+                if item.detail.as_ref().is_some_and(|d| d.len() > 256 || d.chars().any(char::is_control)) {
+                    return Err(Error::Invalid(format!("popup item {i}: invalid detail")));
+                }
+                if !s.declared_commands.contains(&item.command) {
+                    return Err(Error::Invalid(format!("popup item {i}: undeclared command {:?}", item.command)));
+                }
+                if item.argument.as_ref().is_some_and(|arg| arg.len() > 64 << 10) {
+                    return Err(Error::Invalid("a popup item argument is limited to 64 KiB".into()));
+                }
+            }
+            s.popups.push(Popup { title: title.into(), line, items: items.to_vec() });
+            Ok(())
+        })
     }
 
     /// The checks of `notify_with_actions`; a project no longer open is `NotFound`.

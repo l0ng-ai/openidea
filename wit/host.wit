@@ -104,6 +104,18 @@ interface ui {
         argument: option<string>,
     }
 
+    /// One row of a plugin popup (API 1.22). Runs the plugin's own command when chosen.
+    record popup-item {
+        /// Up to 256 bytes, one line.
+        label: string,
+        /// Muted trailing text, up to 256 bytes.
+        detail: option<string>,
+        /// The id of a command the plugin declares.
+        command: string,
+        /// Passed to the command as its argument (up to 64 KiB).
+        argument: option<string>,
+    }
+
     /// Shows a notification balloon in the window the current command or
     /// event came from (every window when there is none).
     show-notification: func(level: notification-level, title: string, body: string);
@@ -111,6 +123,14 @@ interface ui {
     /// dismisses the balloon and runs the command in its window. An invalid
     /// action or an undeclared command fails the call and shows nothing.
     notify: func(level: notification-level, title: string, body: string, actions: list<notification-action>) -> result<_, error>;
+    /// Show the native list popup anchored to `line` (0-based) beside the
+    /// focused editor in the window the call serves (API 1.22). Host-side
+    /// validation fails the call — nothing shown — when there is no invoking
+    /// window, a command is undeclared, there are too many items (max 100), or
+    /// a field is oversized. With a valid window the call emits the popup and
+    /// returns success: showing it is best-effort — a window without a focused
+    /// editor, or an out-of-range line, simply shows nothing.
+    show-popup: func(title: string, line: u32, items: list<popup-item>) -> result<_, error>;
     /// `notify` in a window of `target` only (API 1.5), with or without an
     /// invoking window: the most recently focused one when the project is open
     /// in several. Actions run in that window. A project closed by the time of

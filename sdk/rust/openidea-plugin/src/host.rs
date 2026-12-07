@@ -83,6 +83,19 @@ mod imp {
         wit::ui::notify(level, title, body, &actions).map_err(error)
     }
 
+    pub fn show_popup(title: &str, line: u32, items: &[PopupItem]) -> Result<(), Error> {
+        let items: Vec<_> = items
+            .iter()
+            .map(|i| wit::ui::PopupItem {
+                label: i.label.clone(),
+                detail: i.detail.clone(),
+                command: i.command.clone(),
+                argument: i.argument.clone(),
+            })
+            .collect();
+        wit::ui::show_popup(title, line, &items).map_err(error)
+    }
+
     pub fn notify_project(
         p: &ProjectRes,
         level: NotificationLevel,
@@ -2655,6 +2668,17 @@ pub fn notify_with_actions(
     actions: &[NotificationAction],
 ) -> Result<(), Error> {
     imp::notify_with_actions(level, title, body, actions)
+}
+
+/// Shows the native list popup anchored to `line` (0-based) of the focused
+/// editor, in the window the call serves (API 1.22). Choosing a row runs one of
+/// this plugin's declared commands. At most 100 items; an invalid item, an
+/// undeclared command or no invoking window fails the call and shows nothing.
+/// With a valid invoking window the call emits the popup and returns success:
+/// showing it is best effort (no focused editor or an out-of-range line shows
+/// nothing). Needs no capability.
+pub fn show_popup(title: &str, line: u32, items: &[PopupItem]) -> Result<(), Error> {
+    imp::show_popup(title, line, items)
 }
 
 #[cfg(target_arch = "wasm32")]

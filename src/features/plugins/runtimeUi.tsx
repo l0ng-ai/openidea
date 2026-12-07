@@ -41,7 +41,8 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
-import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import { activeEditor, editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
@@ -742,6 +743,48 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
     .catch(() => {});
 }
 
+/**
+ * Shows a plugin's native list popup anchored at the gutter edge of `line` in the focused editor.
+ * Showing is best-effort: without a focused editor, or with an out-of-range line, nothing opens.
+ */
+function showPluginPopup(e: Extract<PluginEvent, { type: "showPopup" }>) {
+  const editor = activeEditor();
+  if (!editor) return;
+  const view = editor.view;
+  const doc = view.state.doc;
+  if (e.line < 0 || e.line >= doc.lines) return;
+  const docLine = doc.line(e.line + 1);
+  const coords = view.coordsAtPos(docLine.from);
+  const x =
+    view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
+    coords?.left ??
+    view.dom.getBoundingClientRect().left;
+  let y: number;
+  if (coords) {
+    y = coords.bottom + 2;
+  } else {
+    // The line is outside the rendered viewport: clamp to the visible content edge
+    // instead of falling back to the top of the window. Decide above/below from the
+    // lines CodeMirror currently renders (viewport.from/to), not from screen pixels.
+    const visible = view.contentDOM.getBoundingClientRect();
+    const firstRendered = doc.lineAt(view.viewport.from).number;
+    const lastRendered = doc.lineAt(view.viewport.to).number;
+    y =
+      docLine.number <= firstRendered ? visible.top : docLine.number > lastRendered ? visible.bottom - 2 : visible.top;
+  }
+  openPopup({
+    kind: "list",
+    anchor: { x, y },
+    title: e.title,
+    items: e.items.map((item, index) => ({
+      id: `${e.pluginId}/${item.command}/${index}`,
+      label: item.label,
+      detail: item.detail ?? undefined,
+      run: () => void runPluginCommand(e.pluginId, item.command, item.argument ?? null),
+    })),
+  });
+}
+
 /** Handles the runtime UI events; returns whether `e` was one. */
 export function handleRuntimeEvent(e: PluginEvent): boolean {
   switch (e.type) {
@@ -750,6 +793,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "decorationsChanged":
       setPluginDecorations(e.pluginId, e.sets);
+      return true;
+    case "showPopup":
+      showPluginPopup(e);
       return true;
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);

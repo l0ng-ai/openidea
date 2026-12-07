@@ -881,6 +881,32 @@ impl NotificationAction {
     }
 }
 
+/// One row of a plugin popup, invoking a command declared by this plugin (API 1.22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopupItem {
+    pub label: String,
+    pub detail: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
+}
+
+impl PopupItem {
+    /// A row labelled `label`, invoking the plugin command `command`.
+    pub fn new(label: impl Into<String>, command: impl Into<String>) -> Self {
+        Self { label: label.into(), detail: None, command: command.into(), argument: None }
+    }
+    /// Muted trailing text shown after the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+    /// Passes this text to the command when the row is chosen.
+    pub fn argument(mut self, argument: impl Into<String>) -> Self {
+        self.argument = Some(argument.into());
+        self
+    }
+}
+
 impl Event {
     /// Decodes additive events while preserving unknown or malformed payloads.
     pub fn from_other(kind: String, data: String) -> Self {

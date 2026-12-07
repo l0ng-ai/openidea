@@ -1177,6 +1177,17 @@ pub struct NotificationAction {
     pub argument: Option<String>,
 }
 
+/// One row of a plugin popup (`ui.show-popup`, API 1.22): choosing it runs the
+/// publishing plugin's own `command` with `argument`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PopupItem {
+    pub label: String,
+    pub detail: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
+}
+
 /// An open editor reported by its window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

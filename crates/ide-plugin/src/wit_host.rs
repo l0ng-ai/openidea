@@ -683,7 +683,47 @@ fn notification_actions(actions: Vec<ui::NotificationAction>) -> Result<Vec<crat
     Ok(checked)
 }
 
+/// Checks `ui.show-popup` rows; the host checks that their commands are declared.
+fn popup_items(items: Vec<ui::PopupItem>) -> Result<Vec<crate::PopupItem>, wit::Error> {
+    const MAX_ITEMS: usize = 100;
+    if items.len() > MAX_ITEMS {
+        return Err(wit::Error::Invalid(format!("a popup has at most {MAX_ITEMS} items")));
+    }
+    let line = |text: &str, what: &str| {
+        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+            Err(wit::Error::Invalid(format!("invalid popup {what} {text:?}")))
+        } else {
+            Ok(())
+        }
+    };
+    let mut checked = Vec::with_capacity(items.len());
+    for item in items {
+        line(&item.label, "label")?;
+        if let Some(detail) = &item.detail {
+            line(detail, "detail")?;
+        }
+        if item.argument.as_ref().is_some_and(|arg| arg.len() > 64 << 10) {
+            return Err(wit::Error::Invalid("a popup argument is limited to 64 KiB".into()));
+        }
+        checked.push(crate::PopupItem {
+            label: item.label,
+            detail: item.detail,
+            command: item.command,
+            argument: item.argument,
+        });
+    }
+    Ok(checked)
+}
+
 impl ui::Host for StoreData {
+    fn show_popup(&mut self, title: String, line: u32, items: Vec<ui::PopupItem>) -> Fallible<()> {
+        let items = match popup_items(items) {
+            Ok(items) => items,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self.host.show_popup(self.client(), clip(title, MAX_TITLE), line, items).map_err(to_wit))
+    }
+
     fn notify(
         &mut self,
         level: wit::NotificationLevel,
