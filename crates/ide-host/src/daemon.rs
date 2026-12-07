@@ -244,10 +244,10 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
 /// Waits until a retiring daemon closes `stream`, which it keeps open until project cleanup and
 /// socket removal finish.
 fn wait_until_retired(stream: &mut UnixStream) -> io::Result<()> {
-    // macOS refuses a timeout on a stream the daemon already closed (EINVAL): an idle daemon
-    // can retire before the timeout is set.
     match stream.set_read_timeout(Some(rpc::SHUTDOWN_TIMEOUT)) {
-        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Ok(()),
+        // macOS refuses a timeout on a stream the daemon already closed (EINVAL), which an idle
+        // daemon can do before the timeout is set. Reading it then cannot block.
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
         result => result?,
     }
     if stream.read(&mut [0])? == 0 { Ok(()) } else { Err(io::Error::other("unexpected response from stopping daemon")) }
@@ -556,6 +556,7 @@ fn has_live_work(host: &Host) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{daemon_pids_in, wait_until_retired};
+    use std::io::Write;
     use std::os::unix::net::UnixStream;
 
     #[test]
@@ -563,6 +564,14 @@ mod tests {
         let (mut stream, daemon) = UnixStream::pair().unwrap();
         drop(daemon);
         wait_until_retired(&mut stream).unwrap();
+    }
+
+    #[test]
+    fn a_daemon_that_answered_more_before_closing_is_an_error() {
+        let (mut stream, mut daemon) = UnixStream::pair().unwrap();
+        daemon.write_all(b"x").unwrap();
+        drop(daemon);
+        assert!(wait_until_retired(&mut stream).is_err());
     }
 
     #[test]
