@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { EditorView, keymap } from "@codemirror/view";
+import { closeHoverTooltips, EditorView, hasHoverTooltips, keymap } from "@codemirror/view";
 import { Compartment, Prec, Text, type ChangeSet, type EditorSelection, type Extension } from "@codemirror/state";
 import { history, historyKeymap } from "@codemirror/commands";
 import {
@@ -51,7 +51,13 @@ import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  useEditorShown,
+  useToolWindowShown,
+  type EditorInput,
+} from "@/workbench/contributions";
 import {
   changedLineGutters,
   diffOverview,
@@ -562,6 +568,17 @@ function TwoPaneDiff({
   const rootRef = useRef<HTMLDivElement>(null);
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
   const viewsRef = useRef<Views | null>(null);
+  // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
+  // tab, a hidden tool window) closes its hover popups, as an editor tab's leave with it.
+  const tabShown = useEditorShown();
+  const toolWindowShown = useToolWindowShown();
+  const shown = tabShown && toolWindowShown;
+  useEffect(() => {
+    if (shown) return;
+    const views = viewsRef.current;
+    for (const view of [views?.a, views?.b])
+      if (view && hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
+  }, [shown]);
   const staticsRef = useRef(staticsFor);
   const focusedSide = useRef<Side>("b");
   /** Bumped when the views are rebuilt, so the find bar re-applies its query. */
