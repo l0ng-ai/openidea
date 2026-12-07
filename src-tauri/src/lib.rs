@@ -356,7 +356,6 @@ pub fn run() {
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
-                    tray::sync(window.app_handle());
                     let reason = match window.try_state::<WindowsState>() {
                         Some(w) if w.restart_requested() => ide_agent::AgentShutdownReason::Restart,
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
@@ -366,6 +365,7 @@ pub fn run() {
                     state.close_project_with(window.label(), reason);
                     state.plugins.forget_client(window.label());
                 }
+                tray::sync(window.app_handle());
             }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.forget(window.label());
