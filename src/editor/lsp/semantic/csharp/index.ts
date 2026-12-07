@@ -17,11 +17,6 @@ const TYPE_KIND_CLASS: Record<string, string> = {
 /** The kinds of type whose name can be a predefined type. */
 const TYPE_TOKENS = new Set(["type", "class", "struct", "interface", "enum", "builtinType"]);
 
-/**
- * csharp-ls 0.28 reports the predefined types as plain `keyword` tokens, so
- * they need the same text check as the type-named ones above.
- */
-
 /** C#'s predefined type names, which Rider and Visual Studio colour as keywords. */
 const PREDEFINED_TYPES = new Set([
   "bool",
