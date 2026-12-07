@@ -12821,5 +12821,7 @@
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
   "Other files ({count})": "其他文件 ({count})",
   "Plugin actions are updating for the edited text": "插件操作正在根据编辑后的文本更新",
-  "'{title}' failed: {reason}": "“{title}”失败：{reason}"
+  "'{title}' failed: {reason}": "“{title}”失败：{reason}",
+  "Hidden": "已隐藏",
+  "Not listed in Search Everywhere or the Keymap": "不在随处搜索和键位映射中列出"
 }
