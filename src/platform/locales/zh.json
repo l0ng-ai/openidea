@@ -106,6 +106,7 @@
   "app.whatsNew.version": "OpenIDEA {version}",
   "app.window.desktopOnly": "多窗口需要桌面应用",
   "app.window.openFailed": "无法打开 {name}",
+  "app.window.taskStartFailed": "无法启动任务",
   "app.window.pickFileTitle": "打开文件",
   "app.window.pickTitle": "在新窗口中打开",
   "app.window.askTitle": "打开项目",

@@ -19,6 +19,7 @@ use tauri::{AppHandle, State, WebviewWindow, Window};
 /// or focused window joins this window's tab group directly without flashing as
 /// a separate window.
 #[desktop_command(trust = always)]
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 #[specta::specta]
 pub async fn window_open_project(
@@ -29,9 +30,10 @@ pub async fn window_open_project(
     files: Vec<PathBuf>,
     in_tab: bool,
     task: Option<String>,
+    new_task: Option<String>,
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
-    let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor, task)?;
+    let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor, task, new_task)?;
     if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
         && !matches!(outcome, OpenOutcome::Current)
     {

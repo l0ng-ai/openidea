@@ -21,6 +21,7 @@ import type {
   AgentTask,
   Isolation,
   NewAgentBatchTarget,
+  NewAgentTask,
   RequestId,
 } from "@/bindings";
 import { useChangesOptions } from "./changesOptions";
@@ -1603,11 +1604,15 @@ export function openHome(prompt?: string) {
   useAgents.setState({ lastComposer: HOME });
   if (project?.workspace) {
     const previous = useAgents.getState().draft.projectRoot;
-    const projectRoot = defaultTaskProject(project, editorService().activePath(), previous);
-    updateDraft({
-      projectRoot,
-      ...(projectRoot !== previous ? { base: null } : {}),
-    });
+    const external = useAgents.getState().draft.chosenRoot;
+    // An externally chosen root survives: the picker owns it until the user picks elsewhere.
+    if (!external) {
+      const projectRoot = defaultTaskProject(project, editorService().activePath(), previous);
+      updateDraft({
+        projectRoot,
+        ...(projectRoot !== previous ? { base: null } : {}),
+      });
+    }
   }
   if (prompt !== undefined) updateComposer(HOME, { text: prompt });
   if (sessionLocation() === "toolWindow") {
@@ -1665,41 +1670,75 @@ export async function startTask(
   const typedSwarm = canStartSwarm ? stripSwarmCommand(composer.text) : null;
   const swarm = canStartSwarm && ((draft.swarm ?? false) || typedSwarm !== null);
   const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
+  await createNewTask(
+    {
+      projectRoot,
+      prompt: promptOf(HOME, sent),
+      provider: providerId,
+      config,
+      isolation,
+      base: isolation === "worktree" && !reusedWorktree ? draft.base : null,
+      worktreePath: reusedWorktree,
+      mcpOverrides: draft.mcpOverrides ?? {},
+      skillOverrides: draft.skillOverrides ?? {},
+      memoryOverrides: draft.memoryOverrides ?? null,
+      // A `!` command runs in the new task before the agent hears anything.
+      idle: command !== null,
+      swarm,
+    },
+    started,
+    sent,
+  ).then((task) => {
+    if (command !== null && task && generation === started)
+      void execShell(task.id, command).catch((e: unknown) =>
+        notifications().notify({ level: "error", title: "Couldn't send the message", body: String(e) }),
+      );
+  });
+}
+
+/** What `agentCreate` sends; the launch flow reuses the draft's shape to start a task in the opened project. */
+export interface NewTaskSpec {
+  prompt: AgentPrompt;
+  provider: string;
+  config: { id: string; value: string }[];
+  isolation: Isolation;
+  base: string | null;
+  worktreePath: string | null;
+  mcpOverrides: Record<string, boolean>;
+  skillOverrides: Record<string, AgentSkillMode>;
+  memoryOverrides: AgentMemoryOverrides | null;
+  idle: boolean;
+}
+
+/** Starts the task a launch carried into this window: the HOME composer is pre-filled with `prompt` first. */
+export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
+  updateComposer(HOME, { text: spec.prompt.text });
+  await createNewTask({ ephemeral: false, projectRoot: null, ...spec }, generation, composerDraft(HOME));
+}
+
+/** `agentCreate` with the post-start bookkeeping of the New Task page. Returns the started task. */
+async function createNewTask(
+  request: NewAgentTask,
+  started: number,
+  composer: ComposerDraft,
+): Promise<AgentTask | null> {
   try {
-    const task = await call(
-      commands.agentCreate({
-        projectRoot,
-        prompt: promptOf(HOME, sent),
-        provider: providerId,
-        config,
-        isolation,
-        base: isolation === "worktree" && !reusedWorktree ? draft.base : null,
-        worktreePath: reusedWorktree,
-        mcpOverrides: draft.mcpOverrides ?? {},
-        skillOverrides: draft.skillOverrides ?? {},
-        memoryOverrides: draft.memoryOverrides ?? null,
-        // A `!` command runs in the new task before the agent hears anything.
-        idle: command !== null,
-        swarm,
-      }),
-    );
-    if (generation !== started) return;
+    const task = await call(commands.agentCreate(request));
+    if (generation !== started) return null;
     // Its first entry event can precede this reply. Let the session load its history on open.
     useAgents.setState((s) => ({
       tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
     }));
     // Each swarm is chosen on purpose: it costs several agents' usage.
-    updateDraft({ projectRoot, worktreePath: null, swarm: false });
+    updateDraft({ projectRoot: request.projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
     clearSubmittedComposer(HOME, composer, started);
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) openTask(task.id);
-    if (command !== null && generation === started)
-      void execShell(task.id, command).catch((e: unknown) =>
-        notifications().notify({ level: "error", title: "Couldn't send the message", body: String(e) }),
-      );
+    return task;
   } catch (e) {
     if (generation === started) throw e;
+    return null;
   }
 }
 
@@ -2587,6 +2626,8 @@ function activeComposerKey(): string {
 
 /** The project a New Task started now would run in (the New Task page's project picker). */
 export function homeProjectRoot(): string | null {
+  const external = useAgents.getState().draft.chosenRoot;
+  if (external) return external;
   const project = useProject.getState().project;
   const members = project?.workspace?.projects ?? [];
   const last = useAgents.getState().draft.projectRoot;

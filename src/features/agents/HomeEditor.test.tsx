@@ -1,8 +1,8 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentConfigOption, AgentProvider, CustomAgentInput, NewAgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
-import { HomeEditor } from "./HomeEditor";
+import { HomeEditor, parseWhereValue } from "./HomeEditor";
 import { closeAutomationDialog, useAutomations } from "./automationsModel";
 import homeStyles from "./Home.module.css";
 import { HOME, disconnect, savedDraft, updateComposer, useAgents } from "./store";
@@ -14,6 +14,16 @@ const backend = vi.hoisted(() => ({
   saveCustom: vi.fn(),
   hermesProfiles: [] as { name: string; label: string }[],
   branches: [] as { name: string; remote: boolean }[],
+  recent: [] as { path: string; name: string; openedAtMs: number | null; branch: string | null }[],
+  worktrees: [] as { path: string; branch: string | null; main: boolean; prunable: boolean }[],
+  openProjectWithPolicy: vi.fn(),
+}));
+vi.mock("@/features/app/windows", () => ({
+  openProjectWithPolicy: (path: string, files: never[], override: null, spec: unknown) =>
+    backend.openProjectWithPolicy(path, files, override, spec),
+}));
+vi.mock("@/platform/dialog", () => ({
+  open: vi.fn(async () => "/opened/elsewhere"),
 }));
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok", data });
 vi.mock("@/platform/ipc", async (original) => ({
@@ -33,6 +43,8 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentProbe: (provider: string, refresh: boolean) => backend.probe(provider, refresh),
     vcsBranchInfo: () => ok({ head: "main" }),
     vcsBranches: () => ok(backend.branches),
+    vcsWorktrees: () => ok(backend.worktrees),
+    recentProjects: () => Promise.resolve(backend.recent),
     agentCreate: (req: NewAgentTask) => backend.create(req),
     agentHermesProfiles: () => ok(backend.hermesProfiles),
     agentCustomSave: (input: CustomAgentInput) => {
@@ -45,7 +57,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   maybeEditorService: () => ({ activePath: () => null }),
-  editorService: () => ({ closeInput: () => false }),
+  editorService: () => ({ closeInput: () => false, openInput: () => Promise.resolve(true) }),
 }));
 
 const option = (id: string, category: string, values: string[], current: string): AgentConfigOption => ({
@@ -62,6 +74,9 @@ beforeEach(() => {
   disconnect();
   closeAutomationDialog();
   backend.branches = [];
+  backend.recent = [];
+  backend.worktrees = [];
+  backend.openProjectWithPolicy.mockReset().mockResolvedValue(false);
   backend.create.mockReset().mockImplementation((req: NewAgentTask) => ok({ id: "new", config: req.config }));
   backend.probe.mockReset().mockImplementation(() => ok(null));
   backend.providers = [
@@ -455,11 +470,13 @@ it("shows workspace folder and branch names as written in Chinese", async () => 
     const projectPicker = screen.getByRole("button", { name: tx("Project") });
     expect(projectPicker).toHaveTextContent(/^dev$/);
     fireEvent.click(projectPicker);
-    expect(
-      within(screen.getByRole("listbox"))
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["dev/ws/dev", "test/ws/test"]);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("listbox"))
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["dev/ws/dev", "test/ws/test", tx("New Worktree…"), tx("Open Folder…")]),
+    );
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     fireEvent.click(await screen.findByRole("button", { name: tx("Base branch") }));
     expect(
@@ -471,4 +488,181 @@ it("shows workspace folder and branch names as written in Chinese", async () => 
     _resetI18nForTests();
     useProject.setState({ project: null });
   }
+});
+
+describe("Where picker", () => {
+  const openPicker = () => {
+    const picker = screen.getByRole("button", { name: "Project" });
+    fireEvent.click(picker);
+    return within(screen.getByRole("listbox"));
+  };
+
+  it("lists members, recent projects and repo worktrees, then the fixed entries", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        name: "Workspace",
+        trusted: true,
+        isGit: true,
+        workspace: { version: 1, name: "Workspace", projects: ["/ws/dev", "/ws/test"] },
+      } as ProjectInfo,
+    });
+    backend.recent = [
+      { path: "/ws/dev", name: "dev", openedAtMs: 1, branch: "main" },
+      { path: "/other/api", name: "api", openedAtMs: 2, branch: "trunk" },
+      { path: "ssh://server/home/app", name: "app", openedAtMs: 3, branch: null },
+    ];
+    backend.worktrees = [
+      { path: "/ws", branch: "main", main: true, prunable: false },
+      { path: "/wt/feature", branch: "feature", main: false, prunable: false },
+      { path: "/wt/dead", branch: "dead", main: false, prunable: true },
+    ];
+    try {
+      render(<HomeEditor />);
+      const list = openPicker();
+      await waitFor(() =>
+        expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual([
+          "dev/ws/dev",
+          "test/ws/test",
+          "api/other/api · trunk",
+          "feature/wt/feature",
+          "New Worktree…",
+          "Open Folder…",
+        ]),
+      );
+      expect(list.getByText("Recent projects")).toBeTruthy();
+      expect(list.getByText("Worktrees")).toBeTruthy();
+      expect(list.queryByText(/ssh:\/\/server/)).toBeNull();
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("keeps an externally picked folder across composer reopens and routes Start through it", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        name: "Workspace",
+        trusted: true,
+        isGit: true,
+        workspace: { version: 1, name: "Workspace", projects: ["/ws/dev"] },
+      } as ProjectInfo,
+    });
+    backend.recent = [{ path: "/other/api", name: "api", openedAtMs: 1, branch: null }];
+    backend.openProjectWithPolicy.mockReset().mockResolvedValue(false);
+    try {
+      render(<HomeEditor />);
+      const list = openPicker();
+      fireEvent.click(await list.findByRole("option", { name: /api/ }));
+      // The external choice survives openHome (the clobber guard).
+      const { openHome } = await import("./store");
+      openHome();
+      expect(useAgents.getState().draft.chosenRoot).toBe("/other/api");
+      expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent(/api/);
+      // Start with an external root: the open flow decides the window, agentCreate is not called here.
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() =>
+        expect(backend.openProjectWithPolicy).toHaveBeenCalledWith(
+          "/other/api",
+          expect.anything(),
+          null,
+          expect.objectContaining({
+            prompt: expect.objectContaining({ text: "Check the project" }),
+          }),
+        ),
+      );
+      expect(backend.create).not.toHaveBeenCalled();
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("treats a worktree pick as a folder to run the task in", () => {
+    expect(parseWhereValue("/wt/feature", ["/ws/dev"])).toEqual({ path: "/wt/feature", external: true });
+  });
+
+  it("runs a picked worktree like an external folder", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        name: "Workspace",
+        trusted: true,
+        isGit: true,
+        workspace: { version: 1, name: "Workspace", projects: ["/ws/dev"] },
+      } as ProjectInfo,
+    });
+    backend.worktrees = [{ path: "/wt/feature", branch: "feature", main: false, prunable: false }];
+    backend.openProjectWithPolicy.mockReset().mockResolvedValue(false);
+    try {
+      render(<HomeEditor />);
+      const list = openPicker();
+      fireEvent.click(await list.findByRole("option", { name: /wt\/feature/ }));
+      expect(useAgents.getState().draft.chosenRoot).toBe("/wt/feature");
+      expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("feature");
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() =>
+        expect(backend.openProjectWithPolicy).toHaveBeenCalledWith(
+          "/wt/feature",
+          expect.anything(),
+          null,
+          expect.anything(),
+        ),
+      );
+      expect(backend.create).not.toHaveBeenCalled();
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("lists a folder chosen outside the picker entries as the current project", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        name: "Workspace",
+        trusted: true,
+        isGit: true,
+        workspace: { version: 1, name: "Workspace", projects: ["/ws/dev"] },
+      } as ProjectInfo,
+    });
+    backend.openProjectWithPolicy.mockReset().mockResolvedValue(false);
+    try {
+      render(<HomeEditor />);
+      const list = openPicker();
+      fireEvent.click(await list.findByRole("option", { name: "Open Folder…" }));
+      // The picked folder is not among the picker's entries: the trigger and list still show it.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("elsewhere"));
+      const open = openPicker();
+      await waitFor(() =>
+        expect(open.getAllByRole("option").map((o) => o.textContent)).toEqual([
+          "dev/ws/dev",
+          "elsewhere/opened/elsewhere",
+          "New Worktree…",
+          "Open Folder…",
+        ]),
+      );
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("hides New Worktree for a non-git where target", async () => {
+    useProject.setState({
+      project: {
+        root: "/plain",
+        name: "plain",
+        trusted: true,
+        isGit: false,
+      } as ProjectInfo,
+    });
+    try {
+      render(<HomeEditor />);
+      const list = openPicker();
+      await waitFor(() =>
+        expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual(["plain/plain", "Open Folder…"]),
+      );
+      expect(list.queryByText("New Worktree…")).toBeNull();
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
 });
