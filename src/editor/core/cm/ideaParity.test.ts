@@ -181,6 +181,24 @@ describe("Move Statement", () => {
     expect(show(v)).toBe("class A {\n  /**\n   * Doc B.\n   */\n  void |b() {}\n  void a() {}\n}");
   });
 
+  it("moves up past a method whose Javadoc shares its line with another comment", () => {
+    const v = make("class A {\n  /** Doc B. */ // note\n  void b() {}\n  void |a() {}\n}", java);
+    moveStatementUp(v);
+    expect(show(v)).toBe("class A {\n  void |a() {}\n  /** Doc B. */ // note\n  void b() {}\n}");
+  });
+
+  it("moves down past a Javadoc split from its method by a blank line as a step of its own", () => {
+    const v = make("class A {\n  void |a() {}\n  /** Doc B. */\n\n  void b() {}\n}", java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /** Doc B. */\n  void |a() {}\n\n  void b() {}\n}");
+  });
+
+  it("moves a method down past one with a Java `/***` Javadoc", () => {
+    const v = make("class A {\n  void |a() {}\n  /*** Doc B. */\n  void b() {}\n}", java);
+    moveStatementDown(v);
+    expect(show(v)).toBe("class A {\n  /*** Doc B. */\n  void b() {}\n  void |a() {}\n}");
+  });
+
   it("moves down past a Rust `/***` comment as a step of its own", () => {
     const v = make("fn |a() {}\n/*** Section ***/\nfn b() {}", rust);
     moveStatementDown(v);

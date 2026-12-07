@@ -23,6 +23,7 @@ import {
   indentString,
   getIndentation,
   ensureSyntaxTree,
+  language as languageFacet,
 } from "@codemirror/language";
 import {
   copyLineDown,
@@ -449,14 +450,21 @@ function crossesGuard(state: EditorState, cur: Node, s: number, e: number): bool
 /** Comment lines directly above line `a` (a declaration's doc comment moves with it). */
 function leadingCommentStart(state: EditorState, a: number): number {
   while (a > 1) {
-    // Ending on the line above, so a comment spanning several lines counts too.
-    const n = statementEndingOn(state, a - 1);
-    if (!n || !/Comment/.test(n.type.name)) break;
-    const start = state.doc.lineAt(n.from).number;
-    if (firstToken(state, start) !== n.from) break;
-    a = start;
+    let n = statementStartingAt(state, a - 1);
+    if (!n || !/Comment/.test(n.type.name)) {
+      // A comment spanning several lines, found from its last line.
+      n = statementEndingOn(state, a - 1);
+      if (!n || !/Comment/.test(n.type.name) || firstToken(state, state.doc.lineAt(n.from).number) !== n.from) break;
+    }
+    a = state.doc.lineAt(n.from).number;
   }
   return a;
+}
+
+// A `/**` doc comment, except Rust's `/***`, which is a plain comment there.
+function isDocComment(state: EditorState, n: Node): boolean {
+  const head = state.sliceDoc(n.from, n.from + 4);
+  return /^\/\*\*(?!\/)/.test(head) && !(head === "/***" && state.facet(languageFacet)?.name === "rust");
 }
 
 export type StatementMove = { spec: TransactionSpec } | "noop" | "line";
@@ -576,10 +584,11 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
     if (s > doc.lines) return "noop";
     let next = statementStartingAt(state, s);
     // A doc comment goes with the declaration below it; other comments are a step of their own, as in IDEA.
-    // `/***` is left out: a plain comment in Rust, and a banner more often than a doc elsewhere.
-    if (next && /Comment/.test(next.type.name) && /^\/\*\*(?![*/])/.test(state.sliceDoc(next.from, next.from + 4))) {
-      next = next.nextSibling;
-      while (next && /Comment/.test(next.type.name)) next = next.nextSibling;
+    if (next && /Comment/.test(next.type.name) && isDocComment(state, next)) {
+      let decl = next.nextSibling;
+      while (decl && /Comment/.test(decl.type.name)) decl = decl.nextSibling;
+      // Only when moving back up would take the comment along too (no blank line in between).
+      if (decl && holdsGuard(decl) && leadingCommentStart(state, doc.lineAt(decl.from).number) <= s) next = decl;
     }
     if (next && next.to > cur.to && holdsGuard(next)) e = doc.lineAt(next.to).number;
     else {
