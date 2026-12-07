@@ -189,10 +189,9 @@ export function unifiedRevertGutter(
       return controls(checkAt(line.from), entry?.button ?? null);
     },
     widgetMarker: (view, widget, block) => {
-      if (block.type !== BlockType.WidgetBefore) return null;
       // Old rows are `ChunkRows`; the library's hidden deletion widget at the same place gets
-      // nothing. Below the working rows (`cm-unified-left`) the controls stay on the hidden one.
-      if (widget instanceof ChunkRows === view.dom.classList.contains("cm-unified-left")) return null;
+      // nothing. A unified diff with the index on the left has no Revert or checkbox.
+      if (block.type !== BlockType.WidgetBefore || !(widget instanceof ChunkRows)) return null;
       const entry = chunkAt(view, block.from);
       return entry?.deleted ? controls(checkAt(block.from), entry.button) : null;
     },
