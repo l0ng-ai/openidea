@@ -10281,5 +10281,9 @@
   "from plugin {id}": "из плагина {id}",
   "unsupported manifest": "неподдерживаемый манифест",
   "Replace the existing plugin directory": "Заменить существующую папку плагина",
-  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса."
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса.",
+  "Class '{name}' is never used": "Класс '{name}' нигде не используется",
+  "Struct '{name}' is never used": "Структура '{name}' нигде не используется",
+  "Interface '{name}' is never used": "Интерфейс '{name}' нигде не используется",
+  "Enum '{name}' is never used": "Перечисление '{name}' нигде не используется"
 }

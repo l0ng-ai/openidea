@@ -12881,5 +12881,9 @@
   "Cloning": "正在克隆",
   "Checkout failed": "签出失败",
   "Clone failed": "克隆失败",
-  "Cloned {name}": "已克隆 {name}"
+  "Cloned {name}": "已克隆 {name}",
+  "Class '{name}' is never used": "类 '{name}' 从未被使用",
+  "Struct '{name}' is never used": "结构 '{name}' 从未被使用",
+  "Interface '{name}' is never used": "接口 '{name}' 从未被使用",
+  "Enum '{name}' is never used": "枚举 '{name}' 从未被使用"
 }

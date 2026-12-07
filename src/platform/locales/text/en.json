@@ -5994,5 +5994,9 @@
   "Cloning": "Cloning",
   "Checkout failed": "Checkout failed",
   "Clone failed": "Clone failed",
-  "Cloned {name}": "Cloned {name}"
+  "Cloned {name}": "Cloned {name}",
+  "Class '{name}' is never used": "Class '{name}' is never used",
+  "Struct '{name}' is never used": "Struct '{name}' is never used",
+  "Interface '{name}' is never used": "Interface '{name}' is never used",
+  "Enum '{name}' is never used": "Enum '{name}' is never used"
 }
