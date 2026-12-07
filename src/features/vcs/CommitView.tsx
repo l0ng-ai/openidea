@@ -321,6 +321,7 @@ function ignoredFileCount(files: readonly FileStatus[]): string {
 function jumpToChangeSource(node: ChangeNode) {
   if (!node.path || node.kind === "deleted") return;
   if (ignoredDirectory(node)) void executeAction("project.revealInFinder", node.path);
+  else if (node.files[0]?.dir) return;
   else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
   else void editorService().openFile(node.path, { focus: true });
 }
@@ -398,7 +399,8 @@ const onDisk = existsOnDisk;
 
 /** The working-tree path to resolve a Project-tree presentation icon from, or null when absent on disk. */
 function presentationPath(node: ChangeNode): string | null {
-  if (node.type !== "file" || ignoredDirectory(node) || !node.path || node.kind === "deleted") return null;
+  if (node.type !== "file" || ignoredDirectory(node) || node.files[0]?.dir || !node.path || node.kind === "deleted")
+    return null;
   if (node.files[0] && !onDisk(node.files[0])) return null;
   return node.path;
 }
@@ -623,7 +625,7 @@ export function nodeMenu(
       label: "Jump to Source",
       icon: "external-link",
       shortcut: "F4",
-      disabled: !first?.path || first.kind === "deleted",
+      disabled: !first?.path || first.kind === "deleted" || !!first.files[0]?.dir,
       run: () => first && jumpToChangeSource(first),
     },
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
@@ -1310,7 +1312,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
               return;
             }
             if (n.type === "group") {
-              const files = n.files.filter((f) => onDisk(f) && !f.path.endsWith("/"));
+              const files = n.files.filter((f) => onDisk(f) && !f.dir && !f.path.endsWith("/"));
               for (const [i, file] of files.entries()) {
                 // oxlint-disable-next-line no-await-in-loop -- tabs open in group order and only the last file may take focus
                 await editorService().openFile(file.path, { focus: i === files.length - 1 });
@@ -1318,7 +1320,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
               return;
             }
             const file = n.type === "file" ? n : selectedNodes().find((x) => x.type === "file");
-            if (file?.path && file.kind !== "deleted") void editorService().openFile(file.path, { focus: true });
+            if (file) jumpToChangeSource(file);
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
             if (!node) return;
@@ -1441,7 +1443,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                   <Icon name="module" size={16} className={styles.icon} />
                 ) : ignoredDirectory(n) || n.repository ? (
                   <Icon name={st.expanded ? "folder-open" : "folder"} size={16} className={styles.icon} />
-                ) : n.type === "dir" ? (
+                ) : n.type === "dir" || n.files[0]?.dir ? (
                   <Icon
                     name={
                       n.path
@@ -1452,9 +1454,9 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                             detected: detectedRoots,
                             attached: attachedProjects,
                             build: buildPresentation,
-                            expanded: st.expanded,
+                            expanded: n.type === "dir" && st.expanded,
                           })
-                        : st.expanded
+                        : n.type === "dir" && st.expanded
                           ? "folder-open"
                           : "folder"
                     }

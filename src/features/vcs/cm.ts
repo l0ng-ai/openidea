@@ -684,6 +684,22 @@ export const documentTooltips: Extension = tooltips({
 /** The first line of a side's text, which decides hashbang-only scripts' language. */
 export const firstLineOf = (text: string): string => text.slice(0, text.search(/\r?\n|$/));
 
+const extLangCache = new Map<string, LanguageSupport | null>();
+
+function cacheExt(path: string, firstLine?: string | null): string | null {
+  if (firstLine?.startsWith("#!")) return null;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const dot = path.lastIndexOf(".");
+  if (dot <= slash + 1) return null;
+  return path.slice(dot + 1).toLowerCase();
+}
+
+/** Synchronously returns a previously resolved language for `path`'s extension, if cached. */
+export function cachedLanguageFor(path: string, firstLine?: string | null): LanguageSupport | null | undefined {
+  const ext = cacheExt(path, firstLine);
+  return ext !== null && extLangCache.has(ext) ? extLangCache.get(ext) : undefined;
+}
+
 /**
  * Loads the language `path` is shown with in the editor (`languageDescriptionFor`: Override
  * File Type, File Types patterns, hashbangs, framework modes, then the extension) through
@@ -692,7 +708,12 @@ export const firstLineOf = (text: string): string => text.slice(0, text.search(/
  * the file's own counts.
  */
 export function languageFor(path: string, firstLine?: string | null): Promise<LanguageSupport | null> {
+  const ext = cacheExt(path, firstLine);
   return languageDescriptionFor(path, firstLine ?? undefined)
     .then((desc) => (desc ? loadSupport(desc) : null))
+    .then((support) => {
+      if (ext !== null) extLangCache.set(ext, support);
+      return support;
+    })
     .catch(() => null);
 }

@@ -385,6 +385,7 @@ describe("toolbar customization eligibility", () => {
       "deployment.uploadFiles",
       "deployment.uploadFolder",
       "deployment.downloadRemoteInto",
+      "deployment.syncWithLocal",
     ]) {
       expect(byId(id)?.hidden).toBe(true);
     }

@@ -8,7 +8,7 @@ import { copyText } from "@/ui";
 import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { downloadPaths, downloadRemoteInto, showReport } from "./actions";
+import { downloadPaths, downloadRemoteInto, openComparison, showReport } from "./actions";
 import { joinRemote, localPathForRemote, remoteName, remoteParent } from "./model";
 import { withSsh } from "./ssh";
 import { EMPTY_TREE, patchTree, useDeployment } from "./store";
@@ -179,6 +179,25 @@ export async function downloadToProject(server: DeploymentServerValid, entries: 
       key: "deployment.unmapped",
     });
   if (locals.length) await downloadPaths(server, locals);
+}
+
+/** Sync with Local…: compares the remote `path` with the local folder or file its mapping gives. */
+export async function syncWithLocal(server: DeploymentServerValid, path: string) {
+  await ensureRoot(server);
+  const { root, mappings } = tree(server.id);
+  if (!root || tree(server.id).error) return;
+  const local = localPathForRemote(path, mappings);
+  if (!local) {
+    notifications().notify({
+      level: "warning",
+      title: "Not mapped to a project path",
+      body: remoteName(path),
+      group: "tools",
+      key: "deployment.unmapped",
+    });
+    return;
+  }
+  await openComparison(server, [local]);
 }
 
 /** Download to…: the entries into a chosen local folder (the Project view's selected folder, or

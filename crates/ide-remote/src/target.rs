@@ -212,6 +212,27 @@ pub fn classpath_separator() -> char {
     if cfg!(windows) { ';' } else { ':' }
 }
 
+/// The separator of a path list on a run target. Every kind runs a POSIX system: SSH commands
+/// go through a POSIX shell (`ide_ssh::shell`), and containers and WSL distributions are Linux.
+pub const TARGET_PATH_LIST_SEPARATOR: char = ':';
+
+/// `args` with each [`PATH_LIST_FLAGS`] value split on `client` (this machine's separator), each
+/// entry passed through `map`, and joined with [`TARGET_PATH_LIST_SEPARATOR`]; other arguments
+/// through `map` as a whole.
+fn target_path_lists(args: &[String], client: char, map: impl Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    for (i, arg) in args.iter().enumerate() {
+        let list = i > 0 && PATH_LIST_FLAGS.contains(&args[i - 1].as_str()) && !arg.contains("${");
+        if list && client != TARGET_PATH_LIST_SEPARATOR {
+            let entries: Vec<String> = arg.split(client).map(&map).collect();
+            out.push(entries.join(&TARGET_PATH_LIST_SEPARATOR.to_string()));
+        } else {
+            out.push(map(arg));
+        }
+    }
+    out
+}
+
 fn split_path_list(value: &str) -> Vec<&str> {
     value.split(classpath_separator()).filter(|e| !e.is_empty()).collect()
 }
@@ -342,7 +363,7 @@ fn target_command(
         None if Path::new(command).is_absolute() => file_name(command).to_owned(),
         None => command.to_owned(),
     };
-    let args = config.args.iter().map(|a| map_text(a)).collect();
+    let args = target_path_lists(&config.args, classpath_separator(), map_text);
     RemoteCommand { program, args, cwd, env, shell_line: None }
 }
 
@@ -665,6 +686,35 @@ mod tests {
             replace_root(r"C:\work\proj:C:\work\proj\src", r"C:\work\proj", "/mnt/c/work/proj"),
             "/mnt/c/work/proj:/mnt/c/work/proj/src",
             "each root of a PYTHONPATH list"
+        );
+    }
+
+    #[test]
+    fn joins_path_lists_with_the_targets_separator() {
+        // A Windows client: `;` between entries, the project under a drive letter (#8601).
+        let args: Vec<String> = [
+            "-Dfile.encoding=UTF-8",
+            "-cp",
+            r"C:\proj\target\classes;/app/.remote-libs/C/Users/me/.m2/a.jar",
+            "--module-path",
+            r"C:\proj\mods",
+            "-cp",
+            "${classpath}",
+            "com.example.Main",
+            "a;b",
+        ]
+        .map(String::from)
+        .into();
+        let mapped = target_path_lists(&args, ';', |s| replace_root(s, r"C:\proj", "/app"));
+        assert_eq!(mapped[2], "/app/target/classes:/app/.remote-libs/C/Users/me/.m2/a.jar");
+        assert_eq!(mapped[4], "/app/mods");
+        assert_eq!(mapped[6], "${classpath}", "placeholders stay as they are");
+        assert_eq!(mapped[8], "a;b", "only the values of path-list flags are lists");
+        // A POSIX client's lists are already the target's.
+        let posix: Vec<String> = ["-cp", "/proj/classes:/home/me/a.jar"].map(String::from).into();
+        assert_eq!(
+            target_path_lists(&posix, ':', |s| replace_root(s, "/proj", "/app")),
+            ["-cp", "/app/classes:/home/me/a.jar"]
         );
     }
 
