@@ -121,14 +121,21 @@ export function ComparisonTree<F>({
         renderNode={(n, st) => (
           <span className={styles.fileRow} style={{ flex: 1, padding: 0 }}>
             {(n.file && renderFileIcon?.(n.file)) ?? <Icon name={n.file ? fileIconName(n.name) : "folder"} size={14} />}
-            {/* Speed-search matches light up as you type (IDEA's speed search). */}
-            <HighlightedText
-              className={styles.fileName}
-              style={{ color: n.file ? getColor?.(n.file) : undefined }}
-              text={n.name}
-              indices={st.matches}
-              tone="accent"
-            />
+            {/* Speed-search matches light up as you type (IDEA's speed search);
+                without a query the plain span keeps the row's original DOM. */}
+            {st.matches?.length ? (
+              <HighlightedText
+                className={styles.fileName}
+                style={{ color: n.file ? getColor?.(n.file) : undefined }}
+                text={n.name}
+                indices={st.matches}
+                tone="accent"
+              />
+            ) : (
+              <span className={styles.fileName} style={{ color: n.file ? getColor?.(n.file) : undefined }}>
+                {n.name}
+              </span>
+            )}
             {renderDetails(n)}
           </span>
         )}
