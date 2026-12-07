@@ -1230,6 +1230,37 @@ fn an_aggregating_processors_resource_keeps_every_source_after_an_incremental_ch
 }
 
 #[test]
+fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // Like spring-boot-configuration-processor: one metadata file for every annotated class,
+    // merged with the file the previous compilation wrote for the classes not compiled now.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  private final Set<String> names = new TreeSet<>();\n  private boolean read;\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    String file = \"META-INF/spring-configuration-metadata.json\";\n    if (!read) {{\n      read = true;\n      try {{ for (String n : processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", file).getCharContent(false).toString().split(\"\\n\")) if (!n.isEmpty()) names.add(n); }} catch (Exception ex) {{}}\n    }}\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) names.add(((TypeElement) e).getQualifiedName().toString());\n    if (env.processingOver()) {{\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", file).openWriter()) {{\n        for (String n : names) w.write(n + \"\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]) else {
+        return;
+    };
+    let metadata = f.out("t.app/classes/META-INF/spring-configuration-metadata.json");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"]);
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
+}
+
+#[test]
 fn a_generated_source_follows_the_source_it_was_generated_from() {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
