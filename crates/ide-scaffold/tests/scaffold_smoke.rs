@@ -1,0 +1,117 @@
+//! Creates real projects with each generator and builds them, with the toolchains
+//! installed on this machine (`--ignored`; most generators need the network).
+//! `cargo test -p ide-scaffold --test scaffold_smoke -- --ignored --exact <generator>`
+//! runs one; an upstream CLI changing its options shows up here first.
+
+use ide_core::CancellationToken;
+use ide_scaffold::{CreateRequest, ScaffoldEvent, create};
+use std::path::Path;
+use std::process::Command;
+
+fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
+    let tmp = tempfile::tempdir().unwrap();
+    let req = CreateRequest {
+        generator: generator.into(),
+        location: tmp.path().to_path_buf().into(),
+        name: "smoke-app".into(),
+        git: true,
+        values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+    };
+    let dir = create(&req, None, &CancellationToken::new(), &|e| match e {
+        ScaffoldEvent::Step { text } => eprintln!("== {text}"),
+        ScaffoldEvent::Line { text } => eprintln!("   {text}"),
+    })
+    .unwrap_or_else(|e| panic!("{generator}: {}", e.message));
+    assert!(dir.join(".git").is_dir(), "{generator}: no repository");
+    if build.is_empty() {
+        return;
+    }
+    run(&dir, build);
+}
+
+fn run(dir: &Path, argv: &[&str]) {
+    let program = ide_core::process::find_executable(argv[0], &std::env::var_os("PATH").unwrap_or_default())
+        .unwrap_or_else(|| dir.join(argv[0]));
+    let status = Command::new(program).args(&argv[1..]).current_dir(dir).status().unwrap();
+    assert!(status.success(), "`{}` failed in {}", argv.join(" "), dir.display());
+}
+
+macro_rules! smoke {
+    ($($name:ident: $generator:literal, [$(($k:literal, $v:literal)),* $(,)?], [$($arg:literal),* $(,)?];)*) => {
+        $(
+            #[test]
+            #[ignore]
+            fn $name() {
+                smoke($generator, &[$(($k, $v)),*], &[$($arg),*]);
+            }
+        )*
+    };
+}
+
+smoke! {
+    empty: "empty", [], [];
+    java: "java", [], ["mvn", "-q", "compile"];
+    java_gradle: "java", [("build", "gradle")], ["./gradlew", "-q", "compileJava"];
+    kotlin: "kotlin", [], ["./gradlew", "-q", "compileKotlin"];
+    kotlin_maven: "kotlin", [("build", "maven")], ["mvn", "-q", "compile"];
+    ktor: "ktor", [], ["./gradlew", "-q", "compileKotlin"];
+    spring_boot: "spring-boot", [("type", "maven-project"), ("language", "java"), ("dependencies", "web")], ["./mvnw", "-q", "compile"];
+    quarkus: "quarkus", [("dependencies", "io.quarkus:quarkus-rest")], ["./mvnw", "-q", "compile"];
+    micronaut: "micronaut", [("type", "DEFAULT"), ("lang", "JAVA"), ("build", "GRADLE"), ("test", "JUNIT")], ["./gradlew", "-q", "compileJava"];
+    scala: "scala", [], ["sbt", "compile"];
+    python: "python", [], ["uv", "run", "python", "-c", "pass"];
+    django: "django", [], ["uv", "run", "python", "manage.py", "check"];
+    fastapi: "fastapi", [], ["uv", "run", "python", "-c", "import main"];
+    flask: "flask", [], ["uv", "run", "python", "-c", "import app"];
+    node: "node", [], ["node", "src/index.ts"];
+    vite: "vite", [], ["npm", "run", "build"];
+    nextjs: "nextjs", [], ["npm", "run", "build"];
+    nuxt: "nuxt", [], ["npm", "run", "build"];
+    angular: "angular", [], ["npm", "run", "build"];
+    sveltekit: "sveltekit", [], ["npm", "run", "build"];
+    astro: "astro", [], ["npm", "run", "build"];
+    nestjs: "nestjs", [], ["npm", "run", "build"];
+    express: "express", [], ["node", "--check", "index.js"];
+    fastify: "fastify", [], ["npm", "test"];
+    hono: "hono", [], ["npm", "run", "build"];
+    elysia: "elysia", [], ["bun", "build", "src/index.ts", "--target", "bun", "--outdir", "dist"];
+    vue: "vue", [("router", "true"), ("pinia", "true"), ("vitest", "true"), ("eslint", "true")], ["npm", "run", "build"];
+    expo: "expo", [], ["npx", "tsc", "--noEmit"];
+    electron: "electron", [], ["npx", "tsc", "--noEmit"];
+    electron_pnpm: "electron", [("pm", "pnpm")], ["pnpm", "exec", "tsc", "--noEmit"];
+    html: "html", [], [];
+    go: "go", [], ["go", "build", "./..."];
+    rust: "rust", [], ["cargo", "build", "-q"];
+    cpp: "cpp", [], ["cmake", "-S", ".", "-B", "build"];
+    cpp_c: "cpp", [("lang", "c")], ["cmake", "-S", ".", "-B", "build"];
+    cpp_static_library: "cpp", [("kind", "library")], ["cmake", "-S", ".", "-B", "build"];
+    cpp_c_shared_library: "cpp", [("lang", "c"), ("kind", "library"), ("libtype", "shared")], ["cmake", "-S", ".", "-B", "build"];
+    zig: "zig", [], ["zig", "build"];
+    odin: "odin", [], ["odin", "build", ".", "-o:minimal"];
+    dotnet: "dotnet", [], ["dotnet", "build"];
+    php: "php", [], ["php", "public/index.php"];
+    laravel: "laravel", [], ["php", "artisan", "--version"];
+    symfony: "symfony", [], ["php", "bin/console", "about"];
+    codeigniter: "codeigniter", [], ["php", "spark", "--version"];
+    cakephp: "cakephp", [], ["bin/cake", "--version"];
+    ruby: "ruby", [], ["ruby", "main.rb"];
+    rails: "rails", [], ["bin/rails", "about"];
+    dart: "dart", [], ["dart", "analyze"];
+    flutter: "flutter", [], ["flutter", "analyze"];
+    swift: "swift", [], ["swift", "build"];
+    apple_app_ios: "apple-app", [("platform", "ios")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "generic/platform=iOS Simulator", "build"];
+    apple_app_macos: "apple-app", [("platform", "macos")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "platform=macOS", "build"];
+    apple_framework: "apple-framework", [("platform", "ios")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "generic/platform=iOS Simulator", "build"];
+    elixir: "elixir", [], ["mix", "compile"];
+    phoenix: "phoenix", [("database", "none")], [];
+    haskell: "haskell", [], ["cabal", "build"];
+}
+
+/// Every generator has a smoke test.
+#[test]
+fn every_generator_has_a_smoke_test() {
+    let source = include_str!("scaffold_smoke.rs");
+    for g in ide_scaffold::catalog() {
+        assert!(source.contains(&format!(": \"{}\", [", g.id)), "no smoke test for `{}`", g.id);
+    }
+}

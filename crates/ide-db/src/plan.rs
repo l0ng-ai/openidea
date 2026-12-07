@@ -36,9 +36,10 @@ pub fn explain_statement(driver: DbDriver, statement: &str) -> String {
         DbDriver::Sqlite => format!("EXPLAIN QUERY PLAN {s}"),
         DbDriver::Postgres => format!("EXPLAIN (FORMAT JSON) {s}"),
         DbDriver::Clickhouse => format!("EXPLAIN json = 1 {s}"),
-        DbDriver::Mysql => format!("EXPLAIN {s}"),
+        DbDriver::Mysql | DbDriver::Jdbc => format!("EXPLAIN {s}"),
         DbDriver::SqlServer => format!("SET SHOWPLAN_TEXT ON; {s}"),
         DbDriver::Oracle => format!("EXPLAIN PLAN FOR {s}"),
+        DbDriver::Snowflake => format!("EXPLAIN USING TABULAR {s}"),
     }
 }
 
@@ -76,12 +77,65 @@ pub fn parse(driver: DbDriver, result: &QueryResult) -> IdeResult<Vec<PlanNode>>
             let names: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
             Ok(mysql(&names, &result.rows))
         }
+        DbDriver::Jdbc => Err(IdeError::invalid("Custom JDBC execution plans are unsupported")),
         DbDriver::SqlServer => Ok(Vec::new()),
+        DbDriver::Snowflake => {
+            let names: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
+            Ok(snowflake(&names, &result.rows))
+        }
     }
 }
 
 fn prop(name: &str, value: impl Into<String>) -> PlanProperty {
     PlanProperty { name: name.to_owned(), value: value.into() }
+}
+
+fn json_property(name: &str, value: &Value) -> PlanProperty {
+    let as_text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let text = match value {
+        Value::Array(items) => items.iter().map(as_text).collect::<Vec<_>>().join(", "),
+        other => as_text(other),
+    };
+    prop(name, text)
+}
+
+/// DuckDB's explain_output may request the physical plan, the optimized logical plan, or all three.
+pub(crate) fn duckdb(result: &QueryResult) -> IdeResult<Vec<PlanNode>> {
+    #[derive(Deserialize)]
+    struct Operator {
+        name: String,
+        #[serde(default)]
+        children: Vec<Operator>,
+        #[serde(default)]
+        extra_info: serde_json::Map<String, Value>,
+    }
+
+    fn append(node: Operator, parent: Option<u32>, out: &mut Vec<PlanNode>) {
+        let index = out.len() as u32;
+        let properties = node.extra_info.iter().map(|(k, v)| json_property(k, v)).collect();
+        let params = ["Table", "Conditions", "Filters", "Projections"]
+            .iter()
+            .find_map(|key| node.extra_info.get(*key).map(|v| json_property(key, v).value))
+            .unwrap_or_default();
+        out.push(PlanNode { parent, operation: node.name.trim().to_owned(), params, properties });
+        for child in node.children {
+            append(child, Some(index), out);
+        }
+    }
+
+    let json = ["physical_plan", "logical_opt", "logical_plan"]
+        .iter()
+        .find_map(|kind| {
+            result.rows.iter().find(|r| r.first().and_then(Option::as_deref) == Some(*kind))?.get(1)?.as_deref()
+        })
+        .ok_or_else(|| IdeError::invalid("DuckDB returned no execution plan"))?;
+    let roots: Vec<Operator> =
+        serde_json::from_str(json).map_err(|e| IdeError::invalid(format!("DuckDB plan: {e}")))?;
+    let mut out = Vec::new();
+    for root in roots {
+        append(root, None, &mut out);
+    }
+    Ok(out)
 }
 
 /// SQLite rows: `id, parent, notused, detail` (`SCAN o`, `SEARCH c USING INTEGER PRIMARY KEY (rowid=?)`).
@@ -143,18 +197,7 @@ fn postgres(node: &Value, parent: Option<u32>, out: &mut Vec<PlanNode>) {
         .into_iter()
         .flatten()
         .filter(|(k, _)| k.as_str() != "Plans")
-        .map(|(k, v)| {
-            let value = match v {
-                Value::String(s) => s.clone(),
-                Value::Array(a) => a
-                    .iter()
-                    .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                other => other.to_string(),
-            };
-            prop(k, value)
-        })
+        .map(|(k, v)| json_property(k, v))
         .collect();
     let me = out.len() as u32;
     out.push(PlanNode { parent, operation, params: params.join(" "), properties });
@@ -189,6 +232,42 @@ fn oracle(rows: &[Vec<Option<String>>]) -> Vec<PlanNode> {
         for (name, value) in [("Cost", 5), ("Rows", 6), ("Bytes", 7)] {
             if let Some(v) = r.get(value).cloned().flatten() {
                 properties.push(prop(name, v));
+            }
+        }
+        out.push(PlanNode { parent, operation, params, properties });
+        ids.push(id);
+    }
+    out
+}
+
+/// Snowflake's `EXPLAIN USING TABULAR`: one row per operation with its parents' ids; the
+/// first row totals the partitions and bytes the statement would scan.
+fn snowflake(names: &[&str], rows: &[Vec<Option<String>>]) -> Vec<PlanNode> {
+    let column = |name: &str| names.iter().position(|n| n.eq_ignore_ascii_case(name));
+    let cell = |r: &[Option<String>], name: &str| column(name).and_then(|i| r.get(i).cloned().flatten());
+    let mut ids: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for r in rows {
+        let operation = cell(r, "operation").unwrap_or_default();
+        let id = cell(r, "id").unwrap_or_default();
+        // `[0]`, `[1, 2]`: the first is the operation this one feeds.
+        let parent = cell(r, "parentOperators")
+            .and_then(|p| p.trim_matches(['[', ']']).split(',').next().map(|p| p.trim().to_owned()))
+            .and_then(|p| ids.iter().position(|x| *x == p))
+            .map(|i| i as u32);
+        let mut params = cell(r, "objects").unwrap_or_default();
+        if let Some(alias) = cell(r, "alias").filter(|a| !a.is_empty()) {
+            params = format!("{params} {alias}").trim().to_owned();
+        }
+        let mut properties = Vec::new();
+        for (label, name) in [
+            ("Expressions", "expressions"),
+            ("Partitions scanned", "partitionsAssigned"),
+            ("Partitions total", "partitionsTotal"),
+            ("Bytes scanned", "bytesAssigned"),
+        ] {
+            if let Some(value) = cell(r, name).filter(|v| !v.is_empty()) {
+                properties.push(prop(label, value));
             }
         }
         out.push(PlanNode { parent, operation, params, properties });
@@ -241,7 +320,27 @@ mod tests {
             has_more: false,
             elapsed_ms: 0.0,
             execution_ms: 0.0,
+            truncated: Vec::new(),
         }
+    }
+
+    #[test]
+    fn duckdb_prefers_the_physical_plan_and_preserves_operator_details() {
+        let physical = r#"[{"name":"PROJECTION","extra_info":{"Projections":["a","b"]},"children":[{"name":"SEQ_SCAN ","extra_info":{"Table":"items"}}]}]"#;
+        let rows = result(
+            &["explain_key", "explain_value"],
+            vec![vec![Some("logical_opt"), Some("[]")], vec![Some("physical_plan"), Some(physical)]],
+        );
+        let nodes = duckdb(&rows).unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!((nodes[0].parent, nodes[0].params.as_str()), (None, "a, b"));
+        assert_eq!(
+            (nodes[1].parent, nodes[1].operation.as_str(), nodes[1].params.as_str()),
+            (Some(0), "SEQ_SCAN", "items")
+        );
+        assert_eq!(nodes[1].properties, [prop("Table", "items")]);
+        assert!(duckdb(&result(&[], vec![])).is_err());
+        assert!(duckdb(&result(&[], vec![vec![Some("physical_plan"), Some("invalid")]])).is_err());
     }
 
     #[test]
@@ -376,5 +475,62 @@ mod tests {
         assert_eq!((plan[0].operation.as_str(), plan[0].params.as_str()), ("Full Scan", "table: o;"));
         assert_eq!((plan[1].operation.as_str(), plan[1].params.as_str()), ("Index Lookup", "table: c; key: PRIMARY;"));
         assert!(plan[0].properties.iter().any(|p| p.name == "rows" && p.value == "20"));
+    }
+
+    #[test]
+    fn reads_snowflake_tabular_plans() {
+        let names = [
+            "step",
+            "id",
+            "parentOperators",
+            "operation",
+            "objects",
+            "alias",
+            "expressions",
+            "partitionsTotal",
+            "partitionsAssigned",
+            "bytesAssigned",
+        ];
+        let row = |cells: [Option<&'static str>; 10]| cells.to_vec();
+        let r = result(
+            &names,
+            vec![
+                row([None, None, None, Some("GlobalStats"), None, None, None, Some("12"), Some("3"), Some("4096")]),
+                row([Some("1"), Some("0"), None, Some("Result"), None, None, Some("O.ID"), None, None, None]),
+                row([
+                    Some("1"),
+                    Some("1"),
+                    Some("[0]"),
+                    Some("Filter"),
+                    None,
+                    None,
+                    Some("O.ID > 3"),
+                    None,
+                    None,
+                    None,
+                ]),
+                row([
+                    Some("1"),
+                    Some("2"),
+                    Some("[1]"),
+                    Some("TableScan"),
+                    Some("DB.PUBLIC.ORDERS"),
+                    Some("O"),
+                    Some("ID"),
+                    Some("12"),
+                    Some("3"),
+                    Some("4096"),
+                ]),
+            ],
+        );
+        let plan = parse(DbDriver::Snowflake, &r).unwrap();
+        assert_eq!(
+            plan.iter().map(|n| n.operation.as_str()).collect::<Vec<_>>(),
+            ["GlobalStats", "Result", "Filter", "TableScan"]
+        );
+        assert_eq!(plan.iter().map(|n| n.parent).collect::<Vec<_>>(), [None, None, Some(1), Some(2)]);
+        assert_eq!(plan[3].params, "DB.PUBLIC.ORDERS O");
+        assert!(plan[3].properties.contains(&PlanProperty { name: "Partitions scanned".into(), value: "3".into() }));
+        assert!(plan[0].properties.contains(&PlanProperty { name: "Bytes scanned".into(), value: "4096".into() }));
     }
 }

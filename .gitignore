@@ -27,6 +27,7 @@ dist-ssr
 
 # Rust
 target/
+!/crates/ide-ssh/src/target/
 # Tauri generated schemas
 /src-tauri/gen/schemas
 # Bundled plugins staged for the app's resources (pnpm stage:bundled-plugins)
@@ -40,8 +41,8 @@ CLAUDE.local.md
 .claude/*
 !.claude/skills/
 .claude/skills/*
+!.claude/skills/pr
 !.claude/skills/verify
-!.claude/skills/issue-fix
 
 # Local reference screenshots
 pycharm-screenshots/

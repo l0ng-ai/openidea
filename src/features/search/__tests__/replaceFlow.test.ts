@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FileMatches, ReplaceEvent, SearchQuery } from "@/platform/ipc";
+import type { FileMatches, ReplaceEvent, ReplaceSummary, SearchQuery } from "@/platform/ipc";
+import { txTemplate, useI18n } from "@/platform/i18n";
+import zhTW from "@/platform/locales/text/zh-TW.json";
 import { preserveCase } from "@/platform/search";
 import { matchRows, previewReplacement } from "../find/session";
 import {
@@ -8,16 +10,18 @@ import {
   countUsages,
   groupState,
   markDone,
+  mayMatchLineBreak,
   nextPending,
   pendingUsages,
   replacePreviewLines,
   replaceTargets,
+  skipTargets,
   startReplace,
   summaryText,
   toggleExcluded,
   type ReplaceDeps,
 } from "../find/replaceFlow";
-import { buildFindTree, nodeGroups } from "../find/FindToolWindow";
+import { buildFindTree, nodeGroups } from "../find/findTree";
 
 const q: SearchQuery = {
   pattern: "foo",
@@ -101,15 +105,56 @@ describe("replace flow model", () => {
   });
 
   it("confirmation and summary texts carry the counts", () => {
-    expect(confirmText({ usages: 3, files: 1 }, "foo", "bar")).toBe(
-      "Replace 3 occurrences of 'foo' with 'bar' in 1 file?",
-    );
-    expect(summaryText({ files: 2, replacements: 1, failed: 0, cancelled: false, elapsedMs: 3 })).toBe(
+    expect(confirmText({ usages: 1, files: 1 })).toBe("Replace 1 occurrence in 1 file?");
+    expect(confirmText({ usages: 3, files: 1 })).toBe("Replace 3 occurrences in 1 file?");
+    expect(confirmText({ usages: 3, files: 2 })).toBe("Replace 3 occurrences in 2 files?");
+    expect(summaryText({ files: 2, replacements: 1, failed: 0, unsaved: 0, cancelled: false, elapsedMs: 3 })).toBe(
       "Replaced 1 occurrence in 2 files",
     );
-    expect(summaryText({ files: 1, replacements: 4, failed: 1, cancelled: true, elapsedMs: 3 })).toBe(
+    expect(summaryText({ files: 1, replacements: 4, failed: 1, unsaved: 0, cancelled: true, elapsedMs: 3 })).toBe(
       "Stopped after replacing 4 occurrences in 1 file (1 failed)",
     );
+    expect(summaryText({ files: 3, replacements: 3, failed: 0, unsaved: 1, cancelled: false, elapsedMs: 3 })).toBe(
+      "Replaced 3 occurrences in 3 files (1 not saved: changed on disk)",
+    );
+    expect(summaryText({ files: 1, replacements: 1, failed: 2, unsaved: 1, cancelled: false, elapsedMs: 3 })).toBe(
+      "Replaced 1 occurrence in 1 file (2 failed, 1 not saved: changed on disk)",
+    );
+  });
+
+  it("translates only the unsaved summaries, and no other text (zh-TW catalog)", () => {
+    const previous = useI18n.getState().texts;
+    const added = (key: string) => key.includes("not saved: changed on disk");
+    const before = Object.fromEntries(Object.entries(zhTW).filter(([key]) => !added(key)));
+    const summary = (over: Partial<ReplaceSummary>) =>
+      summaryText({ files: 3, replacements: 3, failed: 0, unsaved: 0, cancelled: false, elapsedMs: 3, ...over });
+    const unchanged = [
+      summary({}),
+      summary({ files: 1, replacements: 1 }),
+      summary({ failed: 1 }),
+      summary({ cancelled: true, failed: 1 }),
+      "Replaced notes.txt",
+      "build (1 failed)",
+      "x (1 not saved: changed on disk)",
+    ];
+    try {
+      const shown = (texts: Record<string, string>, text: string) => {
+        useI18n.setState({ texts });
+        return txTemplate(text);
+      };
+      for (const text of unchanged) expect(shown(zhTW, text), text).toBe(shown(before, text));
+      expect(shown(zhTW, summary({ unsaved: 1 }))).toBe(
+        "已取代 3 個檔案中的 3 處相符項目（1 個未儲存：已在磁碟上更改）",
+      );
+      expect(shown(zhTW, summary({ files: 1, replacements: 1, unsaved: 1 }))).toBe(
+        "已取代 1 個檔案中的 1 處相符項目（1 個未儲存：已在磁碟上更改）",
+      );
+      expect(shown(zhTW, summary({ files: 1, replacements: 4, failed: 2, unsaved: 1, cancelled: true }))).toBe(
+        "已停止，已取代 1 個檔案中的 4 處相符項目（2 個失敗，1 個未儲存：已在磁碟上更改）",
+      );
+    } finally {
+      useI18n.setState({ texts: previous });
+    }
   });
 });
 
@@ -125,7 +170,7 @@ describe("startReplace", () => {
   }
 
   it("waits for editor sync, streams progress and resolves with the summary", async () => {
-    const summary = { files: 1, replacements: 2, failed: 1, cancelled: false, elapsedMs: 1 };
+    const summary = { files: 1, replacements: 2, failed: 1, unsaved: 0, cancelled: false, elapsedMs: 1 };
     const d = deps([
       { type: "file", path: "/p/a.ts", replacements: 2, done: 1, total: 2 },
       { type: "failed", path: "/p/b.ts", message: "read-only", done: 2, total: 2 },
@@ -147,6 +192,36 @@ describe("startReplace", () => {
       replacements: 2,
       failures: [{ path: "/p/b.ts", message: "read-only" }],
     });
+  });
+
+  it("Replace All past the limit syncs every editor and skips excluded or replaced usages", async () => {
+    const d = deps([]);
+    const groups = [
+      {
+        key: "a",
+        path: "/p/a.ts",
+        starts: [
+          { line: 0, col: 0 },
+          { line: 1, col: 2 },
+          { line: 2, col: 0 },
+        ],
+      },
+    ];
+    const marks = { excluded: new Set(["/p/a.ts:0:0"]), done: new Set(["/p/a.ts:2:0"]) };
+    const targets = skipTargets(groups, marks);
+    expect(targets).toEqual([
+      {
+        path: "/p/a.ts",
+        skip: [
+          { line: 0, col: 0 },
+          { line: 2, col: 0 },
+        ],
+      },
+    ]);
+    expect(skipTargets(groups, NO_MARKS)).toEqual([]);
+    await startReplace({ query: q, replacement: "x", preserveCase: false, targets, allInScope: true }, undefined, d)
+      .result;
+    expect(d.synced).toHaveBeenCalledWith(null);
   });
 
   it("cancel goes to the backend request", async () => {
@@ -184,5 +259,16 @@ describe("replace previews", () => {
       { kind: "del", line: 3, text: "foo" },
       { kind: "add", line: 4, text: "z" },
     ]);
+  });
+});
+
+describe("mayMatchLineBreak", () => {
+  it("tells patterns whose matches can span lines (#4082)", () => {
+    expect(mayMatchLineBreak("JOIN\\nTARGET", true)).toBe(true);
+    expect(mayMatchLineBreak("a\\s+b", true)).toBe(true);
+    expect(mayMatchLineBreak("[^x]", true)).toBe(true);
+    expect(mayMatchLineBreak("JOIN.TARGET", true)).toBe(false);
+    expect(mayMatchLineBreak("JOIN\nTARGET", false)).toBe(true);
+    expect(mayMatchLineBreak("a\\nb", false)).toBe(false);
   });
 });

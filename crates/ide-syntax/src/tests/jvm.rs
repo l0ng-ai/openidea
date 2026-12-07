@@ -103,3 +103,45 @@ fn a_cut_off_file_is_classified_by_its_type_header() {
     let closed = format!("{}}}", jvm_type_header(cut).unwrap());
     assert_eq!(presentation("java", &closed).kind, Some(AbstractClass));
 }
+
+#[test]
+fn deprecated_primary_types() {
+    for (language, source) in [
+        ("java", "@Deprecated public class Foo {}"),
+        ("java", "@java.lang.Deprecated(since = \"2\") interface Foo {}"),
+        ("java", "/**\n * Old.\n * @deprecated use Bar\n */\npublic class Foo {}"),
+        ("java", "/** @deprecated */ class Foo {}"),
+        ("kotlin", "@Deprecated(\"use Bar\") class Foo"),
+        ("kotlin", "@kotlin.Deprecated(\"x\", level = DeprecationLevel.ERROR) object Foo {}"),
+    ] {
+        assert!(presentation(language, source).deprecated, "{language}: {source}");
+    }
+    for (language, source) in [
+        ("java", "public class Foo {}"),
+        ("java", "/* @deprecated */ class Foo {}"),
+        ("java", "// @Deprecated\nclass Foo {}"),
+        ("java", "/** See {@link Old}; @deprecatedSince is not a tag. */ class Foo {}"),
+        ("java", "class Foo { @Deprecated void old() {} }"),
+        ("java", "@Deprecated class Other {} class Foo {}"),
+        ("kotlin", "class Foo { @Deprecated(\"x\") fun old() {} }"),
+        ("kotlin", "/** @deprecated */ class Foo"),
+    ] {
+        assert!(!presentation(language, source).deprecated, "{language}: {source}");
+    }
+}
+
+#[test]
+fn a_compact_source_file_is_a_runnable_class() {
+    for source in [
+        "// Run: java Foo.java\nenum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n",
+        "sealed interface Shape permits Circle {}\nrecord Circle(double r) implements Shape {}\n\
+         double area(Shape s) { return 0; }\nvoid main() {}\n",
+        "import java.util.List;\n\nstatic void main(String[] args) {}\n",
+    ] {
+        let p = presentation("java", source);
+        assert_eq!((p.kind, p.runnable, p.spring_boot), (Some(Class), true, false), "{source}");
+    }
+    assert_eq!(presentation("java", "interface Other {}\nvoid helper() {}\n").kind, Some(Class));
+    assert!(!presentation("java", "interface Other {}\nvoid helper() {}\n").runnable);
+    assert!(!presentation("java", "int main() { return 0; }\n").runnable);
+}

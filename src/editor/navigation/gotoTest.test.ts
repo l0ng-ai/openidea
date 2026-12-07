@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
 import type { RootFolder } from "@/platform/languageSettings";
-import { gotoTestOrSubject, testDirectoryFor, type ChooserItem, type TestNavDeps } from "./gotoTest";
+import { createTestFor, gotoTestOrSubject, testDirectoryFor, type ChooserItem, type TestNavDeps } from "./gotoTest";
 
 const root = (path: string, kind: RootFolder["kind"]): RootFolder => ({ path, kind, detectedFrom: "pom.xml" });
 const ROOTS = [root("src/main/java", "source"), root("src/test/java", "test")];
@@ -18,6 +18,7 @@ function deps(files: string[], roots = ROOTS) {
     hint: vi.fn(),
     createTest: vi.fn(),
     createRustTestModule: vi.fn(),
+    createPythonTest: vi.fn(),
   };
   return d;
 }
@@ -36,13 +37,27 @@ describe("Go to Test / Test Subject", () => {
     expect(d.open).toHaveBeenCalledWith("/p/src/test/java/a/FooTest.java");
   });
 
+  it("uses the top-level class at the caret when a file declares several", async () => {
+    const files = [
+      "/p/src/main/java/a/Widget.java",
+      "/p/src/test/java/a/WidgetTest.java",
+      "/p/src/test/java/a/HelperTest.java",
+    ];
+    const d = { ...deps(files), classAtCaret: async () => "Helper" };
+    await gotoTestOrSubject("/p/src/main/java/a/Widget.java", "", d);
+    expect(d.open).toHaveBeenCalledWith("/p/src/test/java/a/HelperTest.java");
+    const other = { ...deps(files), classAtCaret: async () => null };
+    await gotoTestOrSubject("/p/src/main/java/a/Widget.java", "", other);
+    expect(other.open).toHaveBeenCalledWith("/p/src/test/java/a/WidgetTest.java");
+  });
+
   it("goes back from a test to its subject", async () => {
     const d = deps(["/p/src/main/java/a/Foo.java", "/p/src/test/java/a/FooTest.java"]);
     await gotoTestOrSubject("/p/src/test/java/a/FooTest.java", "", d);
     expect(d.open).toHaveBeenCalledWith("/p/src/main/java/a/Foo.java");
   });
 
-  it("shows a chooser with Create New Test… for several tests, mirrored package first", async () => {
+  it("shows the mirrored test first and the creation action last", async () => {
     const d = deps([
       "/p/src/test/java/b/FooTest.java",
       "/p/src/test/java/a/FooTests.java",
@@ -50,7 +65,8 @@ describe("Go to Test / Test Subject", () => {
     ]);
     await gotoTestOrSubject("/p/src/main/java/a/Foo.java", "", d);
     expect(d.chosen[0]!.title).toBe("Choose Test for Foo (2 found)");
-    expect(d.chosen[0]!.items.map((i) => i.label)).toEqual(["Create New Test…", "FooTests.java", "FooTest.java"]);
+    expect(d.chosen[0]!.items.map((i) => i.label)).toEqual(["FooTests.java", "FooTest.java", "Create New Test…"]);
+    expect(d.chosen[0]!.items.map((i) => i.kind)).toEqual(["target", "target", "create"]);
   });
 
   it("offers Create New Test… in the mirrored test package when there is none", async () => {
@@ -64,6 +80,28 @@ describe("Go to Test / Test Subject", () => {
       extension: "java",
       subject: "Foo.java",
     });
+  });
+
+  it("Python: Create New Test… writes stubs into a new file in the mirrored test package", async () => {
+    const py = [root("src", "source"), root("tests", "test")];
+    const d = deps(["/p/src/tasks/models.py"], py);
+    await gotoTestOrSubject("/p/src/tasks/models.py", "", d);
+    await d.chosen[0]!.items[0]!.run();
+    expect(d.createPythonTest).toHaveBeenCalledWith({ existing: null, path: "/p/tests/tasks/test_models.py" });
+    expect(d.createTest).not.toHaveBeenCalled();
+  });
+
+  it("Create Test… adds to the module's existing test file, without a chooser", async () => {
+    const py = [root("src", "source"), root("tests", "test")];
+    const d = deps(["/p/src/tasks/models.py", "/p/tests/test_models.py"], py);
+    await createTestFor("/p/src/tasks/models.py", d);
+    expect(d.chosen).toEqual([]);
+    expect(d.createPythonTest).toHaveBeenCalledWith({
+      existing: "/p/tests/test_models.py",
+      path: "/p/tests/tasks/test_models.py",
+    });
+    await createTestFor("/p/tests/test_models.py", d);
+    expect(d.hint).toHaveBeenCalledWith("This is a test file");
   });
 
   it("does not take a non-test file of a test-like name as a test", async () => {
@@ -90,10 +128,10 @@ describe("Go to Test / Test Subject", () => {
     const text = "pub fn lex() {}\n#[cfg(test)]\nmod tests {}\n";
     const d = deps(["/p/src/lexer.rs", "/p/tests/lexer.rs"], []);
     await gotoTestOrSubject("/p/src/lexer.rs", text, d);
-    expect(d.chosen[0]!.items.map((i) => i.label)).toEqual(["Create New Test…", "mod tests", "lexer.rs"]);
-    await d.chosen[0]!.items[1]!.run();
-    expect(d.open).toHaveBeenCalledWith("/p/src/lexer.rs", text.indexOf("#[cfg"));
+    expect(d.chosen[0]!.items.map((i) => i.label)).toEqual(["mod tests", "lexer.rs", "Create New Test…"]);
     await d.chosen[0]!.items[0]!.run();
+    expect(d.open).toHaveBeenCalledWith("/p/src/lexer.rs", text.indexOf("#[cfg"));
+    await d.chosen[0]!.items[2]!.run();
     expect(d.createRustTestModule).toHaveBeenCalled();
     await gotoTestOrSubject("/p/tests/lexer.rs", "", d);
     expect(d.open).toHaveBeenLastCalledWith("/p/src/lexer.rs");

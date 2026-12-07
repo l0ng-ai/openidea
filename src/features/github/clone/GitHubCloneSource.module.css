@@ -8,7 +8,7 @@
 .header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .login {
   color: var(--fg-strong);
@@ -34,13 +34,13 @@
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
   min-width: 0;
 }
 .rowIcon {
   flex: none;
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .name {
   flex: none;
@@ -68,7 +68,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .muted {
   color: var(--fg-subtle);

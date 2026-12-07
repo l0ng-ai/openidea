@@ -110,46 +110,34 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
     }
     fs::write(cache.join("artifact-id.txt"), id)?;
     if let Some(pom) = id.strip_prefix("maven:") {
-        let p = model
-            .maven
-            .as_ref()
-            .and_then(|m| m.projects.iter().find(|p| p.pom == pom && p.packaging == "war"))
-            .ok_or_else(|| IdeError::invalid("Choose a Maven WAR module"))?;
-        let projects = &model.maven.as_ref().unwrap().projects;
-        let top = projects
+        let maven = model.maven.as_ref().ok_or_else(|| IdeError::invalid("Choose a Maven WAR module"))?;
+        let p = maven
+            .projects
             .iter()
-            .filter(|t| {
-                !t.aggregated && (t.dir.is_empty() || p.dir == t.dir || p.dir.starts_with(&format!("{}/", t.dir)))
-            })
-            .max_by_key(|t| t.dir.len())
-            .unwrap_or(p);
+            .find(|p| p.pom == pom && p.packaging == "war")
+            .ok_or_else(|| IdeError::invalid("Choose a Maven WAR module"))?;
+        let top = crate::maven::reactor_for_pom(maven, &p.pom).unwrap_or(p);
         let mut args = top.options.clone();
-        if top.pom != p.pom {
-            let module = root
-                .join(&p.dir)
-                .strip_prefix(root.join(&top.dir))
-                .map_err(|e| IdeError::invalid(e.to_string()))?
-                .to_string_lossy()
-                .replace('\\', "/");
+        if let Some(module) = crate::maven::module_selector(root, top, p) {
             args.extend(["-pl".into(), module, "-am".into()]);
         }
         // help:evaluate runs once, in the reactor's first project. Query the selected
         // POM's effective identity first; profiles and -D options can change its GAV.
         let output = cache.join("artifact-project.txt");
         let mut probe = top.options.clone();
+        let evaluate = crate::maven::plugin_goal(
+            "help:evaluate",
+            crate::maven::local_repository_for(&top.options).as_deref(),
+            crate::maven::maven_version(&top.command),
+        );
         probe.extend([
             "-f".into(),
             root.join(&p.pom).to_string_lossy().into_owned(),
-            "help:evaluate".into(),
+            evaluate.clone(),
             "-Dexpression=project.id".into(),
             format!("-Doutput={}", output.display()),
         ]);
-        args.extend([
-            "-DskipTests".into(),
-            "package".into(),
-            "help:evaluate".into(),
-            format!("-Doutput={}", manifest.display()),
-        ]);
+        args.extend(["-DskipTests".into(), "package".into(), evaluate, format!("-Doutput={}", manifest.display())]);
         return Ok(WebBuild {
             command: top.command.clone(),
             args,
@@ -172,17 +160,33 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
         fs::write(
             &script,
             format!(
-                r#"gradle.projectsEvaluated {{
-    def p = gradle.rootProject.project({})
-    def warTask = p.tasks.named('war')
-    p.tasks.register('openideaTomcatArtifact') {{
-        dependsOn warTask
-        doLast {{ new File({}).setText(warTask.get().archiveFile.get().asFile.absolutePath, 'UTF-8') }}
+                r#"import org.gradle.util.GradleVersion
+{}
+def register = {{ p ->
+    def artifact = {{ t ->
+        t.dependsOn 'war'
+        // Resolved here so the action holds no task or project (configuration cache).
+        def war = p.tasks.getByName('war')
+        // `archiveFile` is Gradle 5.1+, `archivePath` is gone in 8.0.
+        def archive = war.hasProperty('archiveFile') ? war.archiveFile : war.archivePath
+        def manifest = new File({})
+        t.doLast {{
+            def file = archive instanceof File ? archive : archive.get().asFile
+            manifest.setText(file.absolutePath, 'UTF-8')
+        }}
     }}
+    // `register` is Gradle 4.9+.
+    if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaTomcatArtifact', artifact)
+    else p.tasks.create('openideaTomcatArtifact', artifact)
 }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`; init scripts also
+// run in included builds, which may have a project at the same path.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path} && p.gradle.parent == null) p.afterEvaluate {{ register(p) }} }}
+else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
-                groovy_literal(path),
-                groovy_literal(&manifest.to_string_lossy())
+                crate::gradle::ISOLATED_PROJECTS_SCRIPT,
+                groovy_literal(&manifest.to_string_lossy()),
+                path = groovy_literal(path),
             ),
         )?;
         let task = format!("{}:openideaTomcatArtifact", path.trim_end_matches(':'));
@@ -270,8 +274,44 @@ mod tests {
         assert_eq!(a.len(), 1);
         let plan = build(tmp.path(), &model, &a[0].id, &tmp.path().join("base")).unwrap();
         assert!(plan.args.contains(&":openideaTomcatArtifact".into()));
-        assert!(fs::read_to_string(tmp.path().join("base/war.init.gradle")).unwrap().contains("archiveFile.get()"));
+        assert!(fs::read_to_string(tmp.path().join("base/war.init.gradle")).unwrap().contains("? war.archiveFile :"));
         assert!(!crate::gradle::has_war_plugin("// plugins { war }"));
+    }
+
+    /// The WAR task's init script on a real Gradle, with and without Isolated Projects (#8261).
+    #[test]
+    fn gradle_war_artifact_builds_with_and_without_isolated_projects() {
+        let Some((gradle, version)) = crate::gradle::test_gradle() else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let builds = crate::gradle::write_test_builds(
+            &base,
+            // The build realizes tasks early and applies the WAR plugin in `afterEvaluate`.
+            "plugins { id 'java' }\ntasks.all {}\nafterEvaluate { apply plugin: 'war' }\n",
+            "plugins { java }\ntasks.all {}\nafterEvaluate { apply(plugin = \"war\") }\n",
+            &[("src/main/webapp/index.html", "war")],
+        );
+        for (root, isolated) in builds {
+            // Before Gradle 8.8 the script keeps reading the project from the root, as before.
+            if isolated && version < (8, 8) {
+                continue;
+            }
+            let cache = root.join("cache");
+            let mut model = crate::load(&root, &cache, None);
+            model.gradle[0].command = gradle.to_string_lossy().into_owned();
+            let id = artifacts(&root, &model).into_iter().find(|a| a.id.contains(":app")).expect("the app WAR").id;
+            for pass in if isolated { &["miss", "hit"][..] } else { &["run"][..] } {
+                let plan = build(&root, &model, &id, &cache).unwrap();
+                let out = crate::gradle::run_test_gradle(&root, &plan.cwd, &plan.command, &plan.args)
+                    .unwrap_or_else(|e| panic!("{pass}:\n{e}"));
+                assert_eq!(out.contains("Reusing configuration cache."), *pass == "hit", "{out}");
+                let war = fs::read_to_string(cache.join("artifact-path.txt")).unwrap();
+                assert!(Path::new(&war).is_file() && war.ends_with(".war"), "{war}");
+            }
+        }
     }
 
     #[test]
@@ -297,7 +337,100 @@ mod tests {
             assert!(plan.args.contains(&format!("{}:openideaTomcatArtifact", module.trim_end_matches(':'))));
             let script = fs::read_to_string(cache.join("war.init.gradle")).unwrap();
             assert!(script.contains(&format!("rootProject.project('{}')", module)));
-            assert!(script.contains("archiveFile.get().asFile.absolutePath, 'UTF-8'"));
+            assert!(script.contains("manifest.setText(file.absolutePath, 'UTF-8')"));
+            // `archiveFile` is Gradle 5.1+, `register` 4.9+ (#3864).
+            assert!(
+                script.contains(": war.archivePath") && script.contains("else p.tasks.create('openideaTomcatArtifact'")
+            );
+            // The configuration cache can't serialize a task or project the action refers to.
+            let action = &script[script.find("doLast").unwrap()..script.find("// `register`").unwrap()];
+            assert!(!action.contains("p.") && !action.contains("war."), "{action}");
+        }
+    }
+
+    #[test]
+    fn maven_sibling_reactor_builds_war_through_aggregator_with_relative_pl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["parent", "common", "app"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join("parent/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../common</module><module>../app</module></modules></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("common/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("app/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>app</artifactId><packaging>war</packaging><dependencies><dependency><groupId>test</groupId><artifactId>common</artifactId><version>1</version></dependency></dependencies></project>",
+        )
+        .unwrap();
+
+        let model = crate::load(root, &root.join("cache"), None);
+        let a = artifacts(root, &model);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].id, "maven:app/pom.xml");
+
+        let plan = build(root, &model, &a[0].id, &root.join("base")).unwrap();
+        assert_eq!(plan.cwd, "parent");
+        assert_eq!(&plan.args[..3], &["-pl", "../app", "-am"]);
+        let (probe, _) = plan.maven_project.as_ref().unwrap();
+        assert!(probe.contains(&root.join("app/pom.xml").to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn maven_subfolder_aggregator_builds_root_war_with_parent_pl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["parent", "common"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join("pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>parent/pom.xml</relativePath></parent><artifactId>app</artifactId><packaging>war</packaging></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("parent/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../</module><module>../common</module></modules></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("common/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+        )
+        .unwrap();
+
+        let settings =
+            ide_core::settings::MavenSettings { linked_projects: vec!["parent/pom.xml".into()], ..Default::default() };
+        let model = crate::load_linked(root, &root.join("cache"), None, &settings, &Default::default());
+        let plan = build(root, &model, "maven:pom.xml", &root.join("base")).unwrap();
+        assert_eq!(plan.cwd, "parent");
+        assert_eq!(&plan.args[..3], &["-pl", "..", "-am"]);
+    }
+
+    #[test]
+    fn maven_independent_sibling_wars_keep_own_reactor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["a", "b"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(
+                root.join(dir).join("pom.xml"),
+                format!("<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>{dir}</artifactId><version>1</version><packaging>war</packaging></project>"),
+            )
+            .unwrap();
+        }
+        let model = crate::load(root, &root.join("cache"), None);
+        for dir in ["a", "b"] {
+            let plan = build(root, &model, &format!("maven:{dir}/pom.xml"), &root.join("base")).unwrap();
+            assert_eq!(plan.cwd, dir);
+            assert!(!plan.args.contains(&"-pl".into()));
         }
     }
 }

@@ -2,14 +2,49 @@
 // build's output, for the Run window's test tree: Gradle itself prints only failures (or a
 // project's own format), and writes its XML reports when a task ends. Test tasks always run,
 // so a rerun never ends UP-TO-DATE without results.
+import org.gradle.util.GradleVersion
+
+// `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
+def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`.
+def afterProjects = { Closure action -> isolated ? gradle.lifecycle.afterProject { p -> p.afterEvaluate(action) } : gradle.projectsEvaluated { allprojects(action) } }
 
 def tc = { String s ->
     s == null ? '' : s.replace('|', '||').replace("'", "|'").replace('\n', '|n').replace('\r', '|r')
         .replace('[', '|[').replace(']', '|]')
 }
 
-allprojects {
-    tasks.withType(Test).configureEach { Test task ->
+// `name='method(Type)[1]' className='a.B'`; an invocation of a parameterized, repeated or dynamic
+// test (its parent is the method, not the class) adds `invocation='[1] a'`, its display name.
+def id = { TestDescriptor test ->
+    def own = "name='${tc(test.name)}' className='${tc(test.className)}'"
+    // Gradle's XML uses the display name; the method name is still needed to navigate and rerun.
+    // `getDisplayName` is Gradle 4.10+.
+    def shown = test.hasProperty('displayName') ? test.displayName : test.name
+    if (test.hasProperty('displayName')) own += " reportName='${tc(shown)}'"
+    def parent = test.parent
+    if (parent == null || parent.className != test.className || parent.name == test.className) return own
+    "${own} invocation='${tc(shown)}'"
+}
+
+eachProject { p ->
+    each(p.tasks.withType(Test)) { Test task ->
         task.outputs.upToDateWhen { false }
         task.addTestListener(new TestListener() {
             void beforeSuite(TestDescriptor suite) {}
@@ -17,28 +52,45 @@ allprojects {
             void afterSuite(TestDescriptor suite, TestResult result) {}
 
             void beforeTest(TestDescriptor test) {
-                println "##teamcity[testStarted name='${tc(test.name)}' className='${tc(test.className)}']"
+                println "##teamcity[testStarted ${id(test)}]"
             }
 
             void afterTest(TestDescriptor test, TestResult result) {
-                def id = "name='${tc(test.name)}' className='${tc(test.className)}'"
+                def own = id(test)
                 def type = result.resultType.toString()
                 if (type == 'FAILURE') {
                     def error = result.exception
                     def trace = new StringWriter()
                     error?.printStackTrace(new PrintWriter(trace))
-                    println "##teamcity[testFailed ${id} message='${tc(error?.toString())}' details='${tc(trace.toString())}']"
+                    println "##teamcity[testFailed ${own} message='${tc(error?.toString())}' details='${tc(trace.toString())}']"
                 } else if (type == 'SKIPPED') {
-                    println "##teamcity[testIgnored ${id}]"
+                    println "##teamcity[testIgnored ${own}]"
                 }
-                println "##teamcity[testFinished ${id} duration='${result.endTime - result.startTime}']"
+                println "##teamcity[testFinished ${own} duration='${result.endTime - result.startTime}']"
             }
         })
         task.addTestOutputListener(new TestOutputListener() {
             void onOutput(TestDescriptor test, TestOutputEvent output) {
                 if (test.className == null) return
-                println "##teamcity[testStdOut name='${tc(test.name)}' className='${tc(test.className)}' out='${tc(output.message)}']"
+                // A class's own output (`@BeforeAll`, `@AfterAll`) carries no test name.
+                def own = test.composite ? "className='${tc(test.className)}'" : id(test)
+                println "##teamcity[testStdOut ${own} out='${tc(output.message)}']"
             }
         })
+    }
+}
+
+// Replace build-configured agents only for this debug launch, after project configuration.
+afterProjects { p ->
+    each(p.tasks.withType(Test)) { Test task ->
+        if (System.getProperty('openidea.run.debug') == 'true') {
+            task.debug = false
+            task.doFirst {
+                task.setJvmArgs(task.jvmArgs.findAll {
+                    !it.startsWith('-agentlib:jdwp=') && !it.startsWith('-Xrunjdwp:')
+                })
+                task.jvmArgs('-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0')
+            }
+        }
     }
 }

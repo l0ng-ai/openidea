@@ -1,0 +1,116 @@
+//! cURL ⇄ `.http` request: Convert to cURL and Copy, and the conversion of a pasted
+//! `curl …` command into a request.
+
+mod form;
+mod import;
+mod options;
+mod words;
+
+pub use import::from_curl;
+
+use crate::PreparedRequest;
+use crate::body::BodyChunk;
+
+/// `req` as a cURL command line, one option per line (POSIX shell quoting). Binary files of the
+/// body are read by their path, relative to the request file.
+pub fn to_curl(req: &PreparedRequest) -> String {
+    let mut parts = vec![format!("curl -X {} {}", req.method, quote(&req.url))];
+    for (k, v) in &req.headers {
+        parts.push(format!("-H {}", quote(&format!("{k}: {v}"))));
+    }
+    let mut input = None;
+    match req.body.as_ref().map(|b| (b.chunks(), b)) {
+        None => {}
+        Some(([BodyChunk::Binary { path, .. }], _)) => {
+            parts.push(format!("--data-binary {}", quote(&format!("@{path}"))));
+        }
+        Some(([] | [BodyChunk::Text(_)], body)) => parts.push(format!("--data-raw {}", quote(&body.display()))),
+        // cURL joins several data options with `&`, so a mixed body is piped in.
+        Some((chunks, _)) => {
+            input = Some(chunks.iter().map(piped).collect::<String>());
+            parts.push("--data-binary @-".to_owned());
+        }
+    }
+    let curl = parts.join(" \\\n  ");
+    match input {
+        Some(input) => format!("{{ {input}}} | {curl}"),
+        None => curl,
+    }
+}
+
+/// The shell command writing `chunk` to stdout, with its `;`.
+fn piped(chunk: &BodyChunk) -> String {
+    match chunk {
+        BodyChunk::Text(text) => format!("printf %s {}; ", quote(text)),
+        BodyChunk::Binary { path, .. } => format!("cat {}; ", quote(path)),
+    }
+}
+
+/// `s` in single quotes, as POSIX shells read it.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prepared_request_becomes_a_quoted_curl_command() {
+        let req = PreparedRequest {
+            name: None,
+            method: "POST".into(),
+            url: "https://api.example.com/users?q=a b".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: Some("{\"name\": \"O'Brien\"}".into()),
+        };
+        assert_eq!(
+            to_curl(&req),
+            "curl -X POST 'https://api.example.com/users?q=a b' \\\n  -H 'Content-Type: application/json' \\\n  --data-raw '{\"name\": \"O'\\''Brien\"}'"
+        );
+        // And back.
+        let http = from_curl(&to_curl(&req)).unwrap();
+        assert_eq!(
+            http,
+            "POST https://api.example.com/users?q=a b\nContent-Type: application/json\n\n{\"name\": \"O'Brien\"}\n"
+        );
+    }
+
+    #[test]
+    fn a_browser_copied_command_becomes_a_request() {
+        let cmd = r#"curl 'https://example.com/api/items' \
+  -H 'accept: application/json' \
+  -H "authorization: Bearer abc" \
+  --data-raw '{"a":1}' \
+  --compressed -k -s"#;
+        assert_eq!(
+            from_curl(cmd).unwrap(),
+            "POST https://example.com/api/items\naccept: application/json\nauthorization: Bearer abc\nContent-Type: application/x-www-form-urlencoded\n\n{\"a\":1}\n"
+        );
+    }
+
+    #[test]
+    fn options_map_to_headers_query_and_multipart() {
+        assert_eq!(
+            from_curl("curl -G https://x.dev/s -d q=1 -d page=2 -u bob:secret -A agent --max-time 5").unwrap(),
+            "GET https://x.dev/s?q=1&page=2\nAuthorization: Basic bob secret\nUser-Agent: agent\n"
+        );
+        assert_eq!(
+            from_curl("curl -XPUT --url=https://x.dev/a --json '{}'").unwrap(),
+            "PUT https://x.dev/a\nContent-Type: application/json\nAccept: application/json\n\n{}\n"
+        );
+        assert_eq!(
+            from_curl("curl https://x.dev/up -F name=doc -F file=@/tmp/a.txt").unwrap(),
+            "POST https://x.dev/up\nContent-Type: multipart/form-data; boundary=WebAppBoundary\n\n--WebAppBoundary\nContent-Disposition: form-data; name=\"name\"\n\ndoc\n--WebAppBoundary\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\n\n< /tmp/a.txt\n--WebAppBoundary--\n"
+        );
+        // Windows `cmd` continuation.
+        assert_eq!(from_curl("curl ^\n  \"https://x.dev\"").unwrap(), "GET https://x.dev\n");
+    }
+
+    #[test]
+    fn other_text_is_not_a_curl_command() {
+        assert_eq!(from_curl("GET https://x.dev"), None);
+        assert_eq!(from_curl("curl -H 'a: b'"), None, "no URL");
+        assert_eq!(from_curl("curl 'https://x.dev"), None, "unclosed quote");
+    }
+}

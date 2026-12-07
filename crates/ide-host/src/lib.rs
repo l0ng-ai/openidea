@@ -3,23 +3,45 @@
 //! wraps one [`Host`] and adds windows and menus; `openidea-server`
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
+pub mod agent_secrets;
+pub mod automations;
+pub mod catalogue;
+pub(crate) mod clone;
+#[cfg(unix)]
+pub mod daemon;
 pub mod data_dirs;
+pub mod devcontainer;
+pub mod diagnostics_store;
+mod direnv;
 pub mod environment;
 mod formatter;
+pub mod github_auth;
 mod java_runtime;
 mod kotlin_bridge;
+pub mod mcp;
+pub mod menu;
 pub mod notebook;
 pub mod ops;
 mod phpstan;
 pub mod plugins;
 mod project;
 mod proxy;
+mod python_move;
+mod python_signature;
+pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub(crate) mod singleflight;
+pub mod svn;
+mod swiftlint;
 pub mod trust;
+mod ts_code_style;
+mod tsc_watch;
+pub mod web_server;
+mod xcode_env;
 
-pub use project::{Project, apply_git_executable, apply_workspace_edit, history_retention};
+pub use project::{Project, history_retention};
 
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId, SharedSink};
 use ide_language::{LanguageRegistry, Syntax};
@@ -28,7 +50,7 @@ use ide_terminal::TerminalManager;
 use ide_workspace::SettingsStore;
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// Event sink for one window (by label).
@@ -52,49 +74,197 @@ pub struct HostConfig {
     pub project_environment: bool,
 }
 
+#[cfg(test)]
+impl HostConfig {
+    /// A host under `base` for unit tests: `config`, `data` and `data` again for the machine-local
+    /// directory, built-in languages, no grammars, a sink that drops events, the window as its own
+    /// owner, the current tokio runtime and no project environment. Override fields with
+    /// `HostConfig { sink_for: .., ..HostConfig::for_test(base) }`. Call it inside a runtime.
+    pub(crate) fn for_test(base: &Path) -> Self {
+        Self {
+            config_dir: base.join("config"),
+            data_dir: base.join("data"),
+            local_data_dir: base.join("data"),
+            languages: Arc::new(LanguageRegistry::load(None).unwrap()),
+            syntax: Arc::default(),
+            sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        }
+    }
+}
+
 pub struct Host {
-    pub trust: trust::TrustStore,
+    pub(crate) local_desktop: bool,
+    local_database_tunnels: bool,
+    /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
+    pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
+    /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
+    pub(crate) subversion: Option<bool>,
+    pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
+    pub mcp: mcp::McpService,
+    plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
+    /// Every `Diagnostics` event the host ever emitted, per file and producer:
+    /// the snapshot plugins read (`problems`), independent of windows and reports.
+    pub diagnostics: Arc<diagnostics_store::DiagnosticsStore>,
+    pub mcp_reports: mcp::Reports,
+    pub mcp_requests: mcp::Requests,
+    /// Commands agents run in the Run tool window (`run_command`).
+    pub mcp_agent_runs: mcp::AgentRuns,
+    /// Dev containers a window is attached to; the MCP tools leave them alone.
+    pub dev_containers_attached: Arc<devcontainer::AttachedContainers>,
+    /// Projects the MCP server serves without a window.
+    pub mcp_background: mcp::BackgroundProjects,
+    /// Host-owned scheduled agent automations and in-session follow-up timers.
+    pub automations: Arc<automations::AutomationService>,
+    pub(crate) agent_catalogs: Arc<ide_agent::AgentCatalogs>,
+    pub trust: std::sync::Arc<trust::TrustStore>,
+    pub(crate) mcp_approvals: Arc<trust::McpServerApprovals>,
+    pub(crate) plugin_approvals: Arc<trust::PluginCapabilityApprovals>,
     pub config_dir: PathBuf,
     /// Persistent user state, including credentials and recovery history.
     pub data_dir: PathBuf,
     /// Machine-local tools and rebuildable caches.
     pub local_data_dir: PathBuf,
+    home_dir: Option<PathBuf>,
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
     pub dependency_versions: Arc<ide_workspace::dependencies::VersionCache>,
+    pub pypi_names: Arc<ide_workspace::dependencies::pypi::NameCache>,
     pub terminals: TerminalManager,
     pub processes: ProcessManager,
     /// Debug sessions (adapters run on this machine, next to the project).
     pub debugger: Arc<ide_dap::DebugManager>,
+    /// Heap snapshots open in any window, captured from a debug session or opened from a file.
+    pub heap: Arc<ide_heap::HeapRegistry>,
+    /// The window that owns each open heap snapshot; its project's close closes them.
+    pub(crate) heap_windows: Mutex<HashMap<ide_heap::HeapSnapshotId, String>>,
+    pub(crate) heap_requests: ops::heap::HeapRequests,
+    pub(crate) rebase_editors: Arc<ops::vcs::RebaseEditors>,
+    /// The IDE's Java build: resident javac processes shared by every window's launches.
+    pub(crate) java_build: Arc<ide_build::jbuild::JavaBuildService>,
+    pub(crate) java_build_coordinator: Arc<ide_lsp::JavaBuildCoordinator>,
+    pub(crate) metrics_sampler: Mutex<ops::host_metrics::HostMetricsSampler>,
     /// SSH connections of Settings › SSH Configurations.
     pub ssh: Arc<ide_ssh::SshManager>,
     /// SFTP deployment, remote file editing and runs on run targets.
     pub remote: Arc<ide_remote::RemoteService>,
+    /// Tunnels of Docker connections made through an SSH configuration.
+    pub docker_tunnels: ops::docker::DockerTunnels,
     /// What child processes get beyond this process's environment (Reload Environment, `remoteEnv`).
     pub environment: environment::Environment,
+    /// The built-in web server (Open In › Browser, the editor's browser bar). On a remote host the
+    /// client forwards its ports.
+    pub web: ide_web::WebServer,
     /// The HTTP proxy's saved password (see `proxy.rs`).
     proxy_password: ide_ssh::secrets::SecretFile,
+    /// Tokens of the Jupyter servers notebooks run on, by server base URL.
+    jupyter_tokens: ide_ssh::secrets::SecretFile,
     /// The proxy password when it could not be saved (no credential store).
     proxy_session_password: Mutex<Option<String>>,
+    /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
+    pub agent_secrets: Arc<agent_secrets::AgentSecrets>,
     pub(crate) sink_for: SinkFactory,
     owner: fn(&str) -> &str,
     pub runtime: tokio::runtime::Handle,
     /// One project per window, keyed by window label.
     projects: RwLock<HashMap<String, Arc<Project>>>,
     pub(crate) external_logs: RwLock<HashMap<String, Vec<Arc<ide_vcs::Repo>>>>,
-    requests: requests::Requests,
+    pub(crate) requests: Arc<requests::Requests>,
+    pub(crate) clone_tasks: Arc<clone::CloneTasks>,
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
-    closing: parking_lot::Mutex<Vec<std::thread::JoinHandle<()>>>,
+    closing: parking_lot::Mutex<Vec<DetachedClose>>,
+    /// Why this host's agents are shutting down when [`Host::shutdown`] runs.
+    agent_shutdown_reason: parking_lot::Mutex<ide_agent::AgentShutdownReason>,
     /// One open at a time per window (see [`Host::opening`]).
     open_locks: parking_lot::Mutex<HashMap<String, Arc<parking_lot::Mutex<()>>>>,
+}
+
+struct DetachedClose {
+    root: Option<std::path::PathBuf>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+struct ShutdownWork {
+    notebooks: Vec<Arc<notebook::NotebookService>>,
+    bridges: Vec<Arc<kotlin_bridge::KotlinBridge>>,
+    lsp: Option<Arc<ide_lsp::LspManager>>,
+    debug: Option<(Arc<ide_dap::DebugManager>, String, Option<std::path::PathBuf>)>,
+    agents: Vec<Arc<ide_agent::AgentManager>>,
+    agent_reason: ide_agent::AgentShutdownReason,
+    terminals: Option<ide_terminal::DetachedTerminals>,
+    processes: Option<ide_run::DetachedProcessKills>,
+    retired: Option<Arc<Project>>,
+}
+
+fn roots_overlap(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
 }
 
 /// How long exit waits for project shutdown before giving up.
 const EXIT_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Host {
+    /// Windows whose current project has this root. A project served without a window
+    /// has none.
+    pub(crate) fn windows_for_root(&self, root: &std::path::Path) -> Vec<String> {
+        let mut windows: Vec<_> = self
+            .projects
+            .read()
+            .iter()
+            .filter(|(w, p)| p.root == root && !mcp::BackgroundProjects::is_key(w))
+            .map(|(w, _)| w.clone())
+            .collect();
+        windows.sort();
+        windows
+    }
+
+    /// Enables tools that control services on the local desktop.
+    pub fn with_local_desktop(mut self) -> Self {
+        self.local_desktop = true;
+        self
+    }
+
+    /// Enables user-approved database helper processes on the local desktop.
+    pub fn with_local_database_tunnels(mut self) -> Self {
+        self.local_database_tunnels = true;
+        self
+    }
+
+    /// Adds a version control system besides Git: projects opened afterwards look for its
+    /// working copies (when trusted) and route the Changes view, status and log to them.
+    pub fn with_vcs_provider(mut self, provider: Arc<dyn ide_vcs::BackendProvider>) -> Self {
+        self.vcs_providers.push(provider);
+        self
+    }
+
+    /// Adds Subversion: every project gets its own svn settings ([`svn`]) and finds its
+    /// working copies. `prompts` routes svn's login and certificate prompts to the project's
+    /// window (the desktop app, which answers them with `ssh_askpass_answer`).
+    pub fn with_subversion(mut self, prompts: bool) -> Self {
+        self.subversion = Some(prompts);
+        self
+    }
+
+    /// Sets the global event sink used for app-wide background task updates.
+    pub fn with_global_sink(self, sink: SharedSink) -> Self {
+        self.clone_tasks.set_sink(sink);
+        self
+    }
+
+    /// Snapshot of currently running host-level background tasks (clone / checkout).
+    pub fn active_tasks(&self) -> Vec<clone::ActiveTask> {
+        self.clone_tasks.active_tasks()
+    }
+
+    /// User home directory used by agent memory discovery.
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        self.home_dir.clone()
+    }
+
     pub fn new(config: HostConfig) -> Self {
         let HostConfig {
             config_dir,
@@ -107,40 +277,93 @@ impl Host {
             runtime,
             project_environment,
         } = config;
+        // Every sink the host hands out records diagnostics into the shared store first.
+        let diagnostics: Arc<diagnostics_store::DiagnosticsStore> = Arc::default();
+        let sink_for: SinkFactory = diagnostics_store::recording_sink_factory(diagnostics.clone(), sink_for);
         let global_settings = SettingsStore::load(&config_dir, None);
         let ssh = Arc::new(ide_ssh::SshManager::new(data_dir.join("ssh-passwords.json")));
+        let migration = ssh.clone();
+        runtime.spawn_blocking(move || migration.start_password_migration());
         ssh.set_configs(global_settings.effective().ssh.configs);
+        let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
+        let automations = automations::AutomationService::new(&data_dir, boot_override);
+        let global_sink = (sink_for)("main");
         let host = Self {
-            trust: trust::TrustStore::load(&config_dir, &data_dir),
+            plugin_host: RwLock::default(),
+            local_desktop: false,
+            local_database_tunnels: false,
+            vcs_providers: Vec::new(),
+            subversion: None,
+            mcp_executable: Arc::default(),
+            mcp: Default::default(),
+            diagnostics,
+            mcp_reports: Default::default(),
+            mcp_requests: Default::default(),
+            mcp_agent_runs: Default::default(),
+            dev_containers_attached: Default::default(),
+            mcp_background: Default::default(),
+            automations,
+            agent_catalogs: Arc::default(),
+            trust: std::sync::Arc::new(trust::TrustStore::load(&config_dir, &data_dir)),
+            mcp_approvals: Arc::new(trust::McpServerApprovals::load(&data_dir)),
+            plugin_approvals: Arc::new(trust::PluginCapabilityApprovals::load(&data_dir)),
             proxy_password: ide_ssh::secrets::SecretFile::new(data_dir.join("proxy-password.json")),
+            jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
+            agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
             ssh,
+            docker_tunnels: Default::default(),
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
+            web: ide_web::WebServer::new(),
             global_settings,
             dependency_versions: Arc::new(ide_workspace::dependencies::VersionCache::new(
                 data_dir.join("cache/dependency-versions"),
             )),
+            pypi_names: Arc::new(ide_workspace::dependencies::pypi::NameCache::new(data_dir.join("cache"))),
             // Sessions, runs and terminals report to the window that started them (`window_sink`).
             terminals: TerminalManager::new(),
             processes: ProcessManager::new(),
-            debugger: ide_dap::DebugManager::new(languages.clone()),
+            debugger: {
+                // Downloaded .NET symbols and Source Link files.
+                ide_dap::set_cache_root(local_data_dir.join("cache"));
+                ide_dap::DebugManager::new(languages.clone())
+            },
+            heap: Arc::new(ide_heap::HeapRegistry::new(ide_heap::snapshots_root(&local_data_dir))),
+            heap_windows: Mutex::default(),
+            heap_requests: Default::default(),
+            rebase_editors: Default::default(),
+            java_build: Default::default(),
+            java_build_coordinator: Arc::default(),
+            metrics_sampler: Default::default(),
             languages,
             syntax,
             config_dir,
             data_dir,
             local_data_dir,
+            home_dir: dirs::home_dir(),
             sink_for,
             owner,
             runtime,
             projects: RwLock::default(),
             external_logs: RwLock::default(),
-            requests: Default::default(),
+            requests: Arc::default(),
+            clone_tasks: Arc::new(clone::CloneTasks::new(global_sink)),
             project_requests: RwLock::default(),
             closing: Default::default(),
+            agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
             open_locks: Default::default(),
         };
         host.apply_proxy();
+        host.apply_added_jdks();
+        host.apply_git_executable();
+        // Before any project starts jdtls; the deleting itself can take a while.
+        let unused =
+            ide_sdk::jdtls_workspaces::take_unused(&host.local_data_dir, ide_sdk::jdtls_workspaces::UNUSED_FOR);
+        if !unused.is_empty() {
+            std::thread::spawn(move || ide_sdk::jdtls_workspaces::remove(unused));
+        }
+        ops::agent::move_user_mcp_values(&host);
         host
     }
 
@@ -158,6 +381,19 @@ impl Host {
             let lsp = project.lsp.clone();
             self.runtime.spawn(async move { lsp.reconfigure().await });
         }
+    }
+
+    /// Publishes the executable of the running built-in MCP service (`None` while it is off).
+    pub fn set_mcp_executable(&self, executable: Option<PathBuf>) {
+        *self.mcp_executable.write() = executable;
+    }
+
+    /// Associates the plugin runtime that executes this host's project operations.
+    pub fn set_plugin_host(&self, plugins: &Arc<plugins::PluginHost>) {
+        *self.plugin_host.write() = Arc::downgrade(plugins);
+    }
+    pub(crate) fn plugin_host(&self) -> Option<Arc<plugins::PluginHost>> {
+        self.plugin_host.read().upgrade()
     }
 
     /// Every open project (all windows).
@@ -178,6 +414,16 @@ impl Host {
         self.project(window)?.require_trust()
     }
 
+    /// [`Self::require_trust`] for IDE-wide toolchain work (SDK detection, tool installs) that
+    /// also runs from a window without a project, such as Settings opened from the Welcome
+    /// screen: there is no project there to trust.
+    pub fn require_trust_if_project(&self, window: &str) -> IdeResult<()> {
+        match self.project(window) {
+            Ok(project) => project.require_trust(),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// The window that owns what `window` starts.
     pub fn owner_window<'a>(&self, window: &'a str) -> &'a str {
         (self.owner)(window)
@@ -192,14 +438,19 @@ impl Host {
         }
     }
 
+    /// Records the shutdown reason reported on interrupted agent turns when [`Self::shutdown`] runs.
+    pub fn set_agent_shutdown_reason(&self, reason: ide_agent::AgentShutdownReason) {
+        *self.agent_shutdown_reason.lock() = reason;
+    }
+
     /// Closes `window`'s project and waits until its language servers, kernels and
     /// debug sessions have shut down. Never call this on the UI event-loop thread:
     /// the shutdown runs on the async runtime, whose workers may themselves be
     /// waiting for the event loop (IPC responses, window queries). Use
     /// [`Self::close_project_detached`] there.
     pub fn close_project(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
-            self.wait_blocking(shutdown);
+        if let Some(shutdown) = self.begin_close(window, ide_agent::AgentShutdownReason::WindowClose) {
+            self.wait_blocking(shutdown.handle);
         }
     }
 
@@ -207,28 +458,72 @@ impl Host {
     /// the window; its workers finish shutting down in the background, and
     /// [`Self::shutdown_notebooks_on_exit`] waits for them before the process exits.
     pub fn close_project_detached(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        self.close_project_detached_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    /// Like [`Self::close_project_detached`], recording `reason` on any interrupted agent turn.
+    pub fn close_project_detached_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
+        if let Some(shutdown) = self.begin_close(window, reason) {
             let mut closing = self.closing.lock();
-            closing.retain(|handle| !handle.is_finished());
+            closing.retain(|entry| !entry.handle.is_finished());
             closing.push(shutdown);
         }
     }
 
-    /// Detaches the project from `window` and stops what it started, synchronously,
-    /// so the window can open another project at once. Returns the thread that
-    /// finishes shutting down its workers.
-    fn begin_close(&self, window: &str) -> Option<std::thread::JoinHandle<()>> {
+    /// Detaches the project from `window` synchronously so the caller (including the UI
+    /// event-loop thread) never blocks on disk I/O or process shutdown, and returns the
+    /// background handle that stops its workers, agents, terminals and processes.
+    fn begin_close(&self, window: &str, agent_reason: ide_agent::AgentShutdownReason) -> Option<DetachedClose> {
+        self.mcp_reports.forget_window(window);
+        self.mcp_requests.forget_window(window);
+        self.mcp_agent_runs.forget_window(window);
+        self.debugger.forget_breakpoints(self.owner_window(window));
         self.external_logs.write().remove(self.owner_window(window));
-        for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
+        let owner = self.owner_window(window);
+        let (project, requests) = {
+            // A request registering after the drain must not resolve the old project.
+            let mut project_requests = self.project_requests.write();
+            let mut projects = self.projects.write();
+            (projects.remove(window), project_requests.remove(owner).unwrap_or_default())
+        };
+        for request in requests {
             self.cancel_request(request);
         }
-        let project = self.projects.write().remove(window)?;
+        // After the cancels: a capture or open still running then discards what it registers.
+        ops::heap::close_window_snapshots(self, window);
+        let project = project?;
+        project.closed.cancel();
+        if let Some(plugins) = self.plugin_host() {
+            if self.windows_for_root(&project.root).is_empty() {
+                plugins.project_closed(&project.root, window);
+            } else {
+                plugins.forget_client(window);
+            }
+        }
+        project.files_events_active.store(false, std::sync::atomic::Ordering::Release);
+        project.plugin_diagnostics.close();
+        // A project served without a window shares its files with a window whose root lies
+        // around or below its own: their diagnostics stay.
+        let background = mcp::BackgroundProjects::is_key(window);
+        let shared = background
+            && self.projects.read().values().any(|other| {
+                !other.light && (other.root.starts_with(&project.root) || project.root.starts_with(&other.root))
+            });
+        // The producers will re-report when a project reopens; until then the snapshot
+        // must not answer for files whose project is gone.
+        if !shared {
+            self.diagnostics.forget_root(&project.root);
+        }
         if let Some(plugins) = plugins::editor_plugin_host() {
             plugins.invalidate_client_navigation(&project.root, Some(window), None);
-            plugins.set_active_file(window, None);
+            plugins.set_active_file(window, None, None);
         }
         if !project.light {
             self.environment.project_closed();
+            if self.windows_for_root(&project.root).is_empty() {
+                self.environment.direnv_closed(&project.root);
+                crate::github_auth::clear_project_env(&project);
+            }
         }
         if let Some(bridge) = &project.kotlin_bridge {
             bridge.stop();
@@ -236,104 +531,183 @@ impl Host {
         if let Some(phpstan) = &project.phpstan {
             phpstan.stop();
         }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.stop();
+        }
+        if let Some(watch) = &project.tsc_watch {
+            watch.stop();
+        }
         project.documents.clear_workspace_edit_history();
-        project.agents.shutdown();
+        project.flutter.stop();
+        project.devtools.stop();
+        project.widget_preview.stop();
         project.notebooks.stop_admission();
-        // What the closing window started goes with it — the builds and searches it
-        // asked for, its runs, its shells and its debug sessions — and its language
-        // servers shut down.
-        self.processes.kill_project(&project.root);
-        self.terminals.kill_key(self.owner_window(window));
-        Some(self.spawn_project_shutdown(
-            vec![project.notebooks.clone()],
-            project.kotlin_bridge.iter().cloned().collect(),
-            Some(project.lsp.clone()),
-            Some((self.debugger.clone(), window.to_owned())),
-            Some(project),
-        ))
+        // Detach runs and terminals synchronously so a new project opened in the same window
+        // never collides with them, then terminate them and shut down agents on the background thread.
+        let processes = self.processes.detach_project_kills(&project.root);
+        let terminals = self.terminals.detach_key(self.owner_window(window));
+        let root = (!project.light).then(|| project.root.clone());
+        let shutdown_agents = if !project.light
+            && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
+        {
+            // Keep internal automation watchers/peer bridges subscribed while dropping UI sinks.
+            project.agents.detach_ui_sinks();
+            Vec::new()
+        } else {
+            project.agents.detach_sinks();
+            vec![project.agents.clone()]
+        };
+        let handle = self.spawn_project_shutdown(ShutdownWork {
+            notebooks: vec![project.notebooks.clone()],
+            bridges: project.kotlin_bridge.iter().cloned().collect(),
+            lsp: Some(project.lsp.clone()),
+            // Debug sessions under the root belong to windows: a project served without one starts none.
+            debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
+            agents: shutdown_agents,
+            agent_reason,
+            terminals: Some(terminals),
+            processes: Some(processes),
+            retired: Some(project),
+        });
+        Some(DetachedClose { root, handle })
     }
 
-    /// Project/window destruction must finish owned kernel cleanup, not enqueue
+    /// Project/window destruction must finish owned kernel and agent cleanup, not enqueue
     /// work which can be lost as the desktop runtime exits: the returned thread is
     /// joined by the closer or, for a detached close, before exit.
-    fn spawn_project_shutdown(
-        &self,
-        notebooks: Vec<Arc<notebook::NotebookService>>,
-        bridges: Vec<Arc<kotlin_bridge::KotlinBridge>>,
-        lsp: Option<Arc<ide_lsp::LspManager>>,
-        debug: Option<(Arc<ide_dap::DebugManager>, String)>,
-        retired: Option<Arc<Project>>,
-    ) -> std::thread::JoinHandle<()> {
-        for bridge in &bridges {
+    fn spawn_project_shutdown(&self, work: ShutdownWork) -> std::thread::JoinHandle<()> {
+        for bridge in &work.bridges {
             bridge.stop();
         }
-        for service in &notebooks {
+        for service in &work.notebooks {
             service.stop_admission();
         }
         let runtime = self.runtime.clone();
         std::thread::spawn(move || {
+            if let Some(processes) = work.processes {
+                processes.kill();
+            }
+            if let Some(terminals) = work.terminals {
+                terminals.terminate();
+            }
+            let agents = (!work.agents.is_empty()).then(|| {
+                let agents = work.agents;
+                let reason = work.agent_reason;
+                std::thread::spawn(move || {
+                    for manager in agents {
+                        manager.shutdown_with(reason);
+                    }
+                })
+            });
             // Dropping the project stops its file watcher and index worker, which first finish the
             // batch they are applying (many file events while a build writes its output), so it
             // isn't done on the closing caller's thread (the UI thread for a window close).
-            let retired = retired.map(|project| std::thread::spawn(move || drop(project)));
+            let retired = work.retired.map(|project| std::thread::spawn(move || drop(project)));
             runtime.block_on(async move {
-                for bridge in bridges {
+                for bridge in work.bridges {
                     bridge.shutdown().await;
                 }
-                for service in notebooks {
+                for service in work.notebooks {
                     service.shutdown().await;
                 }
-                if let Some(lsp) = lsp {
+                if let Some(lsp) = work.lsp {
                     lsp.shutdown_all().await;
                 }
-                if let Some((debug, key)) = debug {
+                if let Some((debug, key, root)) = work.debug {
                     debug.stop_key(&key).await;
+                    if let Some(root) = root {
+                        debug.stop_under(&root).await;
+                    }
                 }
             });
+            if let Some(agents) = agents {
+                let _ = agents.join();
+            }
             if let Some(retired) = retired {
                 let _ = retired.join();
             }
+            // The project's buffers, index and caches are dropped: hand their pages back.
+            ide_core::memory::release_free_pages_soon();
         })
     }
 
-    /// Waits for detached closes, so a project opened next never races the
-    /// language servers of one still shutting down (e.g. over a shared workspace).
+    /// Waits for every detached close to finish.
+    #[cfg(test)]
     pub(crate) fn wait_detached_closes(&self) {
         let pending: Vec<_> = self.closing.lock().drain(..).collect();
         for shutdown in pending {
-            self.wait_blocking(shutdown);
+            self.wait_blocking(shutdown.handle);
+        }
+    }
+
+    /// Waits only for detached closes whose root overlaps `root`, so opening an unrelated project
+    /// never blocks on another project's background shutdown.
+    pub(crate) fn wait_detached_closes_for(&self, root: &std::path::Path) {
+        let matching = {
+            let mut closing = self.closing.lock();
+            closing.retain(|entry| !entry.handle.is_finished());
+            let mut wait = Vec::new();
+            let mut keep = Vec::new();
+            for entry in closing.drain(..) {
+                if entry.root.as_deref().is_some_and(|other| roots_overlap(other, root)) {
+                    wait.push(entry.handle);
+                } else {
+                    keep.push(entry);
+                }
+            }
+            *closing = keep;
+            wait
+        };
+        for handle in matching {
+            self.wait_blocking(handle);
         }
     }
 
     fn wait_blocking(&self, shutdown: std::thread::JoinHandle<()>) {
-        let wait = move || {
+        Self::in_place(move || {
             if let Err(error) = shutdown.join() {
                 tracing::error!("project shutdown thread failed: {error:?}");
             }
-        };
+        });
+    }
+
+    /// Runs blocking work on this thread. On a worker of a multi-thread runtime the
+    /// runtime is told first, so the worker's other tasks move to another thread.
+    pub(crate) fn in_place<T>(work: impl FnOnce() -> T) -> T {
         if tokio::runtime::Handle::try_current()
             .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
         {
-            tokio::task::block_in_place(wait);
+            tokio::task::block_in_place(work)
         } else {
-            wait();
+            work()
         }
     }
 
     /// Called before the desktop runtime exits, including update/restart exits, on
     /// the event-loop thread: waits for detached closes and the open projects'
-    /// kernels, but no longer than [`EXIT_SHUTDOWN_WAIT`], so a runtime worker
+    /// kernels and agents, but no longer than [`EXIT_SHUTDOWN_WAIT`], so a runtime worker
     /// stuck on the event loop cannot keep the process from exiting.
     pub fn shutdown_notebooks_on_exit(&self) {
+        self.shutdown_notebooks_on_exit_with(ide_agent::AgentShutdownReason::Quit);
+    }
+
+    pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
+        self.automations.stop();
         let projects = self.projects();
-        let mut pending: Vec<_> = self.closing.lock().drain(..).collect();
-        pending.push(self.spawn_project_shutdown(
-            projects.iter().map(|project| project.notebooks.clone()).collect(),
-            projects.iter().filter_map(|project| project.kotlin_bridge.clone()).collect(),
-            None,
-            None,
-            None,
-        ));
+        let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
+        if !projects.is_empty() {
+            pending.push(self.spawn_project_shutdown(ShutdownWork {
+                notebooks: projects.iter().map(|project| project.notebooks.clone()).collect(),
+                bridges: projects.iter().filter_map(|project| project.kotlin_bridge.clone()).collect(),
+                lsp: None,
+                debug: None,
+                agents: projects.iter().map(|project| project.agents.clone()).collect(),
+                agent_reason,
+                terminals: None,
+                processes: None,
+                retired: None,
+            }));
+        }
         let deadline = std::time::Instant::now() + EXIT_SHUTDOWN_WAIT;
         while pending.iter().any(|handle| !handle.is_finished()) {
             if std::time::Instant::now() >= deadline {
@@ -349,6 +723,20 @@ impl Host {
         }
     }
 
+    /// Called on desktop exit: kills the runs and terminal shells still alive. Closing a
+    /// window stops what it started, but a quit from the Dock, the app menu or a logout
+    /// exits without closing the windows, and the process trees would outlive the app.
+    pub fn stop_processes_on_exit(&self) {
+        self.processes.kill_all();
+        self.terminals.kill_all();
+        self.java_build.servers.shutdown();
+        for project in self.projects() {
+            project.flutter.kill();
+            project.devtools.kill();
+            project.widget_preview.kill();
+        }
+    }
+
     /// Called before desktop exit, which may bypass document destructors.
     pub fn clear_workspace_edit_history_on_exit(&self) {
         for project in self.projects() {
@@ -356,46 +744,100 @@ impl Host {
         }
     }
 
-    /// Stops what this host started: notebook kernels, language servers, agents, runs and terminals.
+    /// Cleans up per-connection client state when a remote window disconnects from a
+    /// persistent daemon, leaving the project, index, language servers, terminals,
+    /// runs and agent sessions running.
+    pub fn client_disconnected(&self) {
+        let windows: Vec<String> = self.projects.read().keys().cloned().collect();
+        for window in &windows {
+            self.mcp_reports.forget_window(window);
+            self.mcp_requests.forget_window(window);
+            for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
+                self.cancel_request(request);
+            }
+        }
+        self.terminals.detach_output();
+        self.processes.detach_output();
+        for project in self.projects() {
+            project.documents.release_client_refs();
+        }
+    }
+
+    /// Stops what this host started: heap snapshots, notebook kernels, language servers, agents,
+    /// runs and terminals.
     /// For a process that exits without dropping the host (the remote server).
     pub async fn shutdown(&self) {
+        // A capture's dump may hold secrets from the debuggee's memory: delete it before exiting.
+        ops::heap::shutdown(self).await;
         self.environment.shutdown();
-        self.processes.kill_all();
         self.terminals.kill_all();
+        self.java_build.servers.shutdown();
         let projects: Vec<_> = self.projects.write().drain().map(|(_, p)| p).collect();
         for project in &projects {
+            project.closed.cancel();
+            project.files_events_active.store(false, std::sync::atomic::Ordering::Release);
+            project.flutter.kill();
+            project.devtools.kill();
+            project.widget_preview.kill();
+        }
+        for project in &projects {
+            project.plugin_diagnostics.close();
             if let Some(bridge) = &project.kotlin_bridge {
                 bridge.stop();
             }
             if let Some(phpstan) = &project.phpstan {
                 phpstan.stop();
             }
+            if let Some(swiftlint) = &project.swiftlint {
+                swiftlint.stop();
+            }
+            if let Some(watch) = &project.tsc_watch {
+                watch.stop();
+            }
             project.documents.clear_workspace_edit_history();
             project.notebooks.stop_admission();
-            project.agents.shutdown();
+            let reason = *self.agent_shutdown_reason.lock();
+            project.agents.shutdown_with(reason);
         }
+        let stop_processes = async {
+            for project in &projects {
+                self.debugger.stop_under(&project.root).await;
+            }
+            self.processes.shutdown().await;
+        };
         // Kernel cleanup owns its interrupt/termination/reaping deadlines. An
         // outer LSP timeout must never abort it before owned children are reaped.
-        for project in &projects {
-            if let Some(bridge) = &project.kotlin_bridge {
-                bridge.shutdown().await;
+        let stop_kernels = async {
+            for project in &projects {
+                if let Some(bridge) = &project.kotlin_bridge {
+                    bridge.shutdown().await;
+                }
+                project.notebooks.shutdown().await;
             }
-            project.notebooks.shutdown().await;
-        }
+        };
         let stop_language_servers = async {
             for project in &projects {
                 project.lsp.shutdown_all().await;
             }
         };
-        if tokio::time::timeout(std::time::Duration::from_secs(10), stop_language_servers).await.is_err() {
-            tracing::warn!("language servers did not shut down in time");
-        }
+        let stop_lsp = async {
+            if tokio::time::timeout(std::time::Duration::from_secs(10), stop_language_servers).await.is_err() {
+                tracing::warn!("language servers did not shut down in time");
+            }
+        };
+        tokio::join!(stop_processes, stop_kernels, stop_lsp);
     }
 
     // ---- cancellable requests: the UI allocates ids, `cancel_request` cancels ----
 
     pub fn begin_request(&self, id: RequestId) -> CancellationToken {
         self.requests.begin(id)
+    }
+
+    /// Settings › Tools › Download Mirrors › Use only the configured package registries: nothing
+    /// is fetched from public package registries the user's tools weren't pointed at.
+    pub fn configured_registries_only(&self) -> bool {
+        self.global_settings.effective().tool_downloads.configured_registries_only
     }
 
     pub fn begin_project_request(&self, window: &str, id: RequestId) -> CancellationToken {
@@ -437,6 +879,41 @@ impl Host {
     }
 }
 
+impl Host {
+    /// Lists the JDKs added by hand (global Settings › SDKs) with the detected ones.
+    pub fn apply_added_jdks(&self) {
+        let homes = self.global_settings.effective().languages.java.added_jdks;
+        ide_sdk::java::set_added_jdks(homes.into_iter().map(PathBuf::from));
+    }
+
+    /// Global Settings › Version Control › Git › Path to Git executable, for git started outside
+    /// a project's repositories (clone, init, agents, gh, plugins). A project's own value stays
+    /// with its repositories ([`Project::repos`]).
+    pub fn apply_git_executable(&self) {
+        let exe = self.global_settings.read_effective(|s| s.vcs.git.executable.trim().to_owned());
+        ide_vcs::set_default_git_executable((!exe.is_empty()).then(|| Path::new(&exe)));
+    }
+
+    /// Settings › Version Control › Git › Enable Git integration, as it applies to `window`
+    /// (its project's effective value, the global one without a project).
+    pub fn git_enabled(&self, window: &str) -> bool {
+        match self.project(window) {
+            Ok(project) => project.git_enabled(),
+            Err(_) => self.global_settings.read_effective(|s| s.vcs.git.enabled),
+        }
+    }
+
+    /// Fails while Git integration is switched off for `window`: commands that start git
+    /// outside the project's repositories (clone, init, an external log) check it first.
+    pub fn ensure_git_enabled(&self, window: &str) -> IdeResult<()> {
+        if self.git_enabled(window) {
+            Ok(())
+        } else {
+            Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,17 +925,7 @@ mod tests {
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let host = Host::new(HostConfig {
-            config_dir: base.join("config"),
-            data_dir: base.join("data"),
-            local_data_dir: base.join("local"),
-            languages: Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
-            syntax: Arc::default(),
-            sink_for: Box::new(|_| Arc::new(|_| {})),
-            owner: |w| w,
-            runtime: tokio::runtime::Handle::current(),
-            project_environment: false,
-        });
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
         let project = Arc::downgrade(&host.open_project("main", &root).unwrap());
         host.close_project_detached("main");
         assert!(host.project("main").is_err());
@@ -468,5 +935,246 @@ mod tests {
         assert!(project.upgrade().is_none(), "the closed project is dropped");
         host.open_project("main", &root).unwrap();
         host.close_project("main");
+    }
+
+    async fn minimal_debug_adapter<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+        stream: S,
+    ) {
+        use ide_jsonrpc::framing;
+        use serde_json::{Value, json};
+        use tokio::io::BufReader;
+
+        let (r, mut w) = tokio::io::split(stream);
+        let mut r = BufReader::new(r);
+        let mut seq = 1000;
+        while let Ok(Some(body)) = framing::read_message(&mut r).await {
+            let msg: Value = serde_json::from_slice(&body).unwrap();
+            if msg["type"] != "request" {
+                continue;
+            }
+            let cmd = msg["command"].as_str().unwrap_or_default();
+            seq += 1;
+            let resp = json!({
+                "seq": seq,
+                "type": "response",
+                "request_seq": msg["seq"],
+                "command": cmd,
+                "success": true,
+                "body": if cmd == "initialize" {
+                    json!({"supportsConfigurationDoneRequest": true})
+                } else {
+                    json!({})
+                }
+            });
+            if framing::write_message(&mut w, &serde_json::to_vec(&resp).unwrap()).await.is_err() {
+                break;
+            }
+            if cmd == "initialize" {
+                seq += 1;
+                let ev = json!({"seq": seq, "type": "event", "event": "initialized"});
+                if framing::write_message(&mut w, &serde_json::to_vec(&ev).unwrap()).await.is_err() {
+                    break;
+                }
+            }
+            if cmd == "disconnect" {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_project_during_debug_start_cancels_the_launch_and_keeps_other_windows() {
+        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
+
+        struct BlockingLauncher {
+            blocked_cwd: PathBuf,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+
+        impl AdapterLauncher for BlockingLauncher {
+            fn launch(&self, spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+                let block = spec.cwd == self.blocked_cwd;
+                let entered = self.entered.clone();
+                let release = self.release.clone();
+                Box::pin(async move {
+                    if block {
+                        entered.notify_one();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), release.notified()).await;
+                    }
+                    let (client, server) = tokio::io::duplex(1 << 16);
+                    tokio::spawn(minimal_debug_adapter(server));
+                    let (r, w) = tokio::io::split(client);
+                    Ok(AdapterIo {
+                        launch_after_configuration: false,
+                        reader: Box::new(r),
+                        writer: Box::new(w),
+                        child: None,
+                        port: None,
+                        stderr: Arc::default(),
+                        program_output: None,
+                    })
+                })
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root_a = base.join("proj-a");
+        let root_b = base.join("proj-b");
+        std::fs::create_dir(&root_a).unwrap();
+        std::fs::create_dir(&root_b).unwrap();
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.debugger = ide_dap::DebugManager::with_launcher(
+            host.languages.clone(),
+            Arc::new(BlockingLauncher {
+                blocked_cwd: root_a.clone(),
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        );
+        let host = Arc::new(host);
+        host.open_project("main", &root_a).unwrap();
+        host.set_project_trust(&root_a, true, false).await.unwrap();
+        host.open_project("other", &root_b).unwrap();
+        host.set_project_trust(&root_b, true, false).await.unwrap();
+
+        let launch_cfg = |cwd: &Path| ide_dap::LaunchConfig {
+            name: "app".into(),
+            adapter: "codelldb".into(),
+            request: "launch".into(),
+            program: Some("/bin/true".into()),
+            args: vec![],
+            cwd: Some(cwd.into()),
+            env: Default::default(),
+            extra_json: None,
+        };
+
+        let other_id = ops::debug::debug_start(&host, "other", launch_cfg(&root_b)).await.unwrap();
+        let start_a = tokio::spawn({
+            let host = host.clone();
+            let cfg = launch_cfg(&root_a);
+            async move { ops::debug::debug_start(&host, "main", cfg).await }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.unwrap();
+        host.close_project("main");
+        release.notify_waiters();
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), start_a).await.unwrap().unwrap();
+        assert_eq!(
+            result.as_ref().map_err(|e| e.kind),
+            Err(ide_core::error::ErrorKind::Cancelled),
+            "debug_start should fail as cancelled when project closes mid-launch, got {result:?}"
+        );
+        assert!(host.debugger.sessions(Some("main")).is_empty(), "closed window must have no live debug sessions");
+        assert_eq!(
+            host.debugger.sessions(Some("other")).into_iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![other_id],
+            "other window's debug session must remain alive"
+        );
+
+        host.close_project("other");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_project_during_cargo_debug_build_cancels_build_and_skips_adapter() {
+        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingLauncher(Arc<AtomicUsize>);
+
+        impl AdapterLauncher for CountingLauncher {
+            fn launch(&self, _spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let (client, server) = tokio::io::duplex(1 << 16);
+                tokio::spawn(minimal_debug_adapter(server));
+                let (r, w) = tokio::io::split(client);
+                Box::pin(async move {
+                    Ok(AdapterIo {
+                        launch_after_configuration: false,
+                        reader: Box::new(r),
+                        writer: Box::new(w),
+                        child: None,
+                        port: None,
+                        stderr: Arc::default(),
+                        program_output: None,
+                    })
+                })
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("rust-proj");
+        let marker = root.join("build-script.pid");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"slowbuild\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("build.rs"),
+            format!(
+                "fn main() {{\n    std::fs::write({:?}, std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(5));\n}}\n",
+                marker
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let launches = Arc::new(AtomicUsize::new(0));
+        let mut host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.debugger =
+            ide_dap::DebugManager::with_launcher(host.languages.clone(), Arc::new(CountingLauncher(launches.clone())));
+        let host = Arc::new(host);
+        host.open_project("main", &root).unwrap();
+        host.set_project_trust(&root, true, false).await.unwrap();
+
+        let cfg = ide_dap::LaunchConfig {
+            name: "cargo build".into(),
+            adapter: "codelldb".into(),
+            request: "launch".into(),
+            program: None,
+            args: vec![],
+            cwd: Some(root.clone().into()),
+            env: Default::default(),
+            extra_json: Some(serde_json::json!({ "cargo": { "args": ["build", "--bin", "slowbuild"] } }).to_string()),
+        };
+        let start = tokio::spawn({
+            let host = host.clone();
+            async move { ops::debug::debug_start(&host, "main", cfg).await }
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let build_pid: u32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&marker)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "cargo build script never started");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+
+        host.close_project_detached("main");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), start).await.unwrap().unwrap();
+        host.wait_detached_closes();
+        assert_eq!(
+            result.as_ref().map_err(|e| e.kind),
+            Err(ide_core::error::ErrorKind::Cancelled),
+            "cargo build debug_start should be cancelled on close, got {result:?}"
+        );
+        assert_eq!(launches.load(Ordering::SeqCst), 0, "adapter must not be launched after close");
+        assert!(host.debugger.sessions(Some("main")).is_empty(), "no session may be registered after close");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while ide_core::process::process_alive(build_pid) {
+            assert!(std::time::Instant::now() < deadline, "cargo build script pid {build_pid} outlived cancellation");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 }

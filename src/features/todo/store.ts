@@ -8,39 +8,7 @@ import { call, cancelRequestSafe, commands, isTauri, nextRequestId, onIdeEvent }
 import type { RequestId, SearchEvent, SearchQuery, SearchScope } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
-import { buildTodoQuery, DEFAULT_TODO_SETTINGS, itemsFromMatches, type TodoItem, type TodoSettings } from "./model";
-
-const SETTINGS_KEY = "openidea.todo.v1";
-
-function loadSettings(): TodoSettings {
-  try {
-    const raw = globalThis.localStorage?.getItem(SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_TODO_SETTINGS, ...JSON.parse(raw) };
-  } catch {
-    // ignore
-  }
-  return DEFAULT_TODO_SETTINGS;
-}
-
-export const useTodoSettings = create<TodoSettings>(() => loadSettings());
-
-export function updateTodoSettings(patch: Partial<TodoSettings>) {
-  useTodoSettings.setState(patch);
-  try {
-    globalThis.localStorage?.setItem(SETTINGS_KEY, JSON.stringify(useTodoSettings.getState()));
-  } catch {
-    // ignore
-  }
-}
-
-/** Picks up changes saved by another window (the Settings window). */
-export function syncTodoSettingsFromStorage(): () => void {
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === SETTINGS_KEY) useTodoSettings.setState(loadSettings(), true);
-  };
-  window.addEventListener("storage", onStorage);
-  return () => window.removeEventListener("storage", onStorage);
-}
+import { buildTodoQuery, itemsFromMatches, useTodoSettings, type TodoItem } from "@/platform/todo";
 
 interface TodoState {
   /** Results of the last project scan, per absolute path. */
@@ -122,6 +90,8 @@ function run(
 }
 
 let scanSeq = 0;
+/** Bumped when the project changes: scans started before belong to the old project. */
+let projectGen = 0;
 
 /** Rescans the whole project. */
 export async function scanProject(): Promise<void> {
@@ -179,12 +149,14 @@ export async function rescanFiles(paths: string[], removed: string[] = []): Prom
   if (removed.length) dropPaths(removed);
   const query = buildTodoQuery(useTodoSettings.getState(), { kind: "files", paths });
   if (!query || !paths.length) return;
+  const gen = projectGen;
   const found = new Map<string, TodoItem[]>();
   try {
     await run(query, (path, items) => found.set(path, items));
   } catch {
     return;
   }
+  if (gen !== projectGen) return;
   useTodos.setState((s) => {
     const scanned = new Map(s.scanned);
     for (const p of paths) {
@@ -285,13 +257,21 @@ export function installTodoIndex(): () => void {
     const r = s.project?.root ?? null;
     if (r === root) return;
     root = r;
+    // The old project's scans and queued refreshes must not fill the new project's index.
+    projectGen++;
+    scanSeq++;
+    scopeSeq++;
+    pending.clear();
+    pendingRemoved.clear();
     useTodos.setState({
       scanned: new Map(),
       live: new Map(),
+      scanning: false,
       scannedOnce: false,
       error: null,
       scoped: new Map(),
       scopedKey: null,
+      scopedScanning: false,
     });
     if (r) start();
   });

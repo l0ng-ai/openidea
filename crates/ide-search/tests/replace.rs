@@ -1,7 +1,7 @@
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, TextEdit};
 use ide_search::{
-    ReplaceEvent, ReplaceHost, ReplaceTarget, SearchQuery, SearchScope, preserve_case, preview, replace_files,
-    replacement_edits,
+    LiteralKind, LiteralRange, ReplaceEvent, ReplaceHost, ReplaceTarget, SearchQuery, SearchScope, preserve_case,
+    preview, replace_files, replace_files_in_context, replace_in_text, replacement_edits, validate_replacement,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ fn query(pattern: &str) -> SearchQuery {
         scope: SearchScope::Project,
         max_matches: 0,
         context: Default::default(),
+        include_excluded: false,
+        skip_large_files: false,
     }
 }
 
@@ -49,7 +51,11 @@ impl FakeDocs {
 }
 
 impl ReplaceHost for FakeDocs {
-    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32> {
+    fn edit_file(
+        &self,
+        path: &Path,
+        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
+    ) -> IdeResult<(u32, bool)> {
         let mut files = self.files.lock().unwrap();
         let text = files.get(path).cloned().ok_or_else(|| IdeError::not_found("no such file"))?;
         let edits = compute(&text)?;
@@ -60,12 +66,12 @@ impl ReplaceHost for FakeDocs {
         if let Some(c) = &self.cancel_after_first {
             c.cancel();
         }
-        Ok(edits.len() as u32)
+        Ok((edits.len() as u32, false))
     }
 }
 
 fn targets(paths: &[&str]) -> Vec<ReplaceTarget> {
-    paths.iter().map(|p| ReplaceTarget { path: PathBuf::from(p).into(), only: None }).collect()
+    paths.iter().map(|p| ReplaceTarget { path: PathBuf::from(p).into(), only: None, skip: None }).collect()
 }
 
 #[test]
@@ -92,6 +98,108 @@ fn regex_groups_and_escapes() {
     assert_eq!(p.after, "let 1 = a\t;\nlet 22 = bb\t;");
     let p = preview("k=v", &regex("(?P<key>\\w)=(?P<val>\\w)"), "${val}=${key}", false, None).unwrap();
     assert_eq!(p.after, "v=k");
+}
+
+/// Replaces through every entry point, which must agree.
+fn replace_everywhere(text: &str, pattern: &str, template: &str) -> IdeResult<String> {
+    let q = regex(pattern);
+    let docs = FakeDocs::with(&[("a", text)]);
+    let replaced =
+        replace_files(&docs, &q, template, false, &targets(&["a"]), &CancellationToken::new(), &|_| {}).map(|_| ());
+    let preview = preview(text, &q, template, false, None).map(|p| p.after);
+    let in_text = replace_in_text(text, &q, template).map(|(out, _)| out);
+    let valid = validate_replacement(&q, template);
+    assert_eq!(valid.err().map(|e| e.message).as_ref(), preview.as_ref().err().map(|e| &e.message));
+    match &preview {
+        Ok(after) => {
+            replaced.unwrap();
+            assert_eq!((&docs.text("a"), &in_text.unwrap()), (after, after), "s/{pattern}/{template}/");
+        }
+        Err(e) => {
+            assert_eq!(replaced.err().map(|e| e.message).as_ref(), Some(&e.message), "s/{pattern}/{template}/");
+            assert_eq!(in_text.err().map(|e| e.message).as_ref(), Some(&e.message), "s/{pattern}/{template}/");
+            assert_eq!(docs.text("a"), text, "s/{pattern}/{template}/");
+        }
+    }
+    preview
+}
+
+#[test]
+fn regex_templates() {
+    let ten = "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)";
+    let cases = [
+        // `$n` takes digits only while the pattern has that group.
+        ("foo.old();", r"(\w+)\.old", "$1_new", "foo_new();"),
+        ("getName()", r"get(\w+)", "fetch$1Value", "fetchNameValue()"),
+        ("a", "(a)", "$10", "a0"),
+        ("a", "(a)", "$01", "a"),
+        ("abcdefghij", ten, "$10$1$11", "jaa1"),
+        ("ab", "a(b)", "<$0>", "<ab>"),
+        ("foo.old", r"(\w+)\.old", "${1}_new", "foo_new"),
+        ("k1", r"(?P<key>\w)(?<n_1>\d)", "$n_1-$key=${key}${n_1}", "1-k=k1"),
+        // A group that took no part in the match is empty.
+        ("a", "(a)(b)?", "[$2${2}$1]", "[a]"),
+        ("a", "(?P<x>a)|(?P<y>b)", "$x|$y", "a|"),
+        ("a", "(a)", r"$$1 \$1 \\$1", r"$1 $1 \a"),
+        ("a", "(a)", r"\n\t\r\w\", "\n\t\r\\w\\"),
+        // `$` that starts no reference is text.
+        ("a", "(a)", "US$ $", "US$ $"),
+        ("a", "(a)", "${ ${} ${x.y} ${1", "${ ${} ${x.y} ${1"),
+    ];
+    for (text, pattern, template, expected) in cases {
+        assert_eq!(replace_everywhere(text, pattern, template).unwrap(), expected, "s/{pattern}/{template}/");
+    }
+}
+
+#[test]
+fn unknown_groups_are_an_invalid_replacement() {
+    let cases = [
+        ("$2", "2"),
+        ("$0$1$9x", "9"),
+        ("${2}", "2"),
+        ("${10}", "10"),
+        ("${99999999999999999999}", "99999999999999999999"),
+        ("$name", "name"),
+        ("$key_new", "key_new"),
+        ("${key_new}", "key_new"),
+        ("${1_new}", "1_new"),
+    ];
+    for (template, group) in cases {
+        // The template is checked before any match is looked for.
+        for text in ["a a", "zzz"] {
+            let err = replace_everywhere(text, "(?P<key>a)", template).unwrap_err();
+            assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput, "{template}");
+            assert_eq!(err.message, format!("Invalid replacement: the pattern has no group {group}"), "{template}");
+        }
+    }
+    let err = replace_everywhere("a", "(a)", "<$&>").unwrap_err();
+    assert_eq!(err.message, "Invalid replacement: use $0 for the whole match instead of $&");
+}
+
+#[test]
+fn an_invalid_replacement_changes_no_file() {
+    let docs = FakeDocs::with(&[("a", "foo"), ("b", "foo")]);
+    let t = targets(&["a", "b"]);
+    let events = Mutex::new(0);
+    let err = replace_files(&docs, &regex("(foo)"), "$2", false, &t, &CancellationToken::new(), &|_| {
+        *events.lock().unwrap() += 1;
+    })
+    .unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+    assert_eq!((docs.text("a").as_str(), docs.text("b").as_str()), ("foo", "foo"));
+    assert_eq!((docs.steps.lock().unwrap().len(), *events.lock().unwrap()), (0, 0));
+}
+
+#[test]
+fn literal_replacements_are_written_as_is() {
+    let template = r"$1 ${x} $& $$ \n";
+    assert_eq!(preview("foo", &query("foo"), template, false, None).unwrap().after, template);
+}
+
+#[test]
+fn preserve_case_applies_to_the_expanded_groups() {
+    let p = preview("getName GETNAME", &regex("get(name)"), "fetch$1Value", true, None).unwrap();
+    assert_eq!(p.after, "fetchNameValue FETCHNAMEVALUE");
 }
 
 #[test]
@@ -123,7 +231,10 @@ fn replace_files_one_step_per_file_with_progress() {
     assert_eq!(docs.text("a"), "bar bar");
     assert_eq!(docs.text("c"), "x bar");
     assert_eq!(*docs.steps.lock().unwrap(), vec![(PathBuf::from("a"), 2), (PathBuf::from("c"), 1)]);
-    assert_eq!((summary.files, summary.replacements, summary.failed, summary.cancelled), (2, 3, 1, false));
+    assert_eq!(
+        (summary.files, summary.replacements, summary.failed, summary.unsaved, summary.cancelled),
+        (2, 3, 1, 0, false)
+    );
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
     assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, done: 1, total: 4, .. }));
@@ -161,10 +272,53 @@ fn replace_files_runs_off_thread_and_can_be_cancelled_from_outside() {
 #[test]
 fn replace_files_respects_selected_matches_and_invalid_patterns() {
     let docs = FakeDocs::with(&[("a", "foo\nfoo\nfoo")]);
-    let t = vec![ReplaceTarget { path: "a".into(), only: Some(vec![Pos::new(1, 0)]) }];
+    let t = vec![ReplaceTarget { path: "a".into(), only: Some(vec![Pos::new(1, 0)]), skip: None }];
     let s = replace_files(&docs, &query("foo"), "x", false, &t, &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(s.replacements, 1);
     assert_eq!(docs.text("a"), "foo\nx\nfoo");
     let err = replace_files(&docs, &regex("("), "x", false, &t, &CancellationToken::new(), &|_| {}).unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+}
+
+/// `// …` comments and `"…"` strings of `.rs` files; other files have no syntax tree.
+fn toy_literals(path: &Path, text: &str) -> Option<Vec<LiteralRange>> {
+    if path.extension().is_none_or(|e| e != "rs") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (i, _) in text.match_indices("//") {
+        let end = text[i..].find('\n').map_or(text.len(), |n| i + n);
+        out.push(LiteralRange { start: i, end, kind: LiteralKind::Comment });
+    }
+    let quotes: Vec<usize> = text.match_indices('"').map(|(i, _)| i).collect();
+    for pair in quotes.chunks(2) {
+        if let [a, b] = pair {
+            out.push(LiteralRange { start: *a, end: b + 1, kind: LiteralKind::String });
+        }
+    }
+    out.sort_by_key(|l| l.start);
+    Some(out)
+}
+
+#[test]
+fn replace_files_in_context_keeps_to_the_search_context() {
+    use ide_search::SearchContext as C;
+    let text = "foo(\"foo\"); // foo\nfoo\n";
+    let plain = "foo // foo\n";
+    let cases = [
+        (C::Any, "x(\"x\"); // x\nx\n", "x // x\n"),
+        (C::InComments, "foo(\"foo\"); // x\nfoo\n", plain),
+        (C::InStringLiterals, "foo(\"x\"); // foo\nfoo\n", plain),
+        (C::ExceptComments, "x(\"x\"); // foo\nx\n", "x // x\n"),
+        (C::ExceptStringLiterals, "x(\"foo\"); // x\nx\n", "x // x\n"),
+        (C::ExceptCommentsAndStringLiterals, "x(\"foo\"); // foo\nx\n", "x // x\n"),
+    ];
+    for (context, in_rs, in_txt) in cases {
+        let docs = FakeDocs::with(&[("a.rs", text), ("b.txt", plain)]);
+        let q = SearchQuery { context, ..query("foo") };
+        let t = targets(&["a.rs", "b.txt"]);
+        replace_files_in_context(&docs, &q, "x", false, &t, Some(&toy_literals), &CancellationToken::new(), &|_| {})
+            .unwrap();
+        assert_eq!((docs.text("a.rs").as_str(), docs.text("b.txt").as_str()), (in_rs, in_txt), "{context:?}");
+    }
 }

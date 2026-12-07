@@ -4,7 +4,7 @@
   z-index: var(--z-tooltip);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   max-width: min(720px, calc(100vw - 32px));
   padding: 6px 10px;
   border-radius: var(--radius-tooltip, 6px);
@@ -22,8 +22,18 @@
   transition: opacity var(--dur-fast) var(--ease);
 }
 /* Long paths wrap inside the bubble; the shortcut stays on one line. */
+.withNote {
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: var(--space-0-5);
+}
 .text {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.note {
+  min-width: 0;
+  color: color-mix(in srgb, var(--fg-tooltip) 68%, transparent);
   overflow-wrap: anywhere;
 }
 .shortcut {
@@ -34,6 +44,19 @@
   flex-shrink: 0;
 }
 
+.stripe {
+  color: var(--fg-stripe-tooltip, var(--fg-tooltip));
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: var(--bg-stripe-tooltip, var(--bg-tooltip));
+  border-color: var(--border-stripe-tooltip, var(--border-tooltip));
+  box-shadow: var(--shadow-stripe-tooltip, var(--shadow-tooltip));
+  line-height: 18px;
+}
+.stripe .note,
+.stripe .shortcut {
+  color: color-mix(in srgb, var(--fg-stripe-tooltip, var(--fg-tooltip)) 80%, transparent);
+}
 @media (prefers-reduced-motion: reduce) {
   .tooltip[data-placed] {
     transition: none;

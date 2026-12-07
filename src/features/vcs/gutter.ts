@@ -9,24 +9,60 @@ import { EditorView, GutterMarker, ViewPlugin, type PluginValue, type ViewUpdate
 import { foldState, foldedRanges } from "@codemirror/language";
 import type { HunkKind, LineHunk } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { LaneMarker, gutterLaneMarkers, scrollbarMarks, type EditorDocContext, type ScrollbarMark } from "@/editor/api";
-import { lineStarts } from "./hunks";
-import { useVcs } from "./store";
+import { gitEnabled } from "@/platform/gitEnabled";
+import { useProject } from "@/platform/project";
+import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
+import {
+  LaneMarker,
+  changeMarkerDisplay,
+  gutterLaneMarkers,
+  lineChanges,
+  scrollbarMarks,
+  whenSynced,
+  type EditorDocContext,
+  type ScrollbarMark,
+} from "@/editor/api";
+import { renamedFromPath } from "./changes";
+import { currentHunkText, lineStarts, rollbackEdit } from "./hunks";
+import { hasIndex, onStagingAreaChange, stagingAreaOn } from "./staging";
+import { hasNoCommits, repoOf, statusOf, useVcs } from "./store";
+import { tx } from "@/platform/i18n";
+import { runOp } from "./ops";
+
+interface TrackedHunk extends LineHunk {
+  staging?: {
+    indexVersion: string;
+    indexStart: number;
+    indexLines: number;
+    indexText: string;
+    staged: boolean;
+    unstaged: boolean;
+  };
+}
 
 /** A hunk with its current extent as document offsets (mapped through edits). */
-export interface EditorHunk extends LineHunk {
+export interface EditorHunk extends TrackedHunk {
   from: number;
   to: number;
 }
 
-export const setHunksEffect = StateEffect.define<LineHunk[]>();
+export const setHunksEffect = StateEffect.define<TrackedHunk[]>();
+const setLinkedHistory = StateEffect.define<boolean>();
+const linkedHistoryField = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(setLinkedHistory)) return effect.value;
+    return value;
+  },
+});
 
 interface HunkState {
   hunks: EditorHunk[];
   markers: RangeSet<GutterMarker>;
+  fresh: boolean;
 }
 
-function toEditorHunks(hunks: readonly LineHunk[], doc: Text): EditorHunk[] {
+function toEditorHunks(hunks: readonly TrackedHunk[], doc: Text): EditorHunk[] {
   const text = doc.toString();
   const starts = lineStarts(text);
   const at = (line: number) => starts[Math.min(line, starts.length - 1)]!;
@@ -51,30 +87,57 @@ const MARK = {
   deleted: new LaneMarker(COLOR.deleted, "deleted", TITLE.deleted),
 };
 
+export function stagingTitle(hunk: NonNullable<TrackedHunk["staging"]>): string {
+  return hunk.staged && hunk.unstaged
+    ? tx("Staged and unstaged changes")
+    : hunk.staged
+      ? tx("Staged changes")
+      : tx("Unstaged changes");
+}
+
+class StagingLaneMarker extends LaneMarker {
+  constructor(hunk: EditorHunk, deleted: boolean) {
+    super(COLOR[deleted ? "deleted" : hunk.kind], deleted ? "deleted" : "bar", stagingTitle(hunk.staging!));
+    this.staging = hunk.staging!.staged ? (hunk.staging!.unstaged ? "both" : "staged") : "unstaged";
+  }
+
+  private readonly staging: "both" | "staged" | "unstaged";
+
+  override eq(other: GutterMarker) {
+    return other instanceof StagingLaneMarker && other.staging === this.staging && super.eq(other);
+  }
+
+  override toDOM() {
+    const marker = super.toDOM() as HTMLElement;
+    marker.dataset.gitStaging = this.staging;
+    return marker;
+  }
+}
+
 function buildMarkers(hunks: readonly EditorHunk[], doc: Text): RangeSet<GutterMarker> {
   const ranges = [];
   for (const h of hunks) {
     if (h.kind === "deleted" || h.to <= h.from) {
       const pos = Math.min(h.from, doc.length);
       const line = doc.lineAt(pos);
-      ranges.push(MARK.deleted.range(line.from));
+      ranges.push((h.staging ? new StagingLaneMarker(h, true) : MARK.deleted).range(line.from));
       continue;
     }
     const first = doc.lineAt(h.from).number;
     const last = doc.lineAt(Math.max(h.from, h.to - 1)).number;
-    const mark = h.kind === "added" ? MARK.added : MARK.modified;
+    const mark = h.staging ? new StagingLaneMarker(h, false) : h.kind === "added" ? MARK.added : MARK.modified;
     for (let n = first; n <= last; n++) ranges.push(mark.range(doc.line(n).from));
   }
   return RangeSet.of(ranges, true);
 }
 
 export const hunkField = StateField.define<HunkState>({
-  create: () => ({ hunks: [], markers: RangeSet.empty }),
+  create: () => ({ hunks: [], markers: RangeSet.empty, fresh: false }),
   update(value, tr) {
     for (const e of tr.effects) {
       if (e.is(setHunksEffect)) {
         const hunks = toEditorHunks(e.value, tr.state.doc);
-        return { hunks, markers: buildMarkers(hunks, tr.state.doc) };
+        return { hunks, markers: buildMarkers(hunks, tr.state.doc), fresh: true };
       }
     }
     if (!tr.docChanged || !value.hunks.length) return value;
@@ -83,12 +146,145 @@ export const hunkField = StateField.define<HunkState>({
       const to = Math.max(from, tr.changes.mapPos(h.to, h.to === h.from ? -1 : 1));
       return { ...h, from, to };
     });
-    return { hunks, markers: buildMarkers(hunks, tr.state.doc) };
+    return { hunks, markers: buildMarkers(hunks, tr.state.doc), fresh: false };
   },
+  provide: (f) => lineChanges.from(f, (v) => v.hunks),
 });
 
 export function editorHunks(state: EditorState): EditorHunk[] {
   return state.field(hunkField, false)?.hunks ?? [];
+}
+
+export function hasLinkedHistory(state: EditorState): boolean {
+  return state.field(linkedHistoryField, false) ?? false;
+}
+
+export function editableHunk(view: EditorView, hunk: EditorHunk): boolean {
+  const state = view.state.field(hunkField, false);
+  return !!state?.hunks.includes(hunk) && (!hunk.staging || (state.fresh && stagingAreaOn()));
+}
+
+async function stagingHunks(path: string): Promise<TrackedHunk[] | null> {
+  const file = statusOf(path);
+  const headPath = file?.staged === "renamed" ? renamedFromPath(file) : null;
+  const result = await call(commands.vcsStagingLineHunks(path, headPath));
+  if (!result) return null;
+  return result.hunks.map((hunk) => ({
+    kind: hunk.kind,
+    start: hunk.start,
+    lines: hunk.lines,
+    oldStart: hunk.headStart,
+    oldLines: hunk.headLines,
+    oldText: hunk.headText,
+    staging: {
+      indexVersion: result.indexVersion,
+      indexStart: hunk.indexStart,
+      indexLines: hunk.indexLines,
+      indexText: hunk.indexText,
+      staged: hunk.staged,
+      unstaged: hunk.unstaged,
+    },
+  }));
+}
+
+function sameRange(a: TrackedHunk, b: TrackedHunk): boolean {
+  const old = a.staging;
+  const fresh = b.staging;
+  return (
+    !!old &&
+    !!fresh &&
+    a.start === b.start &&
+    a.lines === b.lines &&
+    a.oldStart === b.oldStart &&
+    a.oldLines === b.oldLines &&
+    a.oldText === b.oldText &&
+    old.indexVersion === fresh.indexVersion &&
+    old.indexStart === fresh.indexStart &&
+    old.indexLines === fresh.indexLines &&
+    old.indexText === fresh.indexText &&
+    old.staged === fresh.staged &&
+    old.unstaged === fresh.unstaged
+  );
+}
+
+export function equivalentStagingHunk(view: EditorView, hunk: EditorHunk): EditorHunk | undefined {
+  return editorHunks(view.state).find((candidate) => sameRange(hunk, candidate));
+}
+
+export interface GutterChangeTarget {
+  view: EditorView;
+  path: string;
+  hunks: EditorHunk[];
+}
+
+const stagingEdits = new Set<string>();
+
+async function editStagingHunks(
+  { view, path, hunks }: GutterChangeTarget,
+  title: string,
+  edit: (working: Text) => Promise<void> | void,
+  refresh: boolean,
+) {
+  if (stagingEdits.has(path)) return;
+  stagingEdits.add(path);
+  const doc = view.state.doc;
+  try {
+    await runOp(
+      title,
+      async () => {
+        await whenSynced(view);
+        const current = await stagingHunks(path);
+        if (
+          !current ||
+          view.state.doc !== doc ||
+          !stagingAreaOn() ||
+          !hunks.every((hunk) => current.some((range) => sameRange(hunk, range)))
+        )
+          throw new Error(tx("The displayed versions have changed. Refresh the diff and try again."));
+        await edit(doc);
+      },
+      { refresh },
+    );
+  } finally {
+    stagingEdits.delete(path);
+  }
+}
+
+export async function updateStagedLines(target: GutterChangeTarget, operation: "stage" | "unstage") {
+  const { view, path, hunks } = target;
+  const flag = operation === "stage" ? "unstaged" : "staged";
+  if (!hunks.length || hunks.some((hunk) => !hunk.staging?.[flag] || !editableHunk(view, hunk))) return;
+  const version = hunks[0]!.staging!.indexVersion;
+  await editStagingHunks(
+    target,
+    operation === "stage" ? tx("Stage Change") : tx("Unstage Change"),
+    async (working) => {
+      const index = await call(commands.vcsStagedText(path));
+      if (index?.version !== version || view.state.doc !== working || !stagingAreaOn())
+        throw new Error(tx("The displayed versions have changed. Refresh the diff and try again."));
+      const text = working.toString();
+      const starts = lineStarts(text);
+      const indexStarts = lineStarts(index.text);
+      const edits = hunks
+        .map((hunk) => {
+          const range = hunk.staging!;
+          return rollbackEdit(
+            index.text,
+            {
+              start: range.indexStart,
+              lines: range.indexLines,
+              oldText: operation === "stage" ? currentHunkText(text, hunk, starts) : hunk.oldText,
+            },
+            indexStarts,
+          );
+        })
+        .sort((a, b) => b.from - a.from);
+      let next = index.text;
+      for (const { from, to, insert } of edits) next = next.slice(0, from) + insert + next.slice(to);
+      await call(commands.vcsSaveStagedText(path, version, next));
+    },
+    true,
+  );
 }
 
 /** The hunk shown on the line starting at `lineFrom` (a folded line shows the hunks it hides). */
@@ -139,25 +335,29 @@ function visibleMarkers(state: EditorState): RangeSet<GutterMarker> {
 
 /** Popup opener, injected by `HunkPopup.tsx` (avoids a React import here). */
 export interface HunkPopupHooks {
-  open(view: EditorView, hunk: EditorHunk, path: string): void;
+  /** `at` is the offset of the clicked line, when a click on the lane opened the popup. */
+  open(view: EditorView, hunk: EditorHunk, path: string, at?: number): void;
   /** The document of `view` changed (an open popup for it is stale). */
   docChanged(view: EditorView): void;
+  stagingChanged?(view: EditorView): void;
 }
 let popupHooks: HunkPopupHooks | null = null;
 export function setHunkPopupHooks(hooks: HunkPopupHooks | null) {
   popupHooks = hooks;
 }
 
-export function showHunkPopup(view: EditorView, hunk: EditorHunk, path: string) {
-  popupHooks?.open(view, hunk, path);
+export function showHunkPopup(view: EditorView, hunk: EditorHunk, path: string, at?: number) {
+  popupHooks?.open(view, hunk, path, at);
 }
 
 class HunkFetcher implements PluginValue {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private seq = 0;
-  private dirtySince = 0;
   private destroyed = false;
   private readonly unsub: () => void;
+  private readonly offStaging: () => void;
+  private readonly offGitSettings: () => void;
+  private linkedHistoryProbe: Promise<boolean> | undefined;
 
   constructor(
     private readonly view: EditorView,
@@ -165,59 +365,130 @@ class HunkFetcher implements PluginValue {
   ) {
     this.schedule(30);
     this.unsub = useVcs.subscribe((s, prev) => {
-      if (s.version !== prev.version || s.available !== prev.available) this.schedule(60);
+      const repositoryChanged =
+        s.available !== prev.available ||
+        (s.roots !== prev.roots && repoOf(this.path, s.roots) !== repoOf(this.path, prev.roots));
+      if (repositoryChanged) this.linkedHistoryProbe = undefined;
+      const historyStatusChanged = hasNoCommits(s.byPath.get(this.path)) !== hasNoCommits(prev.byPath.get(this.path));
+      if (s.version !== prev.version || repositoryChanged || historyStatusChanged) this.schedule(60);
     });
+    this.offStaging = onStagingAreaChange(() => {
+      this.view.dispatch({ effects: setHunksEffect.of([]) });
+      popupHooks?.docChanged(this.view);
+      this.schedule(0);
+    });
+    this.offGitSettings = onWorkflowSettingsChange(
+      (s) => [s.vcs.git.enabled, s.vcs.mappings],
+      () => {
+        this.linkedHistoryProbe = undefined;
+        this.view.dispatch({ effects: setLinkedHistory.of(false) });
+        this.schedule(0);
+      },
+    );
   }
 
   update(u: ViewUpdate) {
     if (u.docChanged) {
       popupHooks?.docChanged(this.view);
-      this.dirtySince = ++this.seq;
       this.schedule(300);
     }
   }
 
   schedule(delay: number) {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.fetch(), delay);
+    const ticket = ++this.seq;
+    this.timer = setTimeout(() => void this.fetch(ticket), delay);
   }
 
-  async fetch() {
-    if (this.destroyed) return;
-    if (!useVcs.getState().available || !isTauri()) {
-      if (editorHunks(this.view.state).length) this.view.dispatch({ effects: setHunksEffect.of([]) });
-      return;
-    }
-    const ticket = ++this.seq;
+  async fetch(ticket: number) {
+    if (this.destroyed || ticket !== this.seq || !isTauri()) return;
+    const { available } = useVcs.getState();
+    const inRepository = available && !!repoOf(this.path);
+    const canProbe = !!useProject.getState().project && gitEnabled();
+    // Both positive and negative probes are reused on edits.
+    const probe = () =>
+      (this.linkedHistoryProbe ??= call(commands.vcsLinkedFileHasHistory(this.path)).catch(() => false));
+    const current = () => !this.destroyed && ticket === this.seq;
     try {
-      const hunks = await call(commands.vcsLineHunks(this.path));
-      if (this.destroyed) return;
-      // The buffer changed while the request was in flight; a fresh request is scheduled.
-      if (this.dirtySince > ticket) return;
-      this.view.dispatch({ effects: setHunksEffect.of(hunks) });
+      const mayBeLinked = !inRepository || hasNoCommits(statusOf(this.path)) || !!this.linkedHistoryProbe;
+      let linked = canProbe && mayBeLinked && (await probe());
+      if (!current()) return;
+      if (!inRepository && !linked) {
+        this.clearHunks();
+        return;
+      }
+
+      await whenSynced(this.view);
+      if (!current()) return;
+      // Linked files and non-Git working copies use base markers, not the workspace's index.
+      const staging = !linked && stagingAreaOn() && hasIndex(this.path);
+      const staged = staging ? await stagingHunks(this.path) : null;
+      if (staging && !staged && canProbe) linked = await probe();
+      if (!current()) return;
+      const hunks = staged ?? (!staging || linked ? await call(commands.vcsLineHunks(this.path)) : []);
+      if (!current()) return;
+      this.view.dispatch({ effects: [setHunksEffect.of(hunks), setLinkedHistory.of(linked)] });
+      if (staged) popupHooks?.stagingChanged?.(this.view);
     } catch {
-      // Paths outside the repository etc.: no markers.
+      if (current()) this.clearHunks();
     }
+  }
+
+  private clearHunks() {
+    const { state } = this.view;
+    if (editorHunks(state).length || hasLinkedHistory(state))
+      this.view.dispatch({ effects: [setHunksEffect.of([]), setLinkedHistory.of(false)] });
   }
 
   destroy() {
     this.destroyed = true;
     clearTimeout(this.timer);
     this.unsub();
+    this.offStaging();
+    this.offGitSettings();
   }
 }
 
-function scrollMarks(state: EditorState): ScrollbarMark[] {
+/** The lane markers, unless Settings › Editor › General › Gutter turns them off. */
+export function laneMarkers(state: EditorState): RangeSet<GutterMarker> {
+  return state.facet(changeMarkerDisplay).gutter ? visibleMarkers(state) : RangeSet.empty;
+}
+
+export function scrollMarks(state: EditorState): ScrollbarMark[] {
+  if (!state.facet(changeMarkerDisplay).scrollbar) return [];
   return editorHunks(state).map((h) => ({
     from: h.from,
     to: h.to > h.from ? h.to - 1 : h.from,
-    color: COLOR[h.kind],
-    tooltip: TITLE[h.kind].replace(" (click to show)", ""),
+    color:
+      h.staging?.staged && !h.staging.unstaged
+        ? `color-mix(in srgb, ${COLOR[h.kind]} 55%, transparent)`
+        : COLOR[h.kind],
+    tooltip: h.staging ? stagingTitle(h.staging) : TITLE[h.kind].replace(" (click to show)", ""),
   }));
 }
 
 const laneTheme = EditorView.baseTheme({
   ".cm-openidea-lane .cm-gutterElement:has(.cm-openidea-laneBar, .cm-openidea-laneDeleted)": { cursor: "pointer" },
+  ".cm-openidea-laneBar[data-git-staging=staged], .cm-openidea-laneBar[data-git-staging=both]": {
+    boxSizing: "border-box",
+    border: "1px solid var(--lane-color)",
+    background: "transparent",
+  },
+  ".cm-openidea-laneBar[data-git-staging=both]": {
+    background: "linear-gradient(90deg, var(--lane-color) 50%, transparent 50%)",
+  },
+  ".cm-openidea-laneDeleted[data-git-staging=staged]::before, .cm-openidea-laneDeleted[data-git-staging=both]::before":
+    {
+      content: '""',
+      position: "absolute",
+      left: "5px",
+      top: "4px",
+      borderTop: "2px solid transparent",
+      borderBottom: "2px solid transparent",
+      borderLeft: "4px solid var(--bg-editor-gutter, var(--bg-editor))",
+      zIndex: 1,
+    },
+  ".cm-openidea-laneDeleted[data-git-staging=both]::before": { clipPath: "polygon(0 50%, 100% 50%, 0 100%)" },
 });
 
 /**
@@ -227,17 +498,22 @@ const laneTheme = EditorView.baseTheme({
  */
 export function laneMouseDown(view: EditorView, event: MouseEvent, path: string): boolean {
   if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
+  const deletedMarker = event.target instanceof Element ? event.target.closest(".cm-openidea-laneDeleted") : null;
   const lane = view.dom.querySelector(".cm-openidea-lane");
   if (!lane) return false;
-  const rect = lane.getBoundingClientRect();
-  if (event.clientX < rect.left - 1 || event.clientX > rect.right + 3) return false;
-  if (event.clientY < rect.top || event.clientY > rect.bottom) return false;
-  const block = view.lineBlockAtHeight(event.clientY - view.documentTop);
+  if (!deletedMarker) {
+    const rect = lane.getBoundingClientRect();
+    if (event.clientX < rect.left - 1 || event.clientX > rect.right + 3) return false;
+    if (event.clientY < rect.top || event.clientY > rect.bottom) return false;
+  }
+  const markerRect = deletedMarker?.getBoundingClientRect();
+  const y = markerRect ? markerRect.top + markerRect.height / 2 + 1 : event.clientY;
+  const block = view.lineBlockAtHeight(y - view.documentTop);
   const hunk = hunkAtPos(view.state, block.from);
-  if (!hunk) return false;
+  if (!hunk || (deletedMarker && hunk.kind !== "deleted")) return false;
   event.preventDefault();
   event.stopPropagation();
-  showHunkPopup(view, hunk, path);
+  showHunkPopup(view, hunk, path, block.from);
   return true;
 }
 
@@ -256,8 +532,9 @@ export function changeMarkers(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   return [
     hunkField,
-    gutterLaneMarkers.compute([hunkField, foldState], visibleMarkers),
-    scrollbarMarks.compute([hunkField], scrollMarks),
+    linkedHistoryField,
+    gutterLaneMarkers.compute([hunkField, foldState, changeMarkerDisplay], laneMarkers),
+    scrollbarMarks.compute([hunkField, changeMarkerDisplay], scrollMarks),
     laneClicks(path),
     laneTheme,
     ViewPlugin.define((view) => new HunkFetcher(view, path)),
@@ -265,11 +542,14 @@ export function changeMarkers(ctx: EditorDocContext): Extension {
 }
 
 /** Moves the caret to the next / previous change in `view`. Returns whether it moved. */
-export function gotoChange(view: EditorView, dir: 1 | -1): EditorHunk | undefined {
+export function gotoChange(
+  view: EditorView,
+  dir: 1 | -1,
+  from = view.state.selection.main.head,
+): EditorHunk | undefined {
   const hunks = editorHunks(view.state);
   if (!hunks.length) return undefined;
-  const head = view.state.selection.main.head;
-  const lineFrom = view.state.doc.lineAt(head).from;
+  const lineFrom = view.state.doc.lineAt(from).from;
   const sorted = [...hunks].sort((a, b) => a.from - b.from);
   let target: EditorHunk | undefined;
   if (dir === 1) target = sorted.find((h) => h.from > lineFrom && view.state.doc.lineAt(h.from).from > lineFrom);
@@ -279,7 +559,7 @@ export function gotoChange(view: EditorView, dir: 1 | -1): EditorHunk | undefine
       .find(
         (h) =>
           view.state.doc.lineAt(Math.min(h.from, view.state.doc.length)).from < lineFrom &&
-          !(h.from <= head && head < h.to),
+          !(h.from <= from && from < h.to),
       );
   target ??= dir === 1 ? sorted[0] : sorted[sorted.length - 1];
   if (!target) return undefined;
@@ -305,14 +585,28 @@ export function hunksInSelection(state: EditorState): EditorHunk[] {
   );
 }
 
-/** IDEA's Rollback Lines: restores the hunks touched by the selection; false when there are none. */
-export function rollbackSelectedLines(view: EditorView): boolean {
-  const hunks = hunksInSelection(view.state);
-  if (!hunks.length) return false;
-  view.dispatch({
-    changes: hunks.map((h) => ({ from: h.from, to: h.to, insert: h.oldText })),
-    userEvent: "input.rollback",
-    scrollIntoView: true,
-  });
+export function rollbackHunks({ view, path, hunks }: GutterChangeTarget): boolean {
+  const eligible = hunks.filter((hunk) => (!hunk.staging || hunk.staging.unstaged) && editableHunk(view, hunk));
+  if (!eligible.length || view.state.readOnly) return false;
+  const apply = () =>
+    view.dispatch({
+      changes: eligible.map((hunk) => ({
+        from: hunk.from,
+        to: hunk.to,
+        insert: hunk.staging?.indexText ?? hunk.oldText,
+      })),
+      userEvent: "input.rollback",
+      scrollIntoView: true,
+    });
+  if (eligible[0]!.staging) {
+    void editStagingHunks({ view, path, hunks: eligible }, tx("Rollback"), apply, false);
+  } else {
+    apply();
+  }
   return true;
+}
+
+/** Rollback Lines: restores the hunks touched by the selection; false when there are none. */
+export function rollbackSelectedLines(view: EditorView, path: string): boolean {
+  return rollbackHunks({ view, path, hunks: hunksInSelection(view.state) });
 }

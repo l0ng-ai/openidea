@@ -12,14 +12,33 @@ mod actor;
 pub mod indexing;
 mod runtime;
 mod sandbox;
+pub mod search;
 mod types;
 mod wit_host;
 
 pub use actor::{Actor, ActorError, Pending};
 pub use runtime::{
-    API_VERSION, CANCELLED, CallCancel, CallError, GuestError, HostApi, PluginEngine, Runtime, RuntimeSetup, check_api,
-    component_api, host_api,
+    API_VERSION, CANCELLED, CallCancel, CallError, GuestError, HostApi, MAX_CLIPBOARD_BYTES, PluginEngine, Runtime,
+    RuntimeSetup, SettingsTarget, check_api, component_api, host_api,
 };
-pub use sandbox::{MAX_READ_BYTES, read_text, resolve_in_root};
+pub use sandbox::{
+    MAX_READ_BYTES, Refusal, inside_root, inside_roots, read_text, resolve_granted, resolve_in_root, resolve_in_roots,
+    resolve_new_in_root, resolve_new_in_roots, resolve_real, resolve_writable, resolve_writable_in_root,
+    resolve_writable_in_roots,
+};
 pub use types::*;
 pub use wasmtime::component::Component;
+pub use wit_host::normalize_view_badge;
+
+mod execution;
+pub use execution::*;
+
+mod syntax_decorations;
+pub use syntax_decorations::{
+    MAX_SYNTAX_MARKS, MAX_SYNTAX_NAME, MAX_SYNTAX_NODES, MAX_SYNTAX_RANGES, SYNTAX_TOKENS, SyntaxSnapshotError,
+    filter_syntax_marks, syntax_foreground, syntax_token_allowed, validate_syntax_snapshot,
+};
+
+pub use ide_core::remote_settings::PluginRunTarget;
+
+pub mod language_features;

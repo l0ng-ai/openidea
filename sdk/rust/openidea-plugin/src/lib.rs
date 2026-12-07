@@ -39,17 +39,32 @@
 //! Build with `openidea-plugin build` (or `cargo build --release --target
 //! wasm32-wasip2`); see `plugins/README.md`.
 
+pub mod commit;
+pub mod details;
+pub mod diagnostics;
+pub mod endpoints;
+pub mod file_actions;
 pub mod host;
+pub mod hover;
 pub mod indexing;
+pub mod inlay_hints;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mock;
+pub mod project_view;
 pub mod providers;
+pub mod search;
+pub mod semantic_tokens;
+pub mod sse;
 pub mod syntax;
+pub mod syntax_decorations;
 pub mod text;
 mod types;
 pub mod views;
 
 pub use host::{Invocation, Project, Task, TextEditor};
+pub use language_features::{HoverAction, HoverActions};
+pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};
+pub use providers::{PrepareRename, RenameProvider};
 pub use types::*;
 
 #[cfg(target_arch = "wasm32")]
@@ -78,6 +93,69 @@ pub mod syntax_bindings {
     });
 }
 
+/// The optional `hover-actions` export: clickable actions shown at the
+/// left edge of a line while the pointer is in its trigger strip.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod hover_actions_bindings {
+    wit_bindgen::generate!({
+        world: "hover-actions-provider",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_hover_actions_world",
+        default_bindings_module: "openidea_plugin::hover_actions_bindings",
+    });
+}
+
+/// The optional `completion-list-provider` export (API 1.16): completion that
+/// can mark its list incomplete.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod completion_list_bindings {
+    wit_bindgen::generate!({
+        world: "completion-list-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_completion_list_world",
+        default_bindings_module: "openidea_plugin::completion_list_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `completion-resolve-provider` export (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod completion_resolve_bindings {
+    wit_bindgen::generate!({
+        world: "completion-resolve-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_completion_resolve_world",
+        default_bindings_module: "openidea_plugin::completion_resolve_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `rename-provider` export (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod rename_bindings {
+    wit_bindgen::generate!({
+        world: "rename-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_rename_world",
+        default_bindings_module: "openidea_plugin::rename_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
 /// The `editor-providers` world: only the `providers` export, merged with
 /// `plugin` (world `plugin-providers`).
 #[cfg(target_arch = "wasm32")]
@@ -90,7 +168,7 @@ pub mod providers_bindings {
         export_macro_name: "__export_editor_providers_world",
         default_bindings_module: "openidea_plugin::providers_bindings",
         with: {
-            "openidea:plugin/types@1.2.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
         },
     });
 }
@@ -107,10 +185,10 @@ pub mod views_bindings {
         export_macro_name: "__export_views_world",
         default_bindings_module: "openidea_plugin::views_bindings",
         with: {
-            "openidea:plugin/types@1.2.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.2.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.2.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.2.0": crate::bindings::openidea::plugin::invocation,
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.22.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.22.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
         },
     });
 }
@@ -122,12 +200,163 @@ pub mod indexing_bindings {
         world: "indexing", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_indexing_world",
         default_bindings_module: "openidea_plugin::indexing_bindings",
-        with: { "openidea:plugin/types@1.2.0": crate::bindings::openidea::plugin::types },
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod details_bindings {
+    wit_bindgen::generate!({
+        world: "details", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_details_world",
+        default_bindings_module: "openidea_plugin::details_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.22.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.22.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod semantic_bindings {
+    wit_bindgen::generate!({
+        world: "semantic-tokens", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_semantic_tokens_world",
+        default_bindings_module: "openidea_plugin::semantic_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod diagnostics_bindings {
+    wit_bindgen::generate!({
+        world: "editor-diagnostics", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_diagnostics_world",
+        default_bindings_module: "openidea_plugin::diagnostics_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/diagnostics@1.22.0": crate::bindings::openidea::plugin::diagnostics,
+        },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod hover_bindings {
+    wit_bindgen::generate!({
+        world: "hover", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_hover_world",
+        default_bindings_module: "openidea_plugin::hover_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod commit_checks_bindings {
+    wit_bindgen::generate!({
+        world: "commit-checks", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_commit_checks_world",
+        default_bindings_module: "openidea_plugin::commit_checks_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.22.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.22.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
+            "openidea:plugin/commit@1.22.0": crate::bindings::openidea::plugin::commit,
+        },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod inlay_bindings {
+    wit_bindgen::generate!({
+        world: "inlay-hints", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_inlay_hints_world",
+        default_bindings_module: "openidea_plugin::inlay_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod syntax_decoration_bindings {
+    wit_bindgen::generate!({
+        world: "syntax-decorations", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_syntax_decorations_world",
+        default_bindings_module: "openidea_plugin::syntax_decoration_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod file_actions_bindings {
+    wit_bindgen::generate!({
+        world: "file-actions-provider", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_file_actions_world",
+        default_bindings_module: "openidea_plugin::file_actions_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod endpoints_bindings {
+    wit_bindgen::generate!({
+        world: "endpoints", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_endpoints_world",
+        default_bindings_module: "openidea_plugin::endpoints_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.22.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.22.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod search_bindings {
+    wit_bindgen::generate!({
+        world: "search", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_search_world",
+        default_bindings_module: "openidea_plugin::search_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.22.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.22.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod project_view_bindings {
+    wit_bindgen::generate!({
+        world: "project-view-exports", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_project_view_world",
+        default_bindings_module: "openidea_plugin::project_view_bindings",
+        with: {
+            "openidea:plugin/project-view-types@1.22.0": crate::bindings::openidea::plugin::project_view_types,
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.22.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.22.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
+        },
     });
 }
 
 /// The plugin API version this SDK targets.
-pub const API_VERSION: &str = "1.2";
+pub const API_VERSION: &str = "1.22";
 
 /// A plugin. One instance lives as long as the plugin's Wasm instance (until
 /// it is disabled, crashes or is reclaimed when idle).
@@ -154,7 +383,7 @@ pub trait Plugin: 'static {
 /// `syntax`, `T` is also a [`syntax::SyntaxProvider`] for its languages.
 #[macro_export]
 macro_rules! register_plugin {
-    ($plugin:ty) => {
+    ($plugin:ty $(, $export:ident)* $(,)?) => {
         // Natively (tests) nothing is exported; keep the type "used".
         #[cfg(not(target_arch = "wasm32"))]
         const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
@@ -162,103 +391,250 @@ macro_rules! register_plugin {
         const _: () = {
             struct __OpenideaComponent;
             $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
+            $($crate::__optional_exports!($export, $plugin, __OpenideaComponent);)*
     $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
         };
     };
-    ($plugin:ty, providers) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            struct __OpenideaComponent;
-            $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
-            $crate::__providers_exports!($plugin, __OpenideaComponent);
-    $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
-        };
-    };
-    ($plugin:ty, indexing) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            struct __OpenideaComponent;
-            $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
-            $crate::__indexing_exports!($plugin, __OpenideaComponent);
-    $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
-        };
-    };
-    ($plugin:ty, providers, indexing) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            struct __OpenideaComponent;
-            $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
-            $crate::__providers_exports!($plugin, __OpenideaComponent);
-            $crate::__indexing_exports!($plugin, __OpenideaComponent);
-    $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
-        };
-    };
-    ($plugin:ty, views) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            struct __OpenideaComponent;
-            $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
-            $crate::__views_exports!($plugin, __OpenideaComponent);
-    $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
-        };
-    };
-    ($plugin:ty, providers, views) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            struct __OpenideaComponent;
-            $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
-            $crate::__providers_exports!($plugin, __OpenideaComponent);
-            $crate::__views_exports!($plugin, __OpenideaComponent);
-    $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
-        };
-    };
-    ($plugin:ty, syntax) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn() -> $plugin = <$plugin as ::core::default::Default>::default;
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            struct __OpenideaComponent;
-            $crate::__plugin_exports!($plugin, __OpenideaComponent, $crate::bindings);
+}
 
-            impl $crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Guest for __OpenideaComponent {
-                fn highlights(
-                    language: ::std::string::String,
-                    text: ::std::string::String,
-                ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Token>
-                {
-                    $crate::__rt::highlights::<$plugin>(&language, &text)
-                }
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __optional_exports {
+    (run_target_validation, $plugin:ty, $component:ident) => { $crate::__run_target_validation_exports!($plugin, $component); };
+    (run_anything, $plugin:ty, $component:ident) => { $crate::__run_anything_exports!($plugin, $component); };
+    (run_configuration_completion, $plugin:ty, $component:ident) => { $crate::__run_configuration_completion_exports!($plugin, $component); };
+    (injections, $plugin:ty, $component:ident) => { $crate::__injections_exports!($plugin, $component); };
+    (language_features, $plugin:ty, $component:ident) => { $crate::__language_features_exports!($plugin, $component); };
+    (mcp, $plugin:ty, $component:ident) => { $crate::__mcp_exports!($plugin, $component); };
+    (run_configurations, $plugin:ty, $component:ident) => { $crate::__run_configurations_exports!($plugin, $component); };
+    (launch_configurations, $plugin:ty, $component:ident) => { $crate::__launch_configurations_exports!($plugin, $component); };
+    (execution_configurations, $plugin:ty, $component:ident) => { $crate::__execution_configurations_exports!($plugin, $component); };
+    (test_results, $plugin:ty, $component:ident) => { $crate::__test_results_exports!($plugin, $component); };
 
-                fn outline(
-                    language: ::std::string::String,
-                    text: ::std::string::String,
-                ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Symbol>
-                {
-                    $crate::__rt::outline::<$plugin>(&language, &text)
-                }
+    (providers, $plugin:ty, $component:ident) => {
+        $crate::__providers_exports!($plugin, $component);
+    };
+    (views, $plugin:ty, $component:ident) => {
+        $crate::__views_exports!($plugin, $component);
+    };
+    (indexing, $plugin:ty, $component:ident) => {
+        $crate::__indexing_exports!($plugin, $component);
+    };
+    (semantic_tokens, $plugin:ty, $component:ident) => {
+        $crate::__semantic_tokens_exports!($plugin, $component);
+    };
+    (file_actions, $plugin:ty, $component:ident) => {
+        $crate::__file_actions_exports!($plugin, $component);
+    };
+    (hover_actions, $plugin:ty, $component:ident) => {
+        $crate::__hover_actions_exports!($plugin, $component);
+    };
+    (completion_list, $plugin:ty, $component:ident) => {
+        $crate::__completion_list_exports!($plugin, $component);
+    };
+    (completion_resolve, $plugin:ty, $component:ident) => {
+        $crate::__completion_resolve_exports!($plugin, $component);
+    };
 
-                fn folding(
-                    language: ::std::string::String,
-                    text: ::std::string::String,
-                ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Fold>
-                {
-                    $crate::__rt::folding::<$plugin>(&language, &text)
-                }
+    (rename, $plugin:ty, $component:ident) => {
+        $crate::__rename_exports!($plugin, $component);
+    };
+    (search, $plugin:ty, $component:ident) => { $crate::__search_exports!($plugin, $component); };
+    (project_view, $plugin:ty, $component:ident) => { $crate::__project_view_exports!($plugin, $component); };
+    (endpoints, $plugin:ty, $component:ident) => {
+        $crate::__endpoints_exports!($plugin, $component);
+    };
+    (details, $plugin:ty, $component:ident) => {
+        $crate::__details_exports!($plugin, $component);
+    };
+    (diagnostics, $plugin:ty, $component:ident) => {
+        $crate::__diagnostics_exports!($plugin, $component);
+    };
+    (hover, $plugin:ty, $component:ident) => {
+        $crate::__hover_exports!($plugin, $component);
+    };
+    (commit_checks, $plugin:ty, $component:ident) => {
+        $crate::__commit_checks_exports!($plugin, $component);
+    };
+    (inlay_hints, $plugin:ty, $component:ident) => {
+        $crate::__inlay_hints_exports!($plugin, $component);
+    };
+    (syntax_decorations, $plugin:ty, $component:ident) => {
+        $crate::__syntax_decorations_exports!($plugin, $component);
+    };
+    (syntax, $plugin:ty, $component:ident) => {
+        impl $crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Guest for $component {
+            fn highlights(
+                language: ::std::string::String,
+                text: ::std::string::String,
+            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Token>
+            {
+                $crate::__rt::highlights::<$plugin>(&language, &text)
             }
 
-    $crate::bindings::__export_plugin_world!(__OpenideaComponent with_types_in $crate::bindings);
-    $crate::syntax_bindings::__export_syntax_world!(__OpenideaComponent with_types_in $crate::syntax_bindings);
-        };
+            fn outline(
+                language: ::std::string::String,
+                text: ::std::string::String,
+            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Symbol>
+            {
+                $crate::__rt::outline::<$plugin>(&language, &text)
+            }
+
+            fn folding(
+                language: ::std::string::String,
+                text: ::std::string::String,
+            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Fold>
+            {
+                $crate::__rt::folding::<$plugin>(&language, &text)
+            }
+        }
+
+    $crate::syntax_bindings::__export_syntax_world!($component with_types_in $crate::syntax_bindings);
+    };
+}
+
+/// `register_plugin!(T, providers, completion_list)`: `T` also exports
+/// [`Providers::completion_list`](crate::providers::Providers::completion_list).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __completion_list_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::Guest
+            for $component
+        {
+            fn completion(
+                doc: $crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+                trigger: ::core::option::Option<::std::string::String>,
+            ) -> $crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::CompletionList
+            {
+                $crate::__rt::completion_list::<$plugin>(doc, at, trigger)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_compllist() {
+            $crate::completion_list_bindings::__export_completion_list_world!(
+                $component with_types_in $crate::completion_list_bindings
+            );
+        }
+    };
+}
+
+/// Internal glue for `register_plugin!(T, completion_resolve)` (API 1.21).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __completion_resolve_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Guest
+            for $component
+        {
+            fn completion(
+                doc: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+                trigger: ::core::option::Option<::std::string::String>,
+            ) -> $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
+            {
+                $crate::__rt::completion_resolve_list::<$plugin>(doc, at, trigger)
+            }
+
+            fn resolve(
+                doc: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+                item: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItemRef,
+            ) -> ::core::result::Result<
+                $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItem,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::resolve_completion_item::<$plugin>(doc, item)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_complresolve() {
+            $crate::completion_resolve_bindings::__export_completion_resolve_world!(
+                $component with_types_in $crate::completion_resolve_bindings
+            );
+        }
+    };
+}
+
+/// Internal glue for `register_plugin!(T, rename)` (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __rename_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::rename_bindings::exports::openidea::plugin::rename_provider::Guest for $component {
+            fn prepare_rename(
+                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult>
+            {
+                $crate::__rt::prepare_rename::<$plugin>(doc, at)
+            }
+
+            fn rename(
+                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+                new_name: ::std::string::String,
+            ) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::rename::<$plugin>(doc, at, new_name)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_rename() {
+            $crate::rename_bindings::__export_rename_world!($component with_types_in $crate::rename_bindings);
+        }
+    };
+}
+
+/// `register_plugin!(T, hover_actions)`: `T` also exports
+/// [`HoverActions`](crate::HoverActions).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hover_actions_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::Guest
+            for $component
+        {
+            fn hover_actions(
+                doc: $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::Document,
+            ) -> ::std::vec::Vec<
+                $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::HoverAction,
+            > {
+                let d = $crate::providers::Document {
+                    path: doc.path.clone(),
+                    language: doc.language.clone(),
+                    version: doc.version,
+                    text: doc.text.clone(),
+                };
+                let result = $crate::__rt::with::<$plugin, _>(|p| p.hover_actions(&d));
+                result
+                    .into_iter()
+                    .map(|v| {
+                        $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::HoverAction {
+                            line: v.line,
+                            start_line: v.start_line,
+                            end_line: v.end_line,
+                            icon: v.icon,
+                            label: v.label,
+                            tooltip: v.tooltip,
+                            command: v.command,
+                            argument: v.argument,
+                        }
+                    })
+                    .collect()
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_hoveractions() {
+            $crate::hover_actions_bindings::__export_hover_actions_world!(
+                $component with_types_in $crate::hover_actions_bindings
+            );
+        }
     };
 }
 
@@ -314,7 +690,10 @@ macro_rules! __providers_exports {
             }
         }
 
-        $crate::providers_bindings::__export_editor_providers_world!($component with_types_in $crate::providers_bindings);
+        #[allow(dead_code)]
+        fn __a_export_providers() {
+            $crate::providers_bindings::__export_editor_providers_world!($component with_types_in $crate::providers_bindings);
+        }
     };
 }
 
@@ -350,6 +729,32 @@ macro_rules! __views_exports {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __file_actions_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::file_actions_bindings::exports::openidea::plugin::file_actions::Guest for $component {
+            fn code_actions(
+                doc: $crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
+                selection: $crate::bindings::openidea::plugin::types::Range,
+            ) -> ::std::vec::Vec<$crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction> {
+                $crate::__rt::file_actions::<$plugin>(doc, selection)
+            }
+
+            fn resolve(
+                doc: $crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
+                action: $crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
+            ) -> ::core::result::Result<
+                $crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::resolve_file_action::<$plugin>(doc, action)
+            }
+        }
+        $crate::file_actions_bindings::__export_file_actions_world!($component with_types_in $crate::file_actions_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __indexing_exports {
     ($plugin:ty, $component:ident) => {
         impl $crate::indexing_bindings::exports::openidea::plugin::document_indexer::Guest for $component {
@@ -359,6 +764,185 @@ macro_rules! __indexing_exports {
             }
         }
         $crate::indexing_bindings::__export_indexing_world!($component with_types_in $crate::indexing_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __search_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::search_bindings::exports::openidea::plugin::search_provider::Guest for $component {
+            fn search(category: String, query: String, limit: u32, ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> ::core::result::Result<
+                $crate::search_bindings::exports::openidea::plugin::search_provider::SearchPage,
+                $crate::bindings::openidea::plugin::types::Error,
+            > { $crate::__rt::search::<$plugin>(category, query, limit, ctx) }
+        }
+        $crate::search_bindings::__export_search_world!($component with_types_in $crate::search_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __project_view_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::project_view_bindings::exports::openidea::plugin::project_view_provider::Guest for $component {
+            fn modify_children(
+                view_id: String,
+                parent: $crate::bindings::openidea::plugin::project_view_types::NativeNode,
+                children: Vec<$crate::bindings::openidea::plugin::project_view_types::NativeNode>,
+                settings: String,
+                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+            ) -> Option<Vec<$crate::bindings::openidea::plugin::project_view_types::ProjectionNode>> {
+                $crate::__rt::modify_project_view_children::<$plugin>(view_id, parent, children, settings, ctx)
+            }
+        }
+        $crate::project_view_bindings::__export_project_view_world!($component with_types_in $crate::project_view_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __endpoints_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Guest for $component {
+            fn endpoints(ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Endpoint>,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::endpoints::<$plugin>(ctx)
+            }
+        }
+        $crate::endpoints_bindings::__export_endpoints_world!($component with_types_in $crate::endpoints_bindings);
+    };
+}
+
+/// `register_plugin!(T, details)`: `T` is also a [`details::Details`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __details_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::details_bindings::exports::openidea::plugin::detail_provider::Guest for $component {
+            fn detail(
+                view: ::std::string::String,
+                key: ::std::string::String,
+                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+            ) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::details_bindings::openidea::plugin::detail_types::Tab>,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::service_detail::<$plugin>(view, key, ctx)
+            }
+        }
+        $crate::details_bindings::__export_details_world!($component with_types_in $crate::details_bindings);
+    };
+}
+
+/// `register_plugin!(T, commit_checks)`: `T` is also a [`commit::CommitChecks`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __commit_checks_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::commit_checks_bindings::exports::openidea::plugin::commit_checker::Guest for $component {
+            fn check(
+                check: ::std::string::String,
+                draft: $crate::bindings::openidea::plugin::commit::CommitDraft,
+                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+            ) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::commit_checks_bindings::exports::openidea::plugin::commit_checker::CommitProblem>,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::commit_check::<$plugin>(check, draft, ctx)
+            }
+        }
+        $crate::commit_checks_bindings::__export_commit_checks_world!($component with_types_in $crate::commit_checks_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __semantic_tokens_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::Guest for $component {
+            fn semantic_tokens(
+                doc: $crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::Document,
+            ) -> ::std::vec::Vec<
+                $crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::SemanticToken,
+            > {
+                $crate::__rt::semantic_tokens::<$plugin>(doc)
+            }
+        }
+        $crate::semantic_bindings::__export_semantic_tokens_world!($component with_types_in $crate::semantic_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __diagnostics_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest for $component {
+            fn diagnostics(
+                doc: $crate::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Document,
+            ) -> ::std::vec::Vec<$crate::bindings::openidea::plugin::diagnostics::Diagnostic> {
+                $crate::__rt::diagnostics::<$plugin>(doc)
+            }
+        }
+        $crate::diagnostics_bindings::__export_diagnostics_world!($component with_types_in $crate::diagnostics_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hover_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::hover_bindings::exports::openidea::plugin::hover_provider::Guest for $component {
+            fn hover(
+                doc: $crate::hover_bindings::exports::openidea::plugin::hover_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::hover_bindings::exports::openidea::plugin::hover_provider::HoverContent> {
+                $crate::__rt::hover::<$plugin>(doc, at)
+            }
+        }
+        $crate::hover_bindings::__export_hover_world!($component with_types_in $crate::hover_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __inlay_hints_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::Guest for $component {
+            fn inlay_hints(
+                doc: $crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::Document,
+                range: $crate::bindings::openidea::plugin::types::Range,
+            ) -> ::std::vec::Vec<$crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::InlayHint> {
+                $crate::__rt::inlay_hints::<$plugin>(doc, range)
+            }
+        }
+        $crate::inlay_bindings::__export_inlay_hints_world!($component with_types_in $crate::inlay_bindings);
+    };
+}
+
+/// `register_plugin!(T, syntax_decorations)`: `T` also exports
+/// [`SyntaxDecorations`](crate::syntax_decorations::SyntaxDecorations).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __syntax_decorations_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::Guest
+            for $component
+        {
+            fn syntax_decorations(
+                request: $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+            ) -> ::std::vec::Vec<
+                $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::SyntaxMark,
+            > {
+                $crate::__rt::syntax_decorations::<$plugin>(request)
+            }
+        }
+        $crate::syntax_decoration_bindings::__export_syntax_decorations_world!(
+            $component with_types_in $crate::syntax_decoration_bindings
+        );
     };
 }
 
@@ -417,7 +1001,7 @@ pub mod __rt {
         static INSTANCE: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
     }
 
-    fn with<T: Plugin + Default, R>(f: impl FnOnce(&mut T) -> R) -> R {
+    pub fn with<T: Plugin + Default, R>(f: impl FnOnce(&mut T) -> R) -> R {
         INSTANCE.with(|cell| {
             let mut slot = cell.borrow_mut();
             let plugin = slot.get_or_insert_with(|| Box::new(T::default()));
@@ -454,6 +1038,25 @@ pub mod __rt {
     use crate::providers as p;
     use crate::providers_bindings::exports::openidea::plugin::providers as w;
 
+    /// A completion item in the bindings of `$m` (`providers` or `completion-list-provider`).
+    macro_rules! completion_item {
+        ($m:ident, $i:expr) => {{
+            let i = $i;
+            $m::CompletionItem {
+                label: i.label,
+                detail: i.detail,
+                kind: i.kind.map(|k| k.as_str().to_owned()),
+                insert_text: i.insert_text,
+                snippet: i.snippet,
+                replace: i.replace.map(crate::host::__range_to),
+                sort_text: i.sort_text,
+                filter_text: i.filter_text,
+                documentation: i.documentation,
+                additional_edits: i.additional_edits.into_iter().map(edit_out).collect(),
+            }
+        }};
+    }
+
     fn doc(d: w::Document) -> p::Document {
         p::Document { path: d.path, language: d.language, version: d.version, text: d.text }
     }
@@ -474,19 +1077,129 @@ pub mod __rt {
         let d = doc(d);
         with::<T, _>(|x| x.completion(&d, at(pos), trigger.as_deref()))
             .into_iter()
-            .map(|i| w::CompletionItem {
-                label: i.label,
-                detail: i.detail,
-                kind: i.kind.map(|k| k.as_str().to_owned()),
-                insert_text: i.insert_text,
-                snippet: i.snippet,
-                replace: i.replace.map(crate::host::__range_to),
-                sort_text: i.sort_text,
-                filter_text: i.filter_text,
-                documentation: i.documentation,
-                additional_edits: i.additional_edits.into_iter().map(edit_out).collect(),
-            })
+            .map(|i| completion_item!(w, i))
             .collect()
+    }
+
+    pub fn completion_list<T: Plugin + p::Providers + Default>(
+        d: crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::Document,
+        pos: b::types::Position,
+        trigger: Option<String>,
+    ) -> crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::CompletionList {
+        use crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider as cl;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        let list = with::<T, _>(|x| x.completion_list(&d, at(pos), trigger.as_deref()));
+        cl::CompletionList {
+            items: list.items.into_iter().map(|i| completion_item!(cl, i)).collect(),
+            incomplete: list.incomplete,
+        }
+    }
+
+    pub fn completion_resolve_list<T: Plugin + p::CompletionResolveProvider + Default>(
+        d: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+        pos: b::types::Position,
+        trigger: Option<String>,
+    ) -> crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
+{
+        use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        let list = with::<T, _>(|x| x.completion(&d, at(pos), trigger.as_deref()));
+        cr::ResolvableCompletionList {
+            items: list
+                .items
+                .into_iter()
+                .map(|r| cr::CompletionItemRef { item: completion_item!(cr, r.item), data: r.data })
+                .collect(),
+            incomplete: list.incomplete,
+        }
+    }
+
+    pub fn resolve_completion_item<T: Plugin + p::CompletionResolveProvider + Default>(
+        d: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+        r: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItemRef,
+    ) -> Result<
+        crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItem,
+        b::types::Error,
+    > {
+        use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        let kind = r.item.kind.as_deref().and_then(|k| match k {
+            "text" => Some(p::CompletionKind::Text),
+            "method" => Some(p::CompletionKind::Method),
+            "function" => Some(p::CompletionKind::Function),
+            "constructor" => Some(p::CompletionKind::Constructor),
+            "field" => Some(p::CompletionKind::Field),
+            "variable" => Some(p::CompletionKind::Variable),
+            "class" => Some(p::CompletionKind::Class),
+            "interface" => Some(p::CompletionKind::Interface),
+            "module" => Some(p::CompletionKind::Module),
+            "property" => Some(p::CompletionKind::Property),
+            "unit" => Some(p::CompletionKind::Unit),
+            "value" => Some(p::CompletionKind::Value),
+            "enum" => Some(p::CompletionKind::Enum),
+            "keyword" => Some(p::CompletionKind::Keyword),
+            "snippet" => Some(p::CompletionKind::Snippet),
+            "color" => Some(p::CompletionKind::Color),
+            "file" => Some(p::CompletionKind::File),
+            "reference" => Some(p::CompletionKind::Reference),
+            "folder" => Some(p::CompletionKind::Folder),
+            "enum-member" => Some(p::CompletionKind::EnumMember),
+            "constant" => Some(p::CompletionKind::Constant),
+            "struct" => Some(p::CompletionKind::Struct),
+            "event" => Some(p::CompletionKind::Event),
+            "operator" => Some(p::CompletionKind::Operator),
+            "type-parameter" => Some(p::CompletionKind::TypeParameter),
+            _ => None,
+        });
+        let req = p::ResolvableCompletionItem {
+            item: p::CompletionItem {
+                label: r.item.label,
+                detail: r.item.detail,
+                kind,
+                insert_text: r.item.insert_text,
+                snippet: r.item.snippet,
+                replace: r.item.replace.map(crate::host::__range_from),
+                sort_text: r.item.sort_text,
+                filter_text: r.item.filter_text,
+                documentation: r.item.documentation,
+                additional_edits: r
+                    .item
+                    .additional_edits
+                    .into_iter()
+                    .map(|e| crate::TextEdit { range: crate::host::__range_from(e.range), text: e.text })
+                    .collect(),
+            },
+            data: r.data,
+        };
+        with::<T, _>(|x| x.resolve(&d, req)).map(|i| completion_item!(cr, i)).map_err(error_out)
+    }
+
+    pub fn prepare_rename<T: Plugin + p::RenameProvider + Default>(
+        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        pos: b::types::Position,
+    ) -> Option<crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult> {
+        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.prepare_rename(&d, at(pos)))
+            .map(|r| wr::PrepareRenameResult { range: crate::host::__range_to(r.range), placeholder: r.placeholder })
+    }
+
+    pub fn rename<T: Plugin + p::RenameProvider + Default>(
+        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        pos: b::types::Position,
+        new_name: String,
+    ) -> Result<Vec<crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>, b::types::Error>
+    {
+        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.rename(&d, at(pos), &new_name))
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|(path, edits)| wr::FileEdit { path, edits: edits.into_iter().map(edit_out).collect() })
+                    .collect()
+            })
+            .map_err(error_out)
     }
 
     pub fn inline_completion<T: Plugin + p::Providers + Default>(
@@ -602,6 +1315,180 @@ pub mod __rt {
         }
     }
 
+    pub fn semantic_tokens<T: Plugin + crate::semantic_tokens::SemanticTokens + Default>(
+        d: crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::Document,
+    ) -> Vec<crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::SemanticToken> {
+        use crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider as w;
+        let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|p| p.semantic_tokens(&doc))
+            .into_iter()
+            .map(|t| w::SemanticToken {
+                range: crate::host::__range_to(t.range),
+                kind: t.kind.as_str().into(),
+                modifiers: t.modifiers.into_iter().map(|m| m.as_str().into()).collect(),
+            })
+            .collect()
+    }
+
+    pub fn diagnostics<T: Plugin + crate::diagnostics::DiagnosticsProvider + Default>(
+        d: crate::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Document,
+    ) -> Vec<b::diagnostics::Diagnostic> {
+        let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|p| p.diagnostics(&doc)).iter().map(crate::host::__diagnostic_to).collect()
+    }
+
+    pub fn hover<T: Plugin + crate::hover::HoverProvider + Default>(
+        d: crate::hover_bindings::exports::openidea::plugin::hover_provider::Document,
+        pos: b::types::Position,
+    ) -> Option<crate::hover_bindings::exports::openidea::plugin::hover_provider::HoverContent> {
+        use crate::hover_bindings::exports::openidea::plugin::hover_provider as w;
+        let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|p| p.hover(&doc, at(pos)))
+            .map(|h| w::HoverContent { markdown: h.markdown, range: h.range.map(crate::host::__range_to) })
+    }
+
+    pub fn syntax_decorations<T: Plugin + crate::syntax_decorations::SyntaxDecorations + Default>(
+        request: crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+    ) -> Vec<crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::SyntaxMark>
+    {
+        use crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider as w;
+        let request = crate::syntax_decorations::SyntaxDecorationRequest {
+            document: crate::syntax_decorations::SyntaxDocument {
+                path: request.document.path,
+                language: request.document.language,
+                version: request.document.version,
+            },
+            ranges: request.ranges.into_iter().map(crate::host::__range_from).collect(),
+            nodes: request
+                .nodes
+                .into_iter()
+                .map(|n| crate::syntax_decorations::SyntaxNode {
+                    name: n.name,
+                    range: crate::host::__range_from(n.range),
+                    parent: n.parent,
+                })
+                .collect(),
+        };
+        with::<T, _>(|p| p.syntax_decorations(&request))
+            .into_iter()
+            .map(|m| w::SyntaxMark {
+                range: crate::host::__range_to(m.range),
+                token: m.token,
+                foreground: m.foreground.map(|f| w::SyntaxForeground { dark: f.dark, light: f.light }),
+            })
+            .collect()
+    }
+
+    pub fn inlay_hints<T: Plugin + crate::inlay_hints::InlayHints + Default>(
+        d: crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::Document,
+        range: b::types::Range,
+    ) -> Vec<crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::InlayHint> {
+        use crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider as w;
+        let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|p| p.inlay_hints(&doc, crate::host::__range_from(range)))
+            .into_iter()
+            .map(|h| w::InlayHint {
+                position: b::types::Position { line: h.position.line, character: h.position.character },
+                label: h.label,
+                kind: h.kind.as_str().into(),
+                tooltip: h.tooltip,
+                padding_left: h.padding_left,
+                padding_right: h.padding_right,
+            })
+            .collect()
+    }
+
+    pub fn file_actions<T: Plugin + crate::file_actions::FileActions + Default>(
+        d: crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
+        sel: b::types::Range,
+    ) -> Vec<crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction> {
+        let doc = file_doc(d);
+        let actions = with::<T, _>(|x| x.file_actions(&doc, crate::host::__range_from(sel)));
+        actions.into_iter().map(file_action_out).collect()
+    }
+
+    pub fn resolve_file_action<T: Plugin + crate::file_actions::FileActions + Default>(
+        d: crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
+        action: crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
+    ) -> Result<crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction, b::types::Error>
+    {
+        let doc = file_doc(d);
+        with::<T, _>(|x| x.resolve_file_action(&doc, file_action_in(action))).map(file_action_out).map_err(error_out)
+    }
+
+    fn file_doc(d: crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document) -> p::Document {
+        p::Document { path: d.path, language: d.language, version: d.version, text: d.text }
+    }
+
+    fn file_action_out(
+        a: crate::file_actions::FileAction,
+    ) -> crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction {
+        use crate::file_actions as f;
+        use crate::file_actions_bindings::exports::openidea::plugin::file_actions as w;
+        w::FileAction {
+            title: a.title,
+            kind: a.kind,
+            preferred: a.preferred,
+            operations: a
+                .operations
+                .into_iter()
+                .map(|op| match op {
+                    f::FileOperation::Create { path, text, overwrite } => {
+                        w::FileOperation::Create(w::CreateFile { path, text, overwrite })
+                    }
+                    f::FileOperation::Rename { from, to } => {
+                        w::FileOperation::Rename(w::RenameFile { path: from, new_path: to })
+                    }
+                    f::FileOperation::Delete { path } => w::FileOperation::Delete(w::DeleteFile { path }),
+                })
+                .collect(),
+            edits: a
+                .edits
+                .into_iter()
+                .map(|(path, edits)| w::FileEdit { path, edits: edits.into_iter().map(edit_out).collect() })
+                .collect(),
+            open: a.open,
+            data: a.data,
+        }
+    }
+
+    fn file_action_in(
+        a: crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
+    ) -> crate::file_actions::FileAction {
+        use crate::file_actions as f;
+        use crate::file_actions_bindings::exports::openidea::plugin::file_actions as w;
+        f::FileAction {
+            title: a.title,
+            kind: a.kind,
+            preferred: a.preferred,
+            operations: a
+                .operations
+                .into_iter()
+                .map(|op| match op {
+                    w::FileOperation::Create(c) => {
+                        f::FileOperation::Create { path: c.path, text: c.text, overwrite: c.overwrite }
+                    }
+                    w::FileOperation::Rename(r) => f::FileOperation::Rename { from: r.path, to: r.new_path },
+                    w::FileOperation::Delete(d) => f::FileOperation::Delete { path: d.path },
+                })
+                .collect(),
+            edits: a
+                .edits
+                .into_iter()
+                .map(|f| {
+                    let edits = f
+                        .edits
+                        .into_iter()
+                        .map(|e| crate::TextEdit { range: crate::host::__range_from(e.range), text: e.text })
+                        .collect();
+                    (f.path, edits)
+                })
+                .collect(),
+            open: a.open,
+            data: a.data,
+        }
+    }
+
     // ---- views ----
 
     use crate::views as v;
@@ -691,6 +1578,327 @@ pub mod __rt {
         with::<T, _>(|p| p.render(&view, viewport, &ctx)).map(view_out).map_err(error_out)
     }
 
+    pub fn mcp_call<T: Plugin + crate::McpProvider + Default>(
+        tool: &str,
+        arguments: &str,
+        ctx: &b::invocation::Invocation,
+    ) -> Result<String, b::types::Error> {
+        let ctx = Invocation::__new(ctx);
+        with::<T, _>(|p| p.call(tool, arguments, &ctx)).map_err(error_out)
+    }
+
+    pub fn run_anything_suggest<T: Plugin + crate::RunAnything + Default>(
+        project: &str,
+        prefix: &str,
+        text: &str,
+    ) -> Vec<crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::RunAnythingItem> {
+        use crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::RunAnythingItem as I;
+        with::<T, _>(|p| p.suggest(project, prefix, text))
+            .into_iter()
+            .map(|i| I { label: i.label, detail: i.detail, line: i.line })
+            .collect()
+    }
+
+    pub fn run_anything_run<T: Plugin + crate::RunAnything + Default>(project: &str, prefix: &str, line: &str) -> bool {
+        with::<T, _>(|p| p.run(project, prefix, line))
+    }
+
+    pub fn run_configuration_complete<T: Plugin + crate::RunConfigurationCompletion + Default>(
+        project: &str,
+        config: &str,
+        field: &str,
+        text: &str,
+        caret: u32,
+    ) -> Vec<crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::CompletionItem>
+{
+        use crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::CompletionItem as I;
+        with::<T, _>(|p| p.complete(project, config, field, text, caret))
+            .into_iter()
+            .map(|i| I {
+                label: i.label,
+                detail: i.detail,
+                insert: i.insert,
+                replace_start: i.replace_start,
+                replace_end: i.replace_end,
+            })
+            .collect()
+    }
+
+    pub fn validate_run_target<T: Plugin + crate::RunTargetValidation + Default>(
+        root: &str,
+        target: &str,
+        launch: crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::LaunchInfo,
+    ) -> Result<(), String> {
+        use crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::Operation;
+        let launch = crate::RunTargetLaunch {
+            operation: match launch.operation {
+                Operation::Run => crate::RunTargetOperation::Run,
+                Operation::Test => crate::RunTargetOperation::Test,
+            },
+            program: launch.program,
+            cwd: launch.cwd,
+        };
+        with::<T, _>(|p| p.validate(root, target, &launch))
+    }
+
+    pub fn configurations<T: Plugin + crate::RunConfigurations + Default>(
+        root: &str,
+    ) -> Vec<crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::RunConfiguration> {
+        use crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::RunConfiguration as C;
+        with::<T, _>(|p| p.configurations(root))
+            .into_iter()
+            .map(|c| C {
+                id: c.id,
+                name: c.name,
+                program: c.program,
+                args: c.args,
+                cwd: c.cwd,
+                test: c.test,
+                framework: c.framework,
+            })
+            .collect()
+    }
+    pub fn launch_configurations<T: Plugin + crate::LaunchConfigurations + Default>(
+        root: &str,
+    ) -> Vec<crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations::LaunchConfiguration>
+    {
+        use crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as w;
+        with::<T, _>(|p| p.launch_configurations(root))
+            .into_iter()
+            .map(|l| w::LaunchConfiguration {
+                id: l.config.id,
+                name: l.config.name,
+                program: l.config.program,
+                args: l.config.args,
+                cwd: l.config.cwd,
+                test: l.config.test,
+                framework: l.config.framework,
+                env: l.env,
+                debugger: l.debugger.map(|d| match d {
+                    crate::Debugger::Launch { language } => w::Debugger::Launch(language),
+                    crate::Debugger::AttachChild { kind, command_contains } => {
+                        w::Debugger::AttachChild(w::AttachChild { kind, command_contains })
+                    }
+                }),
+            })
+            .collect()
+    }
+    pub fn execution_configurations<T: Plugin + crate::ExecutionConfigurations + Default>(
+        root: &str,
+    ) -> Vec<crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations::ExecutionConfiguration>
+{
+        use crate::bindings::openidea::plugin::run::OutputMode as WitMode;
+        use crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as w;
+        use crate::execution_configurations_bindings::openidea::plugin::launch_configurations as w_launch;
+        with::<T, _>(|p| p.execution_configurations(root))
+            .into_iter()
+            .map(|e| w::ExecutionConfiguration {
+                id: e.launch.config.id,
+                name: e.launch.config.name,
+                program: e.launch.config.program,
+                args: e.launch.config.args,
+                cwd: e.launch.config.cwd,
+                test: e.launch.config.test,
+                framework: e.launch.config.framework,
+                env: e.launch.env,
+                debugger: e.launch.debugger.map(|d| match d {
+                    crate::Debugger::Launch { language } => w_launch::Debugger::Launch(language),
+                    crate::Debugger::AttachChild { kind, command_contains } => {
+                        w_launch::Debugger::AttachChild(w_launch::AttachChild { kind, command_contains })
+                    }
+                }),
+                output_mode: match e.output_mode {
+                    crate::OutputMode::Pipes => WitMode::Pipes,
+                    crate::OutputMode::Pty => WitMode::Pty,
+                },
+            })
+            .collect()
+    }
+    pub fn select_tests<T: Plugin + crate::TestResults + Default>(
+        config: &str,
+        tests: &[Vec<String>],
+    ) -> Option<Vec<String>> {
+        with::<T, _>(|p| p.select_tests(config, tests))
+    }
+    pub fn test_results<T: Plugin + crate::TestResults + Default>(
+        config: &str,
+        chunk: &str,
+    ) -> Vec<crate::test_results_bindings::exports::openidea::plugin::test_results::TestEvent> {
+        use crate::PluginTestEvent as E;
+        use crate::test_results_bindings::exports::openidea::plugin::test_results as w;
+        let location = |l: crate::Location| b::types::Location {
+            path: l.path,
+            range: b::types::Range {
+                start: b::types::Position { line: l.range.start.line, character: l.range.start.character },
+                end: b::types::Position { line: l.range.end.line, character: l.range.end.character },
+            },
+        };
+        let start = |v: crate::TestStart| w::TestStart {
+            id: v.id,
+            parent: v.parent,
+            name: v.name,
+            location: v.location.map(location),
+        };
+        with::<T, _>(|p| p.parse(config, chunk))
+            .into_iter()
+            .map(|event| match event {
+                E::SuiteStarted(v) => w::TestEvent::SuiteStarted(start(v)),
+                E::TestStarted(v) => w::TestEvent::TestStarted(start(v)),
+                E::Passed(v) => w::TestEvent::Passed(w::TestPassed { id: v.id, duration_ms: v.duration_ms }),
+                E::Failed(v) => w::TestEvent::Failed(w::TestFailed {
+                    id: v.id,
+                    duration_ms: v.duration_ms,
+                    message: v.message,
+                    expected: v.expected,
+                    actual: v.actual,
+                    location: v.location.map(location),
+                }),
+                E::Skipped(v) => w::TestEvent::Skipped(w::TestSkipped { id: v.id, reason: v.reason }),
+                E::Output(v) => w::TestEvent::Output(w::TestOutput { id: v.id, text: v.text }),
+                E::Other { kind, data } => w::TestEvent::Other(b::types::Extension { kind, data }),
+            })
+            .collect()
+    }
+
+    pub fn modify_project_view_children<T: Plugin + crate::project_view::ProjectViewProvider + Default>(
+        view_id: String,
+        parent: b::project_view_types::NativeNode,
+        children: Vec<b::project_view_types::NativeNode>,
+        settings: String,
+        ctx: &b::invocation::Invocation,
+    ) -> Option<Vec<b::project_view_types::ProjectionNode>> {
+        use crate::project_view::{NativeNode, NodeKind, ProjectionKind};
+        use b::project_view_types as w;
+
+        let native = |node: w::NativeNode| NativeNode {
+            id: node.id,
+            path: node.path,
+            label: node.label,
+            kind: match node.kind {
+                w::NodeKind::File => NodeKind::File,
+                w::NodeKind::Directory => NodeKind::Directory,
+            },
+        };
+        let children: Vec<_> = children.into_iter().map(native).collect();
+        let ctx = Invocation::__new(ctx);
+        let result = with::<T, _>(|p| p.modify_children(&view_id, &native(parent), &children, &settings, &ctx))?;
+        Some(
+            result
+                .into_iter()
+                .map(|node| w::ProjectionNode {
+                    id: node.id,
+                    parent: node.parent,
+                    kind: match node.kind {
+                        ProjectionKind::ExistingNode => w::ProjectionKind::ExistingNode,
+                        ProjectionKind::VirtualFolder { label, icon } => {
+                            w::ProjectionKind::VirtualFolder(w::FolderDetails { label, icon })
+                        }
+                    },
+                })
+                .collect(),
+        )
+    }
+
+    pub fn search<T: Plugin + crate::search::SearchProvider + Default>(
+        category: String,
+        query: String,
+        limit: u32,
+        ctx: &b::invocation::Invocation,
+    ) -> Result<crate::search_bindings::exports::openidea::plugin::search_provider::SearchPage, b::types::Error> {
+        use crate::search::SearchTarget;
+        use crate::search_bindings::exports::openidea::plugin::search_provider as w;
+        let ctx = Invocation::__new(ctx);
+        with::<T, _>(|p| p.search(&category, &query, limit, &ctx))
+            .map(|page| w::SearchPage {
+                has_more: page.has_more,
+                items: page
+                    .items
+                    .into_iter()
+                    .map(|i| w::SearchItem {
+                        id: i.id,
+                        title: i.title,
+                        description: i.description,
+                        target: match i.target {
+                            SearchTarget::Location(l) => w::SearchTarget::Location(loc(l)),
+                            SearchTarget::Command { id, arg } => w::SearchTarget::Command(w::SearchCommand { id, arg }),
+                        },
+                    })
+                    .collect(),
+            })
+            .map_err(error_out)
+    }
+
+    pub fn endpoints<T: Plugin + crate::endpoints::EndpointsProvider + Default>(
+        ctx: &b::invocation::Invocation,
+    ) -> Result<Vec<crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Endpoint>, b::types::Error>
+    {
+        use crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider as w;
+        let ctx = Invocation::__new(ctx);
+        with::<T, _>(|p| p.endpoints(&ctx))
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|e| w::Endpoint {
+                        method: e.method,
+                        path: e.path,
+                        framework: e.framework,
+                        handler: e.handler,
+                        location: loc(e.location),
+                    })
+                    .collect()
+            })
+            .map_err(error_out)
+    }
+
+    pub fn service_detail<T: Plugin + crate::details::Details + Default>(
+        view: String,
+        key: String,
+        ctx: &b::invocation::Invocation,
+    ) -> Result<Vec<crate::details_bindings::openidea::plugin::detail_types::Tab>, b::types::Error> {
+        use crate::details as s;
+        use crate::details_bindings::openidea::plugin::detail_types as w;
+        let ctx = Invocation::__new(ctx);
+        let tab = |t: s::Tab| w::Tab {
+            id: t.id,
+            label: t.label,
+            body: match t.body {
+                s::Pane::Message(m) => w::Pane::Message(m),
+                s::Pane::Text(text) => w::Pane::Text(text),
+                s::Pane::Log(log) => w::Pane::Log(w::ProcessLog {
+                    program: log.program,
+                    args: log.args,
+                    toggles: log
+                        .toggles
+                        .into_iter()
+                        .map(|t| w::LogToggle { id: t.id, label: t.label, args: t.args })
+                        .collect(),
+                }),
+            },
+        };
+        with::<T, _>(|p| p.detail(&view, &key, &ctx)).map(|tabs| tabs.into_iter().map(tab).collect()).map_err(error_out)
+    }
+
+    pub fn commit_check<T: Plugin + crate::commit::CommitChecks + Default>(
+        check: String,
+        draft: b::commit::CommitDraft,
+        ctx: &b::invocation::Invocation,
+    ) -> Result<
+        Vec<crate::commit_checks_bindings::exports::openidea::plugin::commit_checker::CommitProblem>,
+        b::types::Error,
+    > {
+        use crate::commit_checks_bindings::exports::openidea::plugin::commit_checker as w;
+        let ctx = Invocation::__new(ctx);
+        let draft = crate::host::__draft_in(draft);
+        with::<T, _>(|p| p.check(&check, &draft, &ctx))
+            .map(|problems| {
+                problems
+                    .into_iter()
+                    .map(|p| w::CommitProblem { message: p.message, location: p.location.map(loc) })
+                    .collect()
+            })
+            .map_err(error_out)
+    }
+
     pub fn view_event<T: Plugin + v::Views + Default>(
         view: String,
         event: vt::ViewEvent,
@@ -761,4 +1969,251 @@ pub mod __rt {
             })
             .collect()
     }
+}
+
+pub mod execution;
+pub use execution::*;
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod run_configurations_bindings {
+    wit_bindgen::generate!({ world: "configurations-provider", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_configurations_world", default_bindings_module: "openidea_plugin::run_configurations_bindings" });
+}
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod launch_configurations_bindings {
+    wit_bindgen::generate!({ world: "launch-configurations-provider", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_launch_configurations_world", default_bindings_module: "openidea_plugin::launch_configurations_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod execution_configurations_bindings {
+    wit_bindgen::generate!({ world: "execution-configurations-provider", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_execution_configurations_world", default_bindings_module: "openidea_plugin::execution_configurations_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/run@1.22.0": crate::bindings::openidea::plugin::run,
+        },
+    });
+}
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod test_results_bindings {
+    wit_bindgen::generate!({ world: "test-results-provider", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_tests_world", default_bindings_module: "openidea_plugin::test_results_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __run_configurations_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::Guest for $component {
+            fn configurations(root: String) -> Vec<$crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::RunConfiguration> {
+                $crate::__rt::configurations::<$plugin>(&root)
+            }
+        }
+        $crate::run_configurations_bindings::__export_configurations_world!($component with_types_in $crate::run_configurations_bindings);
+    };
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __launch_configurations_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations::Guest for $component {
+            fn configurations(root: String) -> Vec<$crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations::LaunchConfiguration> {
+                $crate::__rt::launch_configurations::<$plugin>(&root)
+            }
+        }
+        #[allow(dead_code)]
+        fn __a_export_launchconfigs() {
+            $crate::launch_configurations_bindings::__export_launch_configurations_world!($component with_types_in $crate::launch_configurations_bindings);
+        }
+    };
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __execution_configurations_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations::Guest for $component {
+            fn configurations(root: String) -> Vec<$crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations::ExecutionConfiguration> {
+                $crate::__rt::execution_configurations::<$plugin>(&root)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_execconfigs__() {
+            $crate::execution_configurations_bindings::__export_execution_configurations_world!($component with_types_in $crate::execution_configurations_bindings);
+        }
+    };
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __test_results_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::test_results_bindings::exports::openidea::plugin::test_results::Guest for $component {
+            fn parse(config: String, chunk: String) -> Vec<$crate::test_results_bindings::exports::openidea::plugin::test_results::TestEvent> {
+                $crate::__rt::test_results::<$plugin>(&config, &chunk)
+            }
+            fn select_tests(config: String, tests: Vec<Vec<String>>) -> Option<Vec<String>> {
+                $crate::__rt::select_tests::<$plugin>(&config, &tests)
+            }
+        }
+        $crate::test_results_bindings::__export_tests_world!($component with_types_in $crate::test_results_bindings);
+    };
+}
+
+pub mod language_features;
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod language_features_bindings {
+    wit_bindgen::generate!({world: "editor-language-features", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_language_features_world", default_bindings_module: "openidea_plugin::language_features_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __language_features_exports {
+ ($plugin:ty, $component:ident) => {
+  impl $crate::language_features_bindings::exports::openidea::plugin::language_features::Guest for $component {
+fn format(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, range: Option<$crate::bindings::openidea::plugin::types::Range>, options: $crate::language_features_bindings::exports::openidea::plugin::language_features::FormatOptions) -> Result<Vec<$crate::bindings::openidea::plugin::types::TextEdit>, $crate::bindings::openidea::plugin::types::Error> { $crate::language_features::wasm::format::<$plugin>(doc, range, options) }
+fn signature_help(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Option<$crate::language_features_bindings::exports::openidea::plugin::language_features::SignatureHelpResult> { $crate::language_features::wasm::signature_help::<$plugin>(doc, at) }
+fn document_highlights(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::Highlight> { $crate::language_features::wasm::document_highlights::<$plugin>(doc, at) }
+fn document_links(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::DocumentLink> { $crate::language_features::wasm::document_links::<$plugin>(doc) }
+fn code_lenses(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::CodeLens> { $crate::language_features::wasm::code_lenses::<$plugin>(doc) }
+fn selection_ranges(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::bindings::openidea::plugin::types::Range> { $crate::language_features::wasm::selection_ranges::<$plugin>(doc, at) }
+fn folding(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::FoldRange> { $crate::language_features::wasm::folding::<$plugin>(doc) }
+fn colors(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::ColorInfo> { $crate::language_features::wasm::colors::<$plugin>(doc) }
+fn color_presentations(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, color: $crate::language_features_bindings::exports::openidea::plugin::language_features::ColorInfo) -> Vec<String> { $crate::language_features::wasm::color_presentations::<$plugin>(doc, color) }
+fn document_symbols(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::DocumentSymbol> { $crate::language_features::wasm::document_symbols::<$plugin>(doc) }
+fn implementation(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::bindings::openidea::plugin::types::Location> { $crate::language_features::wasm::implementation::<$plugin>(doc, at) }
+fn type_definition(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::bindings::openidea::plugin::types::Location> { $crate::language_features::wasm::type_definition::<$plugin>(doc, at) }
+fn gutter_actions(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::GutterAction> { $crate::language_features::wasm::gutter_actions::<$plugin>(doc) }
+  }
+ #[allow(dead_code)]
+ fn __a_export_langfeatures() {
+     $crate::language_features_bindings::__export_language_features_world!($component with_types_in $crate::language_features_bindings);
+ }
+ };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod injections_bindings {
+    wit_bindgen::generate!({world: "language-injections", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_injections_world", default_bindings_module: "openidea_plugin::injections_bindings",
+        with: { "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __injections_exports {
+ ($plugin:ty, $component:ident) => {
+  impl $crate::injections_bindings::exports::openidea::plugin::injections::Guest for $component {
+fn injections(doc: $crate::injections_bindings::exports::openidea::plugin::injections::Document) -> Vec<$crate::injections_bindings::exports::openidea::plugin::injections::Injection> { $crate::language_features::wasm::injections::<$plugin>(doc) }
+  }
+ $crate::injections_bindings::__export_injections_world!($component with_types_in $crate::injections_bindings);
+ };
+}
+
+/// Embedded-language range providers (API 1.4).
+pub mod injections {
+    pub use crate::language_features::{Document, Injection, Injections};
+}
+
+/// Implements tools declared in contributes.mcpTools. Arguments/results are JSON/text.
+pub trait McpProvider {
+    fn call(&mut self, tool: &str, arguments: &str, ctx: &Invocation) -> Result<String, Error>;
+}
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod mcp_bindings {
+    wit_bindgen::generate!({ world: "mcp-tools", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_mcp_world", default_bindings_module: "openidea_plugin::mcp_bindings",
+        with: {
+            "openidea:plugin/types@1.22.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation@1.22.0": crate::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __mcp_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest for $component {
+            fn call(tool: String, arguments: String, ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> Result<String, $crate::bindings::openidea::plugin::types::Error> {
+                $crate::__rt::mcp_call::<$plugin>(&tool, &arguments, ctx)
+            }
+        }
+        $crate::mcp_bindings::__export_mcp_world!($component with_types_in $crate::mcp_bindings);
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod run_anything_bindings {
+    wit_bindgen::generate!({ world: "run-anything-exports", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_run_anything_world",
+        default_bindings_module: "openidea_plugin::run_anything_bindings" });
+}
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod run_configuration_completion_bindings {
+    wit_bindgen::generate!({ world: "run-configuration-completion-exports", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_run_configuration_completion_world",
+        default_bindings_module: "openidea_plugin::run_configuration_completion_bindings" });
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __run_configuration_completion_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::Guest for $component {
+            fn complete(project: String, config: String, field: String, text: String, caret: u32) -> Vec<$crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::CompletionItem> {
+                $crate::__rt::run_configuration_complete::<$plugin>(&project, &config, &field, &text, caret)
+            }
+        }
+        $crate::run_configuration_completion_bindings::__export_run_configuration_completion_world!($component with_types_in $crate::run_configuration_completion_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __run_anything_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::Guest for $component {
+            fn suggest(project: String, prefix: String, text: String) -> Vec<$crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::RunAnythingItem> {
+                $crate::__rt::run_anything_suggest::<$plugin>(&project, &prefix, &text)
+            }
+            fn run(project: String, prefix: String, line: String) -> bool {
+                $crate::__rt::run_anything_run::<$plugin>(&project, &prefix, &line)
+            }
+        }
+        $crate::run_anything_bindings::__export_run_anything_world!($component with_types_in $crate::run_anything_bindings);
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod run_target_validation_bindings {
+    wit_bindgen::generate!({ world: "run-target-validator", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_target_validation_world",
+        default_bindings_module: "openidea_plugin::run_target_validation_bindings" });
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __run_target_validation_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::Guest for $component {
+            fn validate(project: String, target: String, launch: $crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::LaunchInfo) -> Result<(), String> {
+                $crate::__rt::validate_run_target::<$plugin>(&project, &target, launch)
+            }
+        }
+        $crate::run_target_validation_bindings::__export_target_validation_world!($component with_types_in $crate::run_target_validation_bindings);
+    };
 }

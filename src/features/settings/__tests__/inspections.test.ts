@@ -103,8 +103,10 @@ describe("inspections tree", () => {
 
   it("groups servers by language with seen and configured codes, built-ins by category", () => {
     expect(tree.map((g) => g.name)).toEqual([
+      "C/C++",
       "Cargo",
       "General",
+      "Gherkin",
       "Java",
       "JavaScript",
       "Other",
@@ -112,11 +114,22 @@ describe("inspections tree", () => {
       "Proofreading",
       "Python",
       "SQL",
+      "Thymeleaf",
       "TypeScript",
       "Version control",
     ]);
     const python = find(tree, "group:Python")!;
-    expect(python.children.map((n) => n.id)).toEqual(["lsp:basedpyright", "lsp:ruff"]);
+    expect(python.children.map((n) => n.id)).toEqual([
+      "lsp:basedpyright",
+      "lsp:ruff",
+      // The Python built-ins the IDE decides itself (no server checks class rules or installs).
+      "builtin:python-requirements",
+      "builtin:python-circular-bases",
+      "builtin:python-override",
+      "builtin:python-abstract-method",
+      "builtin:python-redundant-override",
+      "builtin:python-method-may-be-static",
+    ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
     expect(find(tree, "group:Other")!.children.map((n) => n.id)).toEqual(["lsp:custom-ls"]);

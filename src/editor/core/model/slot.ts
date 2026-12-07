@@ -1,8 +1,10 @@
 /**
  * An editor slot is one tab showing a text document in one pane. It owns the
  * tab's EditorState (selection, folds, undo history, scroll) and, while the
- * tab is visible, an EditorView. Background tabs keep only their state; views
- * are created on show and destroyed on hide, so many open tabs cost little.
+ * tab is visible, an EditorView. The most recently used tabs keep their view,
+ * detached, while hidden (`KEPT_VIEWS`): showing one again re-attaches it with
+ * its decorations, height map and plugin state; older background tabs keep
+ * only their state and get a new view when shown.
  *
  * All slots of a document share its DocModel: local edits flow
  * slot → model → backend and are mirrored into the other slots.
@@ -17,20 +19,29 @@ import {
   type ChangeSet,
   type TransactionSpec,
 } from "@codemirror/state";
-import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
+import { historyField } from "@codemirror/commands";
+import { EditorView, ViewPlugin, keymap, tooltips, type ViewUpdate } from "@codemirror/view";
 import {
   _addEditor,
   _removeEditor,
   documentSynced,
+  viewShown,
   isExternalChange,
   transientChange,
   type EditorDocContext,
   type TextEditorHandle,
 } from "@/editor/api";
 import { showContextMenu } from "@/ui";
-import { baseExtensions, compartments, contributionExtensions } from "../cm/setup";
+import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
+import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
+import { openideaHighlightStyle } from "../cm/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
+import { markdownImageFolds } from "../cm/folding";
+import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
-import type { DocModel } from "./document";
+import { offerMakeWritable } from "../fileAttributes";
+import { restoresVcsText, type DocModel } from "./document";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
 
@@ -48,18 +59,67 @@ export interface SlotHost {
 export interface Reveal {
   anchor: number;
   head?: number;
-  /** Scroll so the target is centred (IDEA navigation) instead of minimally. */
-  center?: boolean;
+  /**
+   * Scroll so the target is centred (IDEA navigation) instead of minimally; `"ifHidden"` leaves
+   * a target already on screen where it is and centres one that is not.
+   */
+  center?: boolean | "ifHidden";
+}
+
+/** Whether the line of `pos` (and, `horizontally`, its column too) is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number, horizontally = false): boolean {
+  const at = view.coordsAtPos(pos);
+  if (!at) return false;
+  const area = view.scrollDOM.getBoundingClientRect();
+  return (
+    at.top >= area.top &&
+    at.bottom <= area.bottom &&
+    (!horizontally || (at.left >= area.left && at.right <= area.right))
+  );
+}
+
+/** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
+const rewritesIndents = (tr: Transaction) =>
+  tr.docChanged && (tr.isUserEvent("format.reformat") || tr.isUserEvent("input.indent.convert"));
+
+/** Hidden views kept for showing again, least recently hidden first. */
+const KEPT_VIEWS = 8;
+const keptSlots: EditorSlot[] = [];
+
+/**
+ * Holds the visible tabs' tooltip layers. A layer added to `document.body` itself on every
+ * tab switch would change which element is the body's last child, and Chromium then
+ * restyles the whole workbench (`:last-child` rules); inside this host it restyles nothing else.
+ */
+let tooltipHost: HTMLElement | null = null;
+function tooltipHostElement(): HTMLElement {
+  if (!tooltipHost?.isConnected) {
+    tooltipHost = document.createElement("div");
+    document.body.appendChild(tooltipHost);
+  }
+  return tooltipHost;
 }
 
 export class EditorSlot {
-  state: EditorState;
+  private stored: EditorState;
   private historyTarget: WorkspaceHistoryTarget;
   private detachHistory: () => void;
+  /** The view while the tab is visible. */
   view: EditorView | null = null;
+  /** The view kept, detached from the document, while the tab is hidden. */
+  private kept: EditorView | null = null;
+  /**
+   * The tab's tooltips (hints, hover, completion…). They live outside the view, under `document.body`,
+   * so they leave the page with the view when the tab is hidden instead of floating over the next tab.
+   */
+  private readonly tooltipLayer = typeof document === "undefined" ? null : document.createElement("div");
+  /** The view's scroll offset, tracked so hiding it needn't read layout. */
+  private scrollPos = { top: 0, left: 0 };
   handle: TextEditorHandle | null = null;
   private scroll: StateEffect<unknown> | null = null;
   private pendingReveal: Reveal | null = null;
+  /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
+  private restoredScroll = false;
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -79,40 +139,111 @@ export class EditorSlot {
       path: model.path,
       state: () => this.currentState(),
       dispatch: (tr) => {
-        if (this.view) this.view.dispatch(tr);
-        else this.state = tr.state;
+        if (this.live) this.live.dispatch(tr);
+        else this.stored = tr.state;
       },
     };
     const source = init?.from;
-    this.state = EditorState.create({
+    const secondary = !model.slots.size
+      ? [...model.attachments]
+          .map((attachment) => attachment.historyState?.())
+          .find((state) => state?.field(historyField, false))
+      : null;
+    const history = secondary?.field(historyField, false);
+    this.stored = EditorState.create({
       doc: model.sync.localText,
       selection: source ? source.currentState().selection : undefined,
-      extensions: baseExtensions({
-        ctx: model.ctx(),
-        settings: model.settings(),
-        info: model.info,
-        language: model.language,
-        docLength: model.sync.localText.length,
-        indent: model.effectiveIndent(),
-        formatIndent: model.formatIndent(),
-        wrapOverride: model.softWrapOverride,
-        extra: this.slotExtensions(),
-      }),
+      extensions: [
+        history ? historyField.init(() => history) : [],
+        baseExtensions({
+          ctx: model.ctx(),
+          settings: model.settings(),
+          info: model.info,
+          language: model.language,
+          docLength: model.sync.localText.length,
+          indent: model.effectiveIndent(),
+          formatIndent: model.formatIndent(),
+          wrapOverride: model.softWrapOverride,
+          renderedDocsOverride: model.renderedDocsOverride,
+          extra: this.slotExtensions(),
+        }),
+      ],
     });
+    if (model.ctx().language === "markdown" || model.ctx().language === "mdx") {
+      const effects = markdownImageFolds(this.stored);
+      if (effects.length) this.stored = this.stored.update({ effects }).state;
+    }
     this.contributionsVersion = model.manager.contributionsVersion;
     if (source?.view) this.scroll = source.view.scrollSnapshot();
     else if (source) this.scroll = source.scroll;
     if (init?.reveal) this.pendingReveal = init.reveal;
     model.addSlot(this);
-    this.detachHistory = model.manager.workspaceHistory.attach(this.historyTarget);
+    this.detachHistory = model.manager.workspaceHistory.attach(this.historyTarget, !history);
   }
 
   get ctx(): EditorDocContext {
     return this.model.ctx();
   }
 
+  /** Effective state of one IDEA decoration switch on this editor, not its split siblings. */
+  appearanceOn(key: LocalAppearanceKey): boolean {
+    const settings = this.model.settings();
+    return effectiveAppearance(
+      prefsOf(settings),
+      settings?.showWhitespace,
+      this.currentState().field(localAppearanceField, false),
+    )[key];
+  }
+
+  /** Toggle one decoration on this editor and rebuild all appearance compartments together. */
+  toggleLocalAppearance(key: LocalAppearanceKey): void {
+    const previous = this.currentState().field(localAppearanceField, false);
+    const next = { ...(previous ?? {}), [key]: !this.appearanceOn(key) };
+    this.reconfigure([
+      setLocalAppearance.of(next),
+      ...appearanceEffects({
+        settings: this.model.settings(),
+        path: this.model.path,
+        info: this.model.info,
+        readOnly: this.model.getMeta().readOnly,
+        docLength: this.model.sync.localText.length,
+        appearanceOverride: next,
+        wrapOverride: this.model.softWrapOverride,
+        renderedDocsOverride: this.model.renderedDocsOverride,
+      }),
+    ]);
+  }
+
+  /** The visible or kept view: the one holding the tab's state. */
+  get live(): EditorView | null {
+    return this.view ?? this.kept;
+  }
+
+  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
+  highlightingLevel(): HighlightingLevel {
+    return highlightingLevelOf(this.currentState());
+  }
+
+  /** Switch the highlighting level and take the lezer highlighter out at None. */
+  setHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+    ]);
+  }
+
+  get state(): EditorState {
+    return this.live?.state ?? this.stored;
+  }
+
   currentState(): EditorState {
-    return this.view?.state ?? this.state;
+    return this.state;
+  }
+
+  private refuseReadOnlyEdit(e: Event): boolean {
+    if (!offerMakeWritable(this.model)) return false;
+    e.preventDefault();
+    return true;
   }
 
   private slotExtensions() {
@@ -127,11 +258,23 @@ export class EditorSlot {
         }
       }),
       Prec.highest(keymap.of([{ key: "Escape", run: () => this.host.onEscape?.(this) ?? false }])),
+      revealAnchor,
+      // Ahead of the shared `document.body` parent (the tooltip space still comes from it).
+      this.tooltipLayer ? Prec.highest(tooltips({ parent: this.tooltipLayer })) : [],
+      EditorView.domEventObservers({
+        scroll: (_e, view) => {
+          if (view === this.view) this.scrollPos = { top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
+        },
+      }),
       EditorView.domEventHandlers({
         contextmenu: (e) => {
           this.host.onContextMenu(this, e);
           return true;
         },
+        // Typing, pasting or dropping into a read-only file offers to make it writable.
+        beforeinput: (e) => this.refuseReadOnlyEdit(e),
+        paste: (e) => this.refuseReadOnlyEdit(e),
+        drop: (e) => this.refuseReadOnlyEdit(e),
       }),
       ViewPlugin.define((view) => {
         // Gutters sit outside the content DOM. Gutter extensions with their own menu (breakpoints,
@@ -152,16 +295,31 @@ export class EditorSlot {
 
   mount(parent: HTMLElement): EditorView {
     if (this.view) return this.view;
-    this.syncContributions();
-    const view = new EditorView({
-      state: this.state,
-      parent,
-      dispatchTransactions: (trs, v) => this.onTransactions(trs, v),
-    });
-    this.view = view;
-    if (this.scroll) view.dispatch({ effects: this.scroll });
+    if (this.tooltipLayer && !this.tooltipLayer.isConnected) tooltipHostElement().appendChild(this.tooltipLayer);
+    const kept = this.kept;
+    let view: EditorView;
+    if (kept) {
+      this.kept = null;
+      keptSlots.splice(keptSlots.indexOf(this), 1);
+      parent.appendChild(kept.dom);
+      // Detached, it lost its scroll offset.
+      kept.scrollDOM.scrollTop = this.scrollPos.top;
+      kept.scrollDOM.scrollLeft = this.scrollPos.left;
+      view = this.view = kept;
+      this.syncContributions();
+      // Plugins that skipped work while it was hidden catch up.
+      view.dispatch({ effects: this.scroll ? [this.scroll, viewShown.of(null)] : viewShown.of(null) });
+    } else {
+      this.syncContributions();
+      view = this.view = new EditorView({
+        state: this.stored,
+        parent,
+        dispatchTransactions: (trs, v) => this.onTransactions(trs, v),
+      });
+      if (this.scroll) view.dispatch({ effects: this.scroll });
+    }
     this.scroll = null;
-    this.handle = { view, ctx: this.model.ctx() };
+    this.handle = { view, ctx: this.model.ctx(), tabId: this.tabId };
     _addEditor(this.handle);
     if (this.pendingReveal) {
       const r = this.pendingReveal;
@@ -171,36 +329,61 @@ export class EditorSlot {
     return view;
   }
 
-  unmount() {
+  /** Hides the view: keeps it detached for the most recent tabs, else (or `keep: false`) destroys it. */
+  unmount(keep = true) {
     const view = this.view;
     if (!view) return;
-    this.savedTopLine = topLineOf(view);
-    this.state = view.state;
-    this.scroll = view.scrollSnapshot();
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
     this.view = null;
+    this.kept = view;
+    if (!keep) return this.release();
+    view.dom.remove();
+    this.tooltipLayer?.remove();
+    keptSlots.push(this);
+    if (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
+  }
+
+  /** Destroys the kept view, keeping its state. */
+  private release() {
+    const view = this.kept;
+    if (!view) return;
+    this.kept = null;
+    const i = keptSlots.indexOf(this);
+    if (i >= 0) keptSlots.splice(i, 1);
+    this.savedTopLine = topLineAt(view, this.scrollPos.top);
+    this.scroll = scrollSnapshotAt(view, this.scrollPos);
+    this.stored = view.state;
     view.destroy();
+    this.tooltipLayer?.remove();
   }
 
   dispose() {
     if (this.disposed) return;
     this.detachHistory();
-    this.unmount();
+    this.unmount(false);
+    this.release();
     this.disposed = true;
     this.model.removeSlot(this);
   }
 
   focus() {
     this.view?.focus();
+    if (this.view && !this.view.hasFocus && this.view.dom.offsetParent === null) {
+      this.view.dom
+        .closest("[data-pane-id]")
+        ?.querySelector<HTMLElement>('[role="document"]')
+        ?.focus({ preventScroll: true });
+    }
   }
 
   // --- transactions ---------------------------------------------------------
 
   private onTransactions(trs: readonly Transaction[], view: EditorView) {
-    view.update(trs);
+    if (view === this.kept) updateDetached(view, trs);
+    else view.update(trs);
     let selection = false;
-    let reformatted = false;
+    let reindented = false;
     let navigatedFrom: { line: number; col: number } | undefined;
     for (const tr of trs) {
       if (!navigatedFrom && tr.selection && isNavigation(tr)) {
@@ -209,7 +392,7 @@ export class EditorSlot {
         navigatedFrom = { line: line.number - 1, col: head - line.from };
       }
       if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange)) {
-        this.model.onLocal(tr.changes, this);
+        this.model.onLocal(tr.changes, this, restoresVcsText(tr));
         if (
           tr.isUserEvent("input") ||
           tr.isUserEvent("delete") ||
@@ -219,37 +402,37 @@ export class EditorSlot {
         )
           this.host.onUserEdit(this, tr);
       }
-      if (tr.docChanged && tr.isUserEvent("format.reformat")) reformatted = true;
+      if (rewritesIndents(tr)) reindented = true;
       if (tr.selection || tr.docChanged) selection = true;
     }
-    if (reformatted) this.model.redetectIndent();
+    if (reindented) this.model.redetectIndent();
     if (selection) this.host.onSelection(this, navigatedFrom);
   }
 
   /** Applies a transaction as if the user made it (synced, undoable). */
-  dispatchLocal(spec: TransactionSpec) {
-    if (this.view) {
-      this.view.dispatch(spec);
+  dispatchLocal(spec: TransactionSpec | Transaction) {
+    if (this.live) {
+      this.live.dispatch(spec);
       return;
     }
-    const tr = this.state.update(spec);
-    this.state = tr.state;
-    if (tr.docChanged) this.model.onLocal(tr.changes, this);
-    if (tr.docChanged && tr.isUserEvent("format.reformat")) this.model.redetectIndent();
+    const tr = "startState" in spec ? spec : this.stored.update(spec);
+    this.stored = tr.state;
+    if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr));
+    if (rewritesIndents(tr)) this.model.redetectIndent();
   }
 
   /** Applies changes that are already in the model (other slot / backend). */
   applyExternal(changes: ChangeSet, annotations: Annotation<unknown>[]) {
     const spec: TransactionSpec = { changes, annotations };
-    if (this.view) this.view.dispatch(spec);
-    else this.state = this.state.update(spec).state;
+    if (this.live) this.live.dispatch(spec);
+    else this.stored = this.stored.update(spec).state;
   }
 
   /** Applies effects (reconfiguration) to the view or the stored state. */
   reconfigure(effects: StateEffect<unknown>[]) {
     if (!effects.length) return;
-    if (this.view) this.view.dispatch({ effects });
-    else this.state = this.state.update({ effects }).state;
+    if (this.live) this.live.dispatch({ effects });
+    else this.stored = this.stored.update({ effects }).state;
     if (this.handle) this.handle.ctx = this.model.ctx();
   }
 
@@ -268,15 +451,18 @@ export class EditorSlot {
     const anchor = Math.min(Math.max(0, r.anchor), len);
     const head = Math.min(Math.max(0, r.head ?? anchor), len);
     if (!this.view) {
-      this.state = this.state.update({ selection: EditorSelection.single(anchor, head) }).state;
+      this.dispatchState({ selection: EditorSelection.single(anchor, head) });
       this.pendingReveal = r;
       return;
     }
+    const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
+    const y = r.center === false ? "nearest" : "center";
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
-      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-        y: r.center === false ? "nearest" : "center",
-      }),
+      // The line stays there while inlays, code vision and rendered docs arrive (`revealAnchor`).
+      effects: onScreen
+        ? []
+        : [EditorView.scrollIntoView(EditorSelection.range(anchor, head), { y }), keepRevealed.of({ pos: head, y })],
       userEvent: "select.reveal",
     });
   }
@@ -284,7 +470,11 @@ export class EditorSlot {
   /** Caret and first visible line, for the persisted editor session. */
   viewState(): { anchor: number; head: number; topLine?: number } {
     const main = this.currentState().selection.main;
-    const topLine = this.view ? topLineOf(this.view) : this.savedTopLine;
+    const topLine = this.view
+      ? topLineOf(this.view)
+      : this.kept
+        ? topLineAt(this.kept, this.scrollPos.top)
+        : this.savedTopLine;
     return { anchor: main.anchor, head: main.head, ...(topLine !== undefined ? { topLine } : {}) };
   }
 
@@ -299,15 +489,31 @@ export class EditorSlot {
       v.topLine !== undefined
         ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start" })
         : null;
+    this.restoredScroll = !!scroll;
     if (this.view) {
       this.view.dispatch({ selection, effects: scroll ? [scroll] : [] });
       return;
     }
-    this.state = this.state.update({ selection }).state;
+    this.dispatchState({ selection });
     if (scroll) {
       this.scroll = scroll;
       this.savedTopLine = v.topLine;
     }
+  }
+
+  /**
+   * Keeps a restored scroll position through a layout change above it, while the caret is on screen
+   * (reading the caret's coordinates first applies any scroll CodeMirror hasn't measured yet).
+   */
+  keepRestoredScroll(head: number): StateEffect<unknown> | null {
+    const view = this.view;
+    return this.restoredScroll && view && visibleOnScreen(view, head, true) ? view.scrollSnapshot() : null;
+  }
+
+  /** Updates the state of a hidden tab (its kept view, if any). */
+  private dispatchState(spec: TransactionSpec) {
+    if (this.kept) this.kept.dispatch(spec);
+    else this.stored = this.stored.update(spec).state;
   }
 
   caret(): { line: number; col: number; offset: number } {
@@ -318,7 +524,47 @@ export class EditorSlot {
   }
 }
 
+/** Lines a kept view may draw for changes before it is fitted to its (empty) visible range instead. */
+const DETACHED_LINES = 1000;
+
+/**
+ * Updates a kept view. Measured while detached, it is out of view, and CodeMirror then maps
+ * its viewport through changes instead of fitting it: a reload that replaces most of the text
+ * (a checkout) would draw every new line. When the mapped viewport would be that large, the
+ * update runs as if in view so CodeMirror fits the viewport; showing the view re-measures it.
+ */
+function updateDetached(view: EditorView, trs: readonly Transaction[]) {
+  // Private CodeMirror state, checked against @codemirror/view 6.43.14: no public API sets it.
+  // If an upgrade renames it, this falls back to a plain update (keptView.test.ts flags it).
+  const viewState = (view as unknown as { viewState?: { inView?: unknown } }).viewState;
+  const doc = trs[trs.length - 1]?.state.doc;
+  if (view.inView || !doc || typeof viewState?.inView !== "boolean") return view.update(trs);
+  // Compose first: CodeMirror maps the viewport through all changes of a batch at once.
+  const changes = trs.map((tr) => tr.changes).reduce((a, b) => a.compose(b));
+  const from = changes.mapPos(view.viewport.from, -1);
+  const to = changes.mapPos(view.viewport.to, 1);
+  if (doc.lineAt(to).number - doc.lineAt(from).number <= DETACHED_LINES) return view.update(trs);
+  const was = viewState.inView;
+  viewState.inView = true;
+  try {
+    view.update(trs);
+  } finally {
+    viewState.inView = was;
+  }
+}
+
 function topLineOf(view: EditorView): number {
-  const block = view.lineBlockAtHeight(Math.max(0, view.scrollDOM.scrollTop));
+  return topLineAt(view, view.scrollDOM.scrollTop);
+}
+
+/** `view.scrollSnapshot()` at a tracked offset: a detached view's scrollDOM reports 0. */
+function scrollSnapshotAt(view: EditorView, pos: { top: number; left: number }): StateEffect<unknown> {
+  const atPos = Object.create(view) as EditorView;
+  Object.defineProperty(atPos, "scrollDOM", { value: { scrollTop: pos.top, scrollLeft: pos.left } });
+  return atPos.scrollSnapshot();
+}
+
+function topLineAt(view: EditorView, scrollTop: number): number {
+  const block = view.lineBlockAtHeight(Math.max(0, scrollTop));
   return view.state.doc.lineAt(block.from).number - 1;
 }

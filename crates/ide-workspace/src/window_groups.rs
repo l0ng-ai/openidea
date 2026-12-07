@@ -3,6 +3,16 @@ use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Selects every open project window eligible to merge with `caller`.
+/// `is_project` returns `true` for open local or remote project windows and `false` for
+/// non-project windows (welcome screen, LightEdit).
+pub fn merge_candidates(windows: &[String], caller: &str, is_project: impl Fn(&str) -> bool) -> Vec<String> {
+    if !is_project(caller) {
+        return Vec::new();
+    }
+    windows.iter().filter(|label| is_project(label)).cloned().collect()
+}
+
 /// Platform adapters supply the system's tab preference and active project state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabbingPreference {
@@ -84,16 +94,37 @@ impl WindowGroups {
         Ok(before)
     }
 
+    /// The system showed `member`'s tab itself (the macOS Window menu): it becomes the selection.
+    /// Whether the selection changed.
+    pub fn shown(&mut self, member: &str) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.members.iter().any(|m| m == member)) else {
+            return false;
+        };
+        if group.selected == member {
+            return false;
+        }
+        group.selected = member.to_owned();
+        true
+    }
+
+    /// The member `detach(member)` will make active: the selection, or the selected member's neighbour.
+    pub fn successor(&self, member: &str) -> Option<String> {
+        let group = self.group(member)?;
+        if group.selected != member {
+            return Some(group.selected.clone());
+        }
+        let index = group.members.iter().position(|m| m == member)?;
+        let next = if index + 1 < group.members.len() { index + 1 } else { index.checked_sub(1)? };
+        Some(group.members[next].clone())
+    }
+
     /// Returns the remaining active member, including when the last pair dissolves.
     pub fn detach(&mut self, member: &str) -> Option<String> {
+        let selected = self.successor(member)?;
         let i = self.groups.iter().position(|g| g.members.iter().any(|m| m == member))?;
         let group = &mut self.groups[i];
-        let index = group.members.iter().position(|m| m == member).unwrap();
-        group.members.remove(index);
-        if group.selected == member {
-            group.selected = group.members[index.min(group.members.len() - 1)].clone();
-        }
-        let selected = group.selected.clone();
+        group.members.retain(|m| m != member);
+        group.selected = selected.clone();
         if group.members.len() < 2 {
             self.groups.remove(i);
         }
@@ -163,6 +194,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_the_system_shows_becomes_the_selection() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b", "c"]), "a").unwrap();
+        assert!(groups.shown("c"));
+        assert_eq!(groups.group("a").unwrap().selected, "c");
+        assert!(!groups.shown("c"));
+        assert!(!groups.shown("other"));
+    }
+
+    #[test]
     fn new_project_grouping_follows_system_preference_and_excludes_light_edit() {
         for preference in [TabbingPreference::Always, TabbingPreference::InFullScreen, TabbingPreference::Manually] {
             for fullscreen in [false, true] {
@@ -214,6 +255,19 @@ mod tests {
     }
 
     #[test]
+    fn the_successor_is_the_member_detach_selects() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b", "c"]), "b").unwrap();
+        assert_eq!(groups.successor("a"), Some("b".into()));
+        assert_eq!(groups.successor("b"), Some("c".into()));
+        groups.select("a", "c").unwrap();
+        assert_eq!(groups.successor("c"), Some("b".into()));
+        assert_eq!(groups.successor("unrelated"), None);
+        assert_eq!(groups.detach("c"), Some("b".into()));
+        assert_eq!(groups.group("a").unwrap().selected, "b");
+    }
+
+    #[test]
     fn merging_groups_and_reordering_keep_unique_members() {
         let mut groups = WindowGroups::default();
         groups.merge(members(&["a", "b"]), "a").unwrap();
@@ -247,5 +301,22 @@ mod tests {
         );
         // A grouped window still opening its project: keep the previous session.
         assert_eq!(session(&groups, &windows, |l| (l != "project-2").then(|| PathBuf::from(l))), None);
+    }
+
+    #[test]
+    fn merge_candidates_includes_local_and_remote_project_windows() {
+        let windows = members(&["local-1", "local-2", "ssh-a-1", "ssh-b-1", "welcome", "light"]);
+        let is_project = |label: &str| matches!(label, "local-1" | "local-2" | "ssh-a-1" | "ssh-b-1");
+
+        assert_eq!(
+            merge_candidates(&windows, "local-1", is_project),
+            members(&["local-1", "local-2", "ssh-a-1", "ssh-b-1"])
+        );
+        assert_eq!(
+            merge_candidates(&windows, "ssh-a-1", is_project),
+            members(&["local-1", "local-2", "ssh-a-1", "ssh-b-1"])
+        );
+        assert!(merge_candidates(&windows, "welcome", is_project).is_empty());
+        assert!(merge_candidates(&windows, "light", is_project).is_empty());
     }
 }

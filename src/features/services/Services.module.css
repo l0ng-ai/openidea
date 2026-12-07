@@ -4,19 +4,13 @@
   flex-direction: column;
   min-height: 0;
 }
-.toolbar,
-.subToolbar {
+.toolbar {
   height: 32px;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: 0 6px;
-}
-.subToolbar {
-  gap: 12px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--border);
 }
 .sep {
   width: 1px;
@@ -24,14 +18,11 @@
   margin: 0 4px;
   background: var(--border);
 }
-.flex {
-  flex: 1;
-}
 .banner {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-height: 28px;
   padding: 2px 6px 2px 10px;
   font-size: var(--fs-small);
@@ -63,14 +54,14 @@
 .loading {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 12px;
   color: var(--fg-muted);
 }
 .row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-width: 0;
   flex: 1;
   white-space: nowrap;
@@ -98,6 +89,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.rowActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex: none;
+  opacity: 0;
+  transition: opacity 80ms ease;
+}
+:global([role="treeitem"]):hover .rowActions,
+.row:hover .rowActions,
+.rowSelected .rowActions,
+.row:focus-within .rowActions {
+  opacity: 1;
+}
+.rowActionBtn {
+  width: 20px;
+  height: 20px;
+}
 .hint {
   margin-top: 6px;
   color: var(--fg-subtle);
@@ -105,6 +115,7 @@
 }
 .detailPane {
   height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -133,10 +144,6 @@
 .log > div {
   cursor: text;
 }
-.wrap {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .json {
   white-space: pre;
 }
@@ -148,7 +155,7 @@
 .form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 14px;
 }
 .fieldLabel {
@@ -156,30 +163,23 @@
   font-size: var(--fs-small);
 }
 /* Dockerfile / Compose gutter run icons */
-.gutter {
-  width: 14px;
-}
-.gutter :global(.cm-gutterElement) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 .marker {
-  width: 14px;
-  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
   cursor: pointer;
 }
-.marker:hover {
-  background: var(--bg-hover);
-}
 
 .fieldRow {
   display: flex;
-  gap: 6px;
+  gap: var(--space-1-5);
 }
 .fieldRow > :first-child {
   flex: 1;
@@ -196,13 +196,13 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   color: var(--fg-muted);
 }
 .link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 0;
   border: 0;
   background: none;
@@ -219,7 +219,7 @@
 .facts {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
   padding: 12px;
   margin: 0;
 }
@@ -235,7 +235,7 @@
 }
 .detailActions {
   display: flex;
-  gap: 6px;
+  gap: var(--space-1-5);
   padding: 0 12px 12px;
 }
 
@@ -243,4 +243,716 @@
   min-width: 0;
   border: 0;
   background: none;
+}
+
+/* Dashboards, Layers & Processes (Phase 1) */
+.dashboard {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 12px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.dashboardActions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sectionBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.dashboard > .sectionBanner:first-child,
+.dashboardActions + .sectionBanner {
+  border-top: 0;
+}
+.bannerMeta {
+  font-weight: 400;
+  color: var(--fg-secondary);
+}
+.propList {
+  display: flex;
+  flex-direction: column;
+}
+.propRow {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.propName {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  line-height: 20px;
+}
+.propVal {
+  min-width: 0;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+.inlineRow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+}
+.commandField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.commandHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.commandPreview {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: 18px;
+}
+.commandToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-tiny);
+  line-height: 1;
+}
+.commandToggle:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.commandToggle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.commandBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.commandSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.commandSectionLabel {
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--fg-subtle);
+}
+.commandPre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+.mutedMeta {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-small);
+  font-size: var(--fs-small);
+  font-family: var(--font-mono);
+}
+.badgeOk {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+}
+.badgeWarn {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.badgeDanger {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+.badgeMuted {
+  color: var(--fg-secondary);
+  background: var(--bg-elev);
+}
+.statusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.dotOk {
+  background: var(--success);
+}
+.dotMuted {
+  background: var(--fg-subtle);
+}
+.metricBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 320px;
+}
+.lineProgress {
+  height: 5px;
+  width: 100%;
+  border-radius: 3px;
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.lineProgressFill {
+  height: 100%;
+  border-radius: 3px;
+}
+.progressNormal {
+  background: var(--accent);
+}
+.progressWarning {
+  background: var(--warning);
+}
+.progressDanger {
+  background: var(--danger);
+}
+.chipGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  padding: 8px 12px;
+}
+.chipGroupInline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+.entityChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px 8px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+}
+.entityChip:disabled {
+  cursor: default;
+}
+span.entityChip {
+  cursor: default;
+}
+button.entityChip:not(:disabled):hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+.portChipLink {
+  color: var(--link);
+  cursor: pointer;
+}
+.chipMeta {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+.emptySection {
+  padding: 8px 12px;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.kvTable {
+  display: flex;
+  flex-direction: column;
+}
+.kvRow {
+  display: grid;
+  grid-template-columns: minmax(140px, 240px) 1fr;
+  gap: 10px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+}
+.kvKey {
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kvVal {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.dataTable {
+  display: flex;
+  flex-direction: column;
+}
+.dataRow {
+  display: grid;
+  grid-template-columns: 72px minmax(120px, 1fr) minmax(120px, 1.2fr) 88px 56px;
+  gap: var(--space-2);
+  align-items: center;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-small);
+}
+.dataHeader {
+  color: var(--fg-secondary);
+  font-weight: 600;
+}
+.subToolbar {
+  height: 28px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.subToolbarTitle {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.tableScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.gridTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+.gridTable th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  padding: 5px 10px;
+  color: var(--fg-secondary);
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.gridTable td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.layerCmd {
+  max-width: 520px;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+}
+.layerSizeCell {
+  min-width: 96px;
+  white-space: nowrap;
+}
+.composeTableWrap {
+  overflow-x: auto;
+}
+.composeServicesTable th {
+  position: static;
+  background: transparent;
+  padding: 4px 8px;
+}
+.composeServicesTable td {
+  padding: 4px 8px;
+  vertical-align: middle;
+}
+.composeServicesTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+.composeServicesTable th:first-child,
+.composeServicesTable td:first-child {
+  padding-left: 12px;
+}
+.composeServicesTable th:last-child,
+.composeServicesTable td:last-child {
+  padding-right: 12px;
+}
+.composeServiceCell {
+  white-space: nowrap;
+}
+.composeServiceCell > .mutedMeta {
+  margin-left: var(--space-1-5);
+}
+.nowrapCell {
+  white-space: nowrap;
+}
+.composeMetricCell {
+  min-width: 76px;
+  white-space: nowrap;
+}
+.composeMemoryCell {
+  min-width: 148px;
+  white-space: nowrap;
+}
+.composeMetric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.volumeChip {
+  max-width: 100%;
+  min-width: 0;
+}
+.volumeChipIcon {
+  flex: none;
+}
+.volumeChipName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.volumeChipMeta {
+  flex: none;
+  white-space: nowrap;
+}
+.oomBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 8px 12px 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+.oomBannerIcon {
+  flex: none;
+}
+.oomBannerText {
+  flex: 1;
+  min-width: 0;
+}
+.limitActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.requirementsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.shortfallWarn {
+  color: var(--warning);
+  font-size: var(--fs-small);
+}
+
+/* Container live metrics 2×2 grid inside Dashboard › Resource Usage */
+.resourceBanner {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  column-gap: var(--space-2);
+}
+.resourceBannerLeft {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.resourceBannerControls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.statsStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+.dotWarn {
+  background: var(--warning);
+}
+.statsScrubTime {
+  padding: 0 5px;
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+  color: var(--fg-strong);
+  font-variant-numeric: tabular-nums;
+}
+.statsSegmented > button {
+  min-height: 20px;
+  padding: 0 var(--space-1-5);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+}
+:global([data-compact]) .statsSegmented > button {
+  min-height: 18px;
+  padding: 0 var(--space-1);
+}
+.statsGridWrap {
+  container-type: inline-size;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.statsGridWrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.statsGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+@container (min-width: 520px) {
+  .statsGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.statsCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  padding: 7px 10px 6px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.statsCardTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.statsCardTitle {
+  flex: none;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.statsCardValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
+  font-variant-numeric: tabular-nums;
+}
+.statsValueWarn {
+  color: var(--warning);
+}
+.statsValueDanger {
+  color: var(--danger);
+}
+.statsCardSub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.statsCardMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.statsLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+.statsLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+}
+.statsLegendSwatch {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--info);
+}
+.swatchPrimary {
+  background: var(--info);
+}
+.swatchSecondary {
+  background: var(--chart-series-secondary);
+}
+.swatchDashed {
+  background: repeating-linear-gradient(to right, var(--chart-series-secondary) 0 4px, transparent 4px 6.5px);
+}
+.statsPlotHost {
+  position: relative;
+  width: 100%;
+  height: 82px;
+  margin-top: var(--space-0-5);
+}
+:global([data-compact]) .statsPlotHost {
+  height: 68px;
+}
+.statsEmptyPlot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+}
+.statsSvg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  cursor: crosshair;
+}
+.chartGridLine {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.chartAxisLabel {
+  fill: var(--fg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.chartRefLine {
+  stroke: var(--fg-subtle);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.chartRefWarn {
+  stroke: var(--warning);
+}
+.chartRefDanger {
+  stroke: var(--danger);
+}
+.chartRefLabel {
+  fill: var(--fg-subtle);
+  font-family: var(--font-ui);
+  font-size: var(--fs-tiny);
+}
+.chartStroke {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.chartStrokeDashed {
+  stroke-dasharray: 4 2.5;
+}
+.chartStrokePrimary {
+  stroke: var(--info);
+}
+.chartStrokeSecondary {
+  stroke: var(--chart-series-secondary);
+}
+.chartStrokeWarn {
+  stroke: var(--warning);
+}
+.chartStrokeDanger {
+  stroke: var(--danger);
+}
+.chartAreaPrimary {
+  fill: color-mix(in srgb, var(--info) 15%, transparent);
+}
+.chartAreaSecondary {
+  fill: color-mix(in srgb, var(--chart-series-secondary) 12%, transparent);
+}
+.chartAreaWarn {
+  fill: color-mix(in srgb, var(--warning) 18%, transparent);
+}
+.chartAreaDanger {
+  fill: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+.chartDotPrimary {
+  fill: var(--info);
+}
+.chartDotSecondary {
+  fill: var(--chart-series-secondary);
+}
+.chartDotWarn {
+  fill: var(--warning);
+}
+.chartDotDanger {
+  fill: var(--danger);
+}
+.chartCrosshair {
+  stroke: var(--fg-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  pointer-events: none;
+}
+.chartCrosshairDot {
+  stroke: var(--bg-elev);
+  stroke-width: 1.5;
+  pointer-events: none;
 }

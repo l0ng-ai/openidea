@@ -115,6 +115,119 @@ fn expression_at_exact_enclosing_and_caret() {
 }
 
 #[test]
+fn expression_at_caret_after_closing_delimiters_and_postfix() {
+    let java = lang("java");
+    // Caret right after `)` on bare `new ArrayList<>()` / `new Object()` (no semicolon, next line follows).
+    let src = "class A {\n  void f() {\n    new ArrayList<>()\n    new Object()\n    run();\n  }\n}\n";
+    let s = snap(&java, src);
+    for needle in ["new ArrayList<>()", "new Object()"] {
+        let end = span(src, needle).end;
+        let e = service().expression_at(&s, Range::point(end), &none()).unwrap();
+        let expr = e.expression.as_ref().unwrap_or_else(|| panic!("missing expression after `{needle}`: {e:?}"));
+        assert_eq!((expr.kind.as_str(), expr.range), ("object_creation_expression", span(src, needle)));
+        assert_eq!(e.candidates.len(), 1, "{e:?}");
+        assert!(!expr.has_error, "{e:?}");
+    }
+
+    // Caret right after `)`, `]`, `"`, `}` before `;` or outer `)`, and NOT after `;` or block `}`.
+    let src = "class A {\n  void f(int[] arr, boolean c) {\n    new ArrayList<>();\n    bar(foo());\n    foo(\"hi\");\n    arr[0];\n    new int[] { 1, 2 };\n    if (c) { bar(1); }\n    return(1 + 2);\n  }\n}\n";
+    let s = snap(&java, src);
+
+    let e = service().expression_at(&s, Range::point(span(src, "new ArrayList<>()").end), &none()).unwrap();
+    assert_eq!(
+        e.expression.as_ref().map(|n| (n.kind.as_str(), n.range)),
+        Some(("object_creation_expression", span(src, "new ArrayList<>()")))
+    );
+
+    // After `;` is outside the expression.
+    let e = service().expression_at(&s, Range::point(span(src, "new ArrayList<>();").end), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+
+    // Nested call `bar(foo()|)` offers both `foo()` and `bar(foo())`.
+    let e = service().expression_at(&s, Range::point(span(src, "foo()").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(src, "foo()"), span(src, "bar(foo())")]);
+
+    // String argument `foo("hi"|)` offers both `"hi"` and `foo("hi")`.
+    let e = service().expression_at(&s, Range::point(span(src, "\"hi\"").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(src, "\"hi\""), span(src, "foo(\"hi\")")]);
+
+    // Array access `arr[0]|;` and array creation `new int[] { 1, 2 }|;`.
+    let e = service().expression_at(&s, Range::point(span(src, "arr[0]").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "arr[0]")));
+    let e = service().expression_at(&s, Range::point(span(src, "new int[] { 1, 2 }").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "new int[] { 1, 2 }")));
+
+    // After a statement block `if (c) { bar(1); }|` or method params `f(...)|` is not an expression.
+    let e = service().expression_at(&s, Range::point(span(src, "if (c) { bar(1); }").end), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+    let e = service().expression_at(&s, Range::point(span(src, "(int[] arr, boolean c)").end), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+
+    // Between keyword and `(`: `return|(1 + 2);` falls back to `(`.
+    let e = service().expression_at(&s, Range::point(span(src, "return").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "(1 + 2)")));
+
+    // Postfix `?` in Rust (`foo()?|;`, `bar(foo()?|)`, `foo()?| + 1`) and `!` in TypeScript (`foo()!|`, `bar(foo()!|)`).
+    let rust = lang("rust");
+    let rsrc = "fn f() -> Result<i32, ()> {\n    foo()?;\n    bar(foo()?);\n    let n = foo()? + 1;\n    Ok(n)\n}\n";
+    let rsnap = snap(&rust, rsrc);
+    let e = service().expression_at(&rsnap, Range::point(occ(rsrc, "foo()?", 1).end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(rsrc, "foo()?", 1)));
+    let e = service().expression_at(&rsnap, Range::point(occ(rsrc, "foo()?", 2).end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [occ(rsrc, "foo()?", 2), span(rsrc, "bar(foo()?)")]);
+    let e = service().expression_at(&rsnap, Range::point(occ(rsrc, "foo()?", 3).end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [occ(rsrc, "foo()?", 3), span(rsrc, "foo()? + 1")]);
+
+    let ts = lang("typescript");
+    let tsrc = "function f() {\n  foo()!\n  bar(foo()!)\n}\n";
+    let tsnap = snap(&ts, tsrc);
+    let e = service().expression_at(&tsnap, Range::point(occ(tsrc, "foo()!", 1).end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(tsrc, "foo()!", 1)));
+    let e = service().expression_at(&tsnap, Range::point(occ(tsrc, "foo()!", 2).end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [occ(tsrc, "foo()!", 2), span(tsrc, "bar(foo()!)")]);
+
+    // Closing `>` in TSX (`render(<Foo />|)`) offers both `<Foo />` and `render(<Foo />)`.
+    let tsx = lang("tsx");
+    let xsrc = "function f() {\n  return render(<Foo />);\n}\n";
+    let e = service().expression_at(&snap(&tsx, xsrc), Range::point(span(xsrc, "<Foo />").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(xsrc, "<Foo />"), span(xsrc, "render(<Foo />)")]);
+
+    // Postfix `++` in nested call (`foo(i++|)`) offers `i++` and `foo(i++)`, while prefix/infix
+    // operators before `(` (`!(a)`, `a ?(b) : c`, `a >(b)`) still probe `(` instead of widening.
+    let jsrc = "class A {\n  void f(int i, boolean a, int b, int c) {\n    foo(i++);\n    boolean x = !(a);\n    int y = a ?(b) : c;\n    boolean z = i >(b);\n    foo(\"😀\");\n  }\n}\n";
+    let jsnap = snap(&java, jsrc);
+    let e = service().expression_at(&jsnap, Range::point(span(jsrc, "i++").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(jsrc, "i++"), span(jsrc, "foo(i++)")]);
+    let e = service().expression_at(&jsnap, Range::point(span(jsrc, "(a)").start), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(jsrc, "(a)")));
+    let e = service().expression_at(&jsnap, Range::point(occ(jsrc, "(b)", 1).start), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(jsrc, "(b)", 1)));
+    let e = service().expression_at(&jsnap, Range::point(occ(jsrc, "(b)", 2).start), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(jsrc, "(b)", 2)));
+    // UTF-16 surrogate pair inside string literal: caret right after closing `"`.
+    let e = service().expression_at(&jsnap, Range::point(span(jsrc, "\"😀\"").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(jsrc, "\"😀\""), span(jsrc, "foo(\"😀\")")]);
+
+    // Boundary offsets: empty file, offset 0, and EOF without trailing newline.
+    let e = service().expression_at(&snap(&java, ""), Range::point(Pos::new(0, 0)), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+    let py = lang("python");
+    let psrc = "len(a)";
+    let e = service().expression_at(&snap(&py, psrc), Range::point(Pos::new(0, 0)), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(psrc, "len")));
+    let e = service().expression_at(&snap(&py, psrc), Range::point(span(psrc, "len(a)").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(psrc, "len(a)")));
+}
+
+#[test]
 fn expression_at_flags_lambda_boundary_and_errors() {
     let ts = lang("typescript");
     let src = "function f(xs: number[]) {\n  const ys = xs.map((x) => x * 2 + 1);\n  return ys\n}\n";
@@ -286,4 +399,160 @@ fn identifiers_in_files_loads_in_parallel_and_skips_misses() {
     let found = service().identifiers_in_files(&paths, "total", load, &none()).unwrap();
     let got: Vec<(String, usize)> = found.iter().map(|f| (f.path.display().to_string(), f.occurrences.len())).collect();
     assert_eq!(got, [("/p/a.ts".to_owned(), 1), ("/p/d.rs".to_owned(), 2)]);
+}
+
+// ---------------------------------------------------------------------------
+// Vue SFC / HTML: answers from the inline <script> regions' block grammars
+
+#[test]
+fn web_containers_support_the_tree_and_locals() {
+    let s = service();
+    for id in ["vue", "html"] {
+        let support = s.support(&lang(id));
+        assert!(support.tree, "{id}");
+        assert!(support.locals, "{id}");
+    }
+    let rust = s.support(&lang("rust"));
+    assert!(rust.tree && rust.locals, "languages with their own grammar are unchanged");
+    let plain = s.support(&lang("plaintext"));
+    assert!(!plain.tree && !plain.locals);
+}
+
+#[test]
+fn node_at_inside_a_script_region_answers_from_the_block_grammar() {
+    let src = "<template>\n  <div>{{ n }}</div>\n</template>\n<script lang=\"ts\">\nconst size = 1;\n</script>\n";
+    let vue = lang("vue");
+    // `size` inside the script: a TypeScript identifier, at document coordinates.
+    let at = service().node_at(&snap(&vue, src), occ(src, "size", 1), &none()).unwrap().unwrap();
+    assert_eq!(at.node.kind, "identifier");
+    assert_eq!(at.node.range, occ(src, "size", 1), "document coordinates");
+    assert_eq!(at.node.field.as_deref(), Some("name"));
+    // Template markup is not TypeScript: an empty answer, not markup nodes.
+    assert!(service().node_at(&snap(&vue, src), occ(src, "div", 1), &none()).unwrap().is_none());
+}
+
+#[test]
+fn locals_inside_a_script_region_shift_every_range() {
+    let src = "<template><div/></template>\n<script lang=\"ts\">\nfunction f() {\n  let count = 0;\n  count += 1;\n}\n</script>\n";
+    let vue = lang("vue");
+    let byte = occurrences(src, "count")[0];
+    let l = service().locals(&snap(&vue, src), pos_of(src, byte), &none()).unwrap();
+    let Locals::Local { symbol } = l else {
+        panic!("expected a local, got {l:?}");
+    };
+    assert_eq!(symbol.name, "count");
+    assert!(symbol.certain);
+    assert_eq!(symbol.definition, occ(src, "count", 1), "definition in document coordinates");
+    assert_eq!(symbol.references, vec![occ(src, "count", 2)], "references in document coordinates");
+    // Template: no TypeScript identifier here, so nothing local.
+    let byte = occurrences(src, "div")[0];
+    let l = service().locals(&snap(&vue, src), pos_of(src, byte), &none()).unwrap();
+    assert!(matches!(l, Locals::NoIdentifier));
+}
+
+#[test]
+fn web_script_queries_honour_cancellation_outside_regions() {
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    for id in ["html", "vue", "svelte", "jsp"] {
+        let language = lang(id);
+        let src = "<template>中文😀</template><script>let value = 1;</script>";
+        let snap = snap(&language, src);
+        assert_eq!(service().node_at(&snap, Range::point(Pos::new(0, 2)), &cancel), Err(StructureError::Cancelled));
+        assert_eq!(service().locals(&snap, Pos::new(0, 2), &cancel), Err(StructureError::Cancelled));
+    }
+}
+
+#[test]
+fn web_script_queries_compose_utf16_positions_and_isolate_blocks() {
+    let src = "<template>中文😀</template><script lang=ts>/* 中文😀 */ function first() { let 名 = '😀'; 名; }</script>\r\n<script setup lang=ts>function second() {\r\nlet 名 = 2;\r\n名;\r\n}</script>";
+    for id in ["html", "vue", "svelte", "jsp"] {
+        let language = lang(id);
+        for (at, def, reference) in [(2, 1, 2), (4, 3, 4)] {
+            assert_local(id, src, "名", at, def, &[reference]);
+            let r = occ(src, "名", at);
+            let node = service().node_at(&snap(&language, src), r, &none()).unwrap().unwrap();
+            assert_eq!(node.node.range, r);
+            assert_eq!(node.node.kind, "identifier");
+        }
+    }
+}
+
+#[test]
+fn web_script_queries_follow_open_document_edits() {
+    use ide_core::{ChangeSet, TextChange};
+
+    for id in ["html", "vue", "svelte", "jsp"] {
+        let cache = Arc::new(SyntaxCache::new(Arc::new(Syntax::new())));
+        let service = StructureService::new(cache.clone());
+        let language = lang(id);
+        let id = DocId::next();
+        let mut doc = ide_text::Document::new("<script>function f() { let x = 1; x; }</script>");
+        cache.open(id, &language, 0);
+        for version in 0..2 {
+            let text = doc.text();
+            let snap = Snapshot::doc(id, doc.version(), &language, &text);
+            let range = occ(&text, "x", 2);
+            let at = service.node_at(&snap, range, &none()).unwrap().unwrap();
+            assert_eq!(at.node.range, range);
+            let Locals::Local { symbol } = service.locals(&snap, range.start, &none()).unwrap() else {
+                panic!("expected local");
+            };
+            assert_eq!(symbol.definition, occ(&text, "x", 1));
+            assert_eq!(symbol.references, [range]);
+            if version == 0 {
+                let changes =
+                    ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "<!-- 中文😀 -->\n".into() }] };
+                let (_, edits) = doc.apply_detailed(doc.version(), &changes).unwrap();
+                cache.edit(id, doc.version(), &edits);
+            }
+        }
+    }
+}
+
+#[test]
+fn web_script_queries_preserve_parse_size_errors() {
+    let src = " ".repeat(ide_language::MAX_PARSE_BYTES + 1);
+    for id in ["html", "vue", "svelte", "jsp"] {
+        let language = lang(id);
+        let snap = snap(&language, &src);
+        assert_eq!(service().node_at(&snap, Range::point(Pos::new(0, 0)), &none()), Err(StructureError::TooLarge));
+        assert_eq!(service().locals(&snap, Pos::new(0, 0), &none()), Err(StructureError::TooLarge));
+    }
+}
+
+#[test]
+fn structural_ranges_switch_and_when_branches() {
+    let go = lang("go");
+    let src = "package main\n\nfunc f(x int) {\n\tswitch x {\n\tcase 1:\n\t\tprintln(\"one\")\n\tcase 2:\n\t\tprintln(\"two\")\n\t}\n}\n";
+    // On `case 1:` the whole branch moves, among the branches only (not past the subject `x`).
+    let r = service().structural_ranges(&snap(&go, src), Pos::new(4, 1), &none()).unwrap();
+    assert_eq!(r.statement.unwrap().kind, "expression_case");
+    assert!(r.prev_statement.is_none());
+    assert_eq!(r.next_statement.unwrap().range.start, Pos::new(6, 1));
+    // A statement inside the branch is still the statement.
+    let r = service().structural_ranges(&snap(&go, src), Pos::new(5, 2), &none()).unwrap();
+    assert_eq!(r.statement.unwrap().range, span(src, "println(\"one\")"));
+
+    let kt = lang("kotlin");
+    let src = "fun f(x: Int) {\n    when (x) {\n        1 -> println(\"one\")\n        2 -> println(\"two\")\n        else -> println(\"other\")\n    }\n}\n";
+    let r = service().structural_ranges(&snap(&kt, src), Pos::new(2, 9), &none()).unwrap();
+    assert_eq!(r.statement.unwrap().range, span(src, "1 -> println(\"one\")"));
+    assert!(r.prev_statement.is_none());
+    assert_eq!(r.next_statement.unwrap().range, span(src, "2 -> println(\"two\")"));
+}
+
+#[test]
+fn xml_comments_between_attributes_are_not_syntax_errors() {
+    let xml = lang("xml");
+    let errors = |src: &str| service().syntax_errors(&snap(&xml, src), &none()).unwrap().errors;
+    for src in [
+        "<config>\n  <a\n      x=\"1\"\n      <!--\n      y=\"2\"\n      -->\n  />\n</config>\n",
+        "<r a=\"1\" <!-- b=\"2\" --> c=\"3\">t</r>\n",
+    ] {
+        assert_eq!(errors(src), [], "{src}");
+    }
+    // An unclosed comment, and a tag left unterminated around a comment, are still errors.
+    assert!(!errors("<r a=\"1\" <!-- b=\"2\" />\n").is_empty());
+    assert!(!errors("<r>\n  <a x=\"1\" <!-- c -->\n</r>\n").is_empty());
 }

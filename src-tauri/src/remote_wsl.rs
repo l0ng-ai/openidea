@@ -71,8 +71,15 @@ async fn output(distro: &str, mut cmd: tokio::process::Command, limit: Duration)
     if out.status.success() { Ok(out) } else { Err(failure(distro, &out)) }
 }
 
+/// Prints [`PROBE_MARK`], `$HOME`, `uname -sm` and the installed builds of version `$1`.
+pub(crate) fn probe_script() -> String {
+    format!(
+        r#"echo {PROBE_MARK}; echo "$HOME"; uname -sm; ls -d "$HOME/{SERVER_DIR}/$1"/*/{SERVER_BIN} 2>/dev/null; true"#
+    )
+}
+
 /// Splits the probe output (after its marker) into [`Probe`].
-fn parse_probe(text: &str) -> IdeResult<Probe> {
+pub(crate) fn parse_probe(text: &str) -> IdeResult<Probe> {
     // Between markers: `wsl.exe` may print notices to stdout before the script runs.
     let text = text.split_once(PROBE_MARK).map_or("", |(_, rest)| rest);
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -87,10 +94,7 @@ fn parse_probe(text: &str) -> IdeResult<Probe> {
 
 /// Home directory, platform and installed server builds of `distro` (starts it if stopped).
 pub(crate) async fn probe(distro: &str, version: &str) -> IdeResult<Probe> {
-    let script = format!(
-        r#"echo {PROBE_MARK}; echo "$HOME"; uname -sm; ls -d "$HOME/{SERVER_DIR}/$1"/*/{SERVER_BIN} 2>/dev/null; true"#
-    );
-    let out = output(distro, sh(distro, &script, &[version])?, PROBE_TIMEOUT).await?;
+    let out = output(distro, sh(distro, &probe_script(), &[version])?, PROBE_TIMEOUT).await?;
     parse_probe(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -109,14 +113,37 @@ pub(crate) async fn install(
     progress: &Arc<Progress>,
 ) -> IdeResult<String> {
     let build_dir = format!("{version_dir}/{build}");
-    // Per install: another window may be installing the same build right now.
-    let script = format!(
+    let cmd = sh(distro, &install_script(), &[&build_dir, version_dir, build])?;
+    let out = upload(cmd, "wsl.exe", data, progress)
+        .await
+        .map_err(|_| IdeError::unavailable(format!("installing {SERVER_BIN} in '{distro}' timed out")))??;
+    if out.status.success() { Ok(format!("{build_dir}/{SERVER_BIN}")) } else { Err(failure(distro, &out)) }
+}
+
+/// Reads the server from stdin into `$1/openidea-server` and removes the builds of version folder
+/// `$2` other than `$3`. Per install file: another window may be installing the same build.
+pub(crate) fn install_script() -> String {
+    format!(
         r#"set -e; mkdir -p "$1"; p="$1/{SERVER_BIN}.part.$$"; trap 'rm -f "$p"' EXIT; cat > "$p"; chmod 755 "$p"; mv -f "$p" "$1/{SERVER_BIN}"; find "$2" -mindepth 1 -maxdepth 1 ! -name "$3" -exec rm -rf {{}} +"#
-    );
-    let mut cmd = sh(distro, &script, &[&build_dir, version_dir, build])?;
+    )
+}
+
+/// Runs `cmd` (an [`install_script`]) with `data` on its stdin, reporting the upload. `Err` when it
+/// timed out; else the finished command's output (or why it couldn't run), whatever its status.
+pub(crate) async fn upload(
+    mut cmd: tokio::process::Command,
+    program: &str,
+    data: &[u8],
+    progress: &Arc<Progress>,
+) -> Result<IdeResult<std::process::Output>, tokio::time::error::Elapsed> {
     cmd.stdin(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot start wsl.exe: {e}")))?;
-    let mut stdin = child.stdin.take().ok_or_else(|| IdeError::internal("wsl.exe stdin unavailable"))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return Ok(Err(IdeError::unavailable(format!("cannot start {program}: {e}")))),
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        return Ok(Err(IdeError::internal(format!("{program} stdin unavailable"))));
+    };
     // `stdin` drops at the end of the upload: that is the EOF `cat` waits for.
     let upload = async move {
         for (i, chunk) in data.chunks(UPLOAD_CHUNK).enumerate() {
@@ -125,17 +152,16 @@ pub(crate) async fn install(
         }
         stdin.flush().await
     };
-    let result = tokio::time::timeout(INSTALL_TIMEOUT, async {
+    tokio::time::timeout(INSTALL_TIMEOUT, async {
         let uploaded = upload.await;
-        (uploaded, child.wait_with_output().await)
+        let failed = |e: std::io::Error| IdeError::unavailable(format!("installing {SERVER_BIN} failed: {e}"));
+        match (uploaded, child.wait_with_output().await) {
+            // Never a success without the whole binary.
+            (Err(e), Ok(out)) if out.status.success() => Err(failed(e)),
+            (_, out) => out.map_err(failed),
+        }
     })
     .await
-    .map_err(|_| IdeError::unavailable(format!("installing {SERVER_BIN} in '{distro}' timed out")))?;
-    match result {
-        (Ok(()), Ok(out)) if out.status.success() => Ok(format!("{build_dir}/{SERVER_BIN}")),
-        (_, Ok(out)) => Err(failure(distro, &out)),
-        (_, Err(e)) => Err(IdeError::unavailable(format!("installing {SERVER_BIN} failed: {e}"))),
-    }
 }
 
 /// The last lines the server (or `wsl.exe`) wrote outside the protocol.
@@ -143,7 +169,7 @@ pub(crate) async fn install(
 pub(crate) struct Tail(Arc<Mutex<VecDeque<String>>>);
 
 impl Tail {
-    fn push(&self, line: String) {
+    pub fn push(&self, line: String) {
         let mut lines = self.0.lock();
         if lines.len() == KEPT_LINES {
             lines.pop_front();
@@ -156,15 +182,33 @@ impl Tail {
     }
 }
 
-/// Starts `bin --stdio` in `distro` and speaks the protocol over its stdio. The process dies
-/// with the connection.
-pub(crate) fn spawn(distro: &str, bin: &str, handler: Arc<dyn Handler>, tail: &Tail) -> IdeResult<Peer> {
-    spawn_with(ide_core::wsl::EXE, distro, bin, handler, tail)
+/// Starts `bin --attach <project_path>` in `distro` and speaks the protocol over its stdio.
+pub(crate) fn spawn(
+    distro: &str,
+    bin: &str,
+    project_path: &str,
+    replace: bool,
+    handler: Arc<dyn Handler>,
+    tail: &Tail,
+) -> IdeResult<Peer> {
+    spawn_with(ide_core::wsl::EXE, distro, bin, project_path, replace, handler, tail)
 }
 
 /// [`spawn`] through `launcher` instead of `wsl.exe` (tests put a stand-in there).
-fn spawn_with(launcher: &str, distro: &str, bin: &str, handler: Arc<dyn Handler>, tail: &Tail) -> IdeResult<Peer> {
-    let args: Vec<String> = ["-d", checked(distro)?, "--exec", bin, "--stdio"].map(str::to_owned).into();
+fn spawn_with(
+    launcher: &str,
+    distro: &str,
+    bin: &str,
+    project_path: &str,
+    replace: bool,
+    handler: Arc<dyn Handler>,
+    tail: &Tail,
+) -> IdeResult<Peer> {
+    let mut args: Vec<String> =
+        ["-d", checked(distro)?, "--exec", bin, "--attach", project_path].map(str::to_owned).into();
+    if replace {
+        args.push("--replace".to_owned());
+    }
     let tail = tail.clone();
     Peer::spawn(launcher, &args, &std::env::temp_dir(), &[], handler, Box::new(move |line| tail.push(line)))
         .map_err(|e| IdeError::unavailable(format!("cannot start wsl.exe: {e}")))
@@ -186,7 +230,7 @@ pub(crate) async fn ensure_server(
     }
     let (local, build) = match local_server(state, version, &os, &arch, &probe.installed, progress.clone()).await? {
         LocalServer::Installed(bin) => return Ok(bin),
-        LocalServer::Binary(local, build) => (local, build),
+        LocalServer::Binary { path, build, .. } => (path, build),
     };
     if let Some(bin) = probe.installed.iter().find(|b| b.ends_with(&format!("/{build}/{SERVER_BIN}"))) {
         return Ok(bin.clone());
@@ -248,12 +292,12 @@ mod tests {
     #[tokio::test]
     async fn speaks_the_protocol_through_the_launcher_after_its_utf16_notice() {
         use std::os::unix::fs::PermissionsExt;
-        let (distro, bin) = ("Debian-12", "/home/me/server");
+        let (distro, bin, project) = ("Debian-12", "/home/me/server", "/home/me/proj");
         let dir = tempfile::tempdir().unwrap();
         let launcher = dir.path().join("fake-wsl");
         let script = format!(
             r#"#!/bin/sh
-[ "$*" = "-d {distro} --exec {bin} --stdio" ] || {{ echo "unexpected arguments: $*" >&2; exit 2; }}
+[ "$*" = "-d {distro} --exec {bin} --attach {project}" ] || {{ echo "unexpected arguments: $*" >&2; exit 2; }}
 printf '\377\376N\000o\000\r\000\n\000'
 while read -r line; do
   line=${{line%?}}
@@ -267,7 +311,8 @@ printf 'Content-Length: %s\r\n\r\n%s' "${{#body}}" "$body"
         std::fs::write(&launcher, script).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tail = Tail::default();
-        let peer = spawn_with(launcher.to_str().unwrap(), distro, bin, Arc::new(Silent), &tail).unwrap();
+        let peer =
+            spawn_with(launcher.to_str().unwrap(), distro, bin, project, false, Arc::new(Silent), &tail).unwrap();
         let reply: String = peer.request("ping", serde_json::Value::Null, None).await.unwrap_or_else(|e| {
             panic!("{e:?}; launcher said: {}", tail.text());
         });
@@ -276,7 +321,8 @@ printf 'Content-Length: %s\r\n\r\n%s' "${{#body}}" "$body"
 
     #[tokio::test]
     async fn a_bad_distro_name_never_starts_the_launcher() {
-        let err = spawn_with("does-not-exist", "-d", "/x", Arc::new(Silent), &Tail::default()).err().unwrap();
+        let err =
+            spawn_with("does-not-exist", "-d", "/x", "~", false, Arc::new(Silent), &Tail::default()).err().unwrap();
         assert!(err.message.contains("not a valid"), "{}", err.message);
     }
 }

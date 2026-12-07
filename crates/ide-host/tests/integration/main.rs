@@ -1,0 +1,102 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+mod agent_approvals;
+mod agent_automations;
+mod agent_env_secrets;
+mod agent_mcp;
+#[cfg(unix)]
+mod agent_model_refresh;
+mod attached_excludes;
+mod binary_args;
+#[cfg(unix)]
+mod close_project;
+mod container_php_real;
+#[cfg(unix)]
+mod container_python_real;
+mod csharpier;
+mod data_dirs;
+mod db_consoles;
+mod debug_jvm_memory_ipc;
+mod directory_sync;
+mod distribution;
+#[cfg(unix)]
+mod docker_run_targets_real;
+mod external_log;
+mod gradle_linkage;
+mod ij_svn_roots;
+mod java_build;
+mod jdtls_excluded_checkout;
+mod light_edit;
+mod maven_external;
+mod mcp;
+mod mcp_secrets;
+mod nav_inheritance;
+#[cfg(windows)]
+mod network_images;
+mod open_project;
+mod plugin_clipboard;
+mod plugin_code_semantics;
+mod plugin_commit;
+mod plugin_completion_list;
+mod plugin_completion_resolve;
+mod plugin_data_tools;
+mod plugin_database_open;
+mod plugin_dependencies;
+mod plugin_diagnostics;
+mod plugin_hover;
+mod plugin_indexing;
+mod plugin_inlay_hints;
+mod plugin_language_features;
+mod plugin_project_view;
+mod plugin_refactoring;
+mod plugin_rename;
+mod plugin_run_anything;
+mod plugin_run_output;
+mod plugin_semantic_tokens;
+mod plugin_server_commands;
+mod plugin_symbols;
+mod plugin_syntax_decorations;
+mod plugin_timers;
+mod plugin_view_badge;
+mod plugin_watch_paths;
+mod plugin_workbench;
+mod pom_encoding;
+mod properties;
+mod pytest_fixtures;
+mod python_move;
+mod python_rename_comments;
+mod python_signature;
+mod python_signature_ops;
+#[cfg(unix)]
+mod remote_daemon;
+#[cfg(unix)]
+mod remote_plugins;
+mod replace_all;
+mod roslyn_editorconfig;
+mod roslyn_hints;
+mod rpc;
+mod run_configs;
+mod search_encoding;
+mod settings_sync;
+mod spell_dictionary;
+mod ssh_terminal;
+mod svn;
+#[cfg(any(unix, windows))]
+mod terminal_images;
+mod trust;
+#[cfg(unix)]
+mod trust_git_binary;
+mod trust_vcs_sweep;
+mod unity;
+mod vcs_backends;
+mod vcs_delete_added;
+mod vcs_documents;
+mod vcs_encoding;
+mod vcs_flow;
+mod vcs_roots;
+mod vcs_shelf_roots;
+mod vcs_watcher_moved_repository;
+mod vcs_worktrees;
+mod workspace_edits;
+mod workspaces;

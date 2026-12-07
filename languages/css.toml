@@ -13,3 +13,85 @@ command = "vscode-css-language-server"
 args = ["--stdio"]
 initialization-options = { provideFormatter = true, css = {}, scss = {}, less = {} }
 install-hint = "npm i -g vscode-langservers-extracted"
+
+# Biome: lint diagnostics, quick fixes and fix-all below a Biome configuration or installation,
+# from the project's own biome. Formatting is Reformat Code's (Settings › Biome).
+[[language-servers]]
+name = "biome"
+command = "biome"
+args = ["lsp-proxy"]
+root-markers = ["biome.json", "biome.jsonc", "node_modules/@biomejs/biome"]
+require-root-marker = true
+features = ["code-action", "diagnostics"]
+install-hint = "npm i -D @biomejs/biome"
+
+# Stylelint: only below a project's Stylelint configuration; the server runs the project's own
+# stylelint. Diagnostics, quick fixes and fix-all (Code Cleanup, Actions on Save) only: the
+# server's formatting applies the same fixes, and Reformat Code stays the formatter's.
+[[language-servers]]
+name = "stylelint"
+command = "stylelint-language-server"
+args = ["--stdio"]
+root-markers = [".stylelintrc", ".stylelintrc.json", ".stylelintrc.yaml", ".stylelintrc.yml", ".stylelintrc.js", ".stylelintrc.cjs", ".stylelintrc.mjs", ".stylelintrc.ts", ".stylelintrc.cts", ".stylelintrc.mts", "stylelint.config.js", "stylelint.config.cjs", "stylelint.config.mjs", "stylelint.config.ts", "stylelint.config.cts", "stylelint.config.mts", "package.json#stylelint"]
+require-root-marker = true
+features = ["code-action", "diagnostics"]
+install-hint = "npm i -g @stylelint/language-server"
+
+# Read as section `stylelint`: the languages it lints (its default is CSS only).
+[language-servers.settings]
+validate = ["css", "scss", "less"]
+snippet = ["css", "scss", "less"]
+
+# CSS Modules (`*.module.css`): vtsls with the CSS Modules Kit tsserver plugin serves the class
+# names (definition, references, rename to and from TS/JSX), only below a tsconfig.json that
+# sets `"cmkOptions": { "enabled": true }` and once the plugin is installed (the IDE hides this
+# server until then). The same definition as TypeScript's: a project's CSS and TS files share
+# one vtsls when the tsconfig is at that server's root.
+# ponytail: a tsconfig below the TS root (a monorepo package) gets a vtsls of its own for CSS.
+[[language-servers]]
+name = "vtsls"
+tsserver-project = true
+command = "vtsls"
+args = ["--stdio"]
+root-markers = ["tsconfig.json#cmkOptions.enabled"]
+require-root-marker = true
+install-hint = "npm i -g @vtsls/language-server"
+
+# Rename renames the symbol everywhere: no `import { a as b }` alias in the file renamed from.
+[language-servers.initialization-options.typescript.preferences]
+useAliasesForRenames = false
+
+[language-servers.initialization-options.javascript.preferences]
+useAliasesForRenames = false
+
+# Moving a file: the IDE asks for the import updates up front (preview, undo); the server
+# doesn't prompt after the move.
+[language-servers.initialization-options.typescript.updateImportsOnFileMove]
+enabled = "never"
+
+[language-servers.initialization-options.javascript.updateImportsOnFileMove]
+enabled = "never"
+
+# Inlay hints (off in vtsls by default), as in WebStorm: parameter names at literal and function
+# arguments (the server sends all of them; the IDE keeps those), inferred variable and field types
+# (Editor › Inlay Hints › JavaScript and TypeScript types) and enum member values.
+[language-servers.initialization-options.typescript.inlayHints]
+parameterNames = { enabled = "all", suppressWhenArgumentMatchesName = true }
+variableTypes = { enabled = true, suppressWhenTypeMatchesName = true }
+enumMemberValues = { enabled = true }
+
+[language-servers.initialization-options.javascript.inlayHints]
+parameterNames = { enabled = "all", suppressWhenArgumentMatchesName = true }
+variableTypes = { enabled = true, suppressWhenTypeMatchesName = true }
+enumMemberValues = { enabled = true }
+
+# Tailwind CSS: class completion, hover and diagnostics, only in a project that uses Tailwind
+# (`tailwind.config.*` or `tailwindcss` in package.json). After the language's own servers,
+# which answer hover first.
+[[language-servers]]
+name = "tailwindcss-language-server"
+command = "tailwindcss-language-server"
+args = ["--stdio"]
+root-markers = ["tailwind.config.*", "package.json#dependencies.tailwindcss", "package.json#devDependencies.tailwindcss"]
+require-root-marker = true
+install-hint = "npm i -g @tailwindcss/language-server"

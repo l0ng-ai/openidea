@@ -17,6 +17,7 @@ import {
   mergeCommitMessage,
   normalizeSearch,
   parseGitHubRemote,
+  urlHost,
   remoteOfRepository,
   pullRequestPermissions,
   pullRequestStateIcon,
@@ -401,18 +402,58 @@ describe("pull request helpers", () => {
       "ssh://git@github.com/o/r.git",
       "ssh://git@github.com:22/o/r.git",
       "git://github.com/o/r",
+      // GitHub's SSH-over-HTTPS host.
+      "ssh://git@ssh.github.com:443/o/r.git",
+      "git@ssh.github.com:o/r.git",
     ])
-      expect(parseGitHubRemote(url), url).toEqual({ owner: "o", name: "r" });
+      expect(parseGitHubRemote(url), url).toEqual({ owner: "o", name: "r", host: "github.com" });
     expect(parseGitHubRemote("https://gitlab.com/o/r.git")).toBeNull();
     expect(parseGitHubRemote("/local/repo")).toBeNull();
+    expect(parseGitHubRemote("https://ssh.github.com/o/r.git")).toBeNull();
     expect(
       githubRemotes([
         { name: "origin", url: "git@github.com:me/r.git" },
+        {
+          name: "fork",
+          url: "git@github-personal:dengliu/r.git",
+          resolvedUrl: "git@github.com:dengliu/r.git",
+        },
         { name: "upstream", url: "https://github.com/org/r.git" },
         { name: "dup", url: "https://github.com/ORG/r" },
         { name: "other", url: "https://example.com/x/y" },
       ]).map((r) => `${r.remote}=${r.owner}/${r.name}`),
-    ).toEqual(["origin=me/r", "upstream=org/r"]);
+    ).toEqual(["origin=me/r", "fork=dengliu/r", "upstream=org/r"]);
+  });
+
+  it("recognizes remotes on a GitHub Enterprise Server host it is given", () => {
+    const hosts = ["ghe.example.com"];
+    for (const url of [
+      "https://ghe.example.com/acme/app.git",
+      "git@ghe.example.com:acme/app.git",
+      "ssh://git@GHE.example.com:2222/acme/app",
+    ])
+      expect(parseGitHubRemote(url, hosts), url).toEqual({ owner: "acme", name: "app", host: "ghe.example.com" });
+    expect(parseGitHubRemote("https://ghe.example.com/acme/app.git")).toBeNull();
+    // gh names a server on another port `host:port`; its remotes match whatever port they use.
+    for (const url of ["https://ghe.example.com:8443/acme/app.git", "git@ghe.example.com:acme/app.git"])
+      expect(parseGitHubRemote(url, ["ghe.example.com:8443"]), url).toEqual({
+        owner: "acme",
+        name: "app",
+        host: "ghe.example.com:8443",
+      });
+    expect(parseGitHubRemote("https://gheXexample.com/acme/app.git", hosts)).toBeNull();
+    expect(
+      githubRemotes(
+        [
+          { name: "origin", url: "git@ghe.example.com:acme/app.git" },
+          { name: "public", url: "https://github.com/acme/app-mirror" },
+        ],
+        "/repo",
+        hosts,
+      ).map((r) => `${r.remote}=${r.host}/${r.owner}/${r.name}`),
+    ).toEqual(["origin=ghe.example.com/acme/app", "public=github.com/acme/app-mirror"]);
+    expect(urlHost("https://GHE.example.com:8443/acme/app")).toBe("ghe.example.com:8443");
+    expect(urlHost("not a url")).toBeNull();
   });
 });
 

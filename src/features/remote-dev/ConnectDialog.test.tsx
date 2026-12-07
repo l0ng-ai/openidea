@@ -3,25 +3,34 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { emitLocalIdeEvent, type IdeEvent, type RemoteEntry, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemoteProgress } from "@/platform/remote";
-import { ConnectHost } from "./ConnectDialog";
+import { ConnectDialog, ConnectHost } from "./ConnectDialog";
 import { closeConnectDialog, openConnectDialog, useConnectDialog } from "./model";
 
-const { list, distros, globalSettings, openRemote, executeAction } = vi.hoisted(() => ({
+const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder } = vi.hoisted(() => ({
   list: vi.fn(),
   distros: vi.fn(),
   globalSettings: vi.fn(),
   openRemote: vi.fn(),
   executeAction: vi.fn(),
+  readDir: vi.fn(),
+  pickFolder: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
     ...real,
-    commands: { ...real.commands, remoteBootstrapList: list, wslDistros: distros, settingsGetGlobal: globalSettings },
+    commands: {
+      ...real.commands,
+      remoteBootstrapList: list,
+      wslDistros: distros,
+      settingsGetGlobal: globalSettings,
+      fsReadDir: readDir,
+    },
   };
 });
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: openRemote }));
+vi.mock("@/platform/dialog", () => ({ open: pickFolder }));
 vi.mock("@/platform/actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/actions")>()),
   executeAction,
@@ -136,7 +145,44 @@ it("offers SSH configuration and disables Browse until one exists, then lists th
 it("hides the WSL choice when no distribution is installed", async () => {
   render(<ConnectHost />);
   await waitFor(() => expect(distros).toHaveBeenCalled());
-  expect(screen.queryByRole("button", { name: "Connect through" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Connect through" }));
+  expect(screen.queryByRole("option", { name: "WSL" })).toBeNull();
+  expect(screen.getByRole("option", { name: "Dev Container" })).toBeVisible();
+});
+
+it("hands off the selected local dev container configuration from the Welcome window", async () => {
+  const connect = vi.fn().mockResolvedValue(true);
+  pickFolder.mockResolvedValue("C:\\dev\\app");
+  const listings: Record<string, Array<{ name: string; path: string; kind: string }>> = {
+    "C:/dev/app": [{ name: ".devcontainer", path: "C:/dev/app/.devcontainer", kind: "dir" }],
+    "C:/dev/app/.devcontainer": [
+      { name: "devcontainer.json", path: "C:/dev/app/.devcontainer/devcontainer.json", kind: "file" },
+      { name: "python", path: "C:/dev/app/.devcontainer/python", kind: "dir" },
+    ],
+    "C:/dev/app/.devcontainer/python": [
+      { name: "devcontainer.json", path: "C:/dev/app/.devcontainer/python/devcontainer.json", kind: "file" },
+    ],
+  };
+  readDir.mockImplementation(async (path: string) => ({ status: "ok", data: listings[path] ?? [] }));
+
+  render(<ConnectDialog standalone onConnect={connect} onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect through" }));
+  fireEvent.click(screen.getByRole("option", { name: "Dev Container" }));
+  expect(screen.getByRole("button", { name: "Open" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Project directory:"), { target: { value: "/empty" } });
+  await screen.findByText("No dev container configuration found in this folder.");
+  expect(screen.getByRole("button", { name: "Open" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Dev container configuration" }));
+  fireEvent.click(screen.getByRole("option", { name: ".devcontainer/python/devcontainer.json" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  await waitFor(() =>
+    expect(connect).toHaveBeenCalledWith(
+      { kind: "devContainer", folder: "C:/dev/app", config: ".devcontainer/python/devcontainer.json" },
+      "C:/dev/app",
+    ),
+  );
+  expect(openRemote).not.toHaveBeenCalled();
 });
 
 it("opens a folder of the chosen WSL distribution, without browsing over SFTP", async () => {
@@ -152,4 +198,19 @@ it("opens a folder of the chosen WSL distribution, without browsing over SFTP", 
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
   await waitFor(() => expect(openRemote).toHaveBeenCalledWith({ kind: "wsl", distro: installed[1] }, "~"));
   expect(list).not.toHaveBeenCalled();
+});
+
+it("in its own window, hands the connection to its project window and shows its failure", async () => {
+  const close = vi.fn();
+  const connect = vi.fn().mockRejectedValueOnce(new Error("Host key mismatch")).mockResolvedValueOnce(true);
+  render(<ConnectDialog standalone onClose={close} onConnect={connect} />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Open" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Host key mismatch");
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(connect).toHaveBeenLastCalledWith({ kind: "ssh", config: "first" }, "~");
+  expect(openRemote).not.toHaveBeenCalled();
 });

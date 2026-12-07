@@ -1,8 +1,10 @@
 /** Shared plumbing: per-editor document facet, IPC wrapper and error policy. */
 import { Facet } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { whenAllSynced, type EditorDocContext } from "@/editor/api";
+import { focusedDiffPane, whenAllSynced, type EditorDocContext } from "@/editor/api";
+import type { Action } from "@/platform/actions";
 import { IpcError, call, isCancelled, isTauri, unavailableText } from "@/platform/ipc";
+import { hasInvokeRoute } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
 import type { IdeError, ReferencesIncomplete } from "@/bindings";
 import { showHint } from "./hint";
@@ -16,6 +18,27 @@ export function docOf(view: EditorView): EditorDocContext | null {
   return view.state.facet(lspDoc);
 }
 
+/**
+ * `action` also in a diff: on its focused pane, never on the text tab behind it. A revision
+ * pane has no document to navigate from, so the action stays disabled there.
+ */
+export function alsoInDiff(action: Action, run: (view: EditorView) => unknown): Action {
+  return {
+    ...action,
+    when: `(${action.when}) || diffEditorFocus`,
+    enabled: (c) => {
+      if (!c.ctx.diffEditorFocus) return action.enabled?.(c) ?? true;
+      const view = focusedDiffPane(false);
+      return !!view && !!docOf(view);
+    },
+    run: (c) => {
+      if (!c.ctx.diffEditorFocus) return action.run(c);
+      const view = focusedDiffPane(false);
+      if (view) void run(view);
+    },
+  };
+}
+
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: IdeError };
 
 /**
@@ -25,7 +48,8 @@ type Result<T> = { status: "ok"; data: T } | { status: "error"; error: IdeError 
  * meanwhile is not sent (the backend ignores cancelling an id it hasn't seen).
  */
 export async function lspRequest<T>(run: () => Promise<Result<T>>, wanted?: () => boolean): Promise<T> {
-  if (!isTauri()) throw new IpcError({ kind: "unavailable", message: "No language server available" });
+  if (!isTauri() && !hasInvokeRoute())
+    throw new IpcError({ kind: "unavailable", message: "No language server available" });
   try {
     // Edits typed just before (⌘B right after typing) must reach the server first.
     await whenAllSynced();
@@ -46,6 +70,8 @@ export function incompleteNote(reason: ReferencesIncomplete, word: string | null
       return word
         ? tx`May be incomplete: too many files mention '${word}' to search them all`
         : tx("May be incomplete: too many files mention the name to search them all");
+    case "serverFailed":
+      return tx("May be incomplete: the language server could not check this name");
     case "filesSkipped":
       return word
         ? tx`May be incomplete: some files that mention '${word}' are too large or unreadable`

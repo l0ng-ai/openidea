@@ -2,11 +2,17 @@
 .gutter :global(.cm-gutterElement) {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
+}
+/* A line with several swatches (fallback chains): the children join the gutter element's flex row. */
+.group {
+  display: contents;
 }
 .swatch {
   width: 12px;
   height: 12px;
+  flex: none;
+  margin: 0 4px;
   box-sizing: border-box;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-small);
@@ -17,19 +23,19 @@
   width: 100%;
   height: 100%;
 }
+/* A server color in the text (a Tailwind class): sized to the line, before the class. */
+.inline {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin: 0 0.25em 0 0;
+  padding: 0;
+  vertical-align: -0.05em;
+  background: none;
+}
 .editable {
   cursor: pointer;
 }
 .editable:hover {
   border-color: var(--fg-muted);
-}
-/* The native color input only anchors the system picker. */
-.picker {
-  position: fixed;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  pointer-events: none;
 }

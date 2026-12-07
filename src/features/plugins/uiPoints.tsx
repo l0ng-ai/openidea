@@ -2,50 +2,69 @@
  * Client side of the plugin UI points: declarations the
  * backend validated, projected onto the workbench's own registries.
  *
- * - `menus`: editor / project view / editor tab context menus, and Tools in the main menu;
+ * - `menus`: editor / project view / editor tab context menus, Tools in the main menu, the
+ *   toolbar above the commit message, and the Services tree's context menu and toolbar;
  * - `keymaps`: default shortcuts below the IDE's (a taken keystroke is dropped);
  * - `statusBar`: items shown before the code runs (its `set-status-item` with the same id updates them);
  * - `settings`: a page under Settings › Plugins generated from the schema;
  * - `views`: tool windows the plugin renders, or a web page of its package;
  * - `customEditors`: files opening in a plugin editor sharing the text document, in its own tab or
  *   beside the text editor;
+ * - `editorPanels`: a web page at the right edge of every editor group, following its text editor;
+ * - `overlays`: a web page floating over the workbench that never takes the focus;
+ * - `dialogs`: a web page in a modal, resizable dialog that `views.reveal(id)` opens;
+ * - `cloneSources`: an entry of the Clone Repository dialog's source list, whose page picks a repository;
  * - `fileIcons`: icons for the files a plugin knows, whatever icon theme is in use;
- * - `fileTemplates`: entries of the New menu.
+ * - `fileTemplates`: entries of the New menu;
+ * - `commitChecks`: before-commit checks listed in Commit Options, run by the plugin's code.
  */
-import { useMemo } from "react";
 import type { PluginInfo } from "@/bindings";
-import { getAction } from "@/platform/actions";
-import { evaluateWhen } from "@/platform/context";
+import { registerEditorContribution } from "@/editor/api";
+import { executeAction, getAction } from "@/platform/actions";
+import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
+import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
 import {
-  Checkbox,
-  Input,
-  Select,
-  T,
-  addFileIconProvider,
-  fileIconName,
-  registerExternalIcons,
-  type MenuItem,
-} from "@/ui";
-import { addContributedFileTemplate } from "@/features/templates/files/store";
+  addContributedFileTemplate,
+  registerDatabaseColumnMenuProvider,
+  registerDatabaseSchemaMenuProvider,
+  registerDatabaseSourceMenuProvider,
+  registerDatabaseTableMenuProvider,
+  type DatabaseColumnContext,
+  type DatabaseSchemaContext,
+  type DatabaseSourceContext,
+  type DatabaseTableContext,
+} from "@/workbench/contributions";
 import {
+  addContributedSnippets,
   registerEditorKind,
+  registerExternalOpenSuppression,
   registerFileEditorProvider,
+  registerCommitCheckProvider,
   registerMenuGroup,
   registerMenuSlotItem,
-  registerSettingsPage,
+  registerServiceProvider,
+  registerServiceSelectionItems,
   registerTextEditorWrapper,
-  registerToolWindow,
-  useSettingsForm,
   type ContextMenuId,
+  type ContributedCommitProblem,
+  type ProjectViewMenuContext,
+  type ServiceContext,
+  type ServiceItemAction,
   type ToolWindowAnchor,
 } from "@/workbench/contributions";
+import { projectViewPaneId, registerProjectViewPane } from "@/workbench/projectViewPanes";
+import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
+import { pluginIconName } from "./pluginIcon";
+import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
 import { usePlugins } from "./store";
 import { pluginActionId } from "./points";
 import { defineUiPoint } from "./projection";
 import { declareStatusItem } from "./runtimeUi";
+import { addEscapeBinding, escapeBindings } from "./escapeBindings";
+import { registerWindowView } from "./views/viewWindows";
 import {
   CUSTOM_EDITOR_KIND,
   CustomEditor,
@@ -55,50 +74,502 @@ import {
   matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { layoutActions, layoutWrapper } from "./views/editorLayout";
+import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
+import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
+import { projectOverlay, type OverlayDecl } from "./views/overlay";
+import { projectDialog, type DialogDecl } from "./views/dialog";
+import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
+import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
+import { registerContentActions } from "./views/contentActions";
+import {
+  PluginContentEditor,
+  pluginContentEditorDocument,
+  pluginContentEditorIcon,
+  pluginContentEditorTitle,
+} from "./views/contentEditor";
+import { PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
+import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
 import { PluginView } from "./views/PluginView";
+import { pluginServiceProvider } from "./views/serviceProvider";
 import { WebView } from "./views/WebView";
-import styles from "./PluginsPage.module.css";
+import { registerLogActions } from "./views/logActions";
+import { projectSettings, type SettingsDecl } from "./settings";
+import { defineCloneSourceUiPoint } from "./cloneSource";
 
 // --- menus ------------------------------------------------------------------------
 
 interface MenuDecl {
-  menu: "editor.context" | "projectView.context" | "editorTab.context" | "tools";
+  menu:
+    | "editor.title"
+    | "mainToolbar"
+    | "problems.context"
+    | "searchResults.context"
+    | "editor.context"
+    | "projectView.context"
+    | "editorTab.context"
+    | "viewItem.context"
+    | "tools"
+    | "commit.message"
+    | "services.context"
+    | "services.toolbar"
+    | "database.table.context"
+    | "git.branches.popup"
+    | "git.branch.context"
+    | "database.source.context"
+    | "database.schema.context"
+    | "database.column.context"
+    | "openIn"
+    | "runConsole.toolbar"
+    | "customEditor.toolbar";
+  view?: string | null;
   command: string;
+  projectViewContext?: boolean;
   when?: string | null;
+  /** Groups the plugin's entries of one context menu under this label. */
+  submenu?: string | null;
+  /** The command's title in the plugin's language, when it ships one. */
+  commandTitle?: string;
 }
 
 const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "editor.context": "editor",
+  "problems.context": "problems",
+  "searchResults.context": "searchResults",
   "projectView.context": "projectView",
   "editorTab.context": "editorTab",
+  openIn: "openIn",
 };
 
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
 let menuSeq = 0;
 
+/**
+ * Adds `item` to `out`; the entries of one plugin that name the same
+ * `submenu` are collected under it.
+ */
+function addGrouped(
+  out: MenuItem[],
+  groups: Map<string, MenuItem[]>,
+  pluginId: string,
+  submenu: string | null | undefined,
+  item: MenuItem,
+): void {
+  if (!submenu) {
+    out.push(item);
+    return;
+  }
+  const key = `${pluginId}\u0000${submenu}`;
+  let group = groups.get(key);
+  if (!group) {
+    group = [];
+    groups.set(key, group);
+    out.push({ kind: "item", label: submenu, verbatim: true, submenu: group });
+  }
+  group.push(item);
+}
+
+/** A submenu holding one visible entry gains nothing from nesting. */
+function flattenSingleGroups(items: MenuItem[]): MenuItem[] {
+  return items.map((item) =>
+    item.kind !== "action" && "submenu" in item && item.submenu?.length === 1 ? item.submenu[0]! : item,
+  );
+}
+
+function resourceWhenContext(
+  paths: readonly string[],
+  dirs?: readonly boolean[],
+): Record<string, string | boolean | number> | undefined {
+  const path = paths[0];
+  if (!path) return undefined;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const resourceFilename = slash >= 0 ? path.slice(slash + 1) : path;
+  const resourceDir = slash > 0 ? path.slice(0, slash) : slash === 0 ? path.slice(0, 1) : "";
+  const resourceIsDir = Boolean(dirs?.[0]);
+  const dot = resourceIsDir ? -1 : resourceFilename.lastIndexOf(".");
+  const resourceExtname = dot > 0 ? resourceFilename.slice(dot) : "";
+  return {
+    resourcePath: path,
+    resourceFilename,
+    resourceExtname,
+    resourceDir,
+    resourceIsDir,
+    resourceSelectionCount: paths.length,
+  };
+}
+
 /** Plugin items of a context menu: their command's action with the menu's file as argument. */
-export function pluginMenuItems(menu: ContextMenuId, paths: readonly string[]): MenuItem[] {
+export function pluginMenuItems(
+  menu: ContextMenuId,
+  paths: readonly string[],
+  position?: { line: number; column: number },
+  dirs?: readonly boolean[],
+  projectView?: ProjectViewMenuContext,
+): MenuItem[] {
   const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const resource =
+    menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
+  const evalCtx =
+    resource || projectView
+      ? {
+          ...getContext(),
+          ...resource,
+          ...(projectView && {
+            projectViewId: projectView.viewId,
+            projectViewNodeKind: projectView.nodes[0]?.kind,
+          }),
+        }
+      : undefined;
   for (const { pluginId, decl } of contextItems.values()) {
-    if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined)) continue;
+    if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined, evalCtx)) continue;
+    if (projectView && !paths.length && !decl.projectViewContext) continue;
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
     // The editor menu runs with the focused editor; the others name their file.
-    out.push({ kind: "action", action, arg: menu === "editor" ? undefined : paths[0] });
+    const arg =
+      decl.projectViewContext && projectView
+        ? { projectView, paths: [...paths] }
+        : { path: paths[0], paths: [...paths], ...(position ?? {}) };
+    addGrouped(out, groups, pluginId, decl.submenu, {
+      kind: "action",
+      action,
+      arg: menu === "editor" ? undefined : arg,
+    });
   }
-  return out;
+  return flattenSingleGroups(out);
+}
+
+/** Plugin entries of a view item's context menu, with the item key as argument. */
+export function pluginViewItemMenuItems(pluginId: string, view: string, key: string): MenuItem[] {
+  const ctx = { ...getContext(), viewItem: key, viewItemKind: key.split(":")[0] };
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  for (const { pluginId: owner, decl } of contextItems.values()) {
+    if (owner !== pluginId || decl.menu !== "viewItem.context" || decl.view !== view) continue;
+    if (!evaluateWhen(decl.when ?? undefined, ctx)) continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (!getAction(action)) continue;
+    addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg: key });
+  }
+  return flattenSingleGroups(out);
+}
+
+/** Database table menu commands (API 1.20); the right-clicked table is included in selection by the Database tree. */
+export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  if (!tables.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  // Explicitly pick non-secret fields; never forward a DataSource or DbNode.
+  const arg = JSON.stringify({
+    tables: tables.map(({ sourceId, catalog, schema, table, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      table,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.table.context") continue;
+    if (
+      !tables.every((table) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: table.driver,
+          databaseObjectKind: table.kind,
+          databaseSchema: table.schema,
+          databaseTable: table.table,
+          databaseSelectionCount: tables.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseTableMenuProvider(pluginDatabaseTableMenuItems);
+
+/** Database source menu commands (API 1.21). */
+export function pluginDatabaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  if (!sources.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    sources: sources.map(({ sourceId, name, driver, readOnly }) => ({ sourceId, name, driver, readOnly })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.source.context") continue;
+    if (
+      !sources.every((source) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: source.driver,
+          databaseObjectKind: "source",
+          databaseSourceId: source.sourceId,
+          databaseReadOnly: source.readOnly,
+          databaseSelectionCount: sources.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseSourceMenuProvider(pluginDatabaseSourceMenuItems);
+
+/** Database/schema menu commands (API 1.21). */
+export function pluginDatabaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  if (!schemas.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    schemas: schemas.map(({ sourceId, catalog, schema, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.schema.context") continue;
+    if (
+      !schemas.every((entry) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: entry.driver,
+          databaseObjectKind: entry.kind,
+          databaseSchema: entry.schema,
+          databaseSelectionCount: schemas.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseSchemaMenuProvider(pluginDatabaseSchemaMenuItems);
+
+/** Database column menu commands (API 1.21). */
+export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  if (!columns.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    columns: columns.map(
+      ({ sourceId, catalog, schema, table, column, typeName, nullable, primaryKey, foreignKey, driver }) => ({
+        sourceId,
+        catalog,
+        schema,
+        table,
+        column,
+        typeName,
+        nullable,
+        primaryKey,
+        foreignKey,
+        driver,
+      }),
+    ),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.column.context") continue;
+    if (
+      !columns.every((col) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: col.driver,
+          databaseObjectKind: "column",
+          databaseSchema: col.schema,
+          databaseTable: col.table,
+          databaseColumn: col.column,
+          databaseColumnType: col.typeName,
+          databaseSelectionCount: columns.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseColumnMenuProvider(pluginDatabaseColumnMenuItems);
+
+/** The when keys of one selected service. */
+export function serviceWhenContext(service: ServiceContext, count: number) {
+  return {
+    ...getContext(),
+    serviceProvider: service.provider,
+    serviceKind: service.kind,
+    serviceId: service.id,
+    serviceName: service.name,
+    serviceRunning: service.running,
+    runConfigurationId: service.runConfigurationId ?? "",
+    serviceSelectionCount: count,
+  };
+}
+
+/** The command's argument (JSON text, as a plugin command's argument is a string): the selected services. */
+export const servicesArg = (services: readonly ServiceContext[]) =>
+  JSON.stringify({
+    services: services.map((s) => ({
+      provider: s.provider,
+      id: s.id,
+      kind: s.kind,
+      name: s.name,
+      running: s.running,
+      runConfigurationId: s.runConfigurationId ?? null,
+    })),
+  });
+
+/** Plugin entries of `services.context` / `services.toolbar` whose `when` holds for every selected service. */
+function serviceEntries(menu: "services.context" | "services.toolbar", services: readonly ServiceContext[]) {
+  return [...contextItems.values()].flatMap(({ pluginId, decl }) => {
+    if (decl.menu !== menu) return [];
+    if (!services.every((s) => evaluateWhen(decl.when ?? undefined, serviceWhenContext(s, services.length)))) return [];
+    const action = pluginActionId(pluginId, decl.command);
+    return getAction(action) ? [{ pluginId, decl, action }] : [];
+  });
+}
+
+export function pluginServiceMenuItems(services: readonly ServiceContext[]): MenuItem[] {
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = servicesArg(services);
+  for (const { pluginId, decl, action } of serviceEntries("services.context", services))
+    addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  return flattenSingleGroups(out);
+}
+
+export function pluginServiceActions(services: readonly ServiceContext[]): ServiceItemAction[] {
+  const arg = servicesArg(services);
+  return serviceEntries("services.toolbar", services).map(({ pluginId, action }) => {
+    const a = getAction(action)!;
+    const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+    return {
+      id: action,
+      title: a.title,
+      icon: a.icon ?? pluginIconName(pluginId, plugin?.icon ?? null),
+      run: () => void executeAction(action, arg),
+    };
+  });
 }
 
 function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
+  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context") {
+    const id = pluginActionId(pluginId, decl.command);
+    return registerGitBranchAction(decl.menu, {
+      id,
+      title: decl.commandTitle ?? getAction(id)?.title,
+      when: decl.when ?? undefined,
+    });
+  }
   if (decl.menu === "tools") {
     const action = pluginActionId(pluginId, decl.command);
-    const title = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
-    return registerMenuSlotItem("pluginTools", { action, label: title });
+    const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
+  }
+  if (decl.menu === "customEditor.toolbar" && decl.view) {
+    const action = pluginActionId(pluginId, decl.command);
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    return registerMenuSlotItem(customEditorToolbarSlot(pluginId, decl.view), {
+      action,
+      label,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+    });
+  }
+  if (
+    decl.menu === "commit.message" ||
+    decl.menu === "editor.title" ||
+    decl.menu === "mainToolbar" ||
+    decl.menu === "runConsole.toolbar"
+  ) {
+    const action = pluginActionId(pluginId, decl.command);
+    const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
+      action,
+      label,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+    });
   }
   const key = `${++menuSeq}`;
   contextItems.set(key, { pluginId, decl });
   return () => void contextItems.delete(key);
+}
+
+// --- commit checks ----------------------------------------------------------------
+
+interface CommitCheckDecl {
+  id: string;
+  title: string;
+}
+
+/** Declared before-commit checks by `<plugin id>/<check id>`. */
+const commitChecks = new Map<string, { pluginId: string; check: string; title: string }>();
+let unregisterCommitChecks: (() => void) | null = null;
+
+/** (Re)publishes the checks, so Commit Options sees the change. */
+function publishCommitChecks() {
+  unregisterCommitChecks?.();
+  unregisterCommitChecks = null;
+  if (!commitChecks.size) return;
+  const snapshot = [...commitChecks.entries()];
+  unregisterCommitChecks = registerCommitCheckProvider({
+    checks: () => snapshot.map(([key, c]) => ({ key, title: c.title })),
+    run: async (selection, keys) => {
+      const refs = keys.flatMap((k) => {
+        const c = commitChecks.get(k);
+        return c ? [{ pluginId: c.pluginId, check: c.check }] : [];
+      });
+      const results = await pluginsBackend()
+        .commitChecks(selection, refs)
+        .catch((e: unknown) =>
+          refs.map((r) => ({
+            ...r,
+            title: commitChecks.get(`${r.pluginId}/${r.check}`)?.title ?? r.check,
+            problems: [],
+            error: e instanceof Error ? e.message : String(e),
+          })),
+        );
+      return results.flatMap((r): ContributedCommitProblem[] =>
+        r.error !== null
+          ? [{ title: r.title, message: couldNotRun(r.error) }]
+          : r.problems.map((p) => ({
+              title: r.title,
+              message: p.message,
+              path: p.path ?? undefined,
+              line: p.range?.start.line,
+            })),
+      );
+    },
+  });
+}
+
+const couldNotRun = (reason: string) => tx`The check could not run: ${reason}`;
+
+function projectCommitCheck(pluginId: string, decl: CommitCheckDecl): () => void {
+  const key = `${pluginId}/${decl.id}`;
+  commitChecks.set(key, { pluginId, check: decl.id, title: decl.title });
+  publishCommitChecks();
+  return () => {
+    commitChecks.delete(key);
+    publishCommitChecks();
+  };
 }
 
 // --- keymaps ----------------------------------------------------------------------
@@ -107,114 +578,58 @@ interface KeymapDecl {
   command: string;
   key: string;
   mac?: string | null;
+  /** With an Escape binding (API 1.10). */
+  when?: string | null;
 }
 
 // --- status bar -------------------------------------------------------------------
 
 interface StatusDecl {
   id: string;
-  text: string;
+  text?: string;
+  icon?: string | null;
+  iconDark?: string | null;
   tooltip?: string | null;
   command?: string | null;
   align: "left" | "right";
   priority: number;
 }
 
-// --- settings ---------------------------------------------------------------------
-
-export interface SettingSchema {
-  key: string;
-  type: "boolean" | "string" | "number" | "integer";
-  title: string;
-  description?: string | null;
-  default: unknown;
-  options?: string[] | null;
-  multiline?: boolean;
-}
-
-interface SettingsDecl {
-  title: string;
-  properties: SettingSchema[];
-}
-
-type PluginSettings = Record<string, Record<string, unknown>>;
-
-/** `settings` with `key` of `pluginId` set (`null`: back to the default). */
-export function withPluginSetting(
-  settings: PluginSettings | undefined,
-  pluginId: string,
-  key: string,
-  value: unknown,
-): PluginSettings {
-  const own = { ...(settings?.[pluginId] ?? {}) };
-  if (value === null) delete own[key];
-  else own[key] = value;
-  const next = { ...(settings ?? {}) };
-  if (Object.keys(own).length) next[pluginId] = own;
-  else delete next[pluginId];
-  return next;
-}
-
-function SettingControl({ pluginId, s }: { pluginId: string; s: SettingSchema }) {
-  const form = useSettingsForm();
-  const all = form.useValue("plugins") as PluginSettings | undefined;
-  const value = all?.[pluginId]?.[s.key] ?? s.default;
-  const set = (v: unknown) => form.set("plugins", withPluginSetting(all, pluginId, s.key, v === s.default ? null : v));
-  const id = `plugin-setting-${pluginId}-${s.key}`;
-  const description = s.description ? <div className={styles.muted}>{s.description}</div> : null;
-  if (s.type === "boolean")
-    return (
-      <div className={styles.settingRow}>
-        <Checkbox checked={value === true} label={s.title} onChange={set} />
-        {description}
-      </div>
-    );
-  return (
-    <div className={styles.settingRow}>
-      <label htmlFor={id}>{s.title}</label>
-      {s.options ? (
-        <Select
-          aria-label={s.title}
-          value={String(value)}
-          options={s.options.map((o) => ({ value: o, label: o }))}
-          onChange={set}
-        />
-      ) : (
-        <Input
-          id={id}
-          type={s.type === "string" ? "text" : "number"}
-          value={String(value ?? "")}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (s.type === "string") set(raw);
-            else if (raw.trim() !== "" && Number.isFinite(Number(raw)))
-              set(s.type === "integer" ? Math.trunc(Number(raw)) : Number(raw));
-          }}
-        />
-      )}
-      {description}
-    </div>
-  );
-}
-
-function settingsPage(pluginId: string, decl: SettingsDecl) {
-  return function PluginSettingsPage() {
-    const properties = useMemo(() => decl.properties, []);
-    return (
-      <div className={styles.settingsPage}>
-        <p className={styles.muted}>
-          <T>Settings of the plugin; projects can override them.</T>
-        </p>
-        {properties.map((s) => (
-          <SettingControl key={s.key} pluginId={pluginId} s={s} />
-        ))}
-      </div>
-    );
+function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  let disposed = false;
+  const initialIcon = decl.icon
+    ? decl.icon.endsWith(".svg")
+      ? pluginIconName(pluginId, plugin?.icon ?? null)
+      : decl.icon
+    : undefined;
+  const reg = declareStatusItem(pluginId, decl.id, {
+    item: { text: decl.text ?? "", tooltip: decl.tooltip ?? null, command: decl.command ?? null },
+    icon: initialIcon,
+    align: decl.align,
+    priority: decl.priority,
+  });
+  if (decl.icon?.endsWith(".svg")) {
+    const prefix = `statusBarIcon/${decl.id}/`;
+    void pluginsBackend()
+      .assets(pluginId, prefix)
+      .then((assets) => {
+        if (disposed) return;
+        const light = assets.find(([id]) => id === `${prefix}light`)?.[1];
+        if (!light) return;
+        const dark = assets.find(([id]) => id === `${prefix}dark`)?.[1];
+        reg.setIcon(pluginIconName(pluginId, { light, dark: dark ?? null }));
+      })
+      .catch((e: unknown) => console.warn(`plugin ${pluginId}: statusBar icon ${decl.id}`, e));
+  }
+  return () => {
+    disposed = true;
+    reg.dispose();
   };
 }
 
-/** Settings page id of a plugin (dots nest pages, so they become dashes). */
-export const pluginSettingsPageId = (pluginId: string) => `plugins.${pluginId.replace(/\./g, "-")}`;
+// --- settings ---------------------------------------------------------------------
+
+export { withPluginSetting } from "./settings";
 
 // --- views and custom editors -----------------------------------------------------
 
@@ -222,8 +637,12 @@ interface ViewDecl {
   id: string;
   title: string;
   icon?: string | null;
-  location: ToolWindowAnchor;
+  location: ToolWindowAnchor | "services";
+  detail?: boolean;
+  header?: "default" | "none" | null;
   web?: string;
+  group?: string | null;
+  when?: string | null;
 }
 
 interface FileIconDecl {
@@ -231,9 +650,12 @@ interface FileIconDecl {
   patterns: string[];
   /** A dark-theme variant was given. */
   dark: boolean;
+  revision?: string;
 }
 
 interface FileTemplateDecl {
+  fileName?: string | null;
+  variables?: { name: string; prompt: string }[];
   id: string;
   name: string;
   extension: string;
@@ -241,8 +663,8 @@ interface FileTemplateDecl {
 }
 
 /** A new file's icon: the plugin's own file icon for it, else the built-in one. */
-function templateIcon(pluginId: string, extension: string): string {
-  const file = `untitled.${extension}`;
+function templateIcon(pluginId: string, extension: string, fileName?: string | null): string {
+  const file = fileName ?? `untitled.${extension}`;
   const own = usePlugins
     .getState()
     .ui.find(
@@ -275,7 +697,10 @@ function projectFileIcon(pluginId: string, decl: FileIconDecl): () => void {
             ]
           : [[name, light]],
       );
-      const remove = addFileIconProvider((file) => (decl.patterns.some((p) => matchesPattern(p, file)) ? name : null));
+      const remove =
+        decl.patterns.length > 0
+          ? addFileIconProvider((file) => (decl.patterns.some((p) => matchesPattern(p, file)) ? name : null))
+          : (bumpFileIconRevision(), () => bumpFileIconRevision());
       undo = () => {
         remove();
         unregister();
@@ -288,48 +713,76 @@ function projectFileIcon(pluginId: string, decl: FileIconDecl): () => void {
   };
 }
 
-export const pluginToolWindowId = (pluginId: string, view: string) => `plugin.${pluginId}.${view}`;
-
-function registerView(pluginId: string, decl: ViewDecl, icon: string): () => void {
-  return registerToolWindow({
-    id: pluginToolWindowId(pluginId, decl.id),
-    title: decl.title,
-    icon,
-    anchor: decl.location,
-    order: 900,
-    component: () =>
-      decl.web ? (
-        <WebView pluginId={pluginId} view={decl.id} label={decl.title} />
-      ) : (
-        <PluginView pluginId={pluginId} view={decl.id} label={decl.title} />
-      ),
-  });
-}
-
-function projectView(pluginId: string, decl: ViewDecl): () => void {
-  if (!decl.icon?.endsWith(".svg")) return registerView(pluginId, decl, decl.icon ?? "plugin");
+function projectView(pluginId: string, decl: ViewDecl, index: number): () => void {
+  const initialIcon = decl.icon?.endsWith(".svg") ? "plugin" : (decl.icon ?? "plugin");
   let disposed = false;
-  let undo = () => {};
-  void pluginsBackend()
-    .assets(pluginId, `viewIcon/${decl.id}`)
-    .then((assets) => {
-      if (disposed) return;
-      const svg = assets.find(([id]) => id === `viewIcon/${decl.id}`)?.[1];
-      const name = `ext:${pluginId}/view-${decl.id}`;
-      const unregister = svg ? registerExternalIcons([[name, svg]]) : () => {};
-      const remove = registerView(pluginId, decl, svg ? name : "plugin");
-      undo = () => {
+  let unregisterIcon = () => {};
+  const itemMenu = (key: string) => pluginViewItemMenuItems(pluginId, decl.id, key);
+  let setIcon: (icon: string) => void;
+  let undo: () => void;
+  if (decl.location === "services") {
+    let icon = initialIcon;
+    let remove = () => {};
+    let visible = false;
+    const refresh = () => {
+      const next = evaluateWhen(decl.when ?? undefined);
+      if (next === visible) return;
+      remove();
+      visible = next;
+      remove = next ? registerServiceProvider(pluginServiceProvider(pluginId, decl, icon, itemMenu)) : () => {};
+    };
+    const unsubscribe = useContextKeys.subscribe(refresh);
+    refresh();
+    setIcon = (next) => {
+      icon = next;
+      if (visible) {
         remove();
-        unregister();
-      };
-    })
-    .catch((e: unknown) => {
-      console.warn(`plugin ${pluginId}: view icon ${decl.id}`, e);
-      if (!disposed) undo = registerView(pluginId, decl, "plugin");
-    });
+        visible = false;
+        refresh();
+      }
+    };
+    undo = () => {
+      unsubscribe();
+      remove();
+    };
+  } else {
+    const registration = registerWindowView(
+      pluginId,
+      { ...decl, location: decl.location },
+      initialIcon,
+      () =>
+        decl.web ? (
+          <WebView
+            pluginId={pluginId}
+            view={decl.id}
+            label={decl.title}
+            header={decl.header === "none" ? "none" : "default"}
+          />
+        ) : (
+          <PluginView pluginId={pluginId} view={decl.id} detail={decl.detail} label={decl.title} itemMenu={itemMenu} />
+        ),
+      index,
+    );
+    setIcon = registration.setIcon;
+    undo = registration.dispose;
+  }
+  if (decl.icon?.endsWith(".svg")) {
+    void pluginsBackend()
+      .assets(pluginId, `viewIcon/${decl.id}`)
+      .then((assets) => {
+        if (disposed) return;
+        const svg = assets.find(([id]) => id === `viewIcon/${decl.id}`)?.[1];
+        if (!svg) return;
+        const name = `ext:${pluginId}/view-${decl.id}`;
+        unregisterIcon = registerExternalIcons([[name, svg]]);
+        setIcon(name);
+      })
+      .catch((e: unknown) => console.warn(`plugin ${pluginId}: view icon ${decl.id}`, e));
+  }
   return () => {
     disposed = true;
     undo();
+    unregisterIcon();
   };
 }
 
@@ -343,65 +796,122 @@ export function defineViewUiPoints(): () => void {
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
-        registerExtensionBindings(pluginActionId(pluginId, decl.command), [
-          isMacHost() ? (decl.mac ?? decl.key) : decl.key,
-        ]),
+        // Escape (only ever with `when`) is the editor's last Escape handler, not a shortcut.
+        decl.key === "Escape" && decl.when
+          ? addEscapeBinding(pluginActionId(pluginId, decl.command), decl.when)
+          : registerExtensionBindings(pluginActionId(pluginId, decl.command), [
+              isMacHost() ? (decl.mac ?? decl.key) : decl.key,
+            ]),
     }),
     defineUiPoint<StatusDecl>("statusBar", {
       title: "Status Bar Items",
-      project: ({ pluginId, decl }) =>
-        declareStatusItem(pluginId, decl.id, {
-          item: { text: decl.text, tooltip: decl.tooltip ?? null, command: decl.command ?? null },
-          align: decl.align,
-          priority: decl.priority,
-        }),
+      project: ({ pluginId, decl }, { plugin }) => projectStatusBar(pluginId, decl, plugin),
     }),
     defineUiPoint<SettingsDecl>("settings", {
       title: "Settings",
-      project: ({ pluginId, decl }) =>
-        registerSettingsPage({
-          id: pluginSettingsPageId(pluginId),
-          title: decl.title,
-          projectScope: true,
-          keywords: ["plugin", pluginId, ...decl.properties.flatMap((p) => [p.key, p.title])],
-          component: settingsPage(pluginId, decl),
-        }),
+      project: ({ pluginId, decl }) => projectSettings(pluginId, decl),
     }),
     defineUiPoint<ViewDecl>("views", {
+      orderSensitive: true,
       title: "Tool Windows",
-      project: ({ pluginId, decl }) => projectView(pluginId, decl),
+      project: ({ pluginId, decl }, { index }) => projectView(pluginId, decl, index),
     }),
+    defineCloneSourceUiPoint(),
     defineUiPoint<CustomEditorDecl>("customEditors", {
       title: "Editors",
       project: ({ pluginId, decl }) => {
         const matches = (path: string) => decl.patterns.some((p) => matchesPattern(p, basename(path)));
         const beside = decl.layout === "split" || decl.layout === "preview";
+        const editorId = `plugin.${pluginId}.${decl.id}`;
         // A side-by-side editor wraps the text editor the file opens in; the others open their own tab.
+        // Default-priority editors beat Settings › Files opened in associated applications.
+        const suppressExternal =
+          decl.priority === "default" ? registerExternalOpenSuppression(editorId, matches) : () => {};
         const provider =
           decl.priority !== "default"
             ? () => {}
             : beside
               ? registerTextEditorWrapper({
-                  id: `plugin.${pluginId}.${decl.id}`,
+                  id: editorId,
                   matches,
                   component: layoutWrapper(pluginId, decl),
                   tabActions: layoutActions(pluginId, decl),
                 })
               : registerFileEditorProvider({
-                  id: `plugin.${pluginId}.${decl.id}`,
+                  id: editorId,
                   order: 40,
                   resolve: (path) => (matches(path) ? customEditorInput(pluginId, decl, path) : null),
                 });
         openWith.set(`${pluginId}/${decl.id}`, { pluginId, decl, matches });
         return () => {
+          suppressExternal();
           provider();
           openWith.delete(`${pluginId}/${decl.id}`);
         };
       },
     }),
+    registerEditorContribution({ id: "plugins.editorPanels", extensions: () => editorPanelUpdates }),
+    registerEditorContribution({ id: "plugins.escapeBindings", extensions: () => escapeBindings }),
+    defineUiPoint<EditorPanelDecl>("editorPanels", {
+      title: "Editor Panels",
+      project: ({ pluginId, decl }) => projectEditorPanel(pluginId, decl),
+    }),
+    defineUiPoint<OverlayDecl>("overlays", {
+      title: "Overlays",
+      project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
+    }),
+    defineUiPoint<DialogDecl>("dialogs", {
+      title: "Dialogs",
+      project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
+    }),
+    defineUiPoint<RunConfigTypeDecl>("runConfigTypes", {
+      title: "Run Configuration Types",
+      project: ({ pluginId, decl }) => projectRunConfigType(pluginId, decl),
+    }),
+    defineUiPoint<RunAnythingDecl>("runAnything", {
+      title: "Run Anything",
+      project: ({ pluginId, decl }) => projectRunAnything(pluginId, decl),
+    }),
+    defineUiPoint<{ id: string; title: string; weight?: number }>("projectViewPanes", {
+      title: "Project Views",
+      project: ({ pluginId, decl }) =>
+        registerProjectViewPane({
+          id: projectViewPaneId(pluginId, decl.id),
+          title: decl.title,
+          weight: decl.weight ?? 0,
+          modifyChildren: (parent, children, settings, signal) =>
+            pluginsBackend().projectViewModify(pluginId, decl.id, parent, children, JSON.stringify(settings), signal),
+        }),
+    }),
+    defineUiPoint<MarkerIconDecl>("markerIcons", {
+      title: "Marker Icons",
+      project: ({ pluginId, decl }) => projectMarkerIcon(pluginId, decl),
+    }),
     defineUiPoint<FileIconDecl>("fileIcons", {
       title: "File Icons",
       project: ({ pluginId, decl }) => projectFileIcon(pluginId, decl),
+    }),
+    defineUiPoint<CommitCheckDecl>("commitChecks", {
+      title: "Commit Checks",
+      project: ({ pluginId, decl }) => projectCommitCheck(pluginId, decl),
+    }),
+    defineUiPoint<{
+      source: string;
+      language: string;
+      entries: { name: string; prefixes: string[]; body: string; description: string }[];
+    }>("snippets", {
+      title: "Snippets",
+      project: ({ pluginId, decl }, { plugin }) =>
+        addContributedSnippets(
+          decl.entries.map((s, i) => ({
+            id: `plugin-snippet:${pluginId}:${decl.source}:${i}`,
+            pluginName: plugin.name,
+            language: decl.language,
+            prefixes: s.prefixes,
+            body: s.body,
+            description: s.description,
+          })),
+        ),
     }),
     defineUiPoint<FileTemplateDecl>("fileTemplates", {
       title: "File Templates",
@@ -409,9 +919,12 @@ export function defineViewUiPoints(): () => void {
         addContributedFileTemplate({
           id: `plugin.${pluginId}.${decl.id}`,
           name: decl.name,
-          icon: templateIcon(pluginId, decl.extension),
+          icon: templateIcon(pluginId, decl.extension, decl.fileName),
           extension: decl.extension,
           nameStyle: "asis",
+          fileName: decl.fileName ?? undefined,
+          variables: decl.variables,
+          inferPackage: true,
           kinds: [{ id: "file", label: decl.name, body: decl.body }],
         }),
     }),
@@ -425,6 +938,8 @@ const openWith = new Map<string, { pluginId: string; decl: CustomEditorDecl; mat
 /** One-time registrations behind the points: the editor kind and the context menu group. */
 export function startViewUi(openInput: (input: ReturnType<typeof customEditorInput>) => void): () => void {
   const disposers = [
+    registerLogActions(),
+    registerContentActions(),
     registerEditorKind({
       kind: CUSTOM_EDITOR_KIND,
       component: CustomEditor,
@@ -433,20 +948,45 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
       restorable: true,
       document: customEditorDocument,
     }),
+    registerEditorKind({
+      kind: PLUGIN_LOG_EDITOR_KIND,
+      component: PluginLogEditor,
+      keepAlive: true,
+      title: pluginLogEditorTitle,
+      icon: () => "file-log",
+    }),
+    registerEditorKind({
+      kind: PLUGIN_CONTENT_EDITOR_KIND,
+      component: PluginContentEditor,
+      keepAlive: true,
+      restorable: true,
+      title: pluginContentEditorTitle,
+      icon: pluginContentEditorIcon,
+      document: pluginContentEditorDocument,
+    }),
+    registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
-      menus: ["editor", "projectView", "editorTab"],
+      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
       order: 90,
+      virtualProjectFolders: true,
       items: (menu, ctx) => {
-        const items = pluginMenuItems(menu, ctx.paths);
+        const items = pluginMenuItems(
+          menu,
+          ctx.paths,
+          ctx.line === undefined ? undefined : { line: ctx.line, column: ctx.column ?? 0 },
+          ctx.dirs,
+          menu === "projectView" ? ctx.projectView : undefined,
+        );
         const path = ctx.paths[0];
-        if (menu !== "editor" && path && !ctx.dirs?.[0]) {
+        if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {
           const editors = [...openWith.values()].filter((e) => e.matches(path));
           if (editors.length)
             items.push({
               label: tx("Open With"),
               submenu: editors.map((e) => ({
                 label: e.decl.title,
+                verbatim: true,
                 run: () => openInput(customEditorInput(e.pluginId, e.decl, path)),
               })),
             });

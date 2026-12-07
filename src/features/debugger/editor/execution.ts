@@ -3,29 +3,133 @@
  * IDEA) and inline values of the frame's locals after line ends.
  */
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
-import { useExecutionPoint } from "../state";
+import type { Variable } from "@/platform/ipc";
+import { showHint } from "@/editor/lsp/hint";
+import { activeSession, useExecutionPoint } from "../state";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
-import { identifiersIn, inlineValue } from "../values";
+import { tx } from "@/platform/i18n";
+import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
+import { valueHint } from "./valueTooltip";
 import styles from "./editor.module.css";
 
 /** How far above the execution point inline values are shown. */
 const INLINE_SPAN = 60;
 const MAX_PER_LINE = 4;
 
+// Lezer's frame boundaries across the structured parsers.
+const FRAME_SCOPES = new Set([
+  "FunctionDeclaration",
+  "FunctionDefinition",
+  "FunctionExpression",
+  "FunctionDecl",
+  "FunctionItem",
+  "FunctionLiteral",
+  "MethodDeclaration",
+  "MethodDefinition",
+  "MethodDecl",
+  "ConstructorDeclaration",
+  "LambdaExpression",
+  "ArrowFunction",
+  "ClosureExpression",
+  "StaticInitializer",
+  "StaticBlock",
+  "ClassDefinition",
+  "ClassDeclaration",
+  "ClassExpression",
+]);
+const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
+const NOT_CODE = /comment|string|regexp/i;
+
+function frameAt(tree: Tree, pos: number): SyntaxNode | null {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (FRAME_SCOPES.has(node.name)) return node;
+  }
+  return null;
+}
+
+function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (NOT_CODE.test(node.name)) return false;
+    if (FRAME_SCOPES.has(node.name))
+      return frame !== null && node.from === frame.from && node.to === frame.to && node.name === frame.name;
+  }
+  return frame === null;
+}
+
+function frameIdentifiers(
+  text: string,
+  from: number,
+  tree: Tree | null,
+  frame: SyntaxNode | null,
+  values: Record<string, string>,
+): string[] {
+  const names = new Set<string>();
+  for (const { name, offset } of identifierOccurrences(text)) {
+    if (!Object.hasOwn(values, name) || names.has(name)) continue;
+    if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
+  }
+  return [...names];
+}
+
+interface InlinePart {
+  name: string;
+  text: string;
+  variable: Variable;
+  truncated: boolean;
+}
+
 class InlineValues extends WidgetType {
-  constructor(readonly text: string) {
+  constructor(readonly parts: InlinePart[]) {
     super();
   }
   eq(o: InlineValues) {
-    return o.text === this.text;
+    return (
+      o.parts.length === this.parts.length &&
+      o.parts.every((part, i) => part.name === this.parts[i]?.name && part.text === this.parts[i]?.text)
+    );
   }
-  toDOM() {
+  toDOM(view: EditorView) {
     const span = document.createElement("span");
     span.className = styles.inlineValue!;
-    span.textContent = this.text;
-    span.setAttribute("aria-hidden", "true");
+    for (const [index, part] of this.parts.entries()) {
+      if (index > 0) span.append(document.createTextNode(", "));
+      const piece = document.createElement("span");
+      piece.className = styles.inlineValuePart!;
+      piece.textContent = part.text;
+      piece.title = `${part.name} = ${part.variable.value}`;
+      piece.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const session = activeSession();
+        if (!session || session.status !== "paused") return;
+        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
+          pos: view.posAtDOM(piece),
+          timeout: 60_000,
+        });
+      });
+      span.append(piece);
+      if (part.truncated) {
+        const show = document.createElement("button");
+        show.type = "button";
+        show.className = styles.inlineShow!;
+        show.textContent = `…${tx("Show")}`;
+        show.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const session = activeSession();
+          if (!session || session.status !== "paused") return;
+          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
+            pos: view.posAtDOM(show),
+            timeout: 60_000,
+          });
+        });
+        span.append(show);
+      }
+    }
     return span;
   }
   ignoreEvent() {
@@ -46,16 +150,45 @@ function currentExec(path: string): Exec | null {
 }
 
 /** `name: value` pairs for identifiers on `text` that are known locals. */
-export function inlineValuesFor(text: string, values: Record<string, string>): string | null {
-  const parts: string[] = [];
-  for (const id of identifiersIn(text)) {
+export function inlineValuesFor(
+  text: string,
+  values: Record<string, string | Variable>,
+  variables?: Record<string, Variable>,
+): InlinePart[] | null {
+  return inlinePartsFor(identifiersIn(text), values, variables);
+}
+
+function inlinePartsFor(
+  identifiers: readonly string[],
+  values: Record<string, string | Variable>,
+  variables?: Record<string, Variable>,
+): InlinePart[] | null {
+  const parts: InlinePart[] = [];
+  for (const id of identifiers) {
     if (!Object.hasOwn(values, id)) continue;
-    const v = values[id];
-    if (v === undefined) continue;
-    parts.push(`${id}: ${inlineValue(v, 40)}`);
+    const raw = values[id];
+    if (raw === undefined) continue;
+    const variable =
+      typeof raw === "string"
+        ? (variables?.[id] ?? {
+            name: id,
+            value: raw,
+            typeName: null,
+            variablesReference: 0,
+            evaluateName: id,
+          })
+        : raw;
+    const shown = shownValue(variable.value, variable.typeName);
+    const value = shown.text || shown.label || variable.value;
+    parts.push({
+      name: id,
+      text: `${id}: ${inlineValue(value, 40)}`,
+      variable,
+      truncated: value.length > 40,
+    });
     if (parts.length >= MAX_PER_LINE) break;
   }
-  return parts.length ? parts.join(", ") : null;
+  return parts.length ? parts : null;
 }
 
 function lineDecorations(state: EditorState, exec: Exec | null): DecorationSet {
@@ -127,24 +260,47 @@ export function executionPoint(ctx: EditorDocContext): Extension {
 
       update(u: ViewUpdate) {
         const changedExec = u.startState.field(execField) !== u.state.field(execField);
-        if (u.docChanged || u.viewportChanged || changedExec || u.transactions.length) this.decorations = this.build();
+        if (
+          u.docChanged ||
+          u.viewportChanged ||
+          changedExec ||
+          syntaxTree(u.startState) !== syntaxTree(u.state) ||
+          u.transactions.length
+        )
+          this.decorations = this.build();
       }
 
       build(): DecorationSet {
         const exec = this.view.state.field(execField);
         if (!workflowSettings().debugger.inlineValues) return Decoration.none;
-        const values = useExecutionPoint.getState().values;
+        const { values, variables } = useExecutionPoint.getState();
         if (!exec || !Object.keys(values).length) return Decoration.none;
-        const doc = this.view.state.doc;
-        const first = Math.max(0, exec.line - INLINE_SPAN);
+        const state = this.view.state;
+        const doc = state.doc;
+        if (exec.line < 0 || exec.line >= doc.lines) return Decoration.none;
+        const suspended = doc.line(exec.line + 1);
+        const tree = syntaxTreeAvailable(state, suspended.to) ? syntaxTree(state) : null;
+        const at = suspended.from + Math.max(0, suspended.text.search(/\S/));
+        const frame = tree ? frameAt(tree, at) : null;
+        // A flat/unfinished parser cannot establish the frame boundary; don't guess at earlier lines.
+        const scopeStart = frame
+          ? doc.lineAt(frame.from).number - 1
+          : tree && MODULE_SCOPES.has(tree.topNode.name)
+            ? 0
+            : exec.line;
+        const first = Math.max(scopeStart, exec.line - INLINE_SPAN);
         const widgets = [];
         for (const { from, to } of this.view.visibleRanges) {
           const startLine = Math.max(doc.lineAt(from).number - 1, first);
           const endLine = Math.min(doc.lineAt(to).number - 1, exec.line);
           for (let l = startLine; l <= endLine; l++) {
             const line = doc.line(l + 1);
-            const text = inlineValuesFor(line.text, values);
-            if (text) widgets.push(Decoration.widget({ widget: new InlineValues(text), side: 1 }).range(line.to));
+            const parts = inlinePartsFor(
+              frameIdentifiers(line.text, line.from, tree, frame, values),
+              values,
+              variables,
+            );
+            if (parts) widgets.push(Decoration.widget({ widget: new InlineValues(parts), side: 1 }).range(line.to));
           }
         }
         return Decoration.set(widgets, true);

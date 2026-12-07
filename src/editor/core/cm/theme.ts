@@ -7,6 +7,18 @@
  */
 import { EditorView } from "@codemirror/view";
 import { BRACKET_COLORS } from "./rainbowBrackets";
+import { LINE_INSET } from "./lineInset";
+import { GUIDE_COLORS } from "./indentGuides";
+import { inlineBackground, inlineFramedFallback, inlineFramedModern } from "./inlineBg";
+
+/** How much of its palette colour a rainbow indent guide takes. */
+const RAINBOW_GUIDE_STRENGTH = "55%";
+
+/** How much of its colour a filled indent step (Fill indent levels) takes: faint, under the text. */
+const RAINBOW_FILL_STRENGTH = "15%";
+
+/** How much of its colour the filled caret / matched-brace step takes: still a highlight. */
+const RAINBOW_FILL_HIGHLIGHT_STRENGTH = "35%";
 
 /** The `--editor-*` locals of `findStyles`, for the `&` rule. */
 export const findLocals = {
@@ -14,23 +26,34 @@ export const findLocals = {
   "--editor-search-current": "var(--bg-search-match-current, color-mix(in srgb, var(--warning) 48%, transparent))",
 };
 
+const FIND_CURRENT_FRAME = "color-mix(in srgb, var(--editor-search-current) 60%, var(--fg-strong))";
+
 /** Find in file highlights (cm/find.ts), also for viewers with their own theme (diff). */
 export const findStyles = {
   ".cm-openidea-findMatch": {
-    backgroundColor: "var(--editor-search)",
+    ...inlineBackground("var(--editor-search)"),
+    color: "var(--fg-search-match, inherit)",
+    // Its own colour, over the text fill of an identifier highlight around the match.
+    WebkitTextFillColor: "currentcolor",
     borderRadius: "2px",
   },
   ".cm-openidea-findExcluded": {
     textDecoration: "line-through",
     textDecorationColor: "var(--fg-muted)",
   },
-  ".cm-openidea-findScope": {
-    backgroundColor: "var(--editor-selection-inactive, var(--bg-editor-selection-inactive))",
-  },
+  ".cm-openidea-findScope": inlineBackground("var(--editor-selection-inactive, var(--bg-editor-selection-inactive))"),
   ".cm-openidea-findMatch-current": {
-    backgroundColor: "var(--editor-search-current)",
-    outline: "1px solid color-mix(in srgb, var(--editor-search-current) 60%, var(--fg-strong))",
+    ...inlineFramedFallback("var(--editor-search-current)", FIND_CURRENT_FRAME),
+    color: "var(--fg-search-match, inherit)",
   },
+  "@supports (height: 1lh)": {
+    ".cm-openidea-findMatch-current": inlineFramedModern("var(--editor-search-current)", FIND_CURRENT_FRAME),
+  },
+};
+
+/** Marks colour text with an inherited text fill; widgets inside them keep their own colours. */
+export const markWidgetStyles = {
+  '.cm-content [contenteditable="false"]': { WebkitTextFillColor: "currentcolor" },
 };
 
 /** The caret and Settings › Editor › General › Appearance caret options (`caretExtension`), also for viewers. */
@@ -66,21 +89,15 @@ export const caretStyles = {
 
 /** The error stripe and scrollbar lane (cm/lanes.ts), also for the VCS viewers. */
 export const overviewStyles = {
+  "&.cm-openidea-withOverview": { "--cm-overview-width": "12px" },
   ".cm-openidea-overview": {
     position: "absolute",
     top: "0",
     right: "0",
     bottom: "0",
-    width: "12px",
+    width: "var(--cm-overview-width)",
     cursor: "default",
     zIndex: "3",
-  },
-  // Over an outer scroller (an aligned diff): stays at the top of its viewport, taking no room.
-  ".cm-openidea-overview-sticky": {
-    position: "sticky",
-    bottom: "auto",
-    flex: "none",
-    alignSelf: "flex-end",
   },
   ".cm-openidea-overviewMark": {
     position: "absolute",
@@ -100,12 +117,14 @@ export const overviewStyles = {
   "&.cm-openidea-withOverview .cm-scroller::-webkit-scrollbar:vertical": { width: "0" },
   ".cm-openidea-overviewThumb": {
     position: "absolute",
+    top: "0",
     right: "2px",
     width: "6px",
     borderRadius: "3px",
     background: "var(--scrollbar-thumb)",
     pointerEvents: "auto",
     cursor: "default",
+    willChange: "transform",
   },
   ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": { background: "var(--scrollbar-thumb-hover)" },
   ".cm-openidea-overviewCaret": {
@@ -119,8 +138,9 @@ export const overviewStyles = {
 };
 
 export const openideaTheme = EditorView.theme({
+  // Not on "&": the tooltip container in `body` carries the theme classes too.
+  "&.cm-editor": { height: "100%" },
   "&": {
-    height: "100%",
     backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
     color: "var(--fg-editor, var(--fg))",
     "--editor-line-number": "var(--fg-line-number, var(--fg-gutter))",
@@ -131,30 +151,68 @@ export const openideaTheme = EditorView.theme({
     "--editor-selection-inactive":
       "var(--bg-editor-selection-inactive, color-mix(in srgb, var(--accent) 14%, transparent))",
     "--editor-indent-guide": "var(--border-indent-guide, var(--border))",
+    "--openidea-guide": "linear-gradient(var(--editor-indent-guide), var(--editor-indent-guide))",
+    // The guide the caret is on (IDEA's Selected indent guide).
+    "--editor-indent-guide-active": "var(--border-indent-guide-active, var(--editor-indent-guide))",
+    "--openidea-guide-active": "linear-gradient(var(--editor-indent-guide-active), var(--editor-indent-guide-active))",
+    // The guide of the block whose braces match at the caret (IDEA's Matched braces indent guide).
+    "--editor-indent-guide-brace":
+      "var(--border-indent-guide-brace, var(--bg-matched-brace, var(--editor-indent-guide-active)))",
+    "--openidea-guide-brace": "linear-gradient(var(--editor-indent-guide-brace), var(--editor-indent-guide-brace))",
+    // Rainbow indent guides: one image per depth, so they follow the colour scheme. The
+    // palettes are text colours; guides take them at half strength so they stay chrome.
+    ...Object.fromEntries(
+      Array.from({ length: GUIDE_COLORS }, (_, i) => {
+        const color = `color-mix(in srgb, var(--syn-rainbow-${i + 1}, var(--editor-indent-guide)) ${RAINBOW_GUIDE_STRENGTH}, transparent)`;
+        return [`--openidea-guide-${i + 1}`, `linear-gradient(${color}, ${color})`];
+      }),
+    ),
+    // A rainbow guide of a bracket block takes its bracket's colour (rainbow brackets).
+    ...Object.fromEntries(
+      Array.from({ length: BRACKET_COLORS }, (_, i) => {
+        const color = `color-mix(in srgb, var(--syn-bracket-${i + 1}, var(--editor-indent-guide)) ${RAINBOW_GUIDE_STRENGTH}, transparent)`;
+        return [`--openidea-guide-bracket-${i + 1}`, `linear-gradient(${color}, ${color})`];
+      }),
+    ),
+    // Fill indent levels: the same tokens as wide, fainter stripes (indentGuides.ts sets the
+    // stripe width via --openidea-guide-sizes), so selection, search matches and the caret
+    // row stay readable on top.
+    ...Object.fromEntries(
+      Array.from({ length: GUIDE_COLORS }, (_, i) => {
+        const color = `color-mix(in srgb, var(--syn-rainbow-${i + 1}, var(--editor-indent-guide)) ${RAINBOW_FILL_STRENGTH}, transparent)`;
+        return [`--openidea-guide-fill-${i + 1}`, `linear-gradient(${color}, ${color})`];
+      }),
+    ),
+    ...Object.fromEntries(
+      Array.from({ length: BRACKET_COLORS }, (_, i) => {
+        const color = `color-mix(in srgb, var(--syn-bracket-${i + 1}, var(--editor-indent-guide)) ${RAINBOW_FILL_STRENGTH}, transparent)`;
+        return [`--openidea-guide-fill-bracket-${i + 1}`, `linear-gradient(${color}, ${color})`];
+      }),
+    ),
+    "--openidea-guide-fill-active": `linear-gradient(color-mix(in srgb, var(--editor-indent-guide-active) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent), color-mix(in srgb, var(--editor-indent-guide-active) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent))`,
+    "--openidea-guide-fill-brace": `linear-gradient(color-mix(in srgb, var(--editor-indent-guide-brace) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent), color-mix(in srgb, var(--editor-indent-guide-brace) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent))`,
     ...findLocals,
     "--editor-brace": "var(--bg-matched-brace, color-mix(in srgb, var(--accent) 22%, transparent))",
     "--editor-fold-chip": "var(--bg-fold-placeholder, color-mix(in srgb, var(--fg-muted) 14%, transparent))",
   },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": {
-    // The scroll container keeps the arrow cursor so its scrollbar does not turn into the I-beam.
+  ".cm-scroller, .cm-openidea-sticky, .cm-openidea-scopeContext": {
     fontFamily: "var(--openidea-editor-font, var(--font-mono))",
     fontWeight: "var(--fw-code, 400)",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
-    fontVariantLigatures: "none",
-    overscrollBehavior: "contain",
   },
+  // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
+  ".cm-scroller": { overscrollBehavior: "contain", backgroundColor: "inherit" },
   ".cm-content": {
-    padding: "4px 0 8px 0",
+    // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
+    padding: "0 0 8px 0",
     caretColor: "var(--caret, var(--fg-strong))",
     cursor: "text",
   },
-  ".cm-line": { padding: "0 16px 0 6px" },
+  // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
+  ".cm-line": { padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 ${LINE_INSET}px` },
   ...caretStyles,
-  "&.cm-openidea-ligatures .cm-scroller, &.cm-openidea-ligatures .cm-openidea-sticky": {
-    fontVariantLigatures: "normal",
-  },
   "&.cm-openidea-methodSeparators .cm-openidea-methodSeparator": {
     boxShadow: "inset 0 1px 0 var(--border-method-separator, var(--border))",
   },
@@ -166,7 +224,9 @@ export const openideaTheme = EditorView.theme({
   "&.cm-openidea-hideGutter-inheritors :is(.cm-openidea-lineMarker-implemented, .cm-openidea-lineMarker-overridden), &.cm-openidea-hideGutter-supers :is(.cm-openidea-lineMarker-implementing, .cm-openidea-lineMarker-overriding)":
     { display: "none" },
   // Distraction Free Mode: no gutter; the text column (n chars + line padding) is centred.
-  "&.cm-openidea-distractionFree": { "--openidea-df-width": "calc(var(--openidea-df-columns, 80) * 1ch + 22px)" },
+  "&.cm-openidea-distractionFree": {
+    "--openidea-df-width": `calc(var(--openidea-df-columns, 80) * 1ch + ${16 + LINE_INSET}px)`,
+  },
   "&.cm-openidea-distractionFree .cm-gutters": { display: "none" },
   "&.cm-openidea-distractionFree .cm-content": {
     marginInlineStart: "max(0px, calc((100% - var(--openidea-df-width)) / 2))",
@@ -188,28 +248,30 @@ export const openideaTheme = EditorView.theme({
     background: "var(--openidea-line-bg)",
     pointerEvents: "none",
   },
-  ".cm-selectionMatch": {
-    backgroundColor: "var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent))",
-  },
+  ".cm-selectionMatch": inlineBackground(
+    "var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent))",
+  ),
+  // IDEA paints these with IDENTIFIER_UNDER_CARET_ATTRIBUTES, except the selection itself.
+  ".cm-selectionMatch:not(.cm-selectionMatch-main)": { WebkitTextFillColor: "var(--fg-identifier-under-caret)" },
   // IDEA's MATCHED_BRACE_ATTRIBUTES (bold in dark schemes only) and MATCHED_TAG_NAME (never bold).
   ".cm-matchingBracket, &.cm-focused .cm-matchingBracket": {
-    backgroundColor: "var(--editor-brace)",
+    ...inlineBackground("var(--editor-brace)"),
     color: "inherit",
     fontWeight: "var(--matched-brace-weight, var(--fw-code-bold, 700))",
     borderRadius: "1px",
   },
   ".cm-matchingTag, &.cm-focused .cm-matchingTag": {
-    backgroundColor: "var(--bg-matched-tag, var(--editor-brace))",
+    ...inlineBackground("var(--bg-matched-tag, var(--editor-brace))"),
     fontWeight: "inherit",
   },
   ".cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket": {
     color: "var(--danger)",
-    backgroundColor: "color-mix(in srgb, var(--danger) 14%, transparent)",
+    ...inlineBackground("color-mix(in srgb, var(--danger) 14%, transparent)"),
   },
   ".cm-specialChar": { color: "var(--danger)" },
 
   // Gutter: numbers | VCS bar | fold chevrons | hairline
-  ".cm-gutters": {
+  ".cm-gutters, .cm-openidea-stickyGutter": {
     cursor: "default",
     backgroundColor: "var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))))",
     color: "var(--editor-line-number)",
@@ -218,9 +280,10 @@ export const openideaTheme = EditorView.theme({
     WebkitUserSelect: "none",
     userSelect: "none",
   },
-  ".cm-lineNumbers .cm-gutterElement": {
-    minWidth: "32px",
-    padding: "0 8px 0 10px",
+  ".cm-lineNumbers .cm-gutterElement, .cm-openidea-stickyNumber": {
+    minWidth: "calc(max(16px, var(--openidea-editor-font-size, var(--fs-code))) + var(--space-2))",
+    paddingInline: "var(--space-1)",
+    fontSize: "max(1px, calc(var(--openidea-editor-font-size, var(--fs-code)) - 1px))",
     textAlign: "right",
     fontVariantNumeric: "tabular-nums",
   },
@@ -239,14 +302,23 @@ export const openideaTheme = EditorView.theme({
   },
   ".cm-openidea-laneDeleted": {
     position: "absolute",
-    left: "0",
-    top: "-3px",
+    left: "-4px",
+    top: "-6px",
+    width: "12px",
+    height: "12px",
+    cursor: "pointer",
+    zIndex: "1",
+  },
+  ".cm-openidea-laneDeleted::after": {
+    content: '""',
+    position: "absolute",
+    left: "4px",
+    top: "3px",
     width: "0",
     height: "0",
     borderTop: "3px solid transparent",
     borderBottom: "3px solid transparent",
     borderLeft: "6px solid var(--lane-color)",
-    zIndex: "1",
   },
   ".cm-foldGutter": { width: "16px" },
   ".cm-foldGutter .cm-gutterElement": {
@@ -257,9 +329,9 @@ export const openideaTheme = EditorView.theme({
     cursor: "pointer",
     transition: "opacity var(--dur-fast) var(--ease)",
   },
-  ".cm-foldGutter .cm-openidea-foldOpen": { opacity: "0", display: "inline-flex" },
-  ".cm-foldGutter .cm-openidea-foldClosed": { display: "inline-flex" },
-  ".cm-gutters:hover .cm-foldGutter .cm-openidea-foldOpen": { opacity: "1" },
+  ".cm-foldGutter .cm-openidea-foldOpen, .cm-foldGutter .cm-openidea-foldClosed": { display: "inline-flex" },
+  ".cm-foldGutter .cm-openidea-foldOnHover": { opacity: "0" },
+  ".cm-gutters:hover .cm-foldGutter .cm-openidea-foldOnHover": { opacity: "1" },
   ".cm-foldGutter .cm-gutterElement:hover": { color: "var(--fg-secondary)" },
   ".cm-foldPlaceholder": {
     backgroundColor: "var(--editor-fold-chip)",
@@ -270,21 +342,27 @@ export const openideaTheme = EditorView.theme({
     margin: "0 2px",
     cursor: "pointer",
   },
+  ".cm-foldPlaceholder.cm-foldCompact": { color: "var(--fg-editor)", padding: "0", margin: "0" },
   ".cm-foldPlaceholder:hover": { backgroundColor: "color-mix(in srgb, var(--fg-muted) 24%, transparent)" },
 
-  // Indent guides (cm/indentGuides.ts)
+  // Indent guides (cm/indentGuides.ts): one 1px strip per guide, positioned per guide.
   // Above the text so a selection, or a mark's background, never covers part of a guide.
-  ".cm-openidea-guides": { position: "relative" },
-  ".cm-openidea-guides::after": {
+  ".cm-openidea-guides, .cm-openidea-guidesOn .cm-openidea-lens": { position: "relative" },
+  ".cm-openidea-guides::after, .cm-openidea-guidesOn .cm-openidea-lens::after": {
     content: '""',
     position: "absolute",
     inset: "0",
     pointerEvents: "none",
-    backgroundImage:
-      "repeating-linear-gradient(to right, var(--editor-indent-guide) 0 1px, transparent 1px calc(var(--openidea-guide-step) * 1ch))",
-    backgroundSize: "calc(var(--openidea-guide-levels) * var(--openidea-guide-step) * 1ch) 100%",
+    backgroundImage: "var(--openidea-guide-images, none)",
+    backgroundPosition: "var(--openidea-guide-positions, 0 0)",
+    // 1px strips per guide; Fill indent levels widens them via --openidea-guide-sizes.
+    backgroundSize: "var(--openidea-guide-sizes, 1px 100%)",
     backgroundRepeat: "no-repeat",
-    backgroundPosition: "6px 0",
+  },
+  // Filled steps are wide, so they go with the row backgrounds, under the selection layer:
+  // a selection, a search match and the caret row keep their own colours across the indentation.
+  ".cm-openidea-guidesFill .cm-openidea-guides::after, .cm-openidea-guidesFill .cm-openidea-lens::after": {
+    zIndex: "-1000",
   },
 
   // Rainbow brackets (cm/rainbowBrackets.ts); `*` too: the syntax highlighter's span sits inside and would win.
@@ -316,6 +394,9 @@ export const openideaTheme = EditorView.theme({
 
   // Find in file (cm/find.ts)
   ...findStyles,
+  ...markWidgetStyles,
+  // Find in Files preview matches (search/find/parts.tsx)
+  ".cm-openidea-searchResult": inlineBackground("var(--bg-search-result)"),
 
   // Overlays
   ".cm-tooltip": {
@@ -328,6 +409,11 @@ export const openideaTheme = EditorView.theme({
     borderRadius: "var(--radius-popup)",
     boxShadow: "var(--shadow-popup)",
   },
+  // Near the window edge CodeMirror caps the hover host's height; its sections then shrink and
+  // scroll inside the popup instead of running past its border. Content tooltips still carry
+  // their own `max-height` + `overflow` for the space they get when not squeezed.
+  ".cm-tooltip.cm-tooltip-hover": { display: "flex", flexDirection: "column" },
+  ".cm-tooltip-hover > .cm-tooltip-section": { minHeight: 0, flexShrink: 1 },
   ".cm-tooltip .cm-tooltip-arrow:before": {
     borderTopColor: "var(--border-popup)",
     borderBottomColor: "var(--border-popup)",
@@ -342,31 +428,54 @@ export const openideaTheme = EditorView.theme({
   // Sticky lines (cm/stickyScroll.ts)
   ".cm-openidea-sticky": {
     position: "absolute",
-    top: "0",
-    left: "0",
-    right: "12px",
-    zIndex: "4",
+    zIndex: "2",
+    boxSizing: "border-box",
     backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
     borderBottom: "1px solid var(--editor-gutter-border)",
     boxShadow: "0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent)",
-    fontFamily: "var(--openidea-editor-font, var(--font-mono))",
-    fontWeight: "var(--fw-code, 400)",
-    fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
-    lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
     overflow: "hidden",
     cursor: "pointer",
   },
   ".cm-openidea-stickyLine": { display: "flex", whiteSpace: "pre" },
   ".cm-openidea-stickyLine:hover": { backgroundColor: "var(--editor-caret-row)" },
+  ".cm-openidea-stickyGutter": { flex: "none", boxSizing: "border-box" },
   ".cm-openidea-stickyNumber": {
-    flex: "none",
-    textAlign: "right",
-    color: "var(--editor-line-number)",
+    display: "block",
     boxSizing: "border-box",
-    paddingRight: "8px",
   },
-  ".cm-openidea-stickyText": { flex: "1", overflow: "hidden" },
+  ".cm-openidea-stickyText": { flex: "1", overflow: "hidden", position: "relative" },
+  ".cm-openidea-stickyInner": { position: "relative" },
+  ".cm-openidea-scopeContext": {
+    position: "absolute",
+    zIndex: "3",
+    boxSizing: "border-box",
+    width: "max-content",
+    overflow: "hidden",
+    pointerEvents: "none",
+    backgroundColor: "var(--bg-popup)",
+    border: "1px solid var(--border-popup)",
+    borderRadius: "var(--radius-popup)",
+    boxShadow: "var(--shadow-popup)",
+    padding: "var(--space-0-5) var(--space-2) var(--space-0-5) 0",
+  },
+  ".cm-openidea-scopeLine": { display: "flex", whiteSpace: "pre" },
+  ".cm-openidea-scopeCode": { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" },
+  // The selection on a pinned line, under its text (as the selection layer in the editor).
+  ".cm-openidea-stickySelection": {
+    position: "absolute",
+    top: "0",
+    bottom: "0",
+    background: "var(--editor-selection-inactive)",
+    pointerEvents: "none",
+  },
+  "&.cm-focused .cm-openidea-stickySelection": { background: "var(--editor-selection)" },
 
   // Soft-wrap: continuation rows indent slightly, like IDEA's wrap sign column.
-  "&.cm-lineWrapping .cm-line, .cm-lineWrapping .cm-line": { paddingRight: "24px" },
+  "&.cm-lineWrapping .cm-line, .cm-lineWrapping .cm-line": {
+    paddingRight: "calc(24px + var(--cm-corner-inset, 0px))",
+  },
+  // The wrapped-part indent is a negative `text-indent` on the line (prefs.ts). Widgets inherit
+  // it, and a block-level box inside one (the inline blame, a line-end hint) would start its
+  // text that many columns to the left, over the code.
+  ".cm-line [contenteditable='false']": { textIndent: "0" },
 });

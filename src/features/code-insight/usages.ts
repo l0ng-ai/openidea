@@ -1,18 +1,28 @@
 /** Find Usages (⌥F7 → "usages" tool window) and Show Usages (⌥⌘F7 → popup). */
 import { create } from "zustand";
-import type { ClassifiedReference, ReferenceAccess, ReferenceKind, Location, RequestId } from "@/bindings";
+import { Channel } from "@tauri-apps/api/core";
+import type { ClassifiedReference, ReferenceAccess, ReferenceKind, Location, References, RequestId } from "@/bindings";
+import { contributedUsages, editorsFor } from "@/editor/api";
 import { clearLineTokens } from "@/editor/lineTokens";
+import { showPendingHint } from "@/editor/lsp/hint";
 import { incompleteNote } from "@/editor/lsp/lsp";
-import { commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { toolWindowService } from "@/workbench/contributions";
+import { dedupeLocations } from "@/editor/lsp/navigation";
+import { overriddenMethods, overriddenReferences } from "@/editor/lsp/overriddenReferences";
+import { commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { isVirtualUri } from "@/platform/virtualDocs";
+import { shortcutLabel } from "@/platform/keymap";
+import { synchronizeDocumentIndexes, toolWindowService } from "@/workbench/contributions";
 import {
   caretContext,
+  caretSynced,
   caretPoint,
   hint,
   lspRequest,
   openLocation,
   readManyFileLines,
   reportError,
+  withDocument,
   type CaretContext,
 } from "./ipc";
 import { syntaxUsages } from "./syntaxUsages";
@@ -49,7 +59,7 @@ export function groupUsages(
     const key = usageLocationKey(l);
     if (seen.has(key)) continue;
     seen.add(key);
-    const text = files.get(l.path)?.[l.range.start.line] ?? "";
+    const text = files.get(l.path)?.[l.range.start.line] ?? kinds.get(key)?.text ?? "";
     const endCol = l.range.end.line === l.range.start.line ? l.range.end.col : Math.max(text.length, l.range.start.col);
     let list = byPath.get(l.path);
     if (!list) byPath.set(l.path, (list = []));
@@ -86,6 +96,15 @@ export function trimPreview(u: Usage): { text: string; textCol: number; from: nu
   return { text, textCol: lead, from, to };
 }
 
+/** Project Files, or Project and Libraries (Java's dependency jars and JDK too). */
+export type UsageScope = "project" | "libraries";
+
+/** The scope a search ran in, when there was a choice (`null` when the server has none). */
+function searchedScope(libraries: boolean, librariesSkipped: boolean, widenable: boolean): UsageScope | null {
+  if (librariesSkipped) return "project";
+  return libraries && widenable ? "libraries" : null;
+}
+
 export interface UsageSearch {
   /** Identifies one search run (UI state such as expansion resets per run). */
   id: number;
@@ -97,6 +116,10 @@ export interface UsageSearch {
   note: string | null;
   /** Re-runs the same query (rerun button). */
   rerun: (() => void) | null;
+  /** Where it searched, when the server can search beyond Project Files (Java's jars and JDK). */
+  scope?: UsageScope | null;
+  /** Runs it again in Project and Libraries. */
+  searchLibraries?: (() => void) | null;
   /** Kept when a new search runs (Pin Tab). */
   pinned?: boolean;
 }
@@ -117,10 +140,37 @@ export const activeUsageSearch = (s: UsagesState): UsageSearch | null =>
 
 const MAX_TABS = 8;
 
-/** Shows `search` in a new tab, or in place of the selected one unless that is pinned. */
+// ---------------------------------------------------------------------------
+// View options (persisted toggle in the tool window's ⋮ menu).
+
+const OPTIONS_KEY = "openidea.usages.view.v1";
+
+export const useUsagesOptions = create<{ preview: boolean; openInNewTab: boolean }>(() => {
+  try {
+    return {
+      preview: true,
+      openInNewTab: false,
+      ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}"),
+    };
+  } catch {
+    return { preview: true, openInNewTab: false };
+  }
+});
+
+useUsagesOptions.subscribe((s) => {
+  try {
+    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable */
+  }
+});
+
+/** Shows `search` in a new tab, or in place of the selected one unless that is pinned
+ * (or "Open Results in New Tab" is on). */
 export function openUsageTab(search: UsageSearch) {
+  const alwaysNew = useUsagesOptions.getState().openInNewTab;
   useUsages.setState((s) => {
-    const reused = s.tabs.find((t) => t.id === s.active && !t.pinned);
+    const reused = alwaysNew ? undefined : s.tabs.find((t) => t.id === s.active && !t.pinned);
     const tabs = reused ? s.tabs.map((t) => (t === reused ? search : t)) : [...s.tabs, search];
     return { tabs: tabs.slice(-MAX_TABS), active: search.id };
   });
@@ -150,6 +200,14 @@ export function closeUsageTab(id: number) {
     const active = s.active === id ? (tabs[Math.min(i, tabs.length - 1)]?.id ?? null) : s.active;
     return { tabs, active };
   });
+  // As in IDEA, the tool window and its stripe button go away with its last tab.
+  if (!useUsages.getState().tabs.length) {
+    try {
+      toolWindowService().hide("usages", { removeFromStripe: true });
+    } catch {
+      // Workbench not ready (tests).
+    }
+  }
 }
 
 /** Rerun of the selected tab (⌘R in the Find Usages tool window). */
@@ -163,6 +221,10 @@ interface UsagesPopupState {
   symbol: string | null;
   groups: UsageGroup[];
   note: string | null;
+  /** Shows those found so far while the search goes on. */
+  loading: boolean;
+  /** Where it searched, when the server can search beyond Project Files. */
+  scope: UsageScope | null;
 }
 
 export const useUsagesPopup = create<UsagesPopupState>(() => ({
@@ -171,32 +233,110 @@ export const useUsagesPopup = create<UsagesPopupState>(() => ({
   symbol: null,
   groups: [],
   note: null,
+  loading: false,
+  scope: null,
 }));
 
 interface FetchedUsages {
   groups: UsageGroup[];
   note: string | null;
+  librariesSkipped: boolean;
+}
+
+/** Paths whose lines are read to show these usages: not those the server gave along. */
+function pathsToRead(locs: readonly Location[], classified: readonly ClassifiedReference[]): string[] {
+  const given = new Set(classified.filter((r) => r.text != null).map((r) => usageLocationKey(r.location)));
+  return locs.filter((l) => !given.has(usageLocationKey(l))).map((l) => l.path);
 }
 
 /**
  * The server's references across the project (files outside its analysis scope
  * included); when it is not ready or fails, the syntax fallback (an empty server
- * answer is respected). Without a fallback the server error stands.
+ * answer is respected). Without a fallback the server error stands. Without
+ * `libraries`, Java's dependencies and JDK are not searched (Project Files); with it,
+ * those found in the sources go to `onPartial` before the slower search for the rest.
  * Cancel with `commands.cancelRequest(request)`.
  */
-export async function fetchUsages(c: CaretContext, request: RequestId = nextRequestId()): Promise<FetchedUsages> {
+export async function fetchUsages(
+  c: CaretContext,
+  request: RequestId = nextRequestId(),
+  onPartial?: (found: FetchedUsages) => void,
+  libraries = false,
+): Promise<FetchedUsages> {
   // Usage lines are read afresh: so are the files their syntax colours come from.
   clearLineTokens();
+  const before = c.view?.state.doc;
   let locs: Location[];
   let classified: ClassifiedReference[] = [];
   let note: string | null = null;
+  let librariesSkipped = false;
+  await caretSynced(c);
+  const indexed = await synchronizeDocumentIndexes(c.path, "usages");
+  if (c.view && c.view.state.doc !== before) throw new IpcError({ kind: "cancelled", message: "", data: null });
+  // Names the server doesn't connect (pytest fixtures): their provider answers instead.
+  const contributed = await contributedUsages({ doc: c.doc, path: c.path, pos: { line: c.line, col: c.col } }, request);
+  if (contributed) {
+    const lines = await readManyFileLines(contributed.map((l) => l.path));
+    return { groups: groupUsages(contributed, lines, []), note: null, librariesSkipped: false };
+  }
+  let settled = false;
+  // Partial results repeat those found before: lines read from disk are kept for the search.
+  const fromDisk = new Map<string, string[]>();
+  let reading: Promise<unknown> | null = null;
+  const readLines = (paths: readonly string[]) => {
+    const unique = [...new Set(paths)];
+    // Virtual documents are read as before: their own requests are shared while in flight.
+    const virtual = readManyFileLines(unique.filter(isVirtualUri));
+    // One result at a time, so each reads only what those before it did not.
+    const read = (reading ?? Promise.resolve()).then(async () => {
+      const files = await readManyFileLines(unique.filter((p) => !isVirtualUri(p) && !fromDisk.has(p)));
+      for (const [p, lines] of files) if (lines && !editorsFor(p)[0]) fromDisk.set(p, lines);
+      const out = new Map([...(await virtual), ...files]);
+      // An open editor's text is taken afresh: it may have changed since the last result.
+      for (const p of unique) {
+        if (out.has(p)) continue;
+        const editor = editorsFor(p)[0];
+        out.set(p, editor ? editor.view.state.doc.toJSON() : (fromDisk.get(p) ?? null));
+      }
+      return out;
+    });
+    reading = read.catch(() => {});
+    return read;
+  };
+  const channel = new Channel<References>();
+  channel.onmessage = (refs) => {
+    if (!onPartial) return;
+    void readLines(pathsToRead(refs.locations, refs.classified ?? [])).then((files) => {
+      if (settled) return;
+      onPartial({
+        groups: groupUsages(refs.locations, files, refs.classified ?? []),
+        note: refs.incomplete ? incompleteNote(refs.incomplete, c.word) : null,
+        librariesSkipped: false,
+      });
+    });
+  };
+  // Needs no request: looked up while the server searches.
+  const overridden = overriddenMethods(c.path, c.doc, { line: c.line, col: c.col });
   try {
     const refs = await lspRequest(() =>
-      commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true),
-    );
+      commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, channel),
+    ).finally(() => {
+      settled = true;
+      // Partial results that come later are dropped; a remote channel may keep this callback (and the cache).
+      channel.onmessage = () => {};
+    });
     locs = refs.locations;
     classified = refs.classified ?? [];
+    librariesSkipped = refs.librariesSkipped ?? false;
     if (refs.incomplete) note = incompleteNote(refs.incomplete, c.word);
+    const inherited = await overriddenReferences(await overridden, (doc, at) =>
+      lspRequest(() => commands.lspReferences(request, doc, at, false, true, libraries, new Channel())),
+    );
+    for (const r of inherited) {
+      locs = locs.concat(r.locations);
+      if (r.incomplete) note ??= incompleteNote(r.incomplete, c.word);
+    }
+    if (inherited.length) locs = dedupeLocations(locs);
   } catch (e) {
     if (isCancelled(e)) throw e;
     let fb = null;
@@ -210,8 +350,10 @@ export async function fetchUsages(c: CaretContext, request: RequestId = nextRequ
     locs = fb.locs;
     note = fb.note;
   }
-  const files = await readManyFileLines(locs.map((l) => l.path));
-  return { groups: groupUsages(locs, files, classified), note };
+  if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
+  const paths = pathsToRead(locs, classified);
+  const files = await (reading ? readLines(paths) : readManyFileLines(paths));
+  return { groups: groupUsages(locs, files, classified), note, librariesSkipped };
 }
 
 /** In-flight server requests: of tool window searches by search id, and of the popup. */
@@ -231,7 +373,9 @@ export function resetUsages() {
   if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
   popupRequest = null;
   useUsages.setState({ tabs: [], active: null });
-  useUsagesPopup.setState({ open: false, symbol: null, groups: [], note: null });
+  recentSearches = [];
+  useUsagesPopup.setState({ open: false, symbol: null, groups: [], note: null, loading: false, scope: null });
+  popupTarget = null;
 }
 
 export async function findUsages() {
@@ -240,9 +384,63 @@ export async function findUsages() {
     hint("Open a file to find usages");
     return;
   }
-  const run = async (prev: number | null) => {
+  await searchUsages(c, (fetch) => fetch(c), false, false);
+}
+
+/** A past Find Usages search, run again by Recent Find Usages. */
+export interface RecentUsageSearch {
+  path: string;
+  line: number;
+  col: number;
+  symbol: string | null;
+  libraries: boolean;
+  widenable: boolean;
+}
+
+const MAX_RECENT = 10;
+let recentSearches: RecentUsageSearch[] = [];
+
+/** Recent Find Usages: the last searches, newest first, one per caret position. */
+export const recentUsageSearches = (): readonly RecentUsageSearch[] => recentSearches;
+
+/** Runs `search` again in a new tab, in its file's document whether or not an editor still has it open. */
+export async function rerunRecentUsages(search: RecentUsageSearch) {
+  const { path, line, col, symbol, libraries, widenable } = search;
+  await searchUsages(
+    { path, line, col, word: symbol },
+    (fetch) =>
+      withDocument(path, (doc) =>
+        fetch({ doc, path, line, col, word: symbol, view: editorsFor(path)[0]?.view ?? null }),
+      ),
+    libraries,
+    widenable,
+  );
+}
+
+/** Runs `fetch` with the caret of a search: the editor's, or one in a document opened for each run. */
+type InDocument = <T>(fetch: (c: CaretContext) => Promise<T>) => Promise<T>;
+
+/** Searches the usages at `c` into the tool window. */
+async function searchUsages(
+  c: Pick<CaretContext, "path" | "line" | "col" | "word">,
+  inDocument: InDocument,
+  libraries: boolean,
+  widenable: boolean,
+) {
+  const here = (r: RecentUsageSearch) => r.path === c.path && r.line === c.line && r.col === c.col;
+  // `widenable`: an earlier run of this search skipped the libraries.
+  const run = async (prev: number | null, libraries: boolean, widenable: boolean) => {
+    recentSearches = [
+      { path: c.path, line: c.line, col: c.col, symbol: c.word, libraries, widenable },
+      ...recentSearches.filter((r) => !here(r)),
+    ].slice(0, MAX_RECENT);
     const id = ++searchSeq;
-    const base = { id, symbol: c.word, rerun: () => void run(id) };
+    const base = {
+      id,
+      symbol: c.word,
+      rerun: () => void run(id, libraries, widenable),
+      searchLibraries: () => void run(id, true, true),
+    };
     const loading = { ...base, loading: true, groups: [], error: null, note: null };
     if (prev !== null) cancelSearch(prev);
     if (prev === null || !replaceUsageTab(prev, loading)) openUsageTab(loading);
@@ -250,8 +448,19 @@ export async function findUsages() {
     const request = nextRequestId();
     inflight.set(id, request);
     try {
-      const { groups, note } = await fetchUsages(c, request);
-      replaceUsageTab(id, { ...base, loading: false, groups, error: null, note });
+      const { groups, note, librariesSkipped } = await inDocument((caret) =>
+        fetchUsages(
+          caret,
+          request,
+          (found) => {
+            if (inflight.get(id) === request)
+              replaceUsageTab(id, { ...loading, groups: found.groups, note: found.note });
+          },
+          libraries,
+        ),
+      );
+      const scope = searchedScope(libraries, librariesSkipped, widenable);
+      replaceUsageTab(id, { ...base, loading: false, groups, error: null, note, scope });
     } catch (e) {
       // Cancelled here (closed tab, rerun): a newer state already replaced it.
       if (isCancelled(e) && !inflight.has(id)) return;
@@ -262,7 +471,7 @@ export async function findUsages() {
       if (inflight.get(id) === request) inflight.delete(id);
     }
   };
-  await run(null);
+  await run(null, libraries, widenable);
 }
 
 /**
@@ -300,34 +509,126 @@ export function dismissUsagesPopup() {
   useUsagesPopup.setState({ open: false });
 }
 
+/** How long Show Usages waits for all usages before it opens with those found so far. */
+const EARLY_POPUP_DELAY_MS = 300;
+/** How long the hint after Show Usages stays (and invoking it again widens its search). */
+const HINT_MS = 4000;
+
+/**
+ * What the popup, or the hint after it, shows usages of: invoked again meanwhile, Show
+ * Usages searches it in Project and Libraries, wherever the caret is now.
+ */
+let popupTarget: { c: CaretContext; widenable: boolean; hintUntil: number } | null = null;
+
 export async function showUsagesPopup() {
+  const target = popupTarget;
+  const popup = useUsagesPopup.getState();
+  if (target?.widenable && ((popup.open && popup.scope === "project") || Date.now() < target.hintUntil)) {
+    await searchPopup(target.c, true, true);
+    return;
+  }
   const c = caretContext();
   if (!c) {
     hint("Open a file to show usages");
     return;
   }
+  await searchPopup(c, false, false);
+}
+
+/** The popup's scope chooser: searches its symbol again in `scope`. */
+export function setUsagesPopupScope(scope: UsageScope) {
+  const target = popupTarget;
+  if (!target || scope === useUsagesPopup.getState().scope) return;
+  void searchPopup(target.c, scope === "libraries", target.widenable);
+}
+
+async function searchPopup(c: CaretContext, libraries: boolean, widenable: boolean) {
+  // Set from the start: the scope chooser can switch while this search goes on.
+  popupTarget = { c, widenable, hintUntil: 0 };
+  const reopened = useUsagesPopup.getState().open;
+  if (reopened) useUsagesPopup.setState({ loading: true, scope: libraries ? "libraries" : "project" });
   if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
   const request = nextRequestId();
   popupRequest = request;
-  try {
-    const { groups, note } = await fetchUsages(c, request);
+  // Opened while the search goes on when it takes a while, with the usages found so far;
+  // once it showed some, it stays open, even when they were all. A search that ends with
+  // none or one closes a popup that showed none yet and answers with the hint or the jump.
+  let early = false;
+  let shown = false;
+  let found: FetchedUsages | null = null;
+  // Until the popup or the answer shows (a reopened popup has its own spinner).
+  const pending = !reopened && c.view ? showPendingHint(c.view, "Searching for usages…") : () => {};
+  const openEarly = () => {
     if (popupRequest !== request) return;
+    pending();
+    if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
+    early = true;
+    shown ||= !!found;
+    const so = found ?? { groups: [], note: null };
+    // The scope searched: the chooser can have switched a widenable search back to Project Files.
+    const scope = widenable ? (libraries ? "libraries" : "project") : null;
+    useUsagesPopup.setState({ groups: so.groups, note: so.note, loading: true, scope });
+  };
+  const timer = setTimeout(openEarly, EARLY_POPUP_DELAY_MS);
+  const again = shortcutLabel("find.showUsages");
+  try {
+    const { groups, note, librariesSkipped } = await fetchUsages(
+      c,
+      request,
+      (partial) => {
+        if (!usageCount(partial.groups)) return;
+        found = partial;
+        if (early) openEarly();
+      },
+      libraries,
+    ).finally(() => {
+      clearTimeout(timer);
+      pending();
+    });
+    if (popupRequest !== request) return;
+    const scope = searchedScope(libraries, librariesSkipped, widenable);
+    popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
     const total = usageCount(groups);
+    if (shown || reopened || total > 1) {
+      if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
+      useUsagesPopup.setState({ groups, note, loading: false, scope });
+      return;
+    }
+    if (early) useUsagesPopup.setState({ open: false, loading: false });
+    // As in IDEA, the hint offers to widen the search, which Show Usages does while it shows.
+    const widen = scope === "project" && again !== "";
+    if (widen) popupTarget.hintUntil = Date.now() + HINT_MS;
+    // The count and scope, for tests: the hint is the whole answer.
+    const counted: Record<string, string> = scope ? { usages: String(total), scope } : { usages: String(total) };
     if (!total) {
-      const none = c.word ? `No usages of '${c.word}' found` : "No usages found";
-      hint(note ? `${none}. ${note}` : none);
+      if (widen)
+        hint(
+          `No usages found in Project Files. Press ${again} again to search in 'Project and Libraries'`,
+          "info",
+          counted,
+        );
+      else if (scope === "project") hint("No usages found in Project Files", "info", counted);
+      else {
+        const none = c.word ? `No usages of '${c.word}' found` : "No usages found";
+        hint(note ? `${none}. ${note}` : none, "info", counted);
+      }
       return;
     }
-    if (total === 1) {
-      // IDEA jumps to the only usage and says so in the target editor.
-      const u = groups[0]!.usages[0]!;
-      await openLocation(u.path, u.line, u.col);
-      hint("Only one usage in Project Files");
-      return;
-    }
-    useUsagesPopup.setState({ open: true, anchor: caretPoint(), symbol: c.word, groups, note });
+    // IDEA jumps to the only usage and says so in the target editor.
+    const u = groups[0]!.usages[0]!;
+    await openLocation(u.path, u.line, u.col);
+    if (widen)
+      hint(
+        `Only one usage in Project Files. Press ${again} again to search in 'Project and Libraries'`,
+        "info",
+        counted,
+      );
+    else if (scope === "libraries") hint("Only one usage in Project and Libraries", "info", counted);
+    else hint("Only one usage in Project Files", "info", counted);
   } catch (e) {
     if (popupRequest !== request || isCancelled(e)) return;
+    if (early && !shown && !reopened) useUsagesPopup.setState({ open: false, loading: false });
+    else if (early || reopened) useUsagesPopup.setState({ loading: false });
     reportError(e);
   } finally {
     if (popupRequest === request) popupRequest = null;

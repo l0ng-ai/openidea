@@ -1,14 +1,24 @@
-//! macOS window tab preferences, applied to application-drawn project tabs.
+//! macOS project tabs: native window tab groups behind the page's own tab bar.
 use crate::windows::{Launch, WindowsState};
 use ide_core::{IdeError, IdeResult};
 use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
 use objc2::{
-    MainThreadMarker,
+    MainThreadMarker, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel},
+    runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+    sel,
 };
-use objc2_app_kit::{NSWindow, NSWindowUserTabbingPreference};
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSRect};
+use objc2_app_kit::{
+    NSAnimationContext, NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowUserTabbingPreference,
+};
+use objc2_foundation::{NSObjectProtocol, NSRange, NSRect};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::CStr,
+    sync::{OnceLock, mpsc::SyncSender},
+    time::Duration,
+};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 fn tabbing_preference(app: &AppHandle) -> IdeResult<TabbingPreference> {
@@ -46,239 +56,743 @@ pub fn new_project_tab_target(app: &AppHandle, launch: &Launch) -> IdeResult<Opt
         let host = app.state::<crate::state::AppState>();
         host.project(w.label()).is_ok_and(|p| !p.light) || host.remote_dev.get(w.label()).is_some()
     });
-    // A project-tab group is fullscreen through simple fullscreen, which the native flag misses.
-    let fullscreen =
-        active.as_ref().is_some_and(|w| w.is_fullscreen().unwrap_or(false) || is_simple_fullscreen(w.label()));
+    let fullscreen = active.as_ref().is_some_and(|w| w.is_fullscreen().unwrap_or(false));
     let light_edit = launch.project.is_none() && launch.remote.is_none();
     Ok(should_group_new_project(tabbing_preference(app)?, fullscreen, active.is_some(), light_edit)
         .then_some(active)
         .flatten())
 }
 
-struct FullscreenObserver(Retained<ProtocolObject<dyn NSObjectProtocol>>);
-
-impl Drop for FullscreenObserver {
-    fn drop(&mut self) {
-        let observer: &ProtocolObject<dyn NSObjectProtocol> = &self.0;
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref()) };
+/// Runs `f` on the main thread before returning, so it takes effect before what the caller does next.
+fn on_main<R: Send + 'static>(window: &WebviewWindow, f: impl FnOnce() -> R + Send + 'static) -> tauri::Result<R> {
+    if MainThreadMarker::new().is_some() {
+        return Ok(f());
     }
-}
-
-thread_local! {
-    static FULLSCREEN_TRANSFERS: std::cell::RefCell<std::collections::HashMap<String, FullscreenObserver>> = std::cell::RefCell::default();
-}
-
-pub fn forget_fullscreen(label: &str) {
-    FULLSCREEN_TRANSFERS.with_borrow_mut(|observers| observers.remove(label));
-}
-
-/// AppKit cannot enter another window's fullscreen Space until the old one has exited.
-pub fn transfer_fullscreen(from: &WebviewWindow, to: &WebviewWindow) -> tauri::Result<()> {
-    let source = from.label().to_owned();
-    let to = to.clone();
-    from.with_webview(move |webview| unsafe {
-        let native = &*webview.ns_window().cast::<NSWindow>();
-        forget_fullscreen(&source);
-        let label = source.clone();
-        let block = block2::RcBlock::new(move |_| {
-            forget_fullscreen(&label);
-            let app = to.app_handle();
-            let selected = app.state::<WindowsState>().groups.lock().group(to.label()).map(|g| g.selected.clone());
-            if let Some(selected) = selected {
-                // Exiting fullscreen can show the old window again; reapply group visibility.
-                let _ = crate::window_groups::select(app, &selected, &selected);
-                if selected == to.label() {
-                    let _ = to.set_fullscreen(true);
-                }
-            }
-        });
-        let observer = NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(objc2_app_kit::NSWindowDidExitFullScreenNotification),
-            Some(native),
-            None,
-            &block,
-        );
-        FULLSCREEN_TRANSFERS.with_borrow_mut(|observers| observers.insert(source, FullscreenObserver(observer)));
-        native.toggleFullScreen(None);
-    })
-}
-
-/// Windows in simple fullscreen. Grouped project windows take turns in one Space; simple
-/// fullscreen covers the screen without a Space of its own, so switching projects is a plain
-/// show/hide instead of leaving one fullscreen Space and entering another.
-static SIMPLE_FULLSCREEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-pub fn is_simple_fullscreen(label: &str) -> bool {
-    SIMPLE_FULLSCREEN.lock().unwrap().iter().any(|l| l == label)
-}
-
-pub fn set_simple_fullscreen(window: &WebviewWindow, on: bool) -> tauri::Result<()> {
-    if !on {
-        // Before the window goes back to its own frame.
-        let target = window.clone();
-        window.run_on_main_thread(move || keep_window_buttons(&target, false))?;
-    }
-    window.set_simple_fullscreen(on)?;
-    let any = {
-        let mut labels = SIMPLE_FULLSCREEN.lock().unwrap();
-        labels.retain(|l| l != window.label());
-        if on {
-            labels.push(window.label().to_owned());
-        }
-        !labels.is_empty()
-    };
-    let target = window.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     window.run_on_main_thread(move || {
-        present(any);
-        if on {
-            keep_window_buttons(&target, true);
-        }
+        let _ = tx.send(f());
+    })?;
+    rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
+}
+
+/// Project tabs are native window tabs, so a group shares one frame and enters full screen as one
+/// window, with the system's window buttons on whichever tab is shown. The tab bar is the page's
+/// own; AppKit's is hidden, and windows never join a tab group on their own.
+pub fn prepare_window_tabbing(mtm: MainThreadMarker) {
+    NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+}
+
+fn native(window: &WebviewWindow) -> Option<&'static NSWindow> {
+    let pointer = window.ns_window().ok()?;
+    Some(unsafe { &*pointer.cast::<NSWindow>() })
+}
+
+/// Whether `window` is the tab its native tab group shows, in one native group with every member
+/// of `members` that still has a native window (not mid-merge). Main thread only.
+pub fn shown_tab(window: &WebviewWindow, members: &[WebviewWindow]) -> bool {
+    native(window).is_some_and(|native| {
+        native.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| std::ptr::eq(Retained::as_ptr(&w), native))
+            && members.iter().filter_map(self::native).all(|m| same_group(native, m))
     })
 }
 
-/// A window in simple fullscreen: its `NSWindow` and the minimum size restored when it leaves.
-struct Covering {
-    native: usize,
-    min_size: objc2_foundation::NSSize,
+fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
+    match (a.tabGroup(), b.tabGroup()) {
+        (Some(a), Some(b)) => Retained::as_ptr(&a) == Retained::as_ptr(&b),
+        _ => false,
+    }
+}
+
+/// Upper bound on waiting for an occluded WKWebView to commit a GPU frame
+/// before swapping tabs, so a busy WebContent process never makes tab switching feel stuck.
+const TAB_PREWARM_TIMEOUT: Duration = Duration::from_millis(80);
+
+struct PendingTabSwitch<W = Retained<NSView>> {
+    generation: u64,
+    webview: W,
+    done: Option<SyncSender<()>>,
+}
+
+impl<W> PendingTabSwitch<W> {
+    fn take_matching(slot: &mut Option<Self>, generation: u64) -> Option<Self> {
+        if slot.as_ref().is_some_and(|p| p.generation == generation) { slot.take() } else { None }
+    }
+
+    fn finish(mut self, restore: impl FnOnce(&W)) {
+        restore(&self.webview);
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+enum PrewarmOutcome {
+    Switched,
+    MissingNative,
+    Waiting { generation: u64, rx: std::sync::mpsc::Receiver<()> },
 }
 
 thread_local! {
-    static COVERING: std::cell::RefCell<std::collections::HashMap<String, Covering>> = std::cell::RefCell::default();
+    static NEXT_SWITCH_GENERATION: Cell<u64> = const { Cell::new(0) };
+    static PENDING_TAB_SWITCH: RefCell<Option<PendingTabSwitch>> = const { RefCell::new(None) };
 }
 
-/// Simple fullscreen drops the title bar and resizing; ours is transparent over the web toolbar,
-/// so keep it and its buttons, the green one (enabled only for a resizable window) leading back
-/// out of fullscreen. A minimum size of the whole screen keeps the edges from being dragged.
-/// A titled window is kept below the menu bar or camera housing; see `constrain_frame_rect`.
-fn keep_window_buttons(window: &WebviewWindow, on: bool) {
-    use objc2_app_kit::NSWindowStyleMask;
-    let Ok(pointer) = window.ns_window() else { return };
-    let native = unsafe { &*pointer.cast::<NSWindow>() };
-    let label = window.label().to_owned();
-    if !on {
-        if let Some(covering) = COVERING.with_borrow_mut(|windows| windows.remove(&label)) {
-            native.setMinSize(covering.min_size);
+fn next_switch_generation() -> u64 {
+    NEXT_SWITCH_GENERATION.with(|slot| {
+        let next = slot.get().wrapping_add(1);
+        slot.set(next);
+        next
+    })
+}
+
+fn without_animation<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            NSAnimationContext::endGrouping();
         }
+    }
+    NSAnimationContext::beginGrouping();
+    let _guard = Guard;
+    let ctx = NSAnimationContext::currentContext();
+    ctx.setDuration(0.0);
+    ctx.setAllowsImplicitAnimation(false);
+    f()
+}
+
+fn frames_differ(a: NSRect, b: NSRect) -> bool {
+    a.origin.x != b.origin.x
+        || a.origin.y != b.origin.y
+        || a.size.width != b.size.width
+        || a.size.height != b.size.height
+}
+
+fn web_view(window: &NSWindow) -> Option<Retained<NSView>> {
+    let class = AnyClass::get(c"WKWebView")?;
+    window.contentView()?.subviews().iter().find(|view| view.isKindOfClass(class))
+}
+
+fn webview_supports_prewarm(webview: &NSView) -> bool {
+    unsafe {
+        let has_setter: bool = msg_send![webview, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
+        let has_getter: bool = msg_send![webview, respondsToSelector: sel!(_windowOcclusionDetectionEnabled)];
+        let has_update: bool = msg_send![webview, respondsToSelector: sel!(_doAfterNextPresentationUpdate:)];
+        if !(has_setter && has_getter && has_update) {
+            return false;
+        }
+        msg_send![webview, _windowOcclusionDetectionEnabled]
+    }
+}
+
+fn set_window_occlusion_detection_enabled(webview: &NSView, enabled: bool) {
+    unsafe {
+        let _: () = msg_send![webview, _setWindowOcclusionDetectionEnabled: enabled];
+    }
+}
+
+/// Restores occlusion detection on any superseded pre-warm and unblocks its caller.
+fn cancel_pending_tab_switch() {
+    let pending = PENDING_TAB_SWITCH.with(|slot| slot.borrow_mut().take());
+    if let Some(pending) = pending {
+        pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
+    }
+}
+
+fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) -> bool {
+    let Some(shown) = native(target) else {
+        tracing::debug!(target = target.label(), "cannot sync native tab group without the target window");
+        return false;
+    };
+    let Some(anchor_window) = native(anchor) else {
+        tracing::debug!(
+            anchor = anchor.label(),
+            target = target.label(),
+            "cannot sync native tab group without the anchor window"
+        );
+        return false;
+    };
+    without_animation(|| {
+        // Joining into a new tab's desktop window would take the existing group out of full screen.
+        for member in members.iter().filter(|m| m.label() != anchor.label()) {
+            if let Some(window) = native(member)
+                && !same_group(anchor_window, window)
+            {
+                anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
+            }
+        }
+        if let Some(group) = shown.tabGroup()
+            && group
+                .selectedWindow()
+                .is_none_or(|current| !std::ptr::eq(Retained::as_ptr(&current), std::ptr::from_ref(shown)))
+        {
+            group.setSelectedWindow(Some(shown));
+        }
+        // Hide AppKit's tab bar before ordering front so it cannot flash over our tab strip.
+        hide_tab_bar(shown);
+        if !shown.isKeyWindow() {
+            shown.makeKeyAndOrderFront(None);
+        }
+        for member in members {
+            if let Some(window) = native(member) {
+                hide_tab_bar(window);
+            }
+        }
+    });
+    true
+}
+
+fn complete_pending_tab_switch(
+    generation: u64,
+    members: &[WebviewWindow],
+    anchor: &WebviewWindow,
+    target: &WebviewWindow,
+) {
+    let pending = PENDING_TAB_SWITCH.with(|slot| PendingTabSwitch::take_matching(&mut slot.borrow_mut(), generation));
+    let Some(pending) = pending else { return };
+    let _ = switch_tab_group_now(members, anchor, target);
+    // Restore occlusion detection only after `target` is visible on screen so WebKit does not
+    // bounce `ActivityState::IsVisible` through `false` -> `true`.
+    pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
+}
+
+/// Adds `members` to the existing anchor's native tab group and shows `selected`.
+///
+/// Background project tabs keep their web views attached. Before showing an occluded tab,
+/// give WebKit a bounded wait to present its next frame at the incoming window size.
+pub fn sync_tab_group(
+    members: Vec<WebviewWindow>,
+    anchor: &WebviewWindow,
+    selected: &WebviewWindow,
+) -> tauri::Result<()> {
+    let anchor = anchor.clone();
+    let target = selected.clone();
+    if MainThreadMarker::new().is_some() {
+        cancel_pending_tab_switch();
+        if switch_tab_group_now(&members, &anchor, &target) {
+            return Ok(());
+        }
+        return Err(tauri::Error::WindowNotFound);
+    }
+
+    let members_for_setup = members.clone();
+    let anchor_for_setup = anchor.clone();
+    let target_for_setup = target.clone();
+    let outcome = on_main(selected, move || {
+        cancel_pending_tab_switch();
+        let Some(shown) = native(&target_for_setup) else {
+            tracing::debug!(
+                target = target_for_setup.label(),
+                "cannot sync native tab group without the target window"
+            );
+            return PrewarmOutcome::MissingNative;
+        };
+        let Some(anchor_window) = native(&anchor_for_setup) else {
+            tracing::debug!(
+                anchor = anchor_for_setup.label(),
+                target = target_for_setup.label(),
+                "cannot sync native tab group without the anchor window"
+            );
+            return PrewarmOutcome::MissingNative;
+        };
+        let all_grouped = members_for_setup.iter().all(|m| native(m).is_some_and(|w| same_group(anchor_window, w)));
+        let occluded = !shown.occlusionState().contains(NSWindowOcclusionState::Visible);
+        if anchor_for_setup.label() != target_for_setup.label() && all_grouped && occluded {
+            // Match the currently visible tab's frame first (outside native fullscreen) so WebKit
+            // pre-warms the tab at its post-swap size.
+            let reference = shown.tabGroup().and_then(|group| group.selectedWindow());
+            let reference_window: &NSWindow = reference.as_deref().unwrap_or(anchor_window);
+            let in_fullscreen = reference_window.styleMask().contains(NSWindowStyleMask::FullScreen)
+                || shown.styleMask().contains(NSWindowStyleMask::FullScreen);
+            let reference_frame = reference_window.frame();
+            if !in_fullscreen && frames_differ(shown.frame(), reference_frame) {
+                shown.setFrame_display(reference_frame, false);
+            }
+
+            if let Some(webview) = web_view(shown)
+                && webview_supports_prewarm(&webview)
+            {
+                let generation = next_switch_generation();
+                let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+                set_window_occlusion_detection_enabled(&webview, false);
+                PENDING_TAB_SWITCH.with(|slot| {
+                    *slot.borrow_mut() =
+                        Some(PendingTabSwitch { generation, webview: webview.clone(), done: Some(done_tx) });
+                });
+
+                let cb_members = members_for_setup.clone();
+                let cb_anchor = anchor_for_setup.clone();
+                let cb_target = target_for_setup.clone();
+                let block = block2::RcBlock::new(move || {
+                    complete_pending_tab_switch(generation, &cb_members, &cb_anchor, &cb_target);
+                });
+                unsafe {
+                    let _: () = msg_send![&*webview, _doAfterNextPresentationUpdate: &*block];
+                }
+                return PrewarmOutcome::Waiting { generation, rx: done_rx };
+            }
+        }
+
+        if switch_tab_group_now(&members_for_setup, &anchor_for_setup, &target_for_setup) {
+            PrewarmOutcome::Switched
+        } else {
+            PrewarmOutcome::MissingNative
+        }
+    })?;
+
+    if matches!(&outcome, PrewarmOutcome::MissingNative) {
+        return Err(tauri::Error::WindowNotFound);
+    }
+    if let PrewarmOutcome::Waiting { generation, rx } = outcome
+        && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
+    {
+        on_main(selected, move || {
+            complete_pending_tab_switch(generation, &members, &anchor, &target);
+        })?;
+    }
+    Ok(())
+}
+
+pub fn fullscreen_in_background(window: &WebviewWindow) -> bool {
+    let target = window.clone();
+    on_main(window, move || {
+        let active =
+            MainThreadMarker::new().is_some_and(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isActive());
+        !active && native(&target).is_some_and(|w| w.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen))
+    })
+    .unwrap_or(false)
+}
+
+/// Takes `window` out of its tab group into a window of its own; in full screen, a Space of its own.
+pub fn move_tab_to_new_window(window: &WebviewWindow) -> tauri::Result<()> {
+    let target = window.clone();
+    on_main(window, move || {
+        cancel_pending_tab_switch();
+        let Some(native) = native(&target) else { return };
+        if native.tabbedWindows().is_some_and(|tabs| tabs.count() > 1) {
+            native.moveTabToNewWindow(None);
+        }
+        hide_tab_bar(native);
+    })
+}
+
+/// Hides `windows` together in a single main-thread turn so a closing window or tab group
+/// disappears at once instead of flipping through remaining tabs while webviews tear down.
+/// Native fullscreen windows are left for AppKit's own Space close transition.
+pub fn hide_windows(windows: Vec<WebviewWindow>) {
+    if windows.is_empty() {
         return;
     }
-    let Some(screen) = native.screen() else { return };
-    let frame = screen.frame();
-    COVERING.with_borrow_mut(|windows| {
-        windows.entry(label).or_insert_with(|| Covering { native: pointer as usize, min_size: native.minSize() });
+    let first = windows[0].clone();
+    let _ = on_main(&first, move || {
+        cancel_pending_tab_switch();
+        for window in &windows {
+            if window.is_fullscreen().unwrap_or(false) {
+                continue;
+            }
+            if let Some(native) = native(window) {
+                native.orderOut(None);
+            }
+        }
     });
-    native.setMinSize(frame.size);
-    native.setStyleMask(native.styleMask() | NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable);
-    native.setFrame_display(frame, true);
 }
 
-/// Forgets a closed window; true when it was in simple fullscreen.
-pub fn forget_simple_fullscreen(app: &AppHandle, label: &str) -> bool {
-    let (was, any) = {
-        let mut labels = SIMPLE_FULLSCREEN.lock().unwrap();
-        let before = labels.len();
-        labels.retain(|l| l != label);
-        (labels.len() != before, !labels.is_empty())
-    };
-    if was {
-        let label = label.to_owned();
-        let _ = app.run_on_main_thread(move || {
-            COVERING.with_borrow_mut(|windows| windows.remove(&label));
-            present(any);
-        });
+fn has_tab_bar(view: &objc2_app_kit::NSView) -> bool {
+    let class = view.class().name().to_string_lossy();
+    class.contains("TabBar") || view.subviews().iter().any(|v| has_tab_bar(&v))
+}
+
+/// Hides AppKit's tab bar, which a window shows while its group has more than one tab. It moves to
+/// whichever tab is shown and comes back when the group changes, so this runs after each change.
+pub fn hide_tab_bar(window: &NSWindow) {
+    let needs_hide = window
+        .titlebarAccessoryViewControllers()
+        .iter()
+        .any(|accessory| !accessory.isHidden() && has_tab_bar(&accessory.view()));
+    if !needs_hide {
+        return;
     }
-    was
+    without_animation(|| {
+        for accessory in window.titlebarAccessoryViewControllers().iter() {
+            if !accessory.isHidden() && has_tab_bar(&accessory.view()) {
+                accessory.setHidden(true);
+            }
+        }
+    });
 }
 
-/// Each window restores the presentation options it found on entering, which is wrong once
-/// fullscreen has passed between windows; derive them from the windows in fullscreen instead.
-fn present(fullscreen: bool) {
-    use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions};
+type ShouldTerminate = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
+
+/// `NSApplicationTerminateReply`.
+const TERMINATE_CANCEL: usize = 0;
+const TERMINATE_NOW: usize = 1;
+
+/// The Dock's Quit, the system's app menu and a logout ask the application delegate whether it
+/// may terminate; tao's delegate doesn't answer, so AppKit terminated at once, past the exit,
+/// running-process and unsaved-changes prompts. Answer it: cancel, and quit like Cmd+Q does.
+pub fn intercept_system_quit(app: &AppHandle) {
+    let _ = APP.set(app.clone());
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let options = if fullscreen {
-        NSApplicationPresentationOptions::AutoHideDock | NSApplicationPresentationOptions::AutoHideMenuBar
-    } else {
-        NSApplicationPresentationOptions::Default
-    };
-    NSApplication::sharedApplication(mtm).setPresentationOptions(options);
-}
-
-type ToggleFullScreen = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
-
-static NATIVE_TOGGLE_FULLSCREEN: std::sync::OnceLock<ToggleFullScreen> = std::sync::OnceLock::new();
-static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-
-/// The green window button, the Globe-F shortcut and the system's Enter Full Screen item all
-/// send `toggleFullScreen:`; a grouped window answers it with simple fullscreen instead.
-pub fn intercept_toggle_fullscreen(window: &WebviewWindow) {
-    let _ = APP.set(window.app_handle().clone());
-    let _ = window.with_webview(|webview| unsafe {
-        let class = objc2::ffi::object_getClass(webview.ns_window().cast()) as *mut AnyClass;
-        let selector = objc2::sel!(toggleFullScreen:);
-        if NATIVE_TOGGLE_FULLSCREEN.get().is_some() {
+    let application = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    unsafe {
+        let delegate: *mut AnyObject = objc2::msg_send![&*application, delegate];
+        if delegate.is_null() {
             return;
         }
-        let Some(method) = (*class).instance_method(selector) else { return };
-        let native: ToggleFullScreen = std::mem::transmute(method.implementation());
-        let types = objc2::ffi::method_getTypeEncoding(method);
-        let _ = NATIVE_TOGGLE_FULLSCREEN.set(native);
-        let replacement: Imp = std::mem::transmute(toggle_fullscreen as ToggleFullScreen);
-        objc2::ffi::class_replaceMethod(class, selector, replacement, types);
+        let class = objc2::ffi::object_getClass(delegate.cast()) as *mut AnyClass;
+        let imp: Imp = std::mem::transmute(should_terminate as ShouldTerminate);
+        let added = objc2::ffi::class_addMethod(class, objc2::sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr());
+        if !added.as_bool() {
+            tracing::warn!("could not handle applicationShouldTerminate:");
+        }
+    }
+}
 
-        let selector = objc2::sel!(constrainFrameRect:toScreen:);
-        let Some(method) = (*class).instance_method(selector) else { return };
-        let native: ConstrainFrameRect = std::mem::transmute(method.implementation());
-        let types = objc2::ffi::method_getTypeEncoding(method);
-        let _ = NATIVE_CONSTRAIN_FRAME_RECT.set(native);
-        let replacement: Imp = std::mem::transmute(constrain_frame_rect as ConstrainFrameRect);
-        objc2::ffi::class_replaceMethod(class, selector, replacement, types);
+unsafe extern "C-unwind" fn should_terminate(_this: *mut AnyObject, _selector: Sel, _sender: *mut AnyObject) -> usize {
+    let Some(app) = APP.get() else { return TERMINATE_NOW };
+    // Our own quit exits through the event loop; a system quit during it goes ahead.
+    if app.try_state::<WindowsState>().is_none_or(|w| w.quitting()) {
+        return TERMINATE_NOW;
+    }
+    crate::dispatch_menu_action(app, "app.quit");
+    TERMINATE_CANCEL
+}
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// Physical macOS key code for the ANSI grave/backtick key (`kVK_ANSI_Grave`).
+const KVK_ANSI_GRAVE: u16 = 0x32;
+
+type PerformKeyEquivalent = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+type InsertTextReplacementRange = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, NSRange);
+
+static ORIG_PERFORM_KEY_EQUIVALENT: OnceLock<PerformKeyEquivalent> = OnceLock::new();
+static ORIG_INSERT_TEXT: OnceLock<InsertTextReplacementRange> = OnceLock::new();
+
+/// Resolves a native macOS `⌘\`` / `⌘⇧\`` window-cycling shortcut before `WKWebView` hands it to
+/// `NSTextInputContext` (which otherwise inserts `` ` `` under ABC or `·` under Pinyin and
+/// consumes the event before `NSMenu` can run `window.next` / `window.previous`).
+fn native_window_cycle_action(
+    flags: NSEventModifierFlags,
+    key_code: u16,
+    chars_ignoring_modifiers: Option<&str>,
+) -> Option<&'static str> {
+    let primary = NSEventModifierFlags::Command | NSEventModifierFlags::Option | NSEventModifierFlags::Control;
+    if flags.intersection(primary) != NSEventModifierFlags::Command {
+        return None;
+    }
+    let shift = flags.contains(NSEventModifierFlags::Shift);
+    let matches_grave = match chars_ignoring_modifiers {
+        Some("`") => true,
+        // AppKit's `charactersIgnoringModifiers` still applies Shift (`~` for Shift+`).
+        Some("~") if shift => true,
+        // Non-ASCII input sources (e.g. Pinyin `·` / `～`, Russian `ё`) map physical
+        // `kVK_ANSI_Grave` to non-ASCII characters; ISO layouts put ASCII `<`/`>` there.
+        Some(s) if key_code == KVK_ANSI_GRAVE && !s.is_empty() && !s.is_ascii() => true,
+        _ => false,
+    };
+    if !matches_grave {
+        return None;
+    }
+    Some(if shift { "window.previous" } else { "window.next" })
+}
+
+/// Drops `-[WKWebView insertText:replacementRange:]` when there is no active marked-text
+/// composition and the current AppKit event is a Command-modified `KeyDown`.
+///
+/// On macOS, `⌘` + punctuation (such as `⌘/` under ABC or Pinyin) can still commit `/` or `、`
+/// through `NSTextInputClient` even when the frontend keymap handles `keydown` with
+/// `preventDefault()`. Clipboard/undo commands use menu actions (`paste:`, `undo:`), and Option /
+/// IME typing never holds Command, so legitimate input is untouched.
+fn should_drop_webview_insert_text(has_marked_text: bool, current_event_is_cmd_keydown: bool) -> bool {
+    !has_marked_text && current_event_is_cmd_keydown
+}
+
+fn current_event_is_cmd_keydown() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|event| {
+        event.r#type() == NSEventType::KeyDown && event.modifierFlags().contains(NSEventModifierFlags::Command)
+    })
+}
+
+unsafe extern "C-unwind" fn webview_perform_key_equivalent(
+    this: *mut AnyObject,
+    cmd: Sel,
+    event_ptr: *mut AnyObject,
+) -> Bool {
+    if !event_ptr.is_null() {
+        let event = unsafe { &*event_ptr.cast::<NSEvent>() };
+        if event.r#type() == NSEventType::KeyDown {
+            let chars = event.charactersIgnoringModifiers().map(|s| s.to_string());
+            if let Some(action) = native_window_cycle_action(event.modifierFlags(), event.keyCode(), chars.as_deref())
+                && !native_modal_open()
+                && let Some(app) = APP.get()
+                && app
+                    .try_state::<crate::menu::MenuState>()
+                    .is_none_or(|m| crate::menu::item_enabled(action, &m.disabled.lock()))
+            {
+                crate::dispatch_menu_action(app, action);
+                return Bool::YES;
+            }
+        }
+    }
+    match ORIG_PERFORM_KEY_EQUIVALENT.get() {
+        Some(orig) => unsafe { orig(this, cmd, event_ptr) },
+        None => Bool::NO,
+    }
+}
+
+unsafe extern "C-unwind" fn webview_insert_text(
+    this: *mut AnyObject,
+    cmd: Sel,
+    string: *mut AnyObject,
+    range: NSRange,
+) {
+    if !this.is_null() {
+        let has_marked: Bool = unsafe { msg_send![this, hasMarkedText] };
+        if should_drop_webview_insert_text(has_marked.as_bool(), current_event_is_cmd_keydown()) {
+            return;
+        }
+    }
+    if let Some(orig) = ORIG_INSERT_TEXT.get() {
+        unsafe { orig(this, cmd, string, range) };
+    }
+}
+
+fn is_strict_subclass_of(cls: &AnyClass, ancestor: &AnyClass) -> bool {
+    let mut current = cls.superclass();
+    while let Some(super_cls) = current {
+        if std::ptr::eq(super_cls, ancestor) {
+            return true;
+        }
+        current = super_cls.superclass();
+    }
+    false
+}
+
+unsafe fn patch_webview_method(
+    webview_cls: &AnyClass,
+    selector: Sel,
+    replacement: Imp,
+    fallback_encoding: &CStr,
+    store_orig: impl FnOnce(Imp),
+) -> bool {
+    let Some(method) = webview_cls.instance_method(selector) else {
+        return false;
+    };
+    let existing = method.implementation();
+    if std::ptr::fn_addr_eq(existing, replacement) {
+        return true;
+    }
+    let encoding = unsafe { objc2::ffi::method_getTypeEncoding(method as *const _ as *mut _) };
+    let encoding = if encoding.is_null() { fallback_encoding.as_ptr() } else { encoding };
+    store_orig(existing);
+    let cls = (webview_cls as *const AnyClass).cast_mut();
+    let added = unsafe { objc2::ffi::class_addMethod(cls, selector, replacement, encoding) };
+    if !added.as_bool() {
+        unsafe { objc2::ffi::class_replaceMethod(cls, selector, replacement, encoding) };
+    }
+    true
+}
+
+fn patch_webview_class_key_handlers(webview_cls: &AnyClass) -> bool {
+    // Only patch subclasses of WKWebView (such as WryWebView), never WKWebView itself.
+    let Some(wk_cls) = AnyClass::get(c"WKWebView") else {
+        return false;
+    };
+    if !is_strict_subclass_of(webview_cls, wk_cls) {
+        return false;
+    }
+    let Some(super_cls) = webview_cls.superclass() else {
+        return false;
+    };
+    let pke_sel = sel!(performKeyEquivalent:);
+    let insert_sel = sel!(insertText:replacementRange:);
+    if !super_cls.responds_to(pke_sel) || !super_cls.responds_to(insert_sel) {
+        return false;
+    }
+    unsafe {
+        let pke_imp: Imp = std::mem::transmute::<PerformKeyEquivalent, Imp>(webview_perform_key_equivalent);
+        let insert_imp: Imp = std::mem::transmute::<InsertTextReplacementRange, Imp>(webview_insert_text);
+        let pke_ok = patch_webview_method(webview_cls, pke_sel, pke_imp, c"B@:@", |orig| {
+            let _ = ORIG_PERFORM_KEY_EQUIVALENT.set(std::mem::transmute::<Imp, PerformKeyEquivalent>(orig));
+        });
+        let insert_ok = patch_webview_method(webview_cls, insert_sel, insert_imp, c"v@:@{_NSRange=QQ}", |orig| {
+            let _ = ORIG_INSERT_TEXT.set(std::mem::transmute::<Imp, InsertTextReplacementRange>(orig));
+        });
+        pke_ok && insert_ok
+    }
+}
+
+/// Patches `WryWebView`'s `performKeyEquivalent:` and `insertText:replacementRange:` so `⌘\`` /
+/// `⌘⇧\`` switch project windows without typing `` ` `` / `·`, and `⌘` + punctuation shortcuts
+/// (such as `⌘/`) do not leave stray `/` or `、` characters at the caret.
+pub fn install_webview_key_handlers(window: &WebviewWindow) {
+    let _ = APP.set(window.app_handle().clone());
+    let _ = window.with_webview(|webview| unsafe {
+        let ptr = webview.inner().cast::<AnyObject>();
+        if !ptr.is_null() {
+            patch_webview_class_key_handlers((*ptr).class());
+        }
     });
 }
 
-type ConstrainFrameRect = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
-
-static NATIVE_CONSTRAIN_FRAME_RECT: std::sync::OnceLock<ConstrainFrameRect> = std::sync::OnceLock::new();
-
-/// AppKit keeps a titled window's top edge below the menu bar, and on a notched display below the
-/// camera housing, whenever the window is placed, shown or resized. A window in simple fullscreen
-/// is titled for its buttons but must still cover the whole screen.
-unsafe extern "C-unwind" fn constrain_frame_rect(
-    this: *mut AnyObject,
-    selector: Sel,
-    frame: NSRect,
-    screen: *mut AnyObject,
-) -> NSRect {
-    if COVERING.with_borrow(|windows| windows.values().any(|covering| covering.native == this as usize)) {
-        return frame;
-    }
-    match NATIVE_CONSTRAIN_FRAME_RECT.get() {
-        Some(native) => unsafe { native(this, selector, frame, screen) },
-        None => frame,
-    }
+/// Whether AppKit is handling a key press right now. A menu item performed at this point
+/// was chosen by its key equivalent: a click, arrow keys plus Return and accessibility
+/// presses all run with a non-key current event.
+pub fn handling_key_press() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    objc2_app_kit::NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .is_some_and(|event| event.r#type() == objc2_app_kit::NSEventType::KeyDown)
 }
 
-unsafe extern "C-unwind" fn toggle_fullscreen(this: *mut AnyObject, selector: Sel, sender: *mut AnyObject) {
-    if let Some(window) = APP.get().and_then(|app| simple_fullscreen_window(app, this)) {
-        if let Err(error) = crate::window_groups::toggle_fullscreen(&window) {
-            tracing::warn!(message = error.message, "cannot toggle fullscreen");
+/// Native dialogs block the workbench even when their menu event no longer carries a key press.
+pub fn native_modal_open() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let application = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    application.modalWindow().is_some() || application.windows().iter().any(|window| window.attachedSheet().is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        KVK_ANSI_GRAVE, PendingTabSwitch, frames_differ, native_window_cycle_action, patch_webview_class_key_handlers,
+        should_drop_webview_insert_text,
+    };
+    use objc2::runtime::AnyClass;
+    use objc2_app_kit::NSEventModifierFlags;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn native_window_cycle_matches_abc_and_pinyin_backtick_only() {
+        let cmd = NSEventModifierFlags::Command;
+        let cmd_shift = cmd | NSEventModifierFlags::Shift;
+        let cmd_caps = cmd | NSEventModifierFlags::CapsLock;
+
+        // ABC: ⌘` and ⌘⇧` (AppKit reports `~` with Shift on US keyboards).
+        assert_eq!(native_window_cycle_action(cmd, KVK_ANSI_GRAVE, Some("`")), Some("window.next"));
+        assert_eq!(native_window_cycle_action(cmd_caps, KVK_ANSI_GRAVE, Some("`")), Some("window.next"));
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some("~")), Some("window.previous"));
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some("`")), Some("window.previous"));
+
+        // Pinyin – Simplified: physical kVK_ANSI_Grave produces `·` / `～`.
+        assert_eq!(native_window_cycle_action(cmd, KVK_ANSI_GRAVE, Some("·")), Some("window.next"));
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some("～")), Some("window.previous"));
+
+        // Layouts where `` ` `` sits on another physical key still match by character.
+        assert_eq!(native_window_cycle_action(cmd, 0x0A, Some("`")), Some("window.next"));
+
+        // ISO layouts map key code 0x32 to ASCII `<`/`>` — must not be hijacked.
+        assert_eq!(native_window_cycle_action(cmd, KVK_ANSI_GRAVE, Some("<")), None);
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some(">")), None);
+
+        // Option / Control chords (such as IDEA's ⌘⌥` keymap binding) stay on the JS keymap.
+        assert_eq!(native_window_cycle_action(cmd | NSEventModifierFlags::Option, KVK_ANSI_GRAVE, Some("`")), None);
+        assert_eq!(native_window_cycle_action(cmd | NSEventModifierFlags::Control, KVK_ANSI_GRAVE, Some("`")), None);
+
+        // Plain typing and ⌘/ are not window-cycling shortcuts.
+        assert_eq!(native_window_cycle_action(NSEventModifierFlags::empty(), KVK_ANSI_GRAVE, Some("`")), None);
+        assert_eq!(native_window_cycle_action(NSEventModifierFlags::Shift, KVK_ANSI_GRAVE, Some("~")), None);
+        assert_eq!(native_window_cycle_action(cmd, 0x2C, Some("/")), None);
+        assert_eq!(native_window_cycle_action(cmd, 0x2C, Some("、")), None);
+    }
+
+    #[test]
+    fn insert_text_is_dropped_only_for_non_composing_command_keydown() {
+        assert!(should_drop_webview_insert_text(false, true));
+        // Active IME composition flush (marked text present) is preserved.
+        assert!(!should_drop_webview_insert_text(true, true));
+        // Normal typing, Option-key typing, and non-KeyDown events are never dropped.
+        assert!(!should_drop_webview_insert_text(false, false));
+        assert!(!should_drop_webview_insert_text(true, false));
+    }
+
+    #[test]
+    fn key_handler_patch_targets_only_wkwebview_subclasses_idempotently() {
+        use objc2::{runtime::ClassBuilder, sel};
+
+        let wk_cls = AnyClass::get(c"WKWebView").expect("WebKit is linked");
+        let wk_pke = wk_cls.instance_method(sel!(performKeyEquivalent:)).unwrap().implementation();
+        let wk_insert = wk_cls.instance_method(sel!(insertText:replacementRange:)).unwrap().implementation();
+
+        assert!(!patch_webview_class_key_handlers(wk_cls));
+        assert!(!patch_webview_class_key_handlers(AnyClass::get(c"NSObject").unwrap()));
+
+        let sub_cls =
+            ClassBuilder::new(c"OpenIdeaKeyHandlerTestWebView", wk_cls).expect("unique test subclass").register();
+        assert!(patch_webview_class_key_handlers(sub_cls));
+        assert!(patch_webview_class_key_handlers(sub_cls));
+
+        // Base WKWebView methods stay untouched; subclass methods are patched.
+        assert!(std::ptr::fn_addr_eq(
+            wk_cls.instance_method(sel!(performKeyEquivalent:)).unwrap().implementation(),
+            wk_pke
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            wk_cls.instance_method(sel!(insertText:replacementRange:)).unwrap().implementation(),
+            wk_insert
+        ));
+        assert!(!std::ptr::fn_addr_eq(
+            sub_cls.instance_method(sel!(performKeyEquivalent:)).unwrap().implementation(),
+            wk_pke
+        ));
+        assert!(!std::ptr::fn_addr_eq(
+            sub_cls.instance_method(sel!(insertText:replacementRange:)).unwrap().implementation(),
+            wk_insert
+        ));
+    }
+
+    #[test]
+    fn frames_differ_detects_origin_and_size_changes() {
+        let base = NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(1200.0, 800.0));
+        assert!(!frames_differ(base, base));
+        assert!(frames_differ(base, NSRect::new(NSPoint::new(11.0, 20.0), NSSize::new(1200.0, 800.0))));
+        assert!(frames_differ(base, NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(1400.0, 800.0))));
+        assert!(frames_differ(base, NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(1200.0, 900.0))));
+    }
+
+    #[test]
+    fn pending_tab_switch_completes_once_and_ignores_stale_generations() {
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        let mut slot = Some(PendingTabSwitch { generation: 1, webview: "tab-a", done: Some(tx1) });
+
+        // Wrong generation leaves the active switch intact.
+        assert!(PendingTabSwitch::take_matching(&mut slot, 2).is_none());
+        assert!(slot.is_some());
+
+        // Matching generation takes it once, restores occlusion detection, and signals the waiter.
+        let mut restored = Vec::new();
+        let taken = PendingTabSwitch::take_matching(&mut slot, 1).expect("matching generation");
+        taken.finish(|w| restored.push(*w));
+        assert_eq!(restored, vec!["tab-a"]);
+        assert!(rx1.try_recv().is_ok());
+
+        // A late timeout or duplicate callback for the same generation is a no-op.
+        assert!(PendingTabSwitch::take_matching(&mut slot, 1).is_none());
+    }
+
+    #[test]
+    fn superseding_pending_tab_switch_restores_previous_webview_and_unblocks_waiter() {
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+        let mut slot = Some(PendingTabSwitch { generation: 1, webview: "tab-b", done: Some(tx1) });
+
+        // Rapid second switch cancels tab-b before registering tab-c.
+        let mut restored = Vec::new();
+        if let Some(prev) = slot.take() {
+            prev.finish(|w| restored.push(*w));
         }
-        return;
-    }
-    if let Some(native) = NATIVE_TOGGLE_FULLSCREEN.get() {
-        unsafe { native(this, selector, sender) };
-    }
-}
+        slot = Some(PendingTabSwitch { generation: 2, webview: "tab-c", done: Some(tx2) });
 
-/// `native` as a grouped project window (or one still in simple fullscreen) that is not in
-/// native fullscreen; one in native fullscreen leaves it the usual way.
-fn simple_fullscreen_window(app: &AppHandle, native: *mut AnyObject) -> Option<WebviewWindow> {
-    let mask: objc2_app_kit::NSWindowStyleMask = unsafe { objc2::msg_send![native, styleMask] };
-    if mask.contains(objc2_app_kit::NSWindowStyleMask::FullScreen) {
-        return None;
+        assert_eq!(restored, vec!["tab-b"]);
+        assert!(rx1.try_recv().is_ok());
+        // Late presentation callback for tab-b must not touch tab-c.
+        assert!(PendingTabSwitch::take_matching(&mut slot, 1).is_none());
+        assert!(rx2.try_recv().is_err());
+
+        // tab-c completes normally.
+        PendingTabSwitch::take_matching(&mut slot, 2).unwrap().finish(|w| restored.push(*w));
+        assert_eq!(restored, vec!["tab-b", "tab-c"]);
+        assert!(rx2.try_recv().is_ok());
     }
-    let window = app
-        .webview_windows()
-        .into_values()
-        .find(|w| w.ns_window().is_ok_and(|pointer| pointer.cast::<AnyObject>() == native))?;
-    let grouped = app.state::<WindowsState>().groups.lock().group(window.label()).is_some();
-    (grouped || is_simple_fullscreen(window.label())).then_some(window)
 }

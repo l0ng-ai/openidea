@@ -4,6 +4,7 @@
  * Stored as exclusions so newly known languages / kinds show by default.
  */
 import type { LanguageInfo } from "@/platform/ipc";
+import type { TextSearchOptions } from "../find/store";
 import type { SeTab } from "./model";
 
 export interface SeFilters {
@@ -130,15 +131,26 @@ export interface ResolvedFilter {
   excludedKinds?: readonly string[];
   /** Text tab: include globs. */
   mask?: string;
+  /** Text tab: shared Find in Files matching options. */
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  isRegex?: boolean;
 }
 
 export function resolveFilter(
   filters: SeFilters,
   tab: SeTab,
   languageOfPath: ((path: string) => string | null) | undefined,
+  textOptions?: TextSearchOptions,
 ): ResolvedFilter | null {
+  if (tab === "text")
+    return {
+      mask: filters.text.mask.trim(),
+      caseSensitive: textOptions?.caseSensitive ?? false,
+      wholeWord: textOptions?.wholeWord ?? false,
+      isRegex: textOptions?.isRegex ?? false,
+    };
   if (!isFilterTab(tab) || !filterActive(filters, tab)) return null;
-  if (tab === "text") return { mask: filters.text.mask.trim() };
   if (tab === "files") return { languageOf: languageOfPath, excludedLanguages: filters.files.languages };
   return { languageOf: languageOfPath, excludedLanguages: filters[tab].languages, excludedKinds: filters[tab].kinds };
 }

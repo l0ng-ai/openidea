@@ -4,6 +4,51 @@ import type { FileTemplate, TemplateFragment } from "./model";
 /** Includes tab: fragments file templates pull in with `#parse("…")`. */
 export const BUILTIN_INCLUDES: readonly TemplateFragment[] = [{ name: "File Header", body: "" }];
 
+/** Opens empty: the notebook editor adds the first cell. */
+const JUPYTER_NOTEBOOK_BODY = `{
+ "cells": [],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+`;
+
+/** Starts with a Markdown heading named after the file. */
+const JUPYTER_TITLED_NOTEBOOK_BODY = `{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "cell-title",
+   "metadata": {},
+   "source": [
+    "# $NAME$"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+`;
+
 /** Code tab: the members the built-in test templates generate. */
 export const BUILTIN_CODE_TEMPLATES: readonly TemplateFragment[] = [
   {
@@ -20,6 +65,11 @@ export const BUILTIN_CODE_TEMPLATES: readonly TemplateFragment[] = [
     name: "Go Test Function",
     description: "Go File › Test file",
     body: "func Test$NAME$(t *testing.T) {\n\t$END$\n}\n",
+  },
+  {
+    name: "Zig Test Function",
+    description: "Zig File › Test file",
+    body: 'test "$NAME$" {\n    $END$\n}\n',
   },
   {
     name: "Rust Test Function",
@@ -104,6 +154,14 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     ],
   },
   {
+    id: "svelte",
+    name: "Svelte Component",
+    icon: "file-svelte",
+    extension: "svelte",
+    nameStyle: "asis",
+    kinds: [{ id: "component", label: "Svelte Component", body: "<script>\n  $END$\n</script>\n" }],
+  },
+  {
     id: "javascript",
     name: "JavaScript File",
     icon: "file-js",
@@ -126,6 +184,17 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
       },
       { id: "test", label: "Test (pytest)", body: '#parse("pytest Test Function")\n' },
       { id: "script", label: "Script", body: 'def main():\n    $END$\n\n\nif __name__ == "__main__":\n    main()\n' },
+    ],
+  },
+  {
+    id: "jupyter",
+    name: "Jupyter Notebook",
+    icon: "file-jupyter",
+    extension: "ipynb",
+    nameStyle: "asis",
+    kinds: [
+      { id: "notebook", label: "Notebook", body: JUPYTER_NOTEBOOK_BODY },
+      { id: "titled", label: "Notebook with a title", body: JUPYTER_TITLED_NOTEBOOK_BODY },
     ],
   },
   {
@@ -153,6 +222,19 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     nameStyle: "asis",
     defaultName: "go",
     kinds: [{ id: "module", label: "Module", body: "module $PROJECT_NAME$\n\ngo 1.20\n" }],
+  },
+  {
+    id: "zig",
+    name: "Zig File",
+    icon: "file-zig",
+    extension: "zig",
+    nameStyle: "snake",
+    kinds: [
+      { id: "file", label: "Empty file", body: "$END$\n" },
+      { id: "main", label: "Main", body: "pub fn main() !void {\n    $END$\n}\n" },
+      { id: "test", label: "Test file", body: '#parse("Zig Test Function")\n' },
+      { id: "struct", label: "Struct", body: "pub const $NAME$ = struct {\n    $END$\n};\n" },
+    ],
   },
   {
     id: "php",
@@ -239,6 +321,27 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     ],
   },
   {
+    id: "csharp",
+    name: "C# Class",
+    icon: "class",
+    extension: "cs",
+    nameStyle: "pascal",
+    packageStyle: "csharp",
+    kinds: (
+      [
+        ["class", "Class", "class"],
+        ["interface", "Interface", "interface"],
+        ["struct", "Struct", "struct"],
+        ["enum", "Enum", "enum"],
+        ["record", "Record", "record"],
+      ] as const
+    ).map(([id, label, keyword]) => ({
+      id,
+      label,
+      body: `namespace $PACKAGE$;\n\n#parse("File Header")\npublic ${keyword} $NAME$\n{\n    $END$\n}\n`,
+    })),
+  },
+  {
     id: "kotlin",
     name: "Kotlin Class/File",
     icon: "class",
@@ -293,6 +396,42 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
         body: '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>$NAME$</title>\n</head>\n<body>\n$END$\n</body>\n</html>\n',
       },
       { id: "fragment", label: "Fragment", body: "$END$\n" },
+    ],
+  },
+  {
+    // ASP.NET Core: MVC views and layouts, Razor Pages, Razor components (`.razor`).
+    id: "razor",
+    name: "Razor File",
+    icon: "file-razor",
+    extension: "cshtml",
+    nameStyle: "asis",
+    kinds: [
+      {
+        id: "view",
+        label: "View",
+        body: '@{\n    ViewData["Title"] = "$NAME$";\n}\n\n<h1>@ViewData["Title"]</h1>\n$END$\n',
+      },
+      { id: "partial", label: "Partial View", body: "$END$\n" },
+      {
+        id: "layout",
+        label: "Layout",
+        body:
+          '<!DOCTYPE html>\n<html lang="en">\n<head>\n    <meta charset="utf-8" />\n' +
+          '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n' +
+          '    <title>@ViewData["Title"]</title>\n</head>\n<body>\n    @RenderBody()\n    $END$\n' +
+          '    @await RenderSectionAsync("Scripts", required: false)\n</body>\n</html>\n',
+      },
+      {
+        id: "page",
+        label: "Razor Page",
+        body: '@page\n@{\n    ViewData["Title"] = "$NAME$";\n}\n\n<h1>@ViewData["Title"]</h1>\n$END$\n',
+      },
+      {
+        id: "component",
+        label: "Razor Component",
+        extension: "razor",
+        body: "<h3>$NAME$</h3>\n\n@code {\n    $END$\n}\n",
+      },
     ],
   },
   {
@@ -386,5 +525,20 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     nameStyle: "asis",
     defaultName: ".gitignore",
     kinds: [{ id: "gitignore", label: ".gitignore file", body: "$END$\n" }],
+  },
+  {
+    id: "tomcat-context",
+    name: "Tomcat Context Descriptor",
+    icon: "file-config",
+    extension: "xml",
+    nameStyle: "asis",
+    defaultName: "context",
+    kinds: [
+      {
+        id: "context",
+        label: "Tomcat Context Descriptor (context.xml)",
+        body: '<?xml version="1.0" encoding="UTF-8"?>\n<Context antiJARLocking="true" path="$END$">\n</Context>\n',
+      },
+    ],
   },
 ];

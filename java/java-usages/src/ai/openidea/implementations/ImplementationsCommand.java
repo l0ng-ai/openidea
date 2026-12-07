@@ -1,12 +1,20 @@
 package ai.openidea.implementations;
 
+import ai.openidea.Documents;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.OperationCanceledException;
 import org.eclipse.jdt.core.*;
+import org.eclipse.jdt.core.search.IJavaSearchScope;
+import org.eclipse.jdt.core.search.SearchEngine;
+import org.eclipse.jdt.internal.core.CreateTypeHierarchyOperation;
+import org.eclipse.jdt.internal.core.DefaultWorkingCopyOwner;
+import org.eclipse.jdt.internal.core.JavaModelManager;
 import org.eclipse.jdt.internal.corext.util.MethodOverrideTester;
 import org.eclipse.jdt.ls.core.internal.IDelegateCommandHandler;
 import org.eclipse.jdt.ls.core.internal.JDTUtils;
@@ -27,6 +35,7 @@ public final class ImplementationsCommand implements IDelegateCommandHandler {
 
     @Override
     public Object executeCommand(String command, List<Object> arguments, IProgressMonitor monitor) throws Exception {
+        Documents.awaitChanges(monitor);
         List<Location> locations = new ArrayList<>();
         boolean complete = find(arguments, locations, monitor);
         return Map.of("locations", locations, "complete", complete);
@@ -54,7 +63,7 @@ public final class ImplementationsCommand implements IDelegateCommandHandler {
             return false;
         }
         if (type == null || type.getJavaProject() == null) return false;
-        IRegion sources = JavaCore.newRegion();
+        List<IJavaElement> sources = new ArrayList<>();
         for (IJavaProject project : JavaCore.create(ResourcesPlugin.getWorkspace().getRoot()).getJavaProjects()) {
             for (IPackageFragmentRoot fragmentRoot : project.getPackageFragmentRoots()) {
                 if (fragmentRoot.getKind() == IPackageFragmentRoot.K_SOURCE || isKotlinOutput(fragmentRoot)) {
@@ -62,7 +71,14 @@ public final class ImplementationsCommand implements IDelegateCommandHandler {
                 }
             }
         }
-        ITypeHierarchy hierarchy = type.getJavaProject().newTypeHierarchy(type, sources, monitor);
+        // IType.newTypeHierarchy's operation over the sources: the index narrows the subtypes to the
+        // files that name a supertype, where a region hierarchy resolves every type in the region.
+        ICompilationUnit[] workingCopies = JavaModelManager.getJavaModelManager().getWorkingCopies(DefaultWorkingCopyOwner.PRIMARY, true);
+        IJavaSearchScope scope = SearchEngine.createJavaSearchScope(sources.toArray(IJavaElement[]::new));
+        CreateTypeHierarchyOperation operation = new CreateTypeHierarchyOperation(type, workingCopies, scope, true);
+        operation.runOperation(monitor);
+        ITypeHierarchy hierarchy = operation.getResult();
+        Set<IMember> seen = new HashSet<>();
         for (IType subtype : hierarchy.getAllSubtypes(type)) {
             if (monitor.isCanceled()) throw new OperationCanceledException();
             IMember found;
@@ -71,12 +87,28 @@ public final class ImplementationsCommand implements IDelegateCommandHandler {
             } else {
                 // Seen from the subtype, so its type arguments substitute the method's type variables.
                 IMethod overriding = new MethodOverrideTester(subtype, hierarchy).findOverridingMethodInType(subtype, method);
+                if (overriding == null && !subtype.isInterface()) overriding = inherited(subtype, method, monitor);
                 found = overriding == null || Flags.isAbstract(overriding.getFlags()) ? null : overriding;
             }
-            Location location = found == null ? null : JDTUtils.toLocation(found);
+            Location location = found == null || !seen.add(found) ? null : JDTUtils.toLocation(found);
             if (location != null) result.add(location);
         }
         return !type.isBinary();
+    }
+
+    /**
+     * The method of a superclass of {@code type} that implements {@code method} for it: a class
+     * that implements an interface with a method it inherits from a class that doesn't.
+     */
+    private static IMethod inherited(IType type, IMethod method, IProgressMonitor monitor) throws JavaModelException {
+        ITypeHierarchy supertypes = type.newSupertypeHierarchy(monitor);
+        MethodOverrideTester tester = new MethodOverrideTester(type, supertypes);
+        for (IType s = supertypes.getSuperclass(type); s != null; s = supertypes.getSuperclass(s)) {
+            if (s.isInterface()) break;
+            IMethod found = tester.findOverridingMethodInType(s, method);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     /** The project's compiled Kotlin classes, attached as a library by the Kotlin bridge. */

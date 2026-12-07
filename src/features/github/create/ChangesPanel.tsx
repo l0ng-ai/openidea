@@ -7,7 +7,9 @@
 import { useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { buildFileTree, dirKeys, type FileTreeNode } from "@/features/vcs/fileTree";
 import { openDiff, withChain } from "@/features/vcs/diffInput";
-import { KIND_COLOR, baseName, fileCount, type EffectiveKind } from "@/features/vcs/model";
+import { useDiffSource } from "@/features/vcs/diffSource";
+import { filesUnder } from "@/features/vcs/logChanges";
+import { KIND_COLOR, fileCount, renameFrom, type EffectiveKind } from "@/features/vcs/model";
 import type { Commit } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { Icon, IconButton, Spinner, T, Tree, fileIconName, showContextMenu, type MenuItem } from "@/ui";
@@ -16,6 +18,7 @@ import { prettyDate } from "../ui/prettyDate";
 import { commitDescription } from "./model";
 import { selectCommit, useCreatePr, type CreateChange } from "./store";
 import styles from "./Create.module.css";
+import { useRowHeight } from "@/ui/density";
 
 function Centered({ children, error }: { children: ReactNode; error?: boolean }) {
   return <div className={error ? `${styles.centered} ${styles.errorText}` : styles.centered}>{children}</div>;
@@ -159,17 +162,20 @@ function CommitDetails({ commit }: { commit: Commit }) {
 
 const kindOf = (c: CreateChange): EffectiveKind => (c.kind === "untracked" ? "added" : c.kind);
 
-/** Show Diff: `first` with every file of the tree in the chain (F7 moves along). */
-function showDiff(all: readonly CreateChange[], first: CreateChange) {
-  void openDiff(
-    withChain(
-      all.map((c) => c.diff),
-      Math.max(0, all.indexOf(first)),
-    ),
+/** `first`'s diff with every file of the tree in the chain (F7 moves along). */
+function chainedDiff(all: readonly CreateChange[], first: CreateChange) {
+  return withChain(
+    all.map((c) => c.diff),
+    Math.max(0, all.indexOf(first)),
   );
 }
 
+function showDiff(all: readonly CreateChange[], first: CreateChange) {
+  void openDiff(chainedDiff(all, first));
+}
+
 function ChangesTree() {
+  const rowHeight = useRowHeight(22);
   const changes = useCreatePr((s) => s.changes);
   const files = changes?.state === "ok" ? changes.value : null;
   const roots = useMemo(() => (files ? buildFileTree(files, (f) => f.path) : []), [files]);
@@ -182,6 +188,10 @@ function ChangesTree() {
     return out;
   }, [roots]);
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  // Show Diff on the first selected file, else on the tree's first file.
+  const content = useRef<HTMLDivElement>(null);
+  const lead = filesUnder(roots, selection)[0] ?? ordered[0];
+  useDiffSource(content, lead ? { diff: () => chainedDiff(ordered, lead), show: () => showDiff(ordered, lead) } : null);
   if (!changes || changes.state === "loading")
     return (
       <Centered>
@@ -207,32 +217,34 @@ function ChangesTree() {
     showContextMenu(e, items);
   };
   return (
-    <Tree<FileTreeNode<CreateChange>>
-      key={changes.value.length ? "files" : "empty"}
-      className={styles.tree}
-      roots={roots}
-      getKey={(n) => n.key}
-      getLabel={(n) => n.name}
-      getChildren={(n) => n.children}
-      isExpandable={(n) => !n.file}
-      defaultExpanded={expanded}
-      selected={selection}
-      onSelectionChange={setSelection}
-      multiSelect
-      rowHeight={22}
-      aria-label="Changes"
-      speedSearch
-      onActivate={(n) => n.file && showDiff(ordered, n.file)}
-      onContextMenu={menu}
-      empty={
-        <Centered>
-          <span className={styles.hint}>
-            <T>Commit does not contain any changes</T>
-          </span>
-        </Centered>
-      }
-      renderNode={(n) => <ChangeRow node={n} />}
-    />
+    <div ref={content} className={styles.treePane}>
+      <Tree<FileTreeNode<CreateChange>>
+        key={changes.value.length ? "files" : "empty"}
+        className={styles.tree}
+        roots={roots}
+        getKey={(n) => n.key}
+        getLabel={(n) => n.name}
+        getChildren={(n) => n.children}
+        isExpandable={(n) => !n.file}
+        defaultExpanded={expanded}
+        selected={selection}
+        onSelectionChange={setSelection}
+        multiSelect
+        rowHeight={rowHeight}
+        aria-label="Changes"
+        speedSearch
+        onActivate={(n) => n.file && showDiff(ordered, n.file)}
+        onContextMenu={menu}
+        empty={
+          <Centered>
+            <span className={styles.hint}>
+              <T>Commit does not contain any changes</T>
+            </span>
+          </Centered>
+        }
+        renderNode={(n) => <ChangeRow node={n} />}
+      />
+    </div>
   );
 }
 
@@ -252,7 +264,7 @@ function ChangeRow({ node }: { node: FileTreeNode<CreateChange> }) {
       <span className={styles.fileName} style={{ color: KIND_COLOR[kindOf(f)] }}>
         {node.name}
       </span>
-      {f.oldPath && <span className={styles.fileDetail}>{tx`renamed from ${baseName(f.oldPath)}`}</span>}
+      {f.oldPath && <span className={styles.fileDetail}>{renameFrom(f.path, f.oldPath)}</span>}
     </span>
   );
 }

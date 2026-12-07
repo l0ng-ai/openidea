@@ -10,7 +10,7 @@
  * branch (`gh pr checkout`).
  */
 import { create } from "zustand";
-import { currentRepoRoot, useVcs } from "@/features/vcs/store";
+import { useVcs, type VcsState } from "@/features/vcs/store";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
@@ -22,7 +22,7 @@ import {
   reloadPullRequestData,
   subscribePullRequestData,
 } from "../data/pullRequest";
-import { useGhRepository } from "../data/repository";
+import { reviewRoot, useGhRepository } from "../data/repository";
 import { isUpdateRequired, openPullRequestQuery, trackedBranch } from "./model";
 
 export interface ReviewBranchState {
@@ -37,18 +37,40 @@ export interface ReviewBranchState {
 export const useReviewBranch = create<ReviewBranchState>(() => ({ number: null, branch: null, updateRequired: false }));
 
 let lookupSeq = 0;
+/** The branch and its two tracking settings as the last lookup read them. */
+let lookedUp: string | null = null;
 
-/** The open pull request for the current branch of the selected repository, or null. */
+/** The review repository when the VCS store reads another repository's branch, else null. */
+function otherReviewRoot(s: VcsState): string | null {
+  const root = reviewRoot(s);
+  return root && s.roots.length > 1 && root !== s.branchRoot ? root : null;
+}
+
+/**
+ * The current branch of the review repository (`reviewRoot`): `branch` while it is the one the
+ * VCS store read it for (as `useWidgetBranch` decides), else its entry in `heads`, which has no upstream.
+ */
+function connectedBranch(
+  s: VcsState,
+): { head: string | null; headCommit: string | null; upstream: string | null } | null {
+  const root = otherReviewRoot(s);
+  if (!root) return s.branch;
+  const head = s.heads[root];
+  return head ? { head: head.head, headCommit: head.headCommit, upstream: null } : null;
+}
+
+/** The open pull request for the current branch of the review repository, or null. */
 async function findPullRequestForCurrentBranch(): Promise<{ number: number; branch: string } | null> {
   const connection = useGhRepository.getState().connection;
-  const head = useVcs.getState().branch?.head;
+  const head = connectedBranch(useVcs.getState())?.head;
   if (!connection || !head) return null;
-  const repo = currentRepoRoot();
+  const repo = reviewRoot();
   const [remote, merge, remotes] = await Promise.all([
     call(commands.vcsConfigGet(repo, `branch.${head}.remote`)),
     call(commands.vcsConfigGet(repo, `branch.${head}.merge`)),
     call(commands.vcsRemotes(repo)),
   ]);
+  lookedUp = `${head}\n${remote}\n${merge}`;
   const tracked = trackedBranch(remote, merge, remotes, connection.coordinates);
   if (!tracked) return null;
   if (tracked.pullRequest !== null) return { number: tracked.pullRequest, branch: head };
@@ -57,6 +79,29 @@ async function findPullRequestForCurrentBranch(): Promise<{ number: number; bran
   const found = await rest<Array<{ number: number }> | null>("GET", query);
   const number = found?.[0]?.number;
   return typeof number === "number" ? { number, branch: head } : null;
+}
+
+/**
+ * The VCS store reads the upstream only of its own branch root, so a change of the review
+ * repository's upstream under the same HEAD shows up only in its git config: reads that, and
+ * looks the pull request up again when it differs from the last lookup.
+ */
+async function refreshIfTrackingChanged(head: string): Promise<void> {
+  const repo = reviewRoot();
+  try {
+    const [remote, merge] = await Promise.all([
+      call(commands.vcsConfigGet(repo, `branch.${head}.remote`)),
+      call(commands.vcsConfigGet(repo, `branch.${head}.merge`)),
+    ]);
+    const read = `${head}\n${remote}\n${merge}`;
+    if (lookedUp !== read && connectedBranch(useVcs.getState())?.head === head) {
+      // Recorded now, not when the lookup finishes: the next refresh must see this change as seen.
+      lookedUp = read;
+      void refreshCurrentBranchPullRequest();
+    }
+  } catch {
+    // The next refresh reads it again.
+  }
 }
 
 /** Looks up the pull request of the current branch again (`prOnCurrentBranch`). */
@@ -89,7 +134,7 @@ export async function refreshSyncState(): Promise<void> {
   let updateRequired = false;
   try {
     const pr = await loadPullRequestData(n, "details");
-    const base = await call(commands.vcsMergeBase(currentRepoRoot(), pr.headRefOid, "HEAD")).catch(() => null);
+    const base = await call(commands.vcsMergeBase(reviewRoot(), pr.headRefOid, "HEAD")).catch(() => null);
     updateRequired = isUpdateRequired(pr.headRefOid, base);
   } catch {
     // Details not loaded: nothing to compare with (IntelliJ keeps `false`).
@@ -101,6 +146,8 @@ export async function refreshSyncState(): Promise<void> {
 export async function updateReviewBranch(): Promise<void> {
   const n = useReviewBranch.getState().number;
   if (n === null) return;
+  // The repository the sync check ran in, even if the selection changes during the reload.
+  const root = reviewRoot();
   try {
     await reloadPullRequestData(n, "details");
   } catch (e) {
@@ -113,7 +160,7 @@ export async function updateReviewBranch(): Promise<void> {
     });
     return;
   }
-  if (await checkoutPullRequest(n)) await refreshSyncState();
+  if (await checkoutPullRequest(n, root)) await refreshSyncState();
 }
 
 /** Whether the changes of the pull request are loaded, loading or failed (the widget's tooltip). */
@@ -141,11 +188,13 @@ export function trackCurrentBranchPullRequest(): () => void {
   };
   const disposers = [
     useVcs.subscribe((s, prev) => {
-      const a = s.branch;
-      const b = prev.branch;
-      if (s.repo !== prev.repo || a?.head !== b?.head || a?.upstream !== b?.upstream)
-        void refreshCurrentBranchPullRequest();
-      else if (a?.headCommit !== b?.headCommit) void refreshSyncState();
+      const a = connectedBranch(s);
+      const b = connectedBranch(prev);
+      if (a?.head !== b?.head || a?.upstream !== b?.upstream) void refreshCurrentBranchPullRequest();
+      else {
+        if (a?.headCommit !== b?.headCommit) void refreshSyncState();
+        if (a?.head && otherReviewRoot(s) && s.heads !== prev.heads) void refreshIfTrackingChanged(a.head);
+      }
     }),
     useGhRepository.subscribe((s, prev) => {
       if (s.connection !== prev.connection) void refreshCurrentBranchPullRequest();

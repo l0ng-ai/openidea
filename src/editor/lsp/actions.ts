@@ -1,23 +1,39 @@
 /** Actions of the LSP editor layer (ids from keymaps/intellij-macos.ts). */
-import { isGenerateAction } from "./generate";
+import { gotoSourceDefinition, openProjectConfig, openTsServerLog, TYPESCRIPT_WHEN } from "./typescriptCommands";
+import { generateActionIcon, isGenerateAction } from "./generate";
 import type { EditorView } from "@codemirror/view";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { activeEditor, editorsFor, registerSaveParticipant, type TextEditorHandle } from "@/editor/api";
+import {
+  activeEditor,
+  attachDocument,
+  editorsFor,
+  focusedCellEditor,
+  registerSaveParticipant,
+  whenSynced,
+  type DocumentAttachment,
+  type TextEditorHandle,
+} from "@/editor/api";
+import { call, commands, type GotoKind } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
 import type { Settings } from "@/bindings";
-import { explicitCompletion } from "./completion";
+import { basicCompletion, smartTypeCompletion } from "./completion";
+import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
 import { quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
+import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
-import { implementPythonAbstractMethods } from "./pythonMembers";
+import { alsoInDiff, docOf, reportLspError } from "./lsp";
+import { languageSemantics } from "./semantic";
+import type { GenerateEntry } from "./semantic/languages";
+import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
-import { formatDocument, reformatDialog } from "./format";
+import { fixRuffDocument, formatAttachedDocument, formatDocument, reformatDialog, type FormatResult } from "./format";
 import { showHint } from "./hint";
 import {
   refactorThis,
@@ -27,13 +43,16 @@ import {
   startHierarchyRefactoring,
 } from "@/editor/refactor";
 import { evaluateWhen } from "@/platform/context";
+import { isolateHistory } from "@codemirror/commands";
+import { textEditsToChanges } from "./positions";
+import { tx } from "@/platform/i18n";
 
 /** Editor actions apply to the active text editor unless a tool window or popup owns the keyboard. */
-export const EDITOR_WHEN = "textEditorActive && (editorFocus || popupOpen || !toolWindowFocus)";
+export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
 
 /**
- * Languages whose servers offer Generate (constructors, accessors, overrides…).
- * Elsewhere the Generate shortcut (⌘N / Alt+Insert) yields to the New popup, as in IDEA.
+ * Languages whose servers (or, for Python, the editor itself) offer Generate (constructors,
+ * accessors, overrides…). Elsewhere the Generate shortcut (⌘N / Alt+Insert) yields to the New popup, as in IDEA.
  */
 const GENERATE_LANGUAGES = [
   "java",
@@ -54,11 +73,19 @@ const GENERATE_LANGUAGES = [
   "swift",
   "dart",
   "php",
+  "python",
 ];
 export const GENERATE_KEY_WHEN = GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ");
 
 function withEditor(run: (view: EditorView) => unknown): Action["run"] {
   return () => {
+    // While a notebook cell editor has focus it is the editor the action runs in
+    // (the notebook publishes the editor context keys for it), never the last text tab.
+    const cell = focusedCellEditor();
+    if (cell) {
+      void run(cell);
+      return;
+    }
     const ed = activeEditor();
     if (!ed) return;
     void run(ed.view);
@@ -70,44 +97,174 @@ async function mountedEditor(path: string, frames = 60): Promise<TextEditorHandl
   for (let i = 0; i < frames; i++) {
     const ed = editorsFor(path)[0];
     if (ed) return ed;
+    // oxlint-disable-next-line no-await-in-loop -- polling for the editor to mount; each delay follows the previous check
     await new Promise((r) => setTimeout(r, 16));
   }
   return null;
 }
 
+/** The editor of `path` (opened first), else the active editor. */
+async function editorAt(path: unknown): Promise<TextEditorHandle | null> {
+  let ed = activeEditor();
+  if (typeof path === "string" && ed?.ctx.path !== path) {
+    await maybeEditorService()?.openFile(path, { focus: true });
+    ed = await mountedEditor(path);
+  }
+  return ed ?? null;
+}
+
 /** Runs on the file `{ path }` (opened in the editor first, as from the project view), else on the active editor. */
 function inFile(run: (view: EditorView) => unknown): Action["run"] {
   return async ({ arg }) => {
-    const path = typeof arg === "string" ? arg : (arg as { path?: unknown } | undefined)?.path;
-    let ed = activeEditor();
-    if (typeof path === "string" && ed?.ctx.path !== path) {
-      await maybeEditorService()?.openFile(path, { focus: true });
-      ed = await mountedEditor(path);
-    }
+    const ed = await editorAt(typeof arg === "string" ? arg : (arg as { path?: unknown } | undefined)?.path);
     if (ed) await run(ed.view);
   };
 }
 
 const reformat = (v: EditorView) => formatDocument(v, { explicit: true });
-const optimizeImports = (v: EditorView) =>
-  runKindAction(v, "source.organizeImports", {
+/** WebStorm's Fix ESLint Problems: vscode-eslint's fix-all for the whole file. */
+const fixEslintProblems = (v: EditorView) =>
+  runKindAction(v, "source.fixAll.eslint", {
+    whole: true,
+    none: "No ESLint problems to fix",
+    label: "Fix ESLint Problems",
+  });
+/** WebStorm's Fix Stylelint Problems: vscode-stylelint's fix-all for the whole file. */
+const fixStylelintProblems = (v: EditorView) =>
+  runKindAction(v, "source.fixAll.stylelint", {
+    whole: true,
+    none: "No Stylelint problems to fix",
+    label: "Fix Stylelint Problems",
+  });
+/**
+ * typescript-language-server's organize imports only sorts and merges them; removing the unused
+ * ones is its own action, so Optimize Imports runs that first in these languages.
+ */
+const REMOVE_UNUSED_IMPORTS_FIRST = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
+
+/** Removes unused imports where the server keeps that apart from organizing them; true when it did. */
+export async function removeUnusedImports(target: EditorView | DocumentAttachment): Promise<boolean> {
+  const language = ("context" in target ? target.context() : docOf(target))?.language;
+  if (!language || !REMOVE_UNUSED_IMPORTS_FIRST.has(language)) return false;
+  return applyKindSilently(target, "source.removeUnusedImports");
+}
+
+const optimizeImports = async (v: EditorView) => {
+  if (await removeUnusedImports(v)) {
+    // Then sort what is left; there may be nothing to sort.
+    await applyKindSilently(v, "source.organizeImports");
+    return;
+  }
+  return runKindAction(v, "source.organizeImports", {
     whole: true,
     none: "Optimize imports is not available",
     label: "Optimize Imports",
   });
+};
 
-interface CleanupOptions {
+/** Languages Rearrange Code arranges (backend `doc_rearrange`). */
+export const REARRANGE_LANGUAGES: readonly string[] = [
+  "python",
+  "typescript",
+  "typescriptreact",
+  "javascript",
+  "javascriptreact",
+];
+
+/**
+ * Rearrange Code: class members in arrangement order (Python, TypeScript, JavaScript), as one
+ * undo step. `quiet` (Reformat File, Actions on Save) leaves out the hints.
+ */
+async function rearrange(view: EditorView, quiet = false) {
+  const doc = docOf(view);
+  if (!doc || doc.readOnly || !REARRANGE_LANGUAGES.includes(doc.language)) return;
+  await whenSynced(view);
+  const state = view.state;
+  let edits;
+  try {
+    edits = await call(commands.docRearrange(doc.doc));
+  } catch (e) {
+    reportLspError(view, e, !quiet);
+    return;
+  }
+  if (view.state.doc !== state.doc) {
+    if (!quiet) showHint(view, "The file changed while rearranging; try again");
+    return;
+  }
+  if (!edits.length) {
+    if (!quiet) showHint(view, "Nothing to rearrange: members are in order, or moving them could change the class");
+    return;
+  }
+  view.dispatch({
+    changes: textEditsToChanges(state.doc, edits),
+    userEvent: "format.rearrange",
+    annotations: isolateHistory.of("full"),
+    scrollIntoView: false,
+  });
+}
+
+export interface CleanupOptions {
   fixAll?: boolean;
   optimizeImports?: boolean;
   reformat?: boolean;
+  /** Reformats only the lines changed since the last commit (IDEA's "Only VCS changed text"). */
+  changedTextOnly?: boolean;
 }
 
-/** Code Cleanup of one document: the server's fix-all, organize imports, then reformat. */
-async function cleanup(view: EditorView, o: CleanupOptions) {
-  if (o.fixAll !== false) await applyKindSilently(view, "source.fixAll");
-  if (o.optimizeImports !== false) await applyKindSilently(view, "source.organizeImports");
-  if (o.reformat !== false) await formatDocument(view, { explicit: false });
+/** The lines changed since the last commit, as document ranges; none outside version control. */
+async function vcsChangedRanges(target: EditorView | DocumentAttachment): Promise<Array<{ from: number; to: number }>> {
+  const path = "context" in target ? target.path : docOf(target)?.path;
+  if (!path) return [];
+  // The hunks are computed against the backend's copy of the text.
+  if ("context" in target) await target.synced();
+  else await whenSynced(target);
+  let hunks;
+  try {
+    hunks = await call(commands.vcsLineHunks(path));
+  } catch {
+    return [];
+  }
+  const doc = "context" in target ? target.contents() : target.state.doc;
+  return hunks
+    .filter((h) => h.lines > 0 && h.start < doc.lines)
+    .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
 }
+
+/** Code Cleanup of one document: the server's fix-all, organize imports, then reformat (whose result it returns). */
+async function cleanup(target: EditorView | DocumentAttachment, o: CleanupOptions): Promise<FormatResult | null> {
+  if (o.fixAll !== false) await applyKindSilently(target, "source.fixAll");
+  if (o.optimizeImports !== false) {
+    await removeUnusedImports(target);
+    await applyKindSilently(target, "source.organizeImports");
+  }
+  if (o.reformat === false) return null;
+  const ranges = o.changedTextOnly ? await vcsChangedRanges(target) : undefined;
+  return "context" in target
+    ? formatAttachedDocument(target, ranges)
+    : formatDocument(target, { explicit: false, selectionOnly: false, ranges });
+}
+
+/** Clean up and save one file of a background batch through its shared document. */
+export async function cleanupFile(path: string, o: CleanupOptions): Promise<FormatResult | null> {
+  const doc = await attachDocument(path, { preserveTabHistory: true }).catch(() => null);
+  if (!doc) return null;
+  try {
+    const result = await cleanup(doc, o);
+    // Save actions could reformat the entire file after a changed-text-only reformat.
+    await doc.save({ exact: true });
+    return result;
+  } finally {
+    doc.release();
+  }
+}
+
+const generateItem = (e: GenerateEntry) => ({
+  id: e.id,
+  label: tx(e.label),
+  icon: e.icon,
+  disabled: e.disabled ? tx(e.disabled) : null,
+  run: () => void e.run(),
+});
 
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
 export const IMPLEMENT_TITLE =
@@ -124,28 +281,49 @@ function editorAction(
   return { id, title, category, when: EDITOR_WHEN, run: withEditor(run), ...extra };
 }
 
-/** Whether saving a `language` file formats it: Format on save, or Run on save of an external formatter. */
+const gotoAction = (id: string, title: string, kind: GotoKind, extra?: Partial<Action>) => {
+  const run = (v: EditorView) => gotoTargets(v, kind);
+  return alsoInDiff(editorAction(id, title, "Navigate", run, extra), run);
+};
+
+/**
+ * Whether saving a `language` file formats it: Format on save, or Run on save of an external
+ * formatter. dprint's covers any language its configuration does (the backend decides).
+ */
 export function formatsOnSave(settings: Settings | null, language: string): boolean {
-  const { prettier, oxfmt, ruff } = validateLanguages(settings?.languages);
+  const { prettier, oxfmt, biome, dprint, ruff, black } = validateLanguages(settings?.languages);
+  // MDX follows the Markdown entry of the formatters' language lists (as in the backend).
+  const entry = language === "mdx" ? "markdown" : language;
   return (
     !!settings?.editor?.formatOnSave ||
-    [prettier, oxfmt, ruff].some((formatter) => formatter.runOnSave && formatter.languages.includes(language))
+    dprint.runOnSave ||
+    [prettier, oxfmt, biome, ruff, black].some(
+      (formatter) => formatter.runOnSave && formatter.languages.includes(entry),
+    )
   );
 }
 
-/** Format on save (settings.editor.formatOnSave), run by editor/core before writing. */
+/** Whether saving a Python file applies Ruff's safe lint fixes, independently of formatting. */
+export function ruffFixesOnSave(settings: Settings | null, language: string): boolean {
+  return language === "python" && validateLanguages(settings?.languages).ruff.fixOnSave;
+}
+
+/** Ruff safe fixes, then format on save, run by editor/core before writing the current text. */
 export function registerFormatOnSave(): () => void {
   return registerSaveParticipant({
     id: "lsp.formatOnSave",
     order: 50,
     beforeSave: async (ctx, handle) => {
-      if (!handle || ctx.readOnly || !formatsOnSave(useProject.getState().settings, ctx.language)) return;
-      await formatDocument(handle.view, { explicit: false, selectionOnly: false, onSave: true });
+      if (!handle || ctx.readOnly) return;
+      const settings = useProject.getState().settings;
+      if (ruffFixesOnSave(settings, ctx.language)) await fixRuffDocument(handle.view);
+      if (formatsOnSave(settings, ctx.language))
+        await formatDocument(handle.view, { explicit: false, selectionOnly: false, onSave: true });
     },
   });
 }
 
-/** Settings › Tools › Actions on Save: optimize imports / code cleanup, before reformatting. */
+/** Settings › Tools › Actions on Save: optimize imports / rearrange / code cleanup, before reformatting. */
 export function registerActionsOnSave(): () => void {
   const participant = (id: string, order: number, kind: string, enabled: (s: ActionsOnSaveValid) => boolean) =>
     registerSaveParticipant({
@@ -158,6 +336,14 @@ export function registerActionsOnSave(): () => void {
     });
   const disposers = [
     participant("lsp.organizeImportsOnSave", 40, "source.organizeImports", (s) => s.optimizeImports),
+    registerSaveParticipant({
+      id: "lsp.rearrangeOnSave",
+      order: 42,
+      beforeSave: async (ctx, handle) => {
+        if (!handle || ctx.readOnly || !workflowSettings().actionsOnSave.rearrange) return;
+        await rearrange(handle.view, true);
+      },
+    }),
     participant("lsp.cleanupOnSave", 45, "source.fixAll", (s) => s.cleanup),
   ];
   return () => disposers.forEach((d) => d());
@@ -165,9 +351,13 @@ export function registerActionsOnSave(): () => void {
 
 export function registerLspActions(): () => void {
   return registerActions([
-    editorAction("code.completion", "Basic", "Code Completion", (v) => explicitCompletion(v), {
+    editorAction("code.completion", "Basic", "Code Completion", (v) => basicCompletion(v), {
       icon: "list",
       keywords: ["code completion", "basic completion", "autocomplete"],
+    }),
+    editorAction("code.smartTypeCompletion", "Smart Type", "Code Completion", smartTypeCompletion, {
+      when: `${EDITOR_WHEN} && (${[...SMART_TYPE_LANGUAGES].map((id) => `editorLangId == ${id}`).join(" || ")})`,
+      keywords: ["smart completion", "smart type completion", "expected type"],
     }),
     editorAction("code.parameterInfo", "Parameter Info", "Code", (v) => triggerSignatureHelp(v, true)),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
@@ -207,15 +397,49 @@ export function registerLspActions(): () => void {
       { keywords: ["format", "oxfmt", "oxc"] },
     ),
     editorAction(
+      "code.reformatWithBiome",
+      "Reformat with Biome",
+      "Code",
+      (v) => formatDocument(v, { explicit: true, tool: "biome" }),
+      { keywords: ["format", "biome"] },
+    ),
+    editorAction(
+      "code.reformatWithDprint",
+      "Reformat with dprint",
+      "Code",
+      (v) => formatDocument(v, { explicit: true, tool: "dprint" }),
+      { keywords: ["format", "dprint"] },
+    ),
+    editorAction(
       "code.reformatWithRuff",
       "Reformat with Ruff",
       "Code",
       (v) => formatDocument(v, { explicit: true, tool: "ruff" }),
       { keywords: ["format", "ruff", "python"] },
     ),
-    editorAction("code.reformatDialog", "Reformat File…", "Code", (v) =>
-      reformatDialog(v, (view) => applyKindSilently(view, "source.organizeImports")),
+    editorAction(
+      "code.reformatWithBlack",
+      "Reformat with Black",
+      "Code",
+      (v) => formatDocument(v, { explicit: true, tool: "black" }),
+      { keywords: ["format", "black", "python"] },
     ),
+    editorAction("code.reformatDialog", "Reformat File…", "Code", (v) =>
+      reformatDialog(v, {
+        optimizeImports: (view) => applyKindSilently(view, "source.organizeImports"),
+        rearrange: REARRANGE_LANGUAGES.includes(docOf(v)?.language ?? "") ? (view) => rearrange(view, true) : undefined,
+      }),
+    ),
+    editorAction("code.fixEslintProblems", "Fix ESLint Problems", "Code", fixEslintProblems, {
+      keywords: ["eslint", "lint", "fix all"],
+    }),
+    editorAction("code.fixStylelintProblems", "Fix Stylelint Problems", "Code", fixStylelintProblems, {
+      keywords: ["stylelint", "lint", "css", "fix all"],
+    }),
+    editorAction("code.rearrange", "Rearrange Code", "Code", (v) => rearrange(v), {
+      when: `${EDITOR_WHEN} && (${REARRANGE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ")})`,
+      keywords: ["arrange", "sort", "members", "methods", "order"],
+    }),
     editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
       keywords: ["organize imports"],
     }),
@@ -249,21 +473,21 @@ export function registerLspActions(): () => void {
       when: "projectOpen",
       run: inFile(optimizeImports),
     },
-    editorAction(
-      "navigate.declaration",
-      "Go to Declaration or Usages",
-      "Navigate",
-      (v) => gotoTargets(v, "definition"),
-      {
-        keywords: ["definition"],
-      },
-    ),
-    editorAction("navigate.implementation", "Go to Implementation(s)", "Navigate", (v) =>
-      gotoTargets(v, "implementation"),
-    ),
-    editorAction("navigate.typeDeclaration", "Go to Type Declaration", "Navigate", (v) =>
-      gotoTargets(v, "typeDefinition"),
-    ),
+    gotoAction("navigate.declaration", "Go to Declaration or Usages", "definition", { keywords: ["definition"] }),
+    gotoAction("navigate.implementation", "Go to Implementation(s)", "implementation"),
+    gotoAction("navigate.typeDeclaration", "Go to Type Declaration", "typeDefinition"),
+    editorAction("navigate.sourceDefinition", "Go to Source Definition", "Navigate", gotoSourceDefinition, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["implementation", "javascript", "node_modules", "d.ts"],
+    }),
+    editorAction("typescript.goToProjectConfig", "Go to Project Configuration", "TypeScript", openProjectConfig, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["tsconfig", "jsconfig"],
+    }),
+    editorAction("typescript.openTsServerLog", "Open TS Server Log", "TypeScript", openTsServerLog, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["tsserver", "vtsls", "log"],
+    }),
     editorAction("navigate.nextError", "Next Highlighted Error", "Navigate", (v) => gotoDiagnostic(v, 1)),
     editorAction("navigate.prevError", "Previous Highlighted Error", "Navigate", (v) => gotoDiagnostic(v, -1)),
     editorAction("code.showErrorDescription", "Error Description", "View", showErrorDescription, {
@@ -292,6 +516,9 @@ export function registerLspActions(): () => void {
       category: "Refactor",
       when: "projectOpen",
       run: ({ ctx }) => {
+        // A focused notebook cell is the editor here, like for Show Context Actions.
+        const cell = focusedCellEditor();
+        if (cell && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(cell, startRename);
         const ed = activeEditor();
         if (ed && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(ed.view, startRename);
         showNothingHere();
@@ -309,6 +536,12 @@ export function registerLspActions(): () => void {
     editorAction("refactor.extractParameter", "Introduce Parameter…", "Refactor", (v) =>
       runRefactoring(v, "extractParameter"),
     ),
+    editorAction("refactor.extractInterface", "Extract Interface…", "Refactor", (v) =>
+      runRefactoring(v, "extractInterface"),
+    ),
+    editorAction("refactor.extractTypeAlias", "Extract Type Alias…", "Refactor", (v) =>
+      runRefactoring(v, "extractTypeAlias"),
+    ),
     editorAction("refactor.move", "Move…", "Refactor", (v) => runRefactoring(v, "move")),
     editorAction("refactor.changeSignature", "Change Signature…", "Refactor", (v) =>
       runRefactoring(v, "changeSignature"),
@@ -322,7 +555,25 @@ export function registerLspActions(): () => void {
         runKindAction(v, "", {
           predicate: isGenerateAction,
           none: "Nothing to generate here",
-          label: "Generate",
+          label: tx("Generate"),
+          compact: true,
+          actionIcon: generateActionIcon,
+          fallback: async () => {
+            const entries = languageSemantics(docOf(v)?.language)?.generate?.(v) ?? [];
+            if (!entries.length) return false;
+            openPopup({
+              kind: "list",
+              anchor: caretAnchor(v, v.state.selection.main.head),
+              title: tx("Generate"),
+              compact: true,
+              items: entries.map(generateItem),
+            });
+            return true;
+          },
+          extraItems: () => {
+            const semantics = languageSemantics(docOf(v)?.language);
+            return semantics?.generateWithServer ? (semantics.generate?.(v) ?? []).map(generateItem) : [];
+          },
         }),
       { keyWhen: GENERATE_KEY_WHEN },
     ),
@@ -340,14 +591,22 @@ export function registerLspActions(): () => void {
         title: IMPLEMENT_TITLE,
         none: "Nothing to implement",
         label: "Implement Members",
-        fallback: () => implementPythonAbstractMethods(v),
+        fallback: () => languageSemantics(docOf(v)?.language)?.implementMethods?.(v) ?? Promise.resolve(false),
       }),
     ),
     editorAction("code.overrideMethods", "Override Methods…", "Code", (v) =>
-      runKindAction(v, "", { title: OVERRIDE_TITLE, none: "Nothing to override", label: "Override Members" }),
+      runKindAction(v, "", {
+        title: OVERRIDE_TITLE,
+        none: "Nothing to override",
+        label: "Override Members",
+        fallback: () => languageSemantics(docOf(v)?.language)?.overrideMethods?.(v) ?? Promise.resolve(false),
+      }),
     ),
     editorAction("code.expressionTypeInfo", "Expression Type Info", "View", expressionTypeInfo, {
       keywords: ["type of expression", "show type"],
+    }),
+    editorAction("code.showMacroExpansion", "Show Macro Expansion", "View", showMacroExpansion, {
+      keywords: ["macro", "preprocessor", "#define", "expand"],
     }),
     {
       id: "editor.showHint",
@@ -356,8 +615,8 @@ export function registerLspActions(): () => void {
       description: "Shows `{ text, tone? }` as a transient hint at the caret of the active editor.",
       run: ({ arg }) => {
         const view = activeEditor()?.view;
-        const a = (arg ?? {}) as { text?: string; tone?: "info" | "warning" | "error" };
-        if (view && a.text) showHint(view, a.text, { tone: a.tone });
+        const a = (arg ?? {}) as { text?: string; tone?: "info" | "warning" | "error"; data?: Record<string, string> };
+        if (view && a.text) showHint(view, a.text, { tone: a.tone, data: a.data });
       },
     },
   ]);

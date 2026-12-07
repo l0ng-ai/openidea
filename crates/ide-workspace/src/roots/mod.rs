@@ -6,11 +6,13 @@
 //! project-relative and `/`-separated; `""` is the project root itself.
 
 mod detect;
+pub mod eclipse;
+pub(crate) use detect::{BUILD_FILES, virtual_env_marker};
 mod gradle;
 mod java;
 mod maven;
 
-pub use detect::{affects_roots, detect};
+pub use detect::{PYTHON_FILES, affects_roots, detect};
 pub use java::unmanaged_java_source_paths;
 
 use ide_core::settings::ProjectStructureSettings;
@@ -43,6 +45,14 @@ pub struct SourceFolder {
     /// Build file the root was detected from (`"pom.xml"`, `"app/build.gradle.kts"`);
     /// `None` for a folder the user marked.
     pub detected_from: Option<String>,
+}
+
+impl SourceFolder {
+    /// Whether this root is an auto-detected excluded linked Git worktree.
+    pub fn is_detected_worktree(&self) -> bool {
+        self.kind == RootKind::Excluded
+            && self.detected_from.as_deref().is_some_and(|from| from == ".git" || from.ends_with("/.git"))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

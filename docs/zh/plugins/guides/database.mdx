@@ -1,0 +1,161 @@
+---
+title: "数据库"
+description: "在数据库工具窗口中创建和管理插件自有的数据源，安全保存密码并建立连接。"
+---
+
+如果插件会启动或知道某个数据库（本地开发环境、云工具、容器运行器等），可以把数据源直接加到项目的 **数据库**
+工具窗口中，省得用户手动填写连接设置。`database.sources` 只能管理插件自己创建的数据源，无法读取已保存的密码。API 1.20 新增独立的
+`database.schema` 权限，用于读取已连接的项目数据源（包括用户创建的数据源）的表结构。数据源创建后，用户就通过常规的 [数据库工具](/zh/guide/database) 使用它。
+
+这就是 `database` 宿主接口（`database.wit`，API 1.4）。
+
+## 清单
+
+```toml
+engines.openidea = "^1.4"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["database.sources"]   # 中等风险
+```
+
+每个调用都需要 `database.sources`，也都需要一个受信任且已打开的项目。
+
+## 创建数据源并连接
+
+```rust
+use openidea_plugin::{Error, Invocation, PluginDataSource};
+
+fn run_command(&mut self, _id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+    let project = ctx.project().ok_or("Open a project first")?;
+    project.upsert_data_source(&PluginDataSource {
+        id: "local".into(),
+        name: "Local service".into(),
+        driver: "postgres".into(),
+        host: Some("127.0.0.1".into()),
+        port: Some(5432),
+        database: Some("app".into()),
+        user: Some("app".into()),
+        ..Default::default()
+    })?;
+    // 如果插件知道密码：project.set_data_source_credential("local", &password)?;
+    project.connect_data_source("local")?;
+    Ok(None)
+}
+```
+
+| Rust SDK（`Project`）                      | WIT                                              | 结果                                |
+| ------------------------------------------ | ------------------------------------------------ | ----------------------------------- |
+| `upsert_data_source(&PluginDataSource)`    | `database.upsert-source(project, source)`        | 创建或替换插件自己的数据源          |
+| `remove_data_source(id)`                   | `database.remove-source(project, id)`            | 删除数据源及其凭据                  |
+| `data_sources()`                           | `database.sources(project)`                      | 只返回插件自己的 id，不含设置和凭据 |
+| `set_data_source_credential(id, password)` | `database.set-credential(project, id, password)` | 把密码写入数据库的安全存储          |
+| `connect_data_source(id)`                  | `database.connect(project, id)`                  | 请该项目的窗口连接并读取数据库结构  |
+
+## 数据源记录
+
+`PluginDataSource`（WIT `database.data-source`）只包含非机密的设置：
+
+| 字段                               | 说明                                                                                   |
+| ---------------------------------- | -------------------------------------------------------------------------------------- |
+| `id`                               | 插件私有，1–128 字节。实际的连接 id 由宿主分配。                                       |
+| `name`                             | 数据库树中显示的名称，最多 256 字节。                                                  |
+| `driver`                           | `sqlite`、`postgres`、`mysql`（也用于 MariaDB）、`sqlServer`、`clickhouse`、`oracle`。 |
+| `host`、`port`、`database`、`user` | 可选。SQLite 的 `database` 是文件路径（绝对路径或相对项目）。                          |
+| `url`                              | 可选。使用仅 URL 的连接设置，其驱动必须一致。SQLite 也可以用 `sqlite:` URL。           |
+| `options`                          | 最多 128 对 `(name, value)`：数据库“高级”页中的非机密驱动属性。                        |
+
+不要把凭据放进任何设置字段。包含密码或凭据查询参数的 URL，以及名为 password、token、secret 的选项都会被拒绝，
+请改用 `set_data_source_credential`。没有任何读取凭据的函数，刚写入的也读不回来。
+
+## 存储位置
+
+- 插件自有的数据源写在项目的 `.openidea/data-sources.toml` 中，带 `pluginOwner` 和 `pluginSourceId`。
+  更新时会保留无关的条目、注释和格式。文件必须使用常规的 `[[data-source]]` 表格式，内联表数组会被拒绝。
+  这里不会写入任何密码。
+- 数据源变化时数据库树会刷新，并用插件 id 标注插件自有的数据源。复制它会得到一份归用户所有的副本。
+- 禁用插件时数据源保留。卸载时连同凭据一起删除，宿主记得的已关闭项目中的也会删除。
+
+## 连接
+
+`connect_data_source` 只能在该项目窗口的命令或事件中调用。它走常规的数据库连接流程、密码提示和结构读取。
+等待窗口期间不计入插件的调用预算；窗口必须在 180 秒内响应，调用可以被取消。
+
+## 限制与错误
+
+- 每个插件每个项目最多 64 个数据源；每个值或可选字段最多 16 KiB；凭据最多 64 KiB。
+- 未知 id 或属于他人的 id 都返回 `not-found`，不会透露其他所有者的数据源是否存在。
+- 在远程项目中，数据源和凭据保存在数据库子系统运行的地方，也就是项目服务器上。没有该子系统的宿主返回
+  `invalid("Database subsystem is unavailable on this host")`。
+
+[`data-tools` 测试插件](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/data-tools)
+在命令中调用了全部函数。
+
+## 表右键菜单与表结构读取（API 1.20）
+
+代码生成插件可以向 `database.table.context` 添加命令，目标包括表、视图和物化视图节点。
+多选时，`when` 条件必须对每个节点都成立；选区混有文件夹或列时不显示插件菜单。
+右键点击选区之外的表时，仅以该表为目标。
+
+```toml
+engines.openidea = "^1.20"
+
+[capabilities]
+required = ["project.read"]
+optional = ["database.schema", "project.write"]
+
+[[contributes.commands]]
+id = "generate"
+title = "生成 Mapper"
+
+[[contributes.menus]]
+menu = "database.table.context"
+command = "generate"
+when = "databaseObjectKind == table"
+```
+
+命令收到 JSON 字符串参数，`tables` 按选中顺序排列：
+
+```json
+{
+  "tables": [
+    {
+      "sourceId": "pg:inventory",
+      "catalog": null,
+      "schema": "public",
+      "table": "users",
+      "kind": "table",
+      "driver": "postgres"
+    }
+  ]
+}
+```
+
+`sourceId` 是不透明的宿主标识，调用接口时原样传回。`catalog` 用于区分支持 catalog 的表，
+例如 DuckDB 的附加数据库。菜单的局部条件键为 `databaseDriver`、`databaseObjectKind`
+（`table`、`view`、`materializedView`）、`databaseSchema`、`databaseTable` 和
+`databaseSelectionCount`。
+
+将 `tables` 反序列化为 `Vec<openidea_plugin::DatabaseTableRef>`，逐个调用
+`ctx.project().ok_or("请打开项目")?.database_table_schema(&table)`。
+Rust SDK 对应的 WIT 函数是 `database.describe-table(project, table)`。
+返回表注释，列的名称、类型、可空性、默认值、主键标记和注释，以及索引和外键引用。
+具体元数据取决于数据库驱动。写入生成文件仍需要单独的 `project.write` 权限。
+
+每次调用都需要 `database.schema` 和受信任的已打开项目；它不授予 `database.sources`，
+也不要求数据源归插件所有。数据源必须已通过数据库工具窗口连接：接口不会自动连接或请求凭据，
+不提供 SQL 执行、连接设置、密码或行数据。调用支持取消并遵守宿主 I/O 超时；不存在或不可见的表
+会返回错误，每类元数据最多 4096 项。远程项目使用项目现有的数据库子系统。
+
+## 已连接源发现与 SQL 执行（API 1.21）
+
+在 `engines.openidea = "^1.21"` 下，插件无需等待表右键菜单触发即可发现库表结构，并可在已连接数据源上执行 SQL：
+
+- 在 `database.schema`（中等风险）权限下：
+  - `project.connected_data_sources()`（`database.connected-sources`）：列出当前窗口中已连接数据源的非机密标识（`source_id`、`name`、`driver`、`database`）。
+  - `project.database_schemas(source_id)`（`database.list-schemas`）：列出已连接数据源中的 schema。
+  - `project.database_tables(source_id, schema)`（`database.list-tables`）：列出指定 schema 下的表和视图摘要（`name`、`kind`、`comment`）。
+- 在单独的高风险 `database.query` 权限下：
+  - `project.database_execute_query(source_id, sql, max_rows)`（`database.execute-query`）：在已连接数据源上执行 SQL 语句（`max_rows` 默认 `100`、限制在 `1..=1000`，单元格最多返回 `8192` UTF-16 字符，遵守 `read_only` 只读源限制、取消信号与宿主 I/O 超时）。
+
+以上接口均要求项目受信任且数据源已在当前窗口连接，绝不会隐式建连或泄露凭据。

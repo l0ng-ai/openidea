@@ -26,6 +26,8 @@ impl ApplicationFocus {
 pub fn changed(app: &tauri::AppHandle, focused: bool) {
     let generation = app.state::<ApplicationFocus>().changed(focused);
     if focused {
+        #[cfg(target_os = "macos")]
+        crate::window_groups::detach_deferred(app);
         return;
     }
     let app = app.clone();
@@ -66,7 +68,7 @@ pub fn observe(app: &tauri::AppHandle) {
     }
 }
 
-fn application_active(app: &tauri::AppHandle) -> bool {
+pub(crate) fn application_active(app: &tauri::AppHandle) -> bool {
     // A settings window, utility window or native dialog is still this application.
     #[cfg(target_os = "macos")]
     {

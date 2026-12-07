@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { createEvent, fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, createEvent, fireEvent, render } from "@testing-library/react";
+import { useProject } from "@/platform/project";
 
 const openExternalUrl = vi.hoisted(() => vi.fn(async () => {}));
 const sanitizedSvgUrl = vi.hoisted(() => vi.fn((_source: string) => "data:image/svg+xml,clean"));
@@ -19,6 +20,10 @@ const { CellOutputs, MarkdownCell } = await import("./OutputView");
 const PNG = "iVBORw0KGgo=";
 
 describe("notebook Markdown preview", () => {
+  afterEach(() => {
+    useProject.setState({ settings: null });
+  });
+
   it("leaves native interactions such as <details> alone and only claims links", () => {
     const { container } = render(
       <MarkdownCell source={"<details><summary>More</summary>body</details>"} attachments={{}} path="/p/a.ipynb" />,
@@ -103,6 +108,51 @@ describe("notebook Markdown preview", () => {
     const paragraph = container.querySelector("p")!;
     rerender(<MarkdownCell source="plain" attachments={{}} path="/p/a.ipynb" />);
     expect(container.querySelector("p")).toBe(paragraph);
+  });
+
+  it("renders LaTeX math in Markdown cells while blocking unsafe styles", () => {
+    const { container } = render(
+      <MarkdownCell
+        source={'Inline $x^2$ and <div style="position:fixed">hi</div>\n\n$$\n\\sum_{i=1}^n i\n$$'}
+        attachments={{}}
+        path="/p/a.ipynb"
+      />,
+    );
+    expect(container.querySelectorAll(".katex")).toHaveLength(2);
+    expect(container.querySelector(".katex-display")).not.toBeNull();
+    expect(container.querySelector("div[style]")).toBeNull();
+  });
+
+  it("updates rendered paragraphs immediately when the Markdown soft line breaks setting changes", () => {
+    const { container } = render(
+      <MarkdownCell
+        source={"first line\nsecond line\nthird line\n\nhard one  \nhard two\n\nnext paragraph"}
+        attachments={{}}
+        path="/p/a.ipynb"
+      />,
+    );
+    const paragraphs = () => container.querySelectorAll("p");
+    expect(paragraphs()).toHaveLength(3);
+    expect(paragraphs()[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(paragraphs()[1]?.querySelectorAll("br")).toHaveLength(1);
+
+    act(() => {
+      useProject.setState({
+        settings: { languages: { markdown: { softLineBreaks: "break" } } } as never,
+      });
+    });
+    expect(paragraphs()).toHaveLength(3);
+    expect(paragraphs()[0]?.querySelectorAll("br")).toHaveLength(2);
+    expect(paragraphs()[1]?.querySelectorAll("br")).toHaveLength(1);
+
+    act(() => {
+      useProject.setState({
+        settings: { languages: { markdown: { softLineBreaks: "standard" } } } as never,
+      });
+    });
+    expect(paragraphs()).toHaveLength(3);
+    expect(paragraphs()[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(paragraphs()[1]?.querySelectorAll("br")).toHaveLength(1);
   });
 });
 

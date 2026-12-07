@@ -46,7 +46,8 @@ pub fn add_to_ignore(paths: &[PathBuf], destination: IgnoreDestination) -> IdeRe
         let repo = Repo::discover(start)?.ok_or_else(|| IdeError::invalid("Selection is not in a Git repository"))?;
         let rel =
             path.strip_prefix(repo.root()).map_err(|_| IdeError::invalid("Selection is outside its repository"))?;
-        let literal = pattern(rel, directory)?;
+        let rel = repo.git_spelling(rel);
+        let literal = pattern(&rel, directory)?;
         if rel.components().any(|c| c.as_os_str() == ".git") {
             return Err(IdeError::invalid("Git administration files cannot be ignored"));
         }
@@ -96,14 +97,18 @@ pub fn add_to_ignore(paths: &[PathBuf], destination: IgnoreDestination) -> IdeRe
                     .take_while(|p| p.starts_with(repo.root()))
                     .find(|p| p.join(".gitignore").symlink_metadata().is_ok())
                     .unwrap_or(repo.root());
-                (base.join(".gitignore"), pattern(path.strip_prefix(base).unwrap(), directory)?, base)
+                (
+                    base.join(".gitignore"),
+                    pattern(&repo.git_spelling(path.strip_prefix(base).unwrap()), directory)?,
+                    base,
+                )
             }
         };
         no_symlinks(file.parent().unwrap())?;
         validate_file(&file)?;
         edits.entry(file).or_default().push(IgnoreRule {
             pattern: rule,
-            relative: path.strip_prefix(base).unwrap().to_path_buf(),
+            relative: repo.git_spelling(path.strip_prefix(base).unwrap()).into_owned(),
             directory,
         });
     }
@@ -161,7 +166,7 @@ fn pattern(path: &Path, directory: bool) -> IdeResult<String> {
 }
 
 /// A symlink, or a Windows reparse point such as a junction, is a single entry for Git.
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -260,6 +265,22 @@ fn snapshot(file: &Path) -> IdeResult<Option<Snapshot>> {
     }
 }
 
+/// `sync_all` failures that mean "this filesystem cannot fsync at all", not that
+/// the data was lost: ENOTTY (`os error 25`, virtio-fs on macOS VMs answering
+/// F_FULLFSYNC/fsync with "Inappropriate ioctl for device") and EINVAL (some
+/// network filesystems). Mirrors `sync_error_is_tolerable` in ide-vfs atomic
+/// writes; other errors keep failing the update.
+fn sync_error_is_tolerable(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::InvalidInput {
+        return true;
+    }
+    // EINVAL is already covered by InvalidInput; ENOTTY has no ErrorKind of its own.
+    #[cfg(unix)]
+    return e.raw_os_error() == Some(25);
+    #[cfg(not(unix))]
+    false
+}
+
 fn append(file: &Path, rules: &[IgnoreRule]) -> IdeResult<()> {
     no_symlinks(file.parent().unwrap())?;
     fs::create_dir_all(file.parent().unwrap())?;
@@ -316,7 +337,16 @@ fn append(file: &Path, rules: &[IgnoreRule]) -> IdeResult<()> {
     };
     temp.as_file().set_permissions(permissions)?;
     temp.write_all(&updated)?;
-    temp.as_file().sync_all()?;
+    if let Err(e) = temp.as_file().sync_all() {
+        // Filesystems without fsync (virtio-fs on macOS VMs, some network mounts):
+        // the write itself already went through, so keep the updated ignore file
+        // instead of failing the whole update.
+        if sync_error_is_tolerable(&e) {
+            tracing::debug!("fsync unsupported for {}: {e}; continuing", file.display());
+        } else {
+            return Err(e.into());
+        }
+    }
     replace_if_unchanged(file, before, temp)
 }
 
@@ -355,5 +385,20 @@ mod tests {
         fs::write(&file, "external writer\n").unwrap();
         assert!(replace_if_unchanged(&file, before, temp).unwrap_err().message.contains("changed"));
         assert_eq!(fs::read_to_string(file).unwrap(), "external writer\n");
+    }
+
+    #[test]
+    fn sync_errors_without_fsync_support_are_tolerable() {
+        // Some network filesystems report EINVAL for fsync.
+        assert!(sync_error_is_tolerable(&std::io::Error::new(std::io::ErrorKind::InvalidInput, "EINVAL")));
+        #[cfg(unix)]
+        {
+            // virtio-fs on macOS VMs answers fsync with "Inappropriate ioctl for device".
+            assert!(sync_error_is_tolerable(&std::io::Error::from_raw_os_error(25)));
+            assert!(sync_error_is_tolerable(&std::io::Error::from_raw_os_error(22)));
+        }
+        // Real write failures still fail the update.
+        assert!(!sync_error_is_tolerable(&std::io::Error::from_raw_os_error(28)));
+        assert!(!sync_error_is_tolerable(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")));
     }
 }

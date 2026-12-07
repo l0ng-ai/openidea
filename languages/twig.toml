@@ -1,0 +1,31 @@
+id = "twig"
+name = "Twig"
+# Also `page.html.twig`, `mail.txt.twig`: the last extension decides.
+extensions = ["twig"]
+block-comment = ["{#", "#}"]
+indent = { tab-size = 4, insert-spaces = true }
+# The frontend's own mode (`src/editor/core/cm/twig.ts`): HTML, with Twig's
+# tags, expressions and comments highlighted.
+ui-mode = "Twig"
+
+# Phoxite, where it is the project's PHP server: completion, hover, navigation,
+# rename and problems of the template's names (functions, filters, routes, other
+# templates), the outline, formatting and semantic highlighting.
+[[language-servers]]
+name = "phoxite"
+command = "phoxite-lsp"
+args = []
+root-markers = ["composer.json", "artisan", "index.php"]
+joins = "php"
+install-hint = "Install Phoxite in Settings › Languages & Frameworks › Language Servers"
+
+# PHPantom, where it is the project's PHP server: completion, navigation,
+# references and problems of template names, blocks, filters, functions, routes
+# and the variables a render passes, with hover on the PHP behind them.
+[[language-servers]]
+name = "phpantom"
+command = "phpantom_lsp"
+args = []
+root-markers = ["composer.json", ".phpantom.toml", "index.php"]
+joins = "php"
+install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"

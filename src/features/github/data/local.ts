@@ -4,6 +4,7 @@
  * the diff viewer (`vcs.openDiff`; `diff/` shows its review threads). Long operations run
  * one at a time and are shown in the tool window's banner (`useGhBusy`), cancellable.
  */
+import { writeClipboardText } from "@/platform/clipboard";
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { withChain, type DiffData } from "@/features/vcs/diffInput";
@@ -66,12 +67,12 @@ export function cancelBusy() {
   if (b) void commands.cancelRequest(b.request);
 }
 
-/** "Checkout Branch": fetches and checks out the pull request's branch (gh's local name). */
-export async function checkoutPullRequest(number: number): Promise<boolean> {
+/** "Checkout Branch": fetches and checks out the pull request's branch (gh's local name) in `root`. */
+export async function checkoutPullRequest(number: number, root: string | null = connectedRoot()): Promise<boolean> {
   // The command resolves with nothing (`null`), which `withBusy` reports as a failure.
   const op = { title: tx`Checking out #${number}…`, failure: tx`Couldn't check out #${number}` };
   const done = await withBusy(op, async (r, out) => {
-    await call(commands.ghPrCheckout(connectedRoot(), r, number, out));
+    await call(commands.ghPrCheckout(root, r, number, out));
     return true;
   });
   if (done === null) return false;
@@ -142,15 +143,23 @@ export function fileDiffData(
   };
 }
 
+/** `files` sorted by their position in `order` (paths); files not listed keep their order, last. */
+export function inOrder<F extends { filename: string }>(files: readonly F[], order: readonly string[] = []): F[] {
+  if (!order.length) return [...files];
+  const rank = new Map(order.map((p, i) => [p, i]));
+  return [...files].sort((a, b) => (rank.get(a.filename) ?? rank.size) - (rank.get(b.filename) ?? rank.size));
+}
+
 /**
  * Opens `path` of pull request `number` in the diff viewer (fetching what it needs first),
  * revealing the 0-based `line` of `side` (default right) when given (a review thread's line).
- * The pull request's other files follow in the chain (F7 past the last change).
+ * The pull request's other files follow in the chain (F7 past the last change), in `opts.order`'s
+ * order (paths, e.g. the changes tree's) when given.
  */
 export async function openPullRequestFileDiff(
   number: number,
   path: string,
-  opts: { line?: number; side?: "left" | "right" } = {},
+  opts: { line?: number; side?: "left" | "right"; order?: readonly string[] } = {},
 ): Promise<void> {
   const [pr, files] = await Promise.all([
     loadPullRequestData(number, "details"),
@@ -163,7 +172,8 @@ export async function openPullRequestFileDiff(
     status: "modified" as const,
     previousFilename: null,
   };
-  const all = files.some((f) => f.filename === path) ? files : [...files, file];
+  const known = files.some((f) => f.filename === path) ? files : [...files, file];
+  const all = inOrder(known, opts.order);
   const data = withChain(
     all.map((f) => fileDiffData(pr, f, revs)),
     all.findIndex((f) => f.filename === path),
@@ -178,7 +188,7 @@ export function openInBrowser(url: string): Promise<void> {
 
 /** "Copy Pull Request URL". */
 export async function copyUrl(url: string): Promise<void> {
-  await navigator.clipboard?.writeText(url);
+  await writeClipboardText(url);
 }
 
 /**
@@ -195,7 +205,7 @@ export async function openInWorktree(number: number): Promise<void> {
     failure: tx`Couldn't create the worktree for #${number}`,
   };
   const added = await withBusy(op, async () => {
-    await call(commands.vcsAddWorktree(revs.root, path, pr.headRefOid, null));
+    await call(commands.vcsAddWorktree(revs.root, path, pr.headRefOid, null, null, null));
     return true;
   });
   if (added) await executeAction("file.openInNewWindow", path);

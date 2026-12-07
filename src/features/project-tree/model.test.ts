@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "@/bindings";
+import { useProject } from "@/platform/project";
 import {
   DEFAULT_TREE_OPTIONS,
   buildModel,
@@ -12,7 +13,7 @@ import {
   type TreeOptions,
 } from "./model";
 
-const entry = (path: string, kind: "file" | "dir" = "file", extra: Partial<FileEntry> = {}): FileEntry => {
+const entry = (path: string, kind: FileEntry["kind"] = "file", extra: Partial<FileEntry> = {}): FileEntry => {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return {
     name,
@@ -40,7 +41,7 @@ describe("buildModel", () => {
   const base: Listings = listings({
     "/r": [
       entry("/r/src", "dir"),
-      entry("/r/build", "dir", { ignored: true }),
+      entry("/r/build", "dir", { ignored: true, excluded: true }),
       entry("/r/.git", "dir", { hidden: true }),
       entry("/r/.gitignore"),
       entry("/r/README.md"),
@@ -56,9 +57,46 @@ describe("buildModel", () => {
     expect(m.byKey.get("/r/build")?.ignored).toBe(true);
   });
 
-  it("filters IDE-hidden names and excluded entries by option", () => {
+  it("filters IDE-hidden names and excluded entries by option, keeping git-ignored files", () => {
     const opts: TreeOptions = { ...DEFAULT_TREE_OPTIONS, showHidden: true, showExcluded: false };
-    expect(labels(buildModel(ROOT, base, opts), "/r")).toEqual(["src", ".git", ".gitignore", "README.md"]);
+    const withIgnored = listings({ "/r": [...base.get("/r")!, entry("/r/local.sqlite3", "file", { ignored: true })] });
+    expect(labels(buildModel(ROOT, withIgnored, opts), "/r")).toEqual([
+      "src",
+      ".git",
+      ".gitignore",
+      "README.md",
+      "local.sqlite3",
+    ]);
+  });
+
+  it("reuses file rows until the listing or the view settings change", () => {
+    const folder = "/r/files";
+    const first = entry(folder + "/first.txt", "file", { mtimeMs: 1 });
+    const second = entry(folder + "/second.txt", "file", { mtimeMs: 2 });
+    const other = "/r/other";
+    const original = listings({ "/r": [entry(folder, "dir"), entry(other, "dir")], [folder]: [first, second] });
+    const loaded = new Map(original).set(other, [entry(other + "/child.txt")]);
+    const before = buildModel(ROOT, original, DEFAULT_TREE_OPTIONS);
+    const after = buildModel(ROOT, loaded, DEFAULT_TREE_OPTIONS);
+    const sorted = buildModel(ROOT, loaded, { ...DEFAULT_TREE_OPTIONS, sortBy: "modified" });
+    const updated = buildModel(ROOT, new Map(loaded).set(folder, [second]), DEFAULT_TREE_OPTIONS);
+    const settings = useProject.getState().settings;
+    let filtered: ReturnType<typeof buildModel>;
+    try {
+      useProject.setState({ settings: { ...settings, files: { ...settings?.files, ignoredNames: ["second.txt"] } } });
+      filtered = buildModel(ROOT, loaded, DEFAULT_TREE_OPTIONS);
+    } finally {
+      useProject.setState({ settings });
+    }
+
+    expect(after.children.get(folder)).toBe(before.children.get(folder));
+    expect(after.byKey.get(first.path)).toBe(before.byKey.get(first.path));
+    expect(after.keyOfPath.get(first.path)).toBe(first.path);
+    expect(labels(sorted, folder)).toEqual(["second.txt", "first.txt"]);
+    expect(labels(updated, folder)).toEqual(["second.txt"]);
+    expect(updated.byKey.has(first.path)).toBe(false);
+    expect(labels(filtered, folder)).toEqual(["first.txt"]);
+    expect(filtered.keyOfPath.has(second.path)).toBe(false);
   });
 
   it("sorts names naturally, optionally mixing folders and files", () => {
@@ -134,6 +172,47 @@ describe("buildModel", () => {
     const kids = m.children.get("/r")!;
     expect(kids[0]).toMatchObject({ placeholder: "file", path: "/r" });
     expect(kids).toHaveLength(5);
+  });
+
+  describe("symlinks", () => {
+    // The backend reports links as `kind: "symlink"`, sized by their target:
+    // a folder link has size 0 (see `isDirEntry`).
+    const withLinks = listings({
+      "/r": [
+        entry("/r/dir1", "dir"),
+        entry("/r/link1", "symlink", { size: 0, targetKind: "dir" }),
+        entry("/r/file.txt"),
+        entry("/r/link.txt", "symlink", { size: 12, targetKind: "file" }),
+      ],
+      "/r/dir1": [entry("/r/dir1/a.txt")],
+    });
+
+    it("marks directory symlinks (dir + symlink) so the tree can overlay the link arrow", () => {
+      const m = buildModel(ROOT, withLinks, DEFAULT_TREE_OPTIONS);
+      expect(m.byKey.get("/r/link1")).toMatchObject({ dir: true, symlink: true });
+      expect(m.byKey.get("/r/dir1")).toMatchObject({ dir: true, symlink: false });
+      expect(m.byKey.get("/r/file.txt")).toMatchObject({ dir: false, symlink: false });
+    });
+
+    it("marks file symlinks as files, not folders", () => {
+      const m = buildModel(ROOT, withLinks, DEFAULT_TREE_OPTIONS);
+      expect(m.byKey.get("/r/link.txt")).toMatchObject({ dir: false, symlink: true });
+    });
+
+    it("keeps the link marker when a link heads a compacted chain", () => {
+      const l = listings({
+        "/r": [entry("/r/link1", "symlink", { size: 0, targetKind: "dir" })],
+        "/r/link1": [entry("/r/link1/inner", "dir")],
+        "/r/link1/inner": [entry("/r/link1/inner/only.txt")],
+      });
+      const m = buildModel(ROOT, l, DEFAULT_TREE_OPTIONS);
+      expect(m.byKey.get("/r/link1")).toMatchObject({ dir: true, symlink: true, path: "/r/link1/inner" });
+    });
+
+    it("sorts folder links with the folders", () => {
+      const names = visibleEntries(withLinks.get("/r")!, DEFAULT_TREE_OPTIONS).map((e) => e.name);
+      expect(names).toEqual(["dir1", "link1", "file.txt", "link.txt"]);
+    });
   });
 });
 
