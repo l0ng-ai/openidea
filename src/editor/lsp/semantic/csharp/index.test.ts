@@ -33,6 +33,18 @@ describe("C# semantic tokens", () => {
     expect(token("bool", "struct", [])).toEqual(["cm-sem-csharp-predefined-type"]);
   });
 
+  it("colours predefined types csharp-ls 0.28 reports as keyword tokens", () => {
+    expect(token("int", "keyword", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+    expect(token("string", "keyword", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+    expect(token("bool", "keyword", [])).toEqual(["cm-sem-csharp-predefined-type"]);
+  });
+
+  it("leaves other keyword tokens alone", () => {
+    expect(token("if", "keyword", [])).toBeUndefined();
+    expect(token("return", "keyword", [])).toBeUndefined();
+    expect(token("integerQueue", "keyword", [])).toBeUndefined();
+  });
+
   it("leaves type names that merely contain a predefined word alone", () => {
     expect(token("integerQueue", "class", [])).toEqual(["cm-sem-type"]);
     expect(token("Console", "class", ["defaultLibrary"])).toEqual(["cm-sem-type", "cm-sem-builtin"]);

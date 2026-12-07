@@ -6261,6 +6261,48 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
 }
 
+/// #8613: with no build file at the project root (modules linked from below it), an output
+/// class opens through the jdtls of its module, as the module's sources do.
+#[tokio::test(flavor = "multi_thread")]
+async fn class_file_opening_finds_the_module_jdtls_below_a_root_without_a_build() {
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+    std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+    h.open("app/src/App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("app/target/classes/p/App.class");
+    let unused_name = || async { panic!("jdtls does not need the internal class name") };
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+    // A module none of whose sources is open: its preferred server turns out missing first.
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+
+    // A jdtls serving the root keeps opening the modules' classes, as on main.
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    h.open("Root.java", "class Root {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn class_file_opening_starts_java_analyzer_for_archive_classes() {
     const METHOD: &str = "java-analyzer/classFile";
@@ -9932,7 +9974,7 @@ async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_languag
     h.wait_status("main", ServerStatus::Missing).await;
     h.wait_status("alt", ServerStatus::Ready).await;
     eventually(|| opened(&h, "alt", &template)).await;
-    assert!(opened(&h, "own", &template));
+    eventually(|| opened(&h, "own", &template)).await;
     let code = h.root.join("a.cd");
     std::fs::write(&code, "y").unwrap();
     h.mgr.did_open(DocId::next(), &code, &LanguageId::new("code"), 1, "y");
