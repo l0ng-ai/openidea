@@ -70,7 +70,7 @@ import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
 import { sortVariables } from "../values";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { useDebugSessionExtensions, useToolWindowShown } from "@/workbench/contributions";
+import { useDebugSessionExtensions, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -727,7 +727,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
   const editor = settings?.editor;
   const live = liveWatchesApply(session);
   // A hidden tool window stays mounted: its watches must not go on running in the page.
-  const liveWatches = useLiveWatches(session, watches, useToolWindowShown());
+  const liveWatches = useLiveWatches(session, watches, usePaneShown());
   // Same thread and stack depth across stops: compare like with like.
   const changeScope = `${session.id}:${session.selectedThread}:${session.frames.findIndex((f) => f.id === frame)}`;
 

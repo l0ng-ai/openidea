@@ -13,7 +13,7 @@ import {
   useSelectionBoundary,
   useSelectionVisibility,
 } from "@/ui";
-import { useEditorShown } from "@/workbench/contributions";
+import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   startTransition,
@@ -344,7 +344,7 @@ export function Stream({
   entries,
   subagent,
   onOpenSubagent,
-  finding,
+  finding: findOpen,
   findFocus,
   fontZoom,
   onCloseFind,
@@ -352,7 +352,8 @@ export function Stream({
 }: StreamProps) {
   const ref = useRef<HTMLDivElement>(null);
   // Hidden behind another tab, it has no layout to scroll; shown again, it follows the end again.
-  const visible = useEditorShown();
+  const visible = usePaneShown();
+  const finding = findOpen && visible;
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
   const key = entriesKey(task.id, subagent?.id ?? null);
@@ -902,7 +903,7 @@ export function Stream({
     <OpenFolds.Provider value={openFolds}>
       <KeepFoldHeader.Provider value={keepFoldHeader}>
         <div className={styles.streamArea}>
-          {finding && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
+          {findOpen && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.

@@ -1,3 +1,4 @@
+import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_COUNT } from "@/editor/core/cm/find";
 import {
@@ -6,7 +7,7 @@ import {
   invalidatePreviewIndex,
   openDetailsContaining,
   selectionMatchesInNode,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
 import type { LiveMarkdownFind } from "./live";
 
@@ -84,14 +85,19 @@ describe("preview text index", () => {
     const first = preview("first token");
     const second = preview("second token");
     const ranges = (root: HTMLElement) => findMatchesInNode(root, query);
-    setPreviewHighlight(name, first, []);
+    const a = renderHook(({ enabled }) => usePreviewHighlights(enabled), { initialProps: { enabled: true } });
+    const b = renderHook(() => usePreviewHighlights());
+    a.result.current(name, first, []);
     expect(CSS.highlights.has(name)).toBe(false);
-    setPreviewHighlight(name, first, ranges(first));
-    setPreviewHighlight(name, second, ranges(second));
+    a.result.current(name, first, ranges(first));
+    b.result.current(name, second, ranges(second));
     expect(CSS.highlights.get(name)?.size).toBe(2);
-    setPreviewHighlight(name, first, []);
+    a.rerender({ enabled: false });
+    // A delayed update from the hidden pane must not reclaim the shared highlight.
+    a.result.current(name, first, ranges(first));
+    expect(CSS.highlights.get(name)?.size).toBe(1);
     expect([...CSS.highlights.get(name)!][0]?.startContainer).toBe(second.firstChild);
-    setPreviewHighlight(name, second, []);
+    b.unmount();
     expect(CSS.highlights.has(name)).toBe(false);
   });
 
@@ -99,8 +105,9 @@ describe("preview text index", () => {
     const root = preview("token");
     vi.stubGlobal("Highlight", undefined);
     try {
-      expect(() => setPreviewHighlight("markdown-find", root, findMatchesInNode(root, query))).not.toThrow();
-      setPreviewHighlight("markdown-find", root, []);
+      const { result } = renderHook(() => usePreviewHighlights());
+      expect(() => result.current("markdown-find", root, findMatchesInNode(root, query))).not.toThrow();
+      result.current("markdown-find", root, []);
     } finally {
       vi.unstubAllGlobals();
     }

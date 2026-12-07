@@ -51,13 +51,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import {
-  editorService,
-  notifications,
-  useEditorShown,
-  useToolWindowShown,
-  type EditorInput,
-} from "@/workbench/contributions";
+import { editorService, notifications, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import {
   cachedLanguageFor,
   changedLineGutters,
@@ -609,9 +603,7 @@ function TwoPaneDiff({
   const viewsRef = useRef<Views | null>(null);
   // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
   // tab, a hidden tool window) closes its hover popups, as an editor tab's leave with it.
-  const tabShown = useEditorShown();
-  const toolWindowShown = useToolWindowShown();
-  const shown = tabShown && toolWindowShown;
+  const shown = usePaneShown();
   useEffect(() => {
     if (shown) return;
     const views = viewsRef.current;

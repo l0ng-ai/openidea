@@ -1,5 +1,5 @@
-import { setPaneHighlights } from "@/ui/paneHighlights";
-import { useEditorShown } from "@/workbench/contributions";
+import { usePaneHighlights } from "@/ui/paneHighlights";
+import { usePaneShown } from "@/workbench/contributions";
 import { useTx } from "@/platform/i18n";
 import { IconButton, SearchField } from "@/ui";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -29,7 +29,8 @@ export function FindBar({
   onClose: () => void;
 }) {
   const tx = useTx();
-  const visible = useEditorShown();
+  const visible = usePaneShown();
+  const setPaneHighlights = usePaneHighlights();
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [ranges, setRanges] = useState<Range[]>([]);
@@ -43,7 +44,10 @@ export function FindBar({
   // Matches follow the conversation as it streams in (and as code gets highlighted).
   useEffect(() => {
     const stream = streamRef.current;
-    if (!stream || !visible) return;
+    if (!stream || !visible || !query.trim()) {
+      setRanges([]);
+      return;
+    }
     let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame);
@@ -67,10 +71,11 @@ export function FindBar({
   const [shown, setShown] = useState(0);
   useEffect(() => {
     const stream = streamRef.current;
+    if (!stream || !visible) return;
     const toggled = () => setShown((n) => n + 1);
-    stream?.addEventListener("toggle", toggled, true);
-    return () => stream?.removeEventListener("toggle", toggled, true);
-  }, [streamRef]);
+    stream.addEventListener("toggle", toggled, true);
+    return () => stream.removeEventListener("toggle", toggled, true);
+  }, [streamRef, visible]);
   useEffect(() => {
     const stream = streamRef.current;
     if (!stream || !visible) return;
@@ -80,15 +85,7 @@ export function FindBar({
     const current = index >= 0 ? ranges[index]! : null;
     setPaneHighlights("agent-find", stream, ranges.filter(shownRange));
     setPaneHighlights("agent-find-current", stream, current && shownRange(current) ? [current] : []);
-  }, [ranges, index, shown, streamRef, visible]);
-  useEffect(() => {
-    const stream = streamRef.current;
-    if (!stream || !visible) return;
-    return () => {
-      setPaneHighlights("agent-find", stream, []);
-      setPaneHighlights("agent-find-current", stream, []);
-    };
-  }, [streamRef, visible]);
+  }, [ranges, index, shown, streamRef, visible, setPaneHighlights]);
 
   const step = (dir: 1 | -1) => {
     const stream = streamRef.current;

@@ -25,7 +25,7 @@ import {
   type MenuItem,
   type SelectOption,
 } from "@/ui";
-import { notifications, useEditorShown } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Composer } from "../Composer";
@@ -442,7 +442,7 @@ function ActivityBar({
 /** The approval the agent waits for, with its answers on 1, 2, 3… */
 function PendingPermission({ task, entry }: { task: AgentTask; entry: PermissionEntry }) {
   const ref = useRef<HTMLDivElement>(null);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   useEffect(() => {
     if (!shown) return;
     const onKey = (e: KeyboardEvent) => {
@@ -705,7 +705,7 @@ export function SessionComposer({
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const effortAnnouncement = useEffortFocus(focusRoot, shown && task.status !== "archived", task.config, setOption);
   const hasBanners = task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
   return (

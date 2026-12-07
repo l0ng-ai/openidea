@@ -6,7 +6,8 @@
  * so DOM nodes (syntax-highlighted code blocks, Mermaid diagrams, links, and
  * active user selections) are never mutated or split.
  */
-import { setPaneHighlights } from "@/ui/paneHighlights";
+import { useCallback } from "react";
+import { usePaneHighlights } from "@/ui/paneHighlights";
 import { MAX_COUNT } from "@/editor/core/cm/find";
 import type { LiveMarkdownFind } from "./live";
 
@@ -369,17 +370,17 @@ const PRIORITIES: Record<string, number> = {
   [PREVIEW_FIND_CURRENT_HIGHLIGHT]: 4,
 };
 
-export function setPreviewHighlight(name: string, root: HTMLElement, ranges: readonly Range[]) {
-  setPaneHighlights(
-    name,
-    root,
-    ranges.filter((r) => isRangeShown(r, root)),
-    PRIORITIES[name],
+export function usePreviewHighlights(enabled = true) {
+  const set = usePaneHighlights(enabled);
+  return useCallback(
+    (name: string, root: HTMLElement, ranges: readonly Range[]) => {
+      set(
+        name,
+        root,
+        ranges.filter((r) => isRangeShown(r, root)),
+        PRIORITIES[name],
+      );
+    },
+    [set],
   );
-}
-
-export function clearPreviewHighlights(root: HTMLElement) {
-  setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
-  setPreviewHighlight(FIND_HIGHLIGHT, root, []);
-  setPreviewHighlight(FIND_CURRENT_HIGHLIGHT, root, []);
 }
